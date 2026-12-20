@@ -536,13 +536,16 @@ describe("tool-helpers", () => {
         },
       };
       const policy = { schemaVersion: 1 as const, mode: "allowlist" as const, integrations: {} };
-      assertEquals(
-        await getAvailableTools({ veryfront__export_data: true }, {
-          includeIntegrationTools: false,
-          remoteToolSources: [source],
-          sourceIntegrationPolicy: policy,
-        }),
-        [],
+      // No trusted platform source serves the name, so the selection cannot load.
+      await assertRejects(
+        () =>
+          getAvailableTools({ veryfront__export_data: true }, {
+            includeIntegrationTools: false,
+            remoteToolSources: [source],
+            sourceIntegrationPolicy: policy,
+          }),
+        Error,
+        "cannot load: veryfront__export_data.",
       );
       assertEquals(
         await getAvailableTools(true, {
@@ -2001,15 +2004,19 @@ for (
     ];
     for (const policy of policies) {
       for (const config of [true as const, { [name]: true }]) {
-        assertEquals(
-          (await getAvailableTools(config, {
+        const forwardedOnly = () =>
+          getAvailableTools(config, {
             includeIntegrationTools: false,
             allowedRemoteToolNames: [name],
             forwardedRemoteToolDefinitions: [definition],
             sourceIntegrationPolicy: policy,
-          })).filter((tool) => tool.name === name),
-          [],
-        );
+          });
+        if (config === true) {
+          assertEquals((await forwardedOnly()).filter((tool) => tool.name === name), []);
+        } else {
+          // A named selection with no trusted platform source fails instead of dropping.
+          await assertRejects(forwardedOnly, Error, `cannot load: ${name}.`);
+        }
         await assertRejects(
           () => executeConfiguredTool(name, {}, config, undefined, [name], [], policy),
           Error,
@@ -2395,3 +2402,49 @@ for (const format of ["typescript", "markdown"] as const) {
     }
   });
 }
+
+it("fails loudly when no trusted platform source can load a named platform tool", async () => {
+  // The knowledge agent a deployed app ran with no tools: neither name resolves
+  // without a platform source, so the catalog refuses instead of dropping both.
+  await assertRejects(
+    () =>
+      getAvailableTools({ veryfront__get_file: true, veryfront__search_knowledge: true }, {
+        includeIntegrationTools: false,
+      }),
+    Error,
+    "Agent tools name Veryfront platform tools this runtime cannot load: " +
+      "veryfront__get_file, veryfront__search_knowledge.",
+  );
+  await assertRejects(
+    () =>
+      getAvailableTools({ veryfront__search_knowledge: true }, { includeIntegrationTools: false }),
+    Error,
+    "set knowledge: true on the agent",
+  );
+  // A platform tool switched off is not a selection.
+  assertEquals(
+    await getAvailableTools({ veryfront__get_file: false }, { includeIntegrationTools: false }),
+    [],
+  );
+});
+
+it("keeps narrowing platform tools to what a trusted platform source authorizes", async () => {
+  // Studio-hosted and token-bound runs have a trusted platform source. Its
+  // catalog decides which named platform tools the run gets, as before.
+  const source = markTrustedPlatformSource({
+    id: "platform",
+    listTools: async () => [{
+      name: "veryfront__get_file",
+      description: "Read",
+      parameters: { type: "object" as const, properties: {} },
+    }],
+    executeTool: async () => ({ owner: "platform" }),
+  });
+  assertEquals(
+    (await getAvailableTools({ veryfront__get_file: true, veryfront__search_knowledge: true }, {
+      includeIntegrationTools: false,
+      remoteToolSources: [source],
+    })).map((def) => def.name),
+    ["veryfront__get_file"],
+  );
+});
