@@ -336,6 +336,9 @@ async function enableApiIsolation(
   await __resetPoolForTests();
   __setWorkerPoolForTests(
     new WorkerPool(config, {
+      // These assertions exercise admission and model outcomes. Process-wide RSS also includes
+      // concurrent test isolates; memory-budget behavior has its own controlled pool tests.
+      readMemoryUsage: () => ({ rss: 0, hostHeapTotal: 0 }),
       createWorker: (options) =>
         new ProjectWorker({
           ...options,
@@ -536,11 +539,11 @@ describe("admitted agents in API routes of project workers", () => {
   });
 
   it("cancels the admitted run when the request ends before its model answers", async () => {
-    // The model never answers, so the open response body sends nothing more
-    // and the request ends on the idle limit of its body.
-    await enableApiIsolation({ requestWallTimeMs: 5_000, streamIdleTimeoutMs: 2_000 });
+    const modelStarted = Promise.withResolvers<void>();
+    const requestAbort = new AbortController();
     const host = serveHost((request) =>
       new Promise<Response>((_resolve, reject) => {
+        modelStarted.resolve();
         request.signal.addEventListener(
           "abort",
           () => reject(new DOMException("Aborted", "AbortError")),
@@ -549,7 +552,14 @@ describe("admitted agents in API routes of project workers", () => {
       })
     );
 
-    const response = await postRoute(host, agUiRouteSource(), agUiRequest()).catch(() => null);
+    const pendingResponse = postRoute(
+      host,
+      agUiRouteSource(),
+      new Request(agUiRequest(), { signal: requestAbort.signal }),
+    ).catch(() => null);
+    await modelStarted.promise;
+    requestAbort.abort();
+    const response = await pendingResponse;
     await response?.text().catch(() => {});
 
     await until(() => host.finalized.length > 0, "the host must finalize the admission");
