@@ -20,6 +20,7 @@ import {
   getHostedConfig,
   type PreparedHostedConfigContext,
 } from "#veryfront/config/loader.ts";
+import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
   isConfigOptionalControlPlaneRunRequest,
@@ -613,6 +614,11 @@ export async function resolveAdapter(
         router: effectiveConfig?.router,
       });
     } catch (error) {
+      // Preserve the exact cancellation for the request boundary's 499 handling.
+      // An unrelated worker abort remains a fault even if the caller disconnected.
+      if (opts.req.signal.aborted && isHostedConfigRequestCancellation(error)) {
+        throw error;
+      }
       // A release with no config file at all is an ordinary project shape, not
       // a failure: the API answers 404 because there is nothing to serve. This
       // used to be re-thrown with everything else, which turned every request
