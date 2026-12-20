@@ -6,6 +6,7 @@ import {
 } from "./connected-local-runtime.ts";
 import type { ExternalAgentWorkerClient } from "../service/external-worker-client.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env";
 import {
@@ -1248,6 +1249,7 @@ describe("agent/ag-ui-handler", () => {
   });
 
   it("keeps omitted hosted models when restrictions rebuild the agent", async () => {
+    using _catalog = useServedCatalogForTests();
     let resolvedModel = "";
     const model: ModelRuntime<ModelRuntimeCallOptions> = {
       provider: "mistral",
@@ -1775,6 +1777,7 @@ describe("agent/ag-ui-handler", () => {
   });
 
   it("keeps admitted restricted knowledge outside an AG-UI allowlist", async () => {
+    using _catalog = useServedCatalogForTests();
     let observedToolNames: string[] = [];
     let admissions = 0;
     let finalized: string | undefined;
