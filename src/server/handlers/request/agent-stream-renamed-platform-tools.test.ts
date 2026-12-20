@@ -198,6 +198,44 @@ describe("renamed platform tools in request tool assembly", () => {
     }
   });
 
+  for (const [label, listed, served] of LISTINGS) {
+    for (const declared of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+      it(`captures a source for a wrapper dependency on ${declared} when the API lists ${label}`, async () => {
+        const calls: string[] = [];
+        const prepare = async (tools: AgentConfig["tools"]) => {
+          const captured: RemoteToolSource[] = [];
+          await withVeryfrontPlatformRemoteTools({
+            agent: createAgent({
+              id: "reader",
+              model: "hosted/renamed-tools-model",
+              system: "Read files.",
+              skills: false,
+              tools,
+            }),
+            token: "synthetic-token",
+            projectId: "project-1",
+            programmaticPlatformToolNames: [declared],
+            programmaticPlatformRunId: "run-1",
+            captureProgrammaticPlatformSource: (source) => captured.push(source),
+            ownRemoteToolSource: () => platformApi(listed, calls),
+          });
+          return captured;
+        };
+        const captured = await prepare({});
+        assertEquals(captured.length, 1);
+        assertEquals((await captured[0]!.listTools()).map(({ name }) => name), [
+          `veryfront__${served}`,
+        ]);
+        assertEquals(await captured[0]!.executeTool(`veryfront__${served}`, {}), { ran: served });
+        assertEquals(calls, [served]);
+        // A denial of either name still withholds the dependency.
+        for (const off of [PREVIOUS, CURRENT, `veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+          assertEquals((await prepare({ [off]: false })).length, 0, off);
+        }
+      });
+    }
+  }
+
   it("keeps a stored selection for an external MCP server and resolves the platform one", () => {
     const prepared = createAgent({
       id: "reader",

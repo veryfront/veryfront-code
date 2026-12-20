@@ -563,6 +563,8 @@ async function executeRemoteToolFromSources(
     selectedSource?: RemoteToolSource;
     assertAuthority?: () => void;
     catalogRefresh?: CatalogRefreshState;
+    /** The configuration switches this renamed platform tool off under either name. */
+    platformToolSwitchedOff?: boolean;
   },
 ): Promise<{ handled: boolean; result?: unknown }> {
   const selectedSource = dispatch?.selectedSource;
@@ -574,6 +576,9 @@ async function executeRemoteToolFromSources(
     dispatch?.catalogRefresh,
   );
   if (source) {
+    if (dispatch?.platformToolSwitchedOff && hasTrustedPlatformSource(source)) {
+      throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
+    }
     if (
       allowedRemoteToolNames &&
       !includesRemoteToolName(allowedRemoteToolNames, toolName, hasTrustedPlatformSource(source))
@@ -691,6 +696,12 @@ async function resolveRenamedPlatformCallName(
   return hasTrustedHostToolProvenance(configured?.[currentName]) ? currentName : toolName;
 }
 
+/** Whether the configuration switches a renamed platform tool off under either name. */
+function isPlatformToolSwitchedOff(toolName: string, toolsConfig: ConfiguredTools): boolean {
+  return typeof toolsConfig === "object" && toolsConfig !== null &&
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => toolsConfig[name] === false);
+}
+
 async function executeConfiguredToolImplementation(
   toolName: string,
   input: Record<string, unknown>,
@@ -723,6 +734,12 @@ async function executeConfiguredToolImplementation(
     );
   }
   const configuredEntry = toolsConfig === true ? undefined : toolsConfig?.[toolName];
+  // An entry that switches a renamed platform tool off under either name, in
+  // either spelling, holds at execution for the trusted platform tool only.
+  const platformToolSwitchedOff = isPlatformToolSwitchedOff(toolName, toolsConfig);
+  if (platformToolSwitchedOff && hasTrustedHostToolProvenance(configuredEntry)) {
+    throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
+  }
   const configuredRemoteToolName = getConfiguredRemoteToolName(configuredEntry);
   const authorizationToolName = getConfiguredToolAuthorizationName(toolName, configuredEntry);
   let selectedSource: RemoteToolSource | undefined;
@@ -762,7 +779,7 @@ async function executeConfiguredToolImplementation(
       allowedRemoteToolNames,
       remoteToolSources,
       sourceIntegrationPolicy,
-      { selectedSource, catalogRefresh },
+      { selectedSource, catalogRefresh, platformToolSwitchedOff },
     );
     if (remoteSourceResult.handled) {
       return remoteSourceResult.result;
@@ -809,7 +826,7 @@ async function executeConfiguredToolImplementation(
     allowedRemoteToolNames,
     remoteToolSources,
     sourceIntegrationPolicy,
-    { selectedSource, catalogRefresh },
+    { selectedSource, catalogRefresh, platformToolSwitchedOff },
   );
   if (remoteSourceResult.handled) {
     return remoteSourceResult.result;
@@ -1244,7 +1261,11 @@ export async function getAvailableTools(
       return !isSwitchedOffPlatformReference(name) && addConfiguredRegistryReference(name);
     }
 
-    if (entry && typeof entry === "object") {
+    if (
+      entry && typeof entry === "object" &&
+      // A trusted host binding of a switched-off renamed platform tool stays off.
+      !(hasTrustedHostToolProvenance(entry) && isSwitchedOffRenamedTool(name))
+    ) {
       addConfiguredConcreteTool(name, entry, configuredRemoteToolName, authorizationToolName);
     }
     return false;
@@ -1266,7 +1287,13 @@ export async function getAvailableTools(
             definition.name,
             trustedPlatformDefinitions.get(definition) === true,
           );
-      if (allowed) remoteDefsToAppend[remoteDefsToAppend.length] = definition;
+      // An entry that switches a renamed platform tool off holds here too: no
+      // selection and no ceiling entry for either name exposes the tool.
+      if (
+        allowed &&
+        !(trustedPlatformDefinitions.get(definition) === true &&
+          isSwitchedOffRenamedTool(definition.name))
+      ) remoteDefsToAppend[remoteDefsToAppend.length] = definition;
     }
 
     for (let index = 0; index < remoteDefsToAppend.length; index++) {

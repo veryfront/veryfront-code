@@ -64,6 +64,7 @@ import {
 } from "#veryfront/tool";
 import {
   renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
@@ -888,7 +889,17 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       !veryfrontApiMcpPolicy.deniedToolNames.has(platformMcpLegacyName(toolName)) &&
       !veryfrontApiMcpPolicy.deniedToolNames.has(`veryfront__${platformMcpLegacyName(toolName)}`)
     );
-  const admittedProgrammaticNames = programmaticNames.filter((toolName) =>
+  // A verified dependency on either name of a renamed platform tool reaches the
+  // tool under the name the trusted catalog lists. The declaration and the
+  // grant were checked on the declared name before it arrived here.
+  const listedProgrammaticNames = [
+    ...new Set(
+      programmaticNames.map((toolName) =>
+        resolveRenamedPlatformToolName(toolName, (name) => platformToolNames.has(name))
+      ),
+    ),
+  ];
+  const admittedProgrammaticNames = listedProgrammaticNames.filter((toolName) =>
     platformToolNames.has(toolName) &&
     !isPlatformToolDeniedByAgent(input.agent, toolName) &&
     !veryfrontApiMcpPolicy.deniedToolNames.has(toolName) &&

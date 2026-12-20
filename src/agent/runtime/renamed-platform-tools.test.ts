@@ -1,7 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { RemoteToolSource, ToolDefinition } from "#veryfront/tool";
+import {
+  type RemoteToolSource,
+  type Tool,
+  type ToolDefinition,
+  toolRegistry,
+} from "#veryfront/tool";
 import { createMcpToolPolicyGate } from "../mcp-tool-policy.ts";
 import {
   createLivePlatformMcpSource,
@@ -210,6 +215,66 @@ describe("renamed platform tools in agent tool selection", () => {
       assertEquals(calls, []);
     });
   }
+
+  for (const [label, listed] of [...LISTINGS, ["only the previous name", [PREVIOUS, OTHER]]]) {
+    it(`holds a switched-off entry against a ceiling and a call when the API lists ${label}`, async () => {
+      const served = (listed as readonly string[]).includes(CURRENT) ? CURRENT : PREVIOUS;
+      for (const selected of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+        for (const off of [PREVIOUS, CURRENT, `veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+          if (off === selected) continue;
+          const calls: string[] = [];
+          const source = createLivePlatformMcpSource(
+            platformApi(listed as readonly string[], calls),
+          );
+          const tools = { [selected]: true, [off]: false };
+          for (const ceiling of [[`veryfront__${PREVIOUS}`], [`veryfront__${CURRENT}`]]) {
+            const scenario = `${selected} without ${off} under ${ceiling[0]}`;
+            assertEquals(
+              names(
+                await getAvailableTools(tools, {
+                  includeIntegrationTools: false,
+                  allowedRemoteToolNames: ceiling,
+                  remoteToolSources: [source],
+                }),
+              ),
+              [],
+              scenario,
+            );
+            for (const called of [`veryfront__${served}`, `veryfront__${PREVIOUS}`]) {
+              await assertRejects(
+                () => executeConfiguredTool(called, {}, tools, undefined, ceiling, [source]),
+                Error,
+                undefined,
+                scenario,
+              );
+            }
+          }
+          assertEquals(calls, []);
+        }
+      }
+    });
+  }
+
+  it("runs a project tool whose name is the other name of a switched-off platform tool", async () => {
+    toolRegistry.clear();
+    try {
+      toolRegistry.register(PREVIOUS, {
+        id: PREVIOUS,
+        type: "function",
+        description: "Project tool",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => Promise.resolve({ project: true }),
+      } as unknown as Tool);
+      const source = createLivePlatformMcpSource(platformApi([CURRENT, OTHER]));
+      const tools = { [PREVIOUS]: true, [`veryfront__${CURRENT}`]: false };
+      assertEquals(
+        await executeConfiguredTool(PREVIOUS, {}, tools, undefined, undefined, [source]),
+        { project: true },
+      );
+    } finally {
+      toolRegistry.clear();
+    }
+  });
 
   it("keeps the unknown tool error for a name no listed tool serves", async () => {
     const source = createLivePlatformMcpSource(platformApi([CURRENT]));

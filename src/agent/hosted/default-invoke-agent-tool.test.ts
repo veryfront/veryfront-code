@@ -1881,6 +1881,42 @@ it("child denials and selectors cover a renamed platform tool bound under its pr
   );
 });
 
+it("child denials of a renamed platform tool hold against the child's own selection", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const bound of ["veryfront__get_sandbox_file", "veryfront__read_sandbox_file"]) {
+    for (
+      const denied of [
+        "read_sandbox_file",
+        "get_sandbox_file",
+        "veryfront__read_sandbox_file",
+        "veryfront__get_sandbox_file",
+      ]
+    ) {
+      const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+        { ok: true, forkTools: { [bound]: platform, veryfront__get_file: platform } },
+        [denied],
+        [bound, "veryfront__get_file"],
+      );
+      assert(filtered.ok);
+      assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"], `${bound}: ${denied}`);
+      const excluded = defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied], {
+        ok: true,
+        forkTools: { [bound]: platform },
+      });
+      assertEquals(excluded.has(bound), true, `${bound}: ${denied}`);
+    }
+  }
+  // Any other platform tool keeps the rule that the child's selection of the
+  // reserved name stands against a denial of the bare name.
+  const other = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+    { ok: true, forkTools: { veryfront__get_file: platform } },
+    ["get_file"],
+    ["veryfront__get_file"],
+  );
+  assert(other.ok);
+  assertEquals(Object.keys(other.forkTools), ["veryfront__get_file"]);
+});
+
 it("child denials of a renamed platform tool leave a project tool with the other name alone", () => {
   const platform = markTrustedHostToolProvenance({ description: "Platform" });
   const project = { description: "Project" };
@@ -1908,7 +1944,7 @@ it("child denials of a renamed platform tool leave a project tool with the other
         ok: true,
         forkTools: { [other!]: project, [`veryfront__${other}`]: platform },
       })],
-      [denied!],
+      [denied!, `veryfront__${denied}`, `veryfront__${other}`],
     );
     // Without one, the other name names the denied platform tool.
     assertEquals(
@@ -1916,7 +1952,7 @@ it("child denials of a renamed platform tool leave a project tool with the other
         ok: true,
         forkTools: { [`veryfront__${other}`]: platform },
       })],
-      [denied!, other!],
+      [denied!, other!, `veryfront__${denied}`, `veryfront__${other}`],
     );
     // The platform tool is removed under both names and the project tool stays.
     const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({

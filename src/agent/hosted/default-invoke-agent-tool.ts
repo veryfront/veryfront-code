@@ -1,5 +1,6 @@
 import {
   renamedPlatformToolNameCounterpart,
+  reservedRenamedPlatformToolNames,
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
@@ -467,16 +468,17 @@ function withoutDeniedForkTools(
           return false;
         }
         if (!hasTrustedHostToolProvenance(tool)) return true;
-        if (selected.has(toolName)) return true;
         const legacyName = platformMcpLegacyName(toolName);
         // A denial of either name of a renamed platform tool denies the platform
         // tool under both names, whether or not a project tool carries the
-        // written name. Any other platform tool keeps the collision rule.
+        // written name and whether or not the child selects the tool. Any other
+        // platform tool keeps the selection and collision rules.
         const renamedName = renamedPlatformToolNameCounterpart(legacyName);
         if (renamedName !== undefined) {
           return !denied.has(legacyName) && !denied.has(`veryfront__${legacyName}`) &&
             !denied.has(renamedName) && !denied.has(`veryfront__${renamedName}`);
         }
+        if (selected.has(toolName)) return true;
         const hasProjectCollision = projectToolNames.has(legacyName);
         return !denied.has(`veryfront__${legacyName}`) &&
           (hasProjectCollision || !denied.has(legacyName));
@@ -507,6 +509,10 @@ function forkExcludedToolNames(
   for (const deniedName of deniedToolNames) {
     const renamedName = renamedPlatformToolNameCounterpart(deniedName);
     if (renamedName !== undefined && !projectToolNames.has(renamedName)) excluded.add(renamedName);
+    // The reserved names only ever name the platform tool.
+    for (const reservedName of reservedRenamedPlatformToolNames(deniedName)) {
+      excluded.add(reservedName);
+    }
   }
   return excluded;
 }
