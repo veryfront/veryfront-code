@@ -113,18 +113,22 @@ export function isControlPlaneRunExecutePost(request: Request, pathname: string)
 }
 
 /**
- * A run execution dispatch refused at connect time never reached a runtime, so
- * its caller may dispatch it again. Any other failure (reset, timeout, unknown)
- * may have reached the runtime and stays a 502. Only the final error is judged,
- * which is sound because run execute dispatches are single-shot
- * (getUpstreamRetryCount returns 0 for them; retry.test.ts pins that).
+ * A run dispatch (execute, or a resumed stream) refused at connect time on
+ * every attempt never reached a runtime, so its caller may dispatch it again.
+ * Any other failure (reset, timeout, unknown) on any attempt may have reached
+ * the runtime and stays a 502. Every attempt is judged, not only the last: a
+ * bodyless resumed stream is retried after a reset too, and that first attempt
+ * may have been delivered.
  */
-export function isRefusedRunExecuteDispatch(
+export function isRefusedRunDispatch(
   request: Request,
   pathname: string,
-  error: unknown,
+  attemptErrors: readonly unknown[],
 ): boolean {
-  return isControlPlaneRunExecutePost(request, pathname) && isConnectionRefusedError(error);
+  return (isControlPlaneRunExecutePost(request, pathname) ||
+    isControlPlaneRunStreamPost(request, pathname)) &&
+    attemptErrors.length > 0 &&
+    attemptErrors.every(isConnectionRefusedError);
 }
 
 function getRequestBodyReplayKind(request: Request): RequestBodyReplayKind {
