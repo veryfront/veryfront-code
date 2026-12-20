@@ -55,6 +55,15 @@ const EXPECTED_PAIRS = [
   ["list_connected_agents", "list_agent_runtimes"],
   ["list_eval_run_projections", "list_eval_run_summaries"],
   ["update_branch_status_check", "upsert_branch_status_check"],
+  ["list_project_webhook_runs", "list_webhook_runs"],
+  ["finalize", "finalize_run"],
+  ["heartbeat_sandbox", "create_sandbox_heartbeat"],
+  ["upsert_child_agent_run", "upsert_child_run"],
+  ["list_conversation_child_agent_run_summaries", "list_conversation_child_run_summaries"],
+  [
+    "list_all_conversation_child_agent_run_summaries",
+    "list_all_conversation_child_run_summaries",
+  ],
 ] as const;
 
 describe("renamed platform tool names", () => {
