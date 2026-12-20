@@ -920,6 +920,14 @@ export function readListedToolExposureContract(input: {
 }): ToolExposureContract | undefined {
   const contract = readToolExposureContract(input);
   if (contract !== undefined) return contract;
+  // A bare name no tool carries literally reads the platform tool of that name,
+  // as a `names` lookup resolves it.
+  if (privateTextIndexOf(input.name, "__") < 0) {
+    return readListedToolExposureContract({
+      name: `${PLATFORM_TOOL_NAMESPACE}__${input.name}`,
+      authorized: input.authorized,
+    });
+  }
   const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
     ? renamedPlatformToolNameCounterpart(input.name)
     : undefined;

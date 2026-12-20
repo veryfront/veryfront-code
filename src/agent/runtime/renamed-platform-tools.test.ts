@@ -576,6 +576,25 @@ describe("renamed platform tools in tool exposure", () => {
     });
   }
 
+  it("reads the schema of a platform tool by its bare name, and a literal bare tool wins", () => {
+    const platform = definition("veryfront__studio_suggestions");
+    assertEquals(
+      readListedToolExposureContract({ name: "studio_suggestions", authorized: [platform] })?.name,
+      "veryfront__studio_suggestions",
+    );
+    assertEquals(
+      readListedToolExposureContract({
+        name: "studio_suggestions",
+        authorized: [platform, definition("studio_suggestions")],
+      })?.name,
+      "studio_suggestions",
+    );
+    assertEquals(
+      readListedToolExposureContract({ name: "studio_missing", authorized: [platform] }),
+      undefined,
+    );
+  });
+
   it("does not find a project tool by the reserved other name of its bare name", () => {
     const projectCatalog = [definition(CURRENT), definition(`veryfront__${OTHER}`)];
     assertEquals(
