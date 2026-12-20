@@ -78,6 +78,11 @@ import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
 import { normalizeEagerLoadingConfig } from "./eager-loading-config.ts";
 import {
+  assertActsForPersonWithinAgent,
+  listActsForPeopleCapabilities,
+  snapshotActsForPeople,
+} from "#veryfront/tool/acts-for-person.ts";
+import {
   buildAgentCallContext,
   type BuildAgentCallContextInput,
   buildAgentCallContextPreservingRuntimeMarker,
@@ -599,6 +604,7 @@ function createAgent<TOutput = never>(
   // Validation gate only: the config keeps the authored values as they are.
   parseAgentVisibility(config.visibility, id);
   parseAgentListed(config.listed, id);
+  const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
     : normalizeAgentDelegateIds(id, config.delegates);
@@ -632,11 +638,13 @@ function createAgent<TOutput = never>(
       ? {}
       : { providerTools: resolveProviderToolsConfiguration(config) }),
     model: resolveConfiguredAgentModel(config.model),
+    ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
   registerConfiguredLocalTools(config);
+  assertToolsActForPeopleWithinAgent(config, id, actsForPeople);
 
   let mergedToolsConfig: AgentConfig["tools"];
   if (preserveToolCatalog) {
@@ -852,6 +860,30 @@ function registerConfiguredLocalTools(config: AgentConfig): void {
     const normalizedTool = entry.id === name ? entry : { ...entry, id: name };
     registerTool(normalizedTool.id, normalizedTool);
     config.tools[name] = normalizedTool;
+  }
+}
+
+/**
+ * Refuse a tool attached to this agent whose `actsForPerson` reaches beyond the agent's
+ * `actsForPeople`. Only tool objects in the `tools` map are checked here; a tool selected by name
+ * (`true`, or `tools: true`) is resolved later, and the API checks those when the agent is published.
+ */
+function assertToolsActForPeopleWithinAgent(
+  config: AgentConfig,
+  id: string,
+  actsForPeople: AgentConfig["actsForPeople"],
+): void {
+  if (!config.tools || config.tools === true) return;
+  const agentCapabilities = listActsForPeopleCapabilities(actsForPeople);
+  const entries = IntrinsicReflectApply(IntrinsicObjectEntries, Object, [config.tools]) as Array<
+    [string, (typeof config.tools)[string]]
+  >;
+  for (let index = 0; index < entries.length; index++) {
+    const pair = entries[index];
+    if (pair === undefined) continue;
+    const entry = pair[1];
+    if (!entry || typeof entry !== "object") continue;
+    assertActsForPersonWithinAgent(id, pair[0], entry.actsForPerson, agentCapabilities);
   }
 }
 

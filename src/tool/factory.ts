@@ -11,6 +11,7 @@ import {
 } from "./approval.ts";
 import type { Tool, ToolConfig, ToolDiscoveryMetadata, ToolExecutionContext } from "./types.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
+import { snapshotActsForPerson } from "./acts-for-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { zodToJsonSchema } from "./schema/zod-json-schema.ts";
 import { agentLogger } from "#veryfront/utils";
@@ -123,6 +124,8 @@ export function readSelfParsingExecute(execute: unknown): SelfParsingExecuteCont
 export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T {
   if (sealedPlatformDependencies.get(createdTool)) return createdTool;
   const dependencies = createdTool.delegatedPlatformTools;
+  // A copy made outside `tool()` is checked here too, so every registered tool holds a valid list.
+  const actsForPerson = snapshotActsForPerson(createdTool.actsForPerson, createdTool.id);
   objectDefineProperty(createdTool, "id", {
     value: createdTool.id,
     enumerable: true,
@@ -132,6 +135,12 @@ export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T 
   objectDefineProperty(createdTool, "delegatedPlatformTools", {
     value: dependencies === undefined ? undefined : objectFreeze(slicePrivateArray(dependencies)),
     enumerable: dependencies !== undefined,
+    writable: false,
+    configurable: false,
+  });
+  objectDefineProperty(createdTool, "actsForPerson", {
+    value: actsForPerson,
+    enumerable: actsForPerson !== undefined,
     writable: false,
     configurable: false,
   });
@@ -355,6 +364,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const delegatedIntegrationTools = config.delegatedIntegrationTools
     ? [...config.delegatedIntegrationTools]
     : undefined;
+  const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
   const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
@@ -386,6 +396,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     ...(discovery ? { discovery } : {}),
     ...(delegatedIntegrationTools ? { delegatedIntegrationTools } : {}),
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
+    ...(actsForPerson ? { actsForPerson } : {}),
     ...(approval ? { approval } : {}),
     inputSchema: inputSchema as Schema<TInput>,
     inputSchemaJson,

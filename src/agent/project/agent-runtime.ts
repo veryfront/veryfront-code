@@ -377,6 +377,15 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(config.actsForPeople === undefined ? {} : {
+      actsForPeople: {
+        ...(config.actsForPeople.read ? { read: [...config.actsForPeople.read] } : {}),
+        ...(config.actsForPeople.write ? { write: [...config.actsForPeople.write] } : {}),
+        ...(config.actsForPeople.sensitive
+          ? { sensitive: [...config.actsForPeople.sensitive] }
+          : {}),
+      },
+    }),
   };
 }
 
