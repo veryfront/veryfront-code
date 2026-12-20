@@ -8000,7 +8000,7 @@ describe("push dependency pin reconciliation", () => {
         assertStringIncludes(text, "veryfront push --adopt-new-deps");
         assertStringIncludes(
           text,
-          "veryfront up and veryfront deploy also take --adopt-new-deps",
+          "veryfront up also takes --adopt-new-deps",
         );
         assertEquals(
           /re-run with/i.test(text),

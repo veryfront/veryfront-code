@@ -55,7 +55,11 @@ export const getDeployArgsSchema = defineSchema((v) =>
     quiet: v.boolean().default(false),
     /** Internal option used by commands that already pushed source. */
     skipSourcePush: v.boolean().default(false),
-    /** Let the source push accept dependencies the resolver added or moved. */
+    /**
+     * Let the source push accept dependencies the resolver added or moved.
+     * Forwarded for parity with `up`. Deploy's only push today is a project's
+     * first upload, which runs with `force` and never reconciles dependencies.
+     */
     adoptNewDeps: v.boolean().default(false),
   })
 );

@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import { fromFileUrl, join, relative } from "#veryfront/compat/path/index.ts";
 import {
@@ -25,10 +25,11 @@ import {
   PROJECT_ID,
   PROJECT_SLUG,
   withDeployEnv,
-  withFetchStub,
 } from "../../test-utils/deploy-test-support.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { computeSourceDigest, writePushReceipt } from "../../shared/deployment-provenance.ts";
 import { writeProjectLink } from "../../shared/project-link.ts";
+import { computeContentDigest, writeSyncTarget } from "../../sync/state.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../shared/interactive.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { stripAnsi } from "../../ui/ansi.ts";
@@ -178,6 +179,21 @@ describe("Up Command Integration", () => {
 
 const PREVIEW_DOMAIN = "https://preview.example.test";
 const APP_PAGE = "export default function Page() { return <main>Hello</main>; }\n";
+// The dependency history reader binds its answer to a project UUID, so the
+// resolver scenario cannot use the shared non-UUID fixture id.
+const RESOLVER_PROJECT_ID = "00000000-0000-4000-8000-000000000123";
+const DECLARED_PACKAGE_JSON = `${
+  JSON.stringify({ name: PROJECT_SLUG, dependencies: { react: "^19.2.4" } }, null, 2)
+}\n`;
+// What the platform's resolver left behind: react pinned, and clsx, which the
+// project imports but never declared, added.
+const RESOLVER_PACKAGE_JSON = `${
+  JSON.stringify(
+    { name: PROJECT_SLUG, dependencies: { clsx: "2.1.1", react: "19.3.0" } },
+    null,
+    2,
+  )
+}\n`;
 
 /**
  * The in-memory control plane with a preview environment that carries its own
@@ -186,8 +202,15 @@ const APP_PAGE = "export default function Page() { return <main>Hello</main>; }\
  * Like the API, it refuses every deployment to Preview.
  */
 class PreviewControlPlane extends InMemoryDeployControlPlane {
-  constructor(private readonly pushedFiles: Map<string, string>) {
+  constructor(
+    private readonly pushedFiles: Map<string, string>,
+    private readonly projectId: string = PROJECT_ID,
+  ) {
     super();
+  }
+
+  override async getProject(reference: string) {
+    return { ...await super.getProject(reference), id: this.projectId };
   }
 
   override async getEnvironment(
@@ -195,7 +218,9 @@ class PreviewControlPlane extends InMemoryDeployControlPlane {
     name: string,
   ): Promise<DeployEnvironment | null> {
     const environment = await super.getEnvironment(reference, name);
-    return environment ? { ...environment, domains: [PREVIEW_DOMAIN] } : environment;
+    return environment
+      ? { ...environment, projectId: this.projectId, domains: [PREVIEW_DOMAIN] }
+      : environment;
   }
 
   override createDeployment(): Promise<DeployDeployment> {
@@ -224,6 +249,8 @@ interface UpRun {
   uploadedPaths: string[];
   /** The message up rejected with, or null when the command completed. */
   failure: string | null;
+  /** The local package.json as the command left it. */
+  packageJson: string;
 }
 
 interface UpRunOptions {
@@ -236,6 +263,13 @@ interface UpRunOptions {
    * checkout.
    */
   receipt?: { branch?: string; commitSha?: string };
+  /**
+   * The project was pushed before, and since then the platform's resolver
+   * pinned a declared dependency and added an undeclared one to the remote
+   * package.json.
+   */
+  resolverAddedDependency?: boolean;
+  adoptNewDeps?: boolean;
 }
 
 /**
@@ -244,19 +278,31 @@ interface UpRunOptions {
  * and deployments go through the in-memory control plane.
  */
 async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
-  const { dryRun = false, jsonMode = false, receipt, relativeProjectDir = false } = options;
+  const {
+    dryRun = false,
+    jsonMode = false,
+    receipt,
+    relativeProjectDir = false,
+    resolverAddedDependency = false,
+    adoptNewDeps = false,
+  } = options;
+  const projectId = resolverAddedDependency ? RESOLVER_PROJECT_ID : PROJECT_ID;
+  const localPackageJson = resolverAddedDependency
+    ? DECLARED_PACKAGE_JSON
+    : `{"name":"${PROJECT_SLUG}"}\n`;
   const projectDir = await makeTempDir({ prefix: "vf-up-e2e-" });
   const pushedFiles = new Map<string, string>();
-  const controlPlane = new PreviewControlPlane(pushedFiles);
+  const controlPlane = new PreviewControlPlane(pushedFiles, projectId);
   const uploadedPaths: string[] = [];
   const output: string[] = [];
   const originalLog = console.log;
   let projectCreates = 0;
   let failure: string | null = null;
+  const originalWarn = console.warn;
 
   try {
     await writeTextFile(join(projectDir, ".gitignore"), ".veryfront/\n");
-    await writeTextFile(join(projectDir, "package.json"), `{"name":"${PROJECT_SLUG}"}\n`);
+    await writeTextFile(join(projectDir, "package.json"), localPackageJson);
     await mkdir(join(projectDir, "app"));
     await writeTextFile(join(projectDir, "app", "page.tsx"), APP_PAGE);
     const commitSha = await commitProject(projectDir);
@@ -264,12 +310,12 @@ async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
     if (receipt) {
       await writeProjectLink(projectDir, {
         controlPlane: CONTROL_PLANE,
-        projectId: PROJECT_ID,
+        projectId,
         projectSlug: PROJECT_SLUG,
       });
       await writePushReceipt(projectDir, {
         controlPlane: CONTROL_PLANE,
-        projectId: PROJECT_ID,
+        projectId,
         projectSlug: PROJECT_SLUG,
         branch: receipt.branch ?? "main",
         commitSha: receipt.commitSha ?? commitSha,
@@ -281,12 +327,39 @@ async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
       });
     }
 
+    if (resolverAddedDependency) {
+      // The earlier push recorded what it uploaded. The remote manifest has
+      // moved on from that baseline; the page has not.
+      await writeSyncTarget(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId,
+        projectSlug: PROJECT_SLUG,
+        branch: "main",
+        files: {
+          "app/page.tsx": {
+            digest: await computeContentDigest(APP_PAGE),
+            versionId: "00000000-0000-4000-8000-000000000010",
+          },
+          "package.json": {
+            digest: await computeContentDigest(DECLARED_PACKAGE_JSON),
+            versionId: "00000000-0000-4000-8000-000000000011",
+          },
+        },
+      });
+      pushedFiles.set("app/page.tsx", APP_PAGE);
+      pushedFiles.set("package.json", RESOLVER_PACKAGE_JSON);
+    }
+
     console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+    // The refusal and the adoption notice are warnings.
+    console.warn = (...args: unknown[]) => output.push(args.map(String).join(" "));
     setNonInteractive(true);
     setJsonMode(jsonMode);
 
     const run = () =>
-      withFetchStub(async (input: string | URL | Request, init?: RequestInit) => {
+      // withMockFetch also stubs the platform API client's outbound transport,
+      // which the dependency history read goes through.
+      withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
         const request = input instanceof Request ? input : new Request(input, init);
         const url = new URL(request.url);
 
@@ -296,14 +369,29 @@ async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
         }
         if (request.method === "POST" && url.pathname === "/api/projects") {
           projectCreates++;
-          return Response.json({ id: PROJECT_ID, slug: PROJECT_SLUG });
+          return Response.json({ id: projectId, slug: PROJECT_SLUG });
         }
         if (
           request.method === "GET" &&
-          (url.pathname === `/api/projects/${PROJECT_ID}` ||
+          (url.pathname === `/api/projects/${projectId}` ||
             url.pathname === `/api/projects/${PROJECT_SLUG}`)
         ) {
-          return Response.json({ id: PROJECT_ID, slug: PROJECT_SLUG });
+          return Response.json({ id: projectId, slug: PROJECT_SLUG });
+        }
+        if (
+          resolverAddedDependency && request.method === "GET" &&
+          url.pathname.endsWith("/dependencies/history")
+        ) {
+          const expires_at = Date.now() + 60_000;
+          return Response.json({
+            version: 1,
+            project_id: projectId,
+            branch: null,
+            entries: [
+              { dependencies: { react: "^19.2.4" }, expires_at },
+              { dependencies: { clsx: "2.1.1", react: "19.3.0" }, expires_at },
+            ],
+          });
         }
         if (request.method === "GET" && url.pathname.endsWith("/files")) {
           return Response.json({
@@ -332,6 +420,7 @@ async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
           {
             projectDir: relativeProjectDir ? relative(REPOSITORY_ROOT, projectDir) : projectDir,
             dryRun,
+            adoptNewDeps,
           },
           undefined,
           {
@@ -353,9 +442,11 @@ async function runUp(options: UpRunOptions = {}): Promise<UpRun> {
       failure = error instanceof Error ? error.message : String(error);
     }
 
-    return { output, controlPlane, projectCreates, uploadedPaths, failure };
+    const packageJson = await readTextFile(join(projectDir, "package.json"));
+    return { output, controlPlane, projectCreates, uploadedPaths, failure, packageJson };
   } finally {
     console.log = originalLog;
+    console.warn = originalWarn;
     setJsonMode(false);
     resetInteractiveMode();
     await remove(projectDir, { recursive: true });
@@ -463,6 +554,37 @@ describe("up end to end", () => {
     assertEquals(run.uploadedPaths.includes("app/page.tsx"), true);
     assertEquals(
       run.output.map(stripAnsi).includes(`  ✓ Pushed ${PROJECT_SLUG} to Preview`),
+      true,
+    );
+  });
+
+  it("refuses a dependency the resolver added unless --adopt-new-deps is passed", async () => {
+    // The second up on a project that imports a package it does not declare:
+    // the first Preview render made the resolver add it to the remote
+    // package.json. up cannot ask, so by default it must not write a
+    // server-chosen package into the checkout.
+    const refused = await runUp({
+      receipt: { commitSha: "1".repeat(40) },
+      resolverAddedDependency: true,
+    });
+
+    assertStringIncludes(refused.failure ?? "", "Push rejected");
+    assertEquals(refused.packageJson, DECLARED_PACKAGE_JSON);
+    assertStringIncludes(
+      refused.output.map(stripAnsi).join("\n"),
+      "veryfront up also takes --adopt-new-deps",
+    );
+
+    const adopted = await runUp({
+      receipt: { commitSha: "1".repeat(40) },
+      resolverAddedDependency: true,
+      adoptNewDeps: true,
+    });
+
+    assertEquals(adopted.failure, null);
+    assertEquals(adopted.packageJson, RESOLVER_PACKAGE_JSON);
+    assertEquals(
+      adopted.output.map(stripAnsi).includes(`  ✓ Pushed ${PROJECT_SLUG} to Preview`),
       true,
     );
   });

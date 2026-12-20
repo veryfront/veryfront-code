@@ -37,7 +37,7 @@ export const deployHelp: CommandHelp = {
     {
       flag: "--adopt-new-deps",
       description:
-        "When deploy pushes source, accept resolved dependencies package.json does not declare, or that the resolver moved between dependencies and devDependencies. Without it, that push refuses them",
+        "Passed to the source push, like veryfront up --adopt-new-deps. No effect today: deploy only pushes a project's first upload, which never reconciles dependencies",
     },
   ],
   examples: [

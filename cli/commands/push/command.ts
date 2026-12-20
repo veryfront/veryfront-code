@@ -1424,13 +1424,15 @@ function reportDeclinedPinAdoption(): void {
  *
  * The refusal names `veryfront push --adopt-new-deps` rather than telling the
  * reader to "re-run with" the flag, because the command they ran is usually
- * not `push`. Every embedded caller — the `veryfront up` / `veryfront deploy`
- * source push and the `veryfront dev` watch push — reaches here with
- * `quiet: true`, which is exactly what makes `canPrompt` false. `up` and
- * `deploy` forward their own `--adopt-new-deps`, an explicit opt-in for that
- * one run. The watch push takes no such flag: it would let a background push
- * write a server-chosen package into the tree unattended. The explicit push
- * is the recovery all of them can run first, so it is named first.
+ * not `push`. Two embedded callers reach here, both with `quiet: true`, which
+ * is exactly what makes `canPrompt` false: the `veryfront up` refresh push and
+ * the `veryfront dev` watch push. `up` forwards its own `--adopt-new-deps`, an
+ * explicit opt-in for that one run, so the refusal names it. The watch push
+ * takes no such flag: it would let a background push write a server-chosen
+ * package into the tree unattended. The explicit push is the recovery both
+ * can run first, so it is named first. `veryfront deploy` forwards the flag
+ * too but never reaches here today: its only push is a project's first
+ * upload, which runs with `force` and skips reconciliation.
  */
 async function confirmAdoptedDependencyChanges(
   changed: readonly AdoptedPin[],
@@ -1445,7 +1447,7 @@ async function confirmAdoptedDependencyChanges(
         `Veryfront's dependency resolver changed ${subject}. Those changes were not written ` +
           `to this checkout, so this push is still reported as a conflict. Run ` +
           `"veryfront push --adopt-new-deps" to accept them and then retry; ` +
-          `veryfront up and veryfront deploy also take --adopt-new-deps; or run ` +
+          `veryfront up also takes --adopt-new-deps; or run ` +
           `"veryfront pull" to take the platform's ${PACKAGE_JSON_PATH}.`,
       );
     }
