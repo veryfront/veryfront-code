@@ -505,7 +505,11 @@ export class ApiCacheBackend implements CacheBackend {
         "POST",
         READ_ENTRIES_OPERATION,
         { keys: batch },
-        { onAuthority: options?.onAuthority, operation: READ_ENTRIES_OPERATION },
+        {
+          onAuthority: options?.onAuthority,
+          operation: READ_ENTRIES_OPERATION,
+          failOnError: options?.rejectOnBatchFailure === true,
+        },
       );
       if (Array.isArray(response?.data)) {
         for (const entry of response.data) {
@@ -513,6 +517,8 @@ export class ApiCacheBackend implements CacheBackend {
             hits.set(entry.key, entry.value);
           }
         }
+      } else if (options?.rejectOnBatchFailure) {
+        throw REQUEST_ERROR.create({ detail: "Batch cache read returned no entries" });
       } else {
         // Avoid multiplying an unavailable batch endpoint into per-key retries.
         logger.warn("Batch cache read failed; treating its keys as misses", {

@@ -3054,3 +3054,41 @@ it(
     }
   },
 );
+
+it("ApiCacheBackend getBatch rejects an oversized batch only when asked to", async () => {
+  const { ApiCacheBackend } = await importBackend();
+  const globals = globalThis as Record<string, unknown>;
+  const originalAdapter = globals.__vf_multi_project_adapter;
+  globals.__vf_multi_project_adapter = {
+    getCurrentRequestContext: () => ({
+      token: "request-token",
+      projectSlug: "project-slug",
+    }),
+  };
+  const body = JSON.stringify({
+    data: [
+      { key: "a", found: true, value: "x".repeat(64) },
+      { key: "b", found: true, value: "y".repeat(64) },
+    ],
+  });
+  installMockFetch((() => Promise.resolve(new Response(body))) as typeof fetch);
+
+  try {
+    const cache = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "test-explicit-token",
+      maxResponseBytes: 32,
+      circuitBreakerName: "api-cache-batch-overflow-test",
+    });
+    assertEquals(
+      await cache.getBatch(["a", "b"]),
+      new Map([["a", null], ["b", null]]),
+      "by default a failed batch reads as misses",
+    );
+    await assertRejects(() => cache.getBatch(["a", "b"], { rejectOnBatchFailure: true }));
+  } finally {
+    if (originalAdapter === undefined) delete globals.__vf_multi_project_adapter;
+    else globals.__vf_multi_project_adapter = originalAdapter;
+    restoreMockFetch();
+  }
+});

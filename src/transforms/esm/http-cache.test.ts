@@ -586,33 +586,18 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
 
   it("rechecks publication quarantine after a cache lookup yields", async () => {
     using time = new FakeTime();
-    const moduleUrl = "https://93.184.216.34/committed-distributed-owner.js";
+    const moduleUrl = "https://93.184.216.34/committed-lookup-owner.js";
     const cacheLookupStarted = Promise.withResolvers<void>();
     const releaseCacheLookup = Promise.withResolvers<void>();
-    const firstDistributedWriteStarted = Promise.withResolvers<void>();
-    const releaseFirstDistributedWrite = Promise.withResolvers<void>();
-    const distributed = new Map<string, string>();
+    // The committed owner's publication is held in its atomic rename (it used
+    // to be held in the distributed-cache write, which is now queued).
+    const firstRenameStarted = Promise.withResolvers<void>();
+    const releaseFirstRename = Promise.withResolvers<void>();
     const originalStat = Deno.stat.bind(Deno);
+    const originalRename = Deno.rename.bind(Deno);
     let cacheLookupBlocked = false;
-    let distributedWriteCount = 0;
+    let renameBlocked = false;
     let fetchCount = 0;
-
-    const backend: CacheBackend = {
-      type: "memory",
-      get: (key) => Promise.resolve(distributed.get(key) ?? null),
-      set: async (key, value) => {
-        distributedWriteCount++;
-        distributed.set(key, value);
-        if (distributedWriteCount === 1) {
-          firstDistributedWriteStarted.resolve();
-          await releaseFirstDistributedWrite.promise;
-        }
-      },
-      del: (key) => {
-        distributed.delete(key);
-        return Promise.resolve();
-      },
-    };
     const mockFetch = (() => {
       fetchCount++;
       return Promise.resolve(
@@ -624,7 +609,7 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
 
     try {
       await withIsolatedHttpCache(
-        "vf-esm-committed-distributed-",
+        "vf-esm-committed-rename-lookup-",
         mockFetch,
         async (tempDir) => {
           Deno.stat = async (path) => {
@@ -638,7 +623,14 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
             }
             return await originalStat(path);
           };
-          __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+          Deno.rename = async (from, to) => {
+            if (!renameBlocked && String(to).startsWith(tempDir)) {
+              renameBlocked = true;
+              firstRenameStarted.resolve();
+              await releaseFirstRename.promise;
+            }
+            return await originalRename(from, to);
+          };
           const controller = new AbortController();
           const source = `import { generation } from "${moduleUrl}"; export { generation };`;
           const options = { cacheDir: tempDir, importMap: { imports: {}, scopes: {} } };
@@ -653,7 +645,7 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
               abortSignal: controller.signal,
             });
             abandoned = abandonedOwner;
-            await firstDistributedWriteStarted.promise;
+            await firstRenameStarted.promise;
             controller.abort(new DOMException("render abandoned", "AbortError"));
             await assertRejects(() => abandonedOwner, DOMException, "render abandoned");
 
@@ -662,10 +654,6 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
 
             assertEquals(inFlightHttpFetches.size, 0);
             assertEquals(fetchCount, 1);
-            assertEquals(
-              [...distributed.values()].some((value) => value.includes('generation = "committed"')),
-              true,
-            );
 
             releaseCacheLookup.resolve();
             const lateEntrantOutcome = lateEntrant.catch((error) => error);
@@ -680,7 +668,7 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
 
             recovery = cacheHttpImportsToLocal(source, options);
             await time.runMicrotasks();
-            releaseFirstDistributedWrite.resolve();
+            releaseFirstRename.resolve();
             const result = await recovery;
             assert(result.code.includes("file://"));
             const bundleFiles: string[] = [];
@@ -698,7 +686,7 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
             assertEquals(fetchCount, 1);
           } finally {
             releaseCacheLookup.resolve();
-            releaseFirstDistributedWrite.resolve();
+            releaseFirstRename.resolve();
             await Promise.allSettled(
               [lateEntrant, abandoned, recovery].filter((value) => value),
             );
@@ -707,8 +695,9 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
       );
     } finally {
       releaseCacheLookup.resolve();
-      releaseFirstDistributedWrite.resolve();
+      releaseFirstRename.resolve();
       Deno.stat = originalStat;
+      Deno.rename = originalRename;
     }
   });
 
