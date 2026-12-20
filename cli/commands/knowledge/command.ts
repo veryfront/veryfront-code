@@ -924,7 +924,14 @@ async function writeKnowledgePartOutput(input: {
   }
   await input.session.directWrite(
     input.outputDir,
-    () => writeExactKnowledgeOutput(input.outputDir, path, input.part.content, input.signal),
+    () =>
+      writeExactKnowledgeOutput(
+        input.outputDir,
+        path,
+        input.part.content,
+        input.signal,
+        input.part.sourceKey,
+      ),
   );
   return { slug, path };
 }

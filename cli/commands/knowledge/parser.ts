@@ -2012,6 +2012,7 @@ export async function writeExactKnowledgeOutput(
   path: string,
   content: string | Uint8Array<ArrayBuffer>,
   signal: AbortSignal | undefined,
+  expectedSourceKey?: string,
 ): Promise<void> {
   signal?.throwIfAborted();
   const name = relative(outputDir, path).replaceAll("\\", "/");
@@ -2036,6 +2037,14 @@ export async function writeExactKnowledgeOutput(
       const existing = await Deno.lstat(path);
       if (!existing.isFile || existing.isSymlink) {
         throw new Error(`Knowledge output is not a regular file: ${name}`);
+      }
+      // Part destinations were selected before acquiring this claim. Recheck
+      // their ownership here so a competing publication cannot be replaced.
+      if (expectedSourceKey !== undefined) {
+        const metadata = inspectOkfDocument(path, await Deno.readTextFile(path)).metadata;
+        if (readKnowledgeIngestSourceKey(metadata) !== expectedSourceKey) {
+          throw new Error(`Knowledge part output belongs to another document: ${name}`);
+        }
       }
       mode = existing.mode;
     } catch (error) {

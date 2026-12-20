@@ -238,6 +238,21 @@ describe("knowledge/source-parts", () => {
     }
   });
 
+  it("preserves literal page markers in non-PDF source content", async () => {
+    const body = `<!-- page 1 -->\n\n${"plain text ".repeat(4000).trim()}`;
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source: `${buildFrontmatter("txt")}\n${body}`,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
+    assert(parts && parts.length > 1);
+    const bodies = parts.map((part) => inspectOkfDocument(PATH, part.content).body);
+    assertEquals(readPageMarkers(bodies.join("")), ["<!-- page 1 -->"]);
+    assertEquals(bodies.join("").replace(/\s+/g, " ").trim(), body.replace(/\s+/g, " ").trim());
+  });
+
   it("rejects a document whose frontmatter is not generated", async () => {
     const source = `# Moby-Dick\n\n${buildPage(1)}`;
     await assertRejects(

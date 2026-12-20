@@ -9522,6 +9522,50 @@ describe("ingestResolvedSources part output ownership", () => {
     }
   });
 
+  it("rechecks part ownership after selection under the target claim", async () => {
+    const original = KnowledgeAllocationSession.prototype.directWrite;
+    const tempDir = await makeTempDir({ prefix: "veryfront-part-owner-race-" });
+    try {
+      for (const fallback of [false, true]) {
+        const localPath = join(tempDir, "moby-dick.md");
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+        const outputDir = join(tempDir, String(fallback));
+        await Deno.mkdir(outputDir);
+        const suffix = (await computeHash(PART_2_KEY)).slice(0, 8);
+        if (fallback) {
+          await Deno.writeTextFile(
+            join(outputDir, "moby-dick-part-2.md"),
+            buildUnrelatedDocument("other"),
+          );
+        }
+        const target = join(
+          outputDir,
+          fallback ? `moby-dick-part-2-${suffix}.md` : "moby-dick-part-2.md",
+        );
+        const foreign = buildUnrelatedDocument("concurrent-source");
+        let writes = 0;
+        KnowledgeAllocationSession.prototype.directWrite = async function <T>(
+          this: KnowledgeAllocationSession,
+          directory: string,
+          write: () => Promise<T>,
+        ): Promise<T> {
+          // Part 1 is the first exact write. Publish a competing document after
+          // part 2 selected its destination, before its writer acquires the claim.
+          if (++writes === 2) await Deno.writeTextFile(target, foreign);
+          return await original.call(this, directory, write) as T;
+        };
+        const result = await ingestOversizedSource(outputDir, localPath);
+        assertEquals(result.failed.length, 1);
+        assertStringIncludes(result.failed[0]?.message ?? "", "belongs to another document");
+        assertEquals(await Deno.readTextFile(target), foreign);
+        KnowledgeAllocationSession.prototype.directWrite = original;
+      }
+    } finally {
+      KnowledgeAllocationSession.prototype.directWrite = original;
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
   it("fails the source rather than overwrite an unrelated key-derived part name", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-owner-" });
     try {

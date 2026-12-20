@@ -134,6 +134,7 @@ async function selectBodyCut(
 ): Promise<{ cut: number; carriedMarker?: string } | undefined> {
   const cut = await selectFittingPrefix(body, sourceType, chunks, maxChunks);
   if (cut === undefined) return undefined;
+  if (typeof sourceType !== "string" || sourceType.trim().toLowerCase() !== "pdf") return { cut };
   const head = body.slice(0, cut);
   const marker = activePageMarker(head);
   if (marker === undefined) return { cut };
