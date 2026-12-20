@@ -1913,35 +1913,21 @@ export type EnvironmentReadiness =
 const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 
 /**
- * Whether Preview serves the source just pushed.
- *
- * The expected value is the renderer's own fingerprint of the branch as the API
- * lists it now; the served value is the `x-veryfront-source-snapshot` header,
- * which the proxy only sends past a protected Preview's access gate. A branch
- * that no longer holds the pushed source (someone pushed since) cannot confirm
- * this push. A failure to read either side reports `unavailable`: by now the
- * push has landed, and this check only decides how the result is worded.
+ * Capture a served fingerprint only when the branch still describes this receipt.
+ * The control plane reverses only proven API dependency pin writes before
+ * comparing the upload digest. A foreign edit stays a mismatch, including when
+ * this invocation reuses an existing receipt instead of pushing.
  */
-async function confirmLiveSource(input: {
+async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
   project: DeployProjectRecord;
   branch: string;
   sourceDigest: string;
-  readiness: EnvironmentReadiness;
-  target: EnvironmentReadinessTarget;
-  pollIntervalMs?: number;
+  projectDir: string;
   timeoutMs?: number;
-}): Promise<SourceMatch> {
-  if (
-    input.readiness.kind !== "served" || !input.controlPlane.getBranchSourceSnapshot ||
-    !findSourceProbe(input.target)
-  ) {
-    return "unavailable";
-  }
-  // One budget covers reading the branch and polling Preview.
+}): Promise<string | null | undefined> {
+  if (!input.controlPlane.getBranchSourceSnapshot) return undefined;
   const timeoutMs = finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
-  const deadline = Date.now() + timeoutMs;
-  let branchSource: Awaited<ReturnType<NonNullable<DeployControlPlane["getBranchSourceSnapshot"]>>>;
   const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Race the read as well as aborting it: a client that ignores the signal
@@ -1953,23 +1939,62 @@ async function confirmLiveSource(input: {
     }, timeoutMs);
   });
   try {
-    branchSource = await Promise.race([
-      input.controlPlane.getBranchSourceSnapshot(input.project, input.branch, abort.signal),
+    const branchSource = await Promise.race([
+      (async () => {
+        // Only use a local manifest as the upload preimage when its complete
+        // file set still matches the receipt. Older receipts can prove this
+        // only when the upload had no preserved remote-only files.
+        const receipt = await readPushReceipt(input.projectDir);
+        const local = await capturePushSourceDigest(input.projectDir);
+        const uploadedPackageJson = local.sourceDigest ===
+            (receipt?.localSourceDigest ?? receipt?.sourceDigest)
+          ? local.files.find((file) => file.path === "package.json")?.content
+          : undefined;
+        return await input.controlPlane.getBranchSourceSnapshot!(
+          input.project,
+          input.branch,
+          abort.signal,
+          uploadedPackageJson,
+        );
+      })(),
       timedOut,
     ]);
+    return branchSource.sourceDigest === input.sourceDigest ? branchSource.snapshot : null;
   } catch {
-    return "unavailable";
+    return undefined;
   } finally {
     clearTimeout(timer);
   }
-  if (branchSource.sourceDigest !== input.sourceDigest) return "unconfirmed";
-  const expected = branchSource.snapshot;
-  if (expected === undefined) return "unavailable";
-  const remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) return "unconfirmed";
-  return await waitForServedSource(input.target, expected, {
+}
+
+/**
+ * Whether Preview serves the source just pushed.
+ *
+ * `expectedSnapshot` is the fingerprint {@link captureBranchSourceSnapshot}
+ * read for this push; the served value is the `x-veryfront-source-snapshot`
+ * header, which the proxy only sends past a protected Preview's access gate.
+ * Nothing to compare reports `unavailable`: by now the push has landed, and
+ * this check only decides how the result is worded.
+ */
+async function confirmLiveSource(input: {
+  expectedSnapshot: string | null | undefined;
+  readiness: EnvironmentReadiness;
+  target: EnvironmentReadinessTarget;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}): Promise<SourceMatch> {
+  if (
+    input.readiness.kind !== "served" || input.expectedSnapshot === undefined ||
+    !findSourceProbe(input.target)
+  ) {
+    return "unavailable";
+  }
+  if (input.expectedSnapshot === null) return "unconfirmed";
+  // A budget the branch read already spent leaves no poll to answer with.
+  if (input.timeoutMs !== undefined && input.timeoutMs <= 0) return "unconfirmed";
+  return await waitForServedSource(input.target, input.expectedSnapshot, {
     pollIntervalMs: input.pollIntervalMs,
-    timeoutMs: remainingMs,
+    timeoutMs: finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS),
   });
 }
 
@@ -2591,15 +2616,33 @@ export function createDeployProject(options: {
       };
 
       if (liveSource) {
+        // A protected Preview with a static page can expose a fingerprint.
+        // Verify the branch against the receipt before comparing that value.
+        // No probeable page means there is no reason to download the branch.
+        const sourceMatchBudgetMs = finitePositiveMs(
+          polling.sourceMatchTimeoutMs,
+          DEFAULT_SOURCE_MATCH_TIMEOUT_MS,
+        );
+        const beforeBranchRead = Date.now();
+        const expectedSnapshot = environment.protected && readinessRoute !== null
+          ? await captureBranchSourceSnapshot({
+            controlPlane,
+            project: project!,
+            branch,
+            sourceDigest: source.sourceDigest,
+            projectDir: request.projectDir,
+            timeoutMs: sourceMatchBudgetMs,
+          })
+          : undefined;
+        // One budget covers reading the branch and polling Preview; the
+        // environment wait in between carries its own.
+        const pollBudgetMs = sourceMatchBudgetMs - (Date.now() - beforeBranchRead);
         const { environmentUrl, readiness, access } = await waitForEnvironmentUrl(
           project!.slug,
           "up",
         );
         const sourceMatch = await confirmLiveSource({
-          controlPlane,
-          project: project!,
-          branch,
-          sourceDigest: source.sourceDigest,
+          expectedSnapshot,
           readiness,
           target: {
             projectSlug: project!.slug,
@@ -2612,7 +2655,7 @@ export function createDeployProject(options: {
             ...(access.kind === "exchanged" ? { environmentAccessToken: access.token } : {}),
           },
           pollIntervalMs: polling.environmentPollIntervalMs,
-          timeoutMs: polling.sourceMatchTimeoutMs,
+          timeoutMs: pollBudgetMs,
         });
 
         return {

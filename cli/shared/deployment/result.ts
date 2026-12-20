@@ -61,8 +61,8 @@ export interface LiveSourceResult {
    * snapshot a response past the access gate names.
    *
    * `confirmed`: Preview named the snapshot of the pushed branch. `unconfirmed`:
-   * it still named another snapshot, or stopped answering, when the wait ran
-   * out. `unavailable`: there was nothing to compare, because the URL was not
+   * the branch no longer matches the push receipt, it still named another
+   * snapshot, or stopped answering when the wait ran out. `unavailable`: there was nothing to compare, because the URL was not
    * served, the environment is not protected, the CLI could not pass its gate,
    * or Preview named no snapshot.
    */
