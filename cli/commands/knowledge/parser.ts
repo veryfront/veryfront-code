@@ -2000,6 +2000,37 @@ function knowledgeOwnerFromContent(path: string, content: string): string | unde
     : undefined;
 }
 
+/**
+ * The mode an exact output path already carries, or `null` when it is free.
+ *
+ * It refuses a target that is not a regular file, so no write follows a symlink.
+ * A part destination is selected before its claim is taken, so when
+ * `expectedSourceKey` is given the owner is read again here, under the claim,
+ * and a document another source owns is refused instead of replaced.
+ */
+async function readKnowledgeOutputMode(
+  path: string,
+  name: string,
+  expectedSourceKey: string | undefined,
+): Promise<number | null> {
+  try {
+    const existing = await Deno.lstat(path);
+    if (!existing.isFile || existing.isSymlink) {
+      throw new Error(`Knowledge output is not a regular file: ${name}`);
+    }
+    if (expectedSourceKey !== undefined) {
+      const metadata = inspectOkfDocument(path, await Deno.readTextFile(path)).metadata;
+      if (readKnowledgeIngestSourceKey(metadata) !== expectedSourceKey) {
+        throw new Error(`Knowledge part output belongs to another document: ${name}`);
+      }
+    }
+    return existing.mode;
+  } catch (error) {
+    if (!isMissingKnowledgeOutput(error)) throw error;
+    return null;
+  }
+}
+
 /** Exact paths share candidate reservations but deliberately permit sequential replacement. */
 /**
  * Publish content at an exact output path under the shared claim protocol.
@@ -2032,24 +2063,7 @@ export async function writeExactKnowledgeOutput(
   try {
     signal?.throwIfAborted();
     await claim.validateTarget();
-    let mode: number | null = null;
-    try {
-      const existing = await Deno.lstat(path);
-      if (!existing.isFile || existing.isSymlink) {
-        throw new Error(`Knowledge output is not a regular file: ${name}`);
-      }
-      // Part destinations were selected before acquiring this claim. Recheck
-      // their ownership here so a competing publication cannot be replaced.
-      if (expectedSourceKey !== undefined) {
-        const metadata = inspectOkfDocument(path, await Deno.readTextFile(path)).metadata;
-        if (readKnowledgeIngestSourceKey(metadata) !== expectedSourceKey) {
-          throw new Error(`Knowledge part output belongs to another document: ${name}`);
-        }
-      }
-      mode = existing.mode;
-    } catch (error) {
-      if (!isMissingKnowledgeOutput(error)) throw error;
-    }
+    const mode = await readKnowledgeOutputMode(path, name, expectedSourceKey);
     await Deno.writeFile(stage, bytes, {
       createNew: true,
       signal,
