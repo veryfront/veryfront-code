@@ -1734,13 +1734,15 @@ describe("shared exact document and actual stream activation", () => {
       assertEquals(calls, 0);
       for (const sourceExpiresFirst of [true, false]) {
         calls = 0;
+        // Allow a full second to install both credentials even at a second boundary.
+        // Delay only the response until the shorter credential has expired.
+        const exp = Math.ceil(Date.now() / 1000) + 1;
         await withMockFetch(async (input) => {
           calls++;
           assertEquals(new URL(String(input)).origin, "https://sdk-shared.example.test");
-          await new Promise((resolve) => setTimeout(resolve, 1100));
+          await new Promise((resolve) => setTimeout(resolve, exp * 1000 - Date.now() + 50));
           return Response.json(response);
         }, async () => {
-          const exp = Math.floor(Date.now() / 1000) + 1;
           const lookup = await prepareShared(sharedBody(
             sourceExpiresFirst ? sharedExecutionToken() : sharedExecutionToken({ exp }),
             sourceExpiresFirst ? sharedSourceToken({ exp }) : sharedSourceToken(),
