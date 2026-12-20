@@ -43,7 +43,9 @@ import {
   type WorkerAgentHandoffResponse,
   type WorkerResponse,
   type WorkerRouteMethodsResponse,
+  type WorkerRouteStreamResponse,
 } from "#veryfront/security/sandbox/worker-types.ts";
+import { holdResponseBodyScopes } from "#veryfront/utils/response-body-scope.ts";
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
@@ -953,6 +955,32 @@ function workerResponseToResponse(
   throw NOT_SUPPORTED.create({ detail: `Unexpected worker response type: ${workerResponse.type}` });
 }
 
+/**
+ * Build the response of a route whose body its worker streams. The call that
+ * returns it ends at the response head, so everything the request holds on the
+ * host is kept until the body ends. The worker's trace records arrive with
+ * the end of the body and are imported then.
+ */
+function streamedWorkerResponseToResponse(
+  workerResponse: WorkerRouteStreamResponse,
+  importTrace: (records: string) => void,
+): Response {
+  const { response, completion } = workerResponse;
+  holdResponseBodyScopes(completion);
+  void completion.then(({ traceRecords }) => {
+    if (typeof traceRecords === "string") importTrace(traceRecords);
+  }).catch((error) => {
+    logger.debug("Failed to import worker trace records", { error });
+  });
+  try {
+    return deserializeRouteResponse(response, response.body);
+  } catch (error) {
+    // Nobody will read this body: stop the route that is producing it.
+    void response.body.cancel(error).catch(() => {});
+    throw error;
+  }
+}
+
 /** Run a host-realm route with relative store paths anchored to its project. */
 function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
   return projectDir ? runWithRagStoreProjectDir(projectDir, fn) : fn();
@@ -1235,12 +1263,19 @@ function executeAppRouteIsolated(
           },
           {
             projectKey,
+            // A client that goes away stops its request in the worker.
+            signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
               createProjectHostServices(projectDir, isLocalProject),
             ),
           },
         );
 
+        if (workerResponse.type === "route-stream") {
+          return streamedWorkerResponseToResponse(workerResponse, (records) => {
+            if (parent) traceProvider?.importSpans?.(records, parent);
+          });
+        }
         if (
           parent &&
           (workerResponse.type === "result" || workerResponse.type === "error" ||
@@ -1334,12 +1369,19 @@ function executePagesRouteIsolated(
           },
           {
             projectKey,
+            // A client that goes away stops its request in the worker.
+            signal: getRequestSignal(request),
             hostServices: withHostAgentModelService(
               createProjectHostServices(projectDir, isLocalProject),
             ),
           },
         );
 
+        if (workerResponse.type === "route-stream") {
+          return streamedWorkerResponseToResponse(workerResponse, (records) => {
+            if (parent) traceProvider?.importSpans?.(records, parent);
+          });
+        }
         if (
           parent &&
           (workerResponse.type === "result" || workerResponse.type === "error" ||

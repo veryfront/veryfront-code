@@ -2148,11 +2148,12 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(worker.requests.map((request) => request.id), ["a-1"]);
   });
 
-  it("terminates only the worker running a cancelled request", async () => {
+  it("terminates only the worker running a cancelled page data request", async () => {
     const controlled = createControlledPool();
     pool = controlled.pool;
     const cancel = new AbortController();
-    const running = pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+    // An API route request is stopped inside its worker instead.
+    const running = pool.execute("project-a", ["/tmp"], makeDataRequest("a-1"), {
       signal: cancel.signal,
     });
     const other = pool.execute(
