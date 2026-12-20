@@ -47,6 +47,7 @@ import {
   coverToolApprovalGate,
   grantToolCallApproval,
   requireToolApproval,
+  type ResolvedToolApproval,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   throwIfRunCancelled,
@@ -96,16 +97,24 @@ async function executeLocalWrapper(
   // The agent's rules require approval for this call: ask once, under the rules and the tool's own
   // policy combined, and grant the call so the tool's own gate does not ask again.
   let approved: { policy: ToolApprovalPolicy; input: Record<string, unknown> } | undefined;
-  let parsed: { value: unknown } | undefined;
+  let parsed: { value: unknown; resolved?: ResolvedToolApproval } | undefined;
   if (rulePolicy !== undefined) {
     const args = snapshotToolApprovalArguments(toolName, input);
     // Input the tool's schema rejects could never run, so nobody is asked to approve it. A `tool()` gets this parse
     // handed over below and does not parse again, so a schema's transforms run once; any other tool gets the input as
     // called.
-    const ownParse = readSelfParsingExecute(localTool.execute)?.parse;
-    if (ownParse) parsed = { value: ownParse(args) };
+    const contract = readSelfParsingExecute(localTool.execute);
+    if (contract?.parse) parsed = { value: contract.parse(args) };
     else captureHostInputParser(localTool.inputSchema)?.(toolName, args);
-    const own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
+    let own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
+    // A tool with an approval function decides first, so the rule combines with the approvers it chose for this call
+    // and one request covers both. Its decision is handed to the tool with the parse, so the function runs once.
+    if (parsed && contract?.resolveApproval) {
+      const resolved = await contract.resolveApproval(toolName, args, context);
+      if (resolved.kind === "refuse") return resolved.refusal;
+      parsed.resolved = resolved;
+      own = resolved.kind === "ask" ? resolved.policy : undefined;
+    }
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
     const refusal = await requireToolApproval(toolName, policy, args, context);
     if (refusal) return refusal;
@@ -179,7 +188,7 @@ async function executeLocalWrapper(
           ? intrinsicObjectCreate(localTool, { id: { value: toolName, enumerable: true } })
           : localTool;
         if (approved) grantToolCallApproval(receiver, toolName, approved.policy, approved.input);
-        if (parsed) provideParsedToolInput(receiver, input, parsed.value);
+        if (parsed) provideParsedToolInput(receiver, input, parsed.value, parsed.resolved);
         try {
           return await dispatchWithTerminalRunControl(
             context,

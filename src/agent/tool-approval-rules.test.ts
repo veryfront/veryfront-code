@@ -227,6 +227,46 @@ describe("agent tool approval rules at the tool call", () => {
     assertEquals(executed, [10]);
   });
 
+  it("asks once, of the approvers a tool's approval function chose, when a rule also matches", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    let decided = 0;
+    const transfer = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      approval: () => {
+        decided++;
+        return { approvers: [list("finance")] };
+      },
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 1 },
+      { transfer_money: transfer },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(
+      asked.map((request) => request.policy.approvers?.map((target) => ({ ...target }))),
+      [
+        [{ kind: "list", name: "finance" }],
+      ],
+    );
+    assertEquals(decided, 1);
+    assertEquals(ran, 1);
+  });
+
   it("fails closed when a rule matches and the run has no approval channel", async () => {
     toolRegistryInternal.clearAll();
     let ran = 0;
