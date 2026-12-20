@@ -12,6 +12,15 @@ export type KnowledgeIngestFailureReason =
 
 export interface KnowledgeIngestFileResult {
   canonicalIndex?: CanonicalKnowledgeIndexReceipt;
+  /**
+   * The document's position in its source's split, counted from 1, and the
+   * number of parts the source produced. A source that needs more chunks than
+   * one atomic index request allows is ingested as several part documents, so
+   * `ingested` holds one entry per part and `ingested_count` counts documents,
+   * not requested sources. Both are absent for a source ingested as one document.
+   */
+  part?: number;
+  partCount?: number;
   source: string;
   localSourcePath: string;
   outputPath: string;

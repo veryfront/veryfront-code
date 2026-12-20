@@ -5722,8 +5722,9 @@ async function executeKnowledgeIngestRun(input: {
     input.signal.throwIfAborted();
     input.onExecutionOwned?.();
     const progressBridge = createKnowledgeRuntimeProgressBridge();
-    // Each source indexes at most once, so this counts sources that failed on
-    // a transient provider error while embedding.
+    // Each document indexes at most once, so this counts the documents that
+    // failed on a transient provider error while embedding. A source split into
+    // part documents reports one failure per part that failed.
     let retryableIndexFailures = 0;
     const indexSource: typeof indexKnowledgeDocument = async (indexInput) => {
       try {

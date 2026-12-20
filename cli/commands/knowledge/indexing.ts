@@ -1,7 +1,13 @@
 import { createFileSystem } from "veryfront/platform";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import { computeHash } from "veryfront/utils";
-import { chunkWithOffsets, chunkWithPages, type Embedding, embedding } from "veryfront/embedding";
+import {
+  chunkWithOffsets,
+  chunkWithPages,
+  type Embedding,
+  embedding,
+  type PagedTextChunk,
+} from "veryfront/embedding";
 import type { ApiClient } from "#cli/shared/config";
 import type { PublishedFileReceipt } from "../files/command.ts";
 
@@ -27,9 +33,32 @@ export interface IndexKnowledgeDocumentInput {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_CHUNKS = 750;
+/** Mirrors the API's chunk cap for one atomic canonical index request. */
+export const MAX_INDEX_CHUNKS = 750;
 // Mirrors the API's MAX_CANONICAL_INDEX_BYTES for one canonical index request.
 const MAX_INDEX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The chunks one atomic index request covers for a canonical document body.
+ *
+ * Only documents parsed from a PDF carry generated page markers; extraction
+ * escapes marker-shaped text in the PDF. Other knowledge is authored text.
+ * Callers that decide how to split a source must use this exact plan, so that a
+ * part they produce indexes with the chunk count they counted.
+ */
+export async function planKnowledgeDocumentChunks(
+  body: string,
+  sourceType: unknown,
+): Promise<PagedTextChunk[]> {
+  const paged = typeof sourceType === "string" && sourceType.trim().toLowerCase() === "pdf"
+    ? await chunkWithPages(body)
+    : (await chunkWithOffsets(body)).map((part) => ({
+      ...part,
+      page: undefined,
+      pageText: part.content,
+    }));
+  return paged.filter((part) => part.content.trim().length > 0);
+}
 
 interface KnowledgeIndexStatusItem {
   path: string;
@@ -230,17 +259,7 @@ export async function indexKnowledgeDocument(
   }
   const inspected = inspectOkfDocument(canonicalVersion.path, source);
   const body = inspected.body;
-  // Only documents parsed from a PDF carry generated page markers; extraction
-  // escapes marker-shaped text in the PDF. Other knowledge is authored text.
-  const sourceType = inspected.metadata.source_type;
-  const pagedParts = typeof sourceType === "string" && sourceType.trim().toLowerCase() === "pdf"
-    ? await chunkWithPages(body)
-    : (await chunkWithOffsets(body)).map((part) => ({
-      ...part,
-      page: undefined,
-      pageText: part.content,
-    }));
-  const parts = pagedParts.filter((part) => part.content.trim().length > 0);
+  const parts = await planKnowledgeDocumentChunks(body, inspected.metadata.source_type);
   const texts = parts.map((part) => part.content);
   // Stored content must equal its source span, so a chunk that starts mid-page
   // carries its page in the embedded text and in `metadata.page` instead.
@@ -248,9 +267,9 @@ export async function indexKnowledgeDocument(
   if (texts.length === 0) {
     return readEmptyCanonicalIndexReceipt(input, canonicalVersion, source);
   }
-  if (texts.length > MAX_CHUNKS) {
+  if (texts.length > MAX_INDEX_CHUNKS) {
     throw new Error(
-      `Knowledge document requires ${texts.length} chunks; the atomic index limit is ${MAX_CHUNKS}. Split the source into smaller documents and retry.`,
+      `Knowledge document requires ${texts.length} chunks; the atomic index limit is ${MAX_INDEX_CHUNKS}. Split the source into smaller documents and retry.`,
     );
   }
   signal?.throwIfAborted();
