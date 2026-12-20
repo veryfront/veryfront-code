@@ -489,6 +489,45 @@ the call never reaches the MCP server. See
 [Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls)
 for `approvalPolicy` and standalone behavior.
 
+### MCP servers registered on the project
+
+A project can register its own or a third-party MCP server in Veryfront. The
+Veryfront API stores the server's credentials and serves each of its tools as
+`<slug>__<tool>`, where `<slug>` is the slug the server was registered with.
+To use such a tool, name it in `tools`. You do not add an `mcpServers` entry:
+
+```ts
+export default agent({
+  id: "crm",
+  system: "Look up contacts in the CRM.",
+  tools: { "acme-crm__searchContacts": true },
+});
+```
+
+Markdown agents list the same name under `tools:`. The tool part keeps the
+spelling the server uses, including capital letters and underscores. The
+runtime lists and calls these tools through the Veryfront API, in the same way
+as integration tools. The model and the runtime never receive the server's
+credentials.
+
+The agent needs a connected Veryfront project. In Veryfront Cloud, the run
+provides it. To run locally, set `VERYFRONT_API_KEY` or run `veryfront login`,
+then link the project with `veryfront link <slug>`. Without credentials, the
+agent does not start, and the error names each unresolved tool.
+
+The API decides which tools are available:
+
+- The API serves a tool only when its full name `<slug>__<tool>` has 64
+  characters or fewer. The runtime does not resolve a longer name as a tool of
+  a registered server.
+- A tool that the server's allowed tools leave out, or that the server stopped
+  listing, returns the API's reason to the model as a tool error, if the API
+  lists other tools of the same server.
+- A disabled server lists no tools. A name whose slug is neither an integration
+  nor a server that lists tools stops the agent with `Unknown tool reference`.
+- A server that is disabled during a run returns the API's reason as a tool
+  error.
+
 ### MCP servers on a private network
 
 Veryfront blocks requests to hosts that resolve to loopback or private

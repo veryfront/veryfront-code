@@ -8,6 +8,7 @@
  */
 
 import type { IntegrationName } from "./schema.ts";
+import { INTEGRATION_NAMES } from "./integration-names.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   forEachPrivateArray,
@@ -290,11 +291,88 @@ function slice(value: string, start: number, end?: number): string {
     : apply(stringSlice, value, [start, end]);
 }
 
+/** Catalog integration names, captured before project code runs. */
+const catalogIntegrationNames = createPrivateSet<string>(INTEGRATION_NAMES);
+
+/** The namespace a registered MCP server can never use: it names the platform's own tools. */
+const RESERVED_MCP_SERVER_SLUG = "veryfront";
+const MIN_MCP_SERVER_SLUG_LENGTH = 2;
+const MAX_MCP_SERVER_SLUG_LENGTH = 40;
+/**
+ * Longest full `<slug>__<tool>` name the Veryfront API serves for a registered
+ * MCP server. The API drops a longer name as unservable, so the runtime never
+ * treats one as a registered server tool.
+ */
+export const MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH = 64;
+
+/** A registered MCP server slug: `^[a-z][a-z0-9-]{1,39}$`. */
+function mcpServerSlug(value: string): boolean {
+  if (value.length < MIN_MCP_SERVER_SLUG_LENGTH || value.length > MAX_MCP_SERVER_SLUG_LENGTH) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index++) {
+    const code = apply(stringCharCodeAt, value, [index]) as number;
+    const allowed = code >= 97 && code <= 122 ||
+      (index > 0 && (code >= 48 && code <= 57 || code === 45));
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+/** A tool name as a registered MCP server serves it: `^[A-Za-z0-9_-]+$`. */
+function mcpServerToolSegment(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = apply(stringCharCodeAt, value, [index]) as number;
+    const allowed = code >= 97 && code <= 122 || code >= 65 && code <= 90 ||
+      code >= 48 && code <= 57 || code === 45 || code === 95;
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+/**
+ * Parse the name the Veryfront API serves a tool of a project's registered MCP
+ * server under: `<slug>__<tool>`, split at the first `__`. The slug is never
+ * `veryfront` or a catalog integration name, so a catalog name keeps the
+ * stricter canonical grammar. Whether the project registers the slug is known
+ * only to the API.
+ */
+export function parseRegisteredMcpServerToolName(
+  toolName: string,
+): { slug: string; tool: string } | null {
+  if (
+    typeof toolName !== "string" || toolName.length > MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH
+  ) {
+    return null;
+  }
+  const separator = stringIndex(stringIndexOf, toolName, "__");
+  if (separator <= 0) return null;
+  const slug = slice(toolName, 0, separator);
+  const tool = slice(toolName, separator + 2);
+  if (
+    !mcpServerSlug(slug) || slug === RESERVED_MCP_SERVER_SLUG ||
+    catalogIntegrationNames.has(slug) || !mcpServerToolSegment(tool)
+  ) {
+    return null;
+  }
+  return { slug, tool };
+}
+
 /**
  * Parse the canonical API tool name (`integration__tool_id`). Aliases and
  * alternate separators are intentionally not accepted at this policy layer.
+ * A tool of a registered MCP server (`<slug>__<tool>`) is also accepted, with
+ * the slug as its integration: its tool part keeps the server's own spelling.
  */
 export function parseIntegrationToolIdentity(toolName: string): IntegrationToolIdentity | null {
+  const canonical = parseCanonicalIntegrationToolIdentity(toolName);
+  if (canonical !== null) return canonical;
+  const registered = parseRegisteredMcpServerToolName(toolName);
+  return registered === null ? null : { integration: registered.slug, toolId: registered.tool };
+}
+
+function parseCanonicalIntegrationToolIdentity(toolName: string): IntegrationToolIdentity | null {
   const separator = stringIndex(stringIndexOf, toolName, "__");
   if (
     separator <= 0 ||
