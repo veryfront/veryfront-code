@@ -104,11 +104,11 @@ function buildPartFrontmatter(input: {
   const titleLine = `title: ${JSON.stringify(input.title)}`;
   let titled = false;
   const rewritten = lines.slice(0, closing).map((line) => {
-    if (/^title:/.test(line)) {
+    if (line.startsWith("title:")) {
       titled = true;
       return titleLine;
     }
-    if (/^ {2}source_key:/.test(line) && input.sourceKey !== undefined) {
+    if (line.startsWith("  source_key:") && input.sourceKey !== undefined) {
       return `  source_key: ${JSON.stringify(input.sourceKey)}`;
     }
     return line;
