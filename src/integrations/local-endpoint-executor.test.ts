@@ -77,6 +77,7 @@ describe("local integration endpoint executor", () => {
       allowedOrigin: "https://api.example.test",
       method: "POST",
       headers: {},
+      body: "{}",
       connectorName: "example",
       toolId: "token",
       transport: () =>
