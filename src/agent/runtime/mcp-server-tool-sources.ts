@@ -1,3 +1,8 @@
+import {
+  currentPlatformToolName,
+  resolveCalledPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { bindTerminalRunCredentialOwner } from "./terminal-run-control.ts";
 import {
   createLivePlatformMcpSource,
@@ -372,7 +377,24 @@ function intersectRemoteToolCeilings(
   // ceiling is applied with both spellings, so compare them as one name.
   const allowed = createPrivateSet<string>();
   forEachPrivateArray(current, (name) => allowed.add(platformMcpLegacyName(name)));
-  return filterPrivateArray(next, (name) => allowed.has(platformMcpLegacyName(name)));
+  // Both names of a renamed platform tool name one tool as well. Ceilings
+  // that agree only through the rename keep the entry in the reserved platform
+  // spelling, which no project tool or other server can carry.
+  const renamedAllowed = createPrivateSet<string>();
+  forEachPrivateArray(
+    current,
+    (name) => renamedAllowed.add(currentPlatformToolName(platformMcpLegacyName(name))),
+  );
+  const intersected: string[] = [];
+  forEachPrivateArray(next, (name) => {
+    const legacyName = platformMcpLegacyName(name);
+    if (allowed.has(legacyName)) {
+      pushPrivateArray(intersected, name);
+    } else if (renamedAllowed.has(currentPlatformToolName(legacyName))) {
+      pushPrivateArray(intersected, `veryfront__${legacyName}`);
+    }
+  });
+  return intersected;
 }
 
 function intersectOptionalRemoteToolCeilings(
@@ -446,6 +468,9 @@ export function constrainRuntimeRemoteToolSources(
 
   const allow = [...createPrivateSet(allowedToolNames)];
   const policy = { allow };
+  // On the trusted platform catalog a ceiling entry for either name of a
+  // renamed tool covers that one tool.
+  const platformPolicy = { allow: withRenamedPlatformToolNames(allow) };
   const sourcesToConstrain = sources ?? getActiveRuntimeRemoteToolSources() ?? [];
   // Deliberately no bootstrap-provenance propagation: `allowedToolNames` is a
   // trusted ceiling stamped into `__vfAllowedRemoteTools` by a run (forwarded
@@ -460,7 +485,10 @@ export function constrainRuntimeRemoteToolSources(
     mapPrivateArray(
       sourcesToConstrain,
       (source) => {
-        const constrained = createMcpToolPolicySource(source, policy);
+        const constrained = createMcpToolPolicySource(
+          source,
+          hasTrustedPlatformSource(source) ? platformPolicy : policy,
+        );
         remoteToolCeilings.set(
           constrained,
           intersectRemoteToolCeilings(remoteToolCeilings.get(source), allow),
@@ -588,7 +616,14 @@ export function bindRemoteToolSourceToProject(
       }
       : {}),
     listTools: (context) => catalog.listTools(withServerProject(context, projectId)),
-    async executeTool(toolName, args, context) {
+    async executeTool(calledToolName, args, context) {
+      const toolName = currentPlatformToolName(calledToolName) === calledToolName
+        ? calledToolName
+        : await resolveCalledPlatformToolName(
+          calledToolName,
+          hasTrustedPlatformSource(source),
+          () => catalog.listTools(withServerProject(context, projectId)),
+        );
       const execution = await catalog.prepareExecution({
         toolName,
         toolInput: withoutProjectReference(args),

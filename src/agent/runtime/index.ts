@@ -464,8 +464,8 @@ import {
   listToolExposure,
   loadToolExposureNames,
   parseToolSearchNames,
+  readListedToolExposureContract,
   readStepToolExposure,
-  readToolExposureContract,
   reserveStepToolNames,
   searchToolExposure,
   searchToolExposureMetadata,
@@ -1927,7 +1927,7 @@ function executeFrameworkToolSearch(input: {
     if (typeof name !== "string" || !name) {
       throw new Error("veryfront__tool_search schema requires one exact tool name string");
     }
-    const contract = readToolExposureContract({ name, authorized: input.plan.authorized });
+    const contract = readListedToolExposureContract({ name, authorized: input.plan.authorized });
     if (contract === undefined) {
       return {
         result: {

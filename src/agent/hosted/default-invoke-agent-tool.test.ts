@@ -1849,3 +1849,180 @@ it("invoke_agent retains authored child batching controls through actual provide
     unregister();
   }
 });
+
+it("child denials and selectors treat both names of a renamed platform tool as one tool", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  const project = { description: "Project" };
+  for (const denied of ["read_sandbox_file", "veryfront__read_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        veryfront__get_sandbox_file: platform,
+        veryfront__get_file: platform,
+        get_sandbox_file: project,
+      },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file", "get_sandbox_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__get_sandbox_file", "veryfront__get_file"],
+  };
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      toolNames: ["read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_sandbox_file"],
+  );
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});
+
+it("child denials and selectors cover a renamed platform tool bound under its previous name", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const denied of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: { veryfront__read_sandbox_file: platform, veryfront__get_file: platform },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__read_sandbox_file", "veryfront__get_file"],
+  };
+  for (const selector of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    assertEquals(
+      defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+        system: "Read files.",
+        toolNames: [selector],
+        mcpServers: [],
+      }).tools,
+      ["veryfront__read_sandbox_file"],
+    );
+  }
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__get_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});
+
+it("child denials of a renamed platform tool hold against the child's own selection", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const bound of ["veryfront__get_sandbox_file", "veryfront__read_sandbox_file"]) {
+    for (
+      const denied of [
+        "read_sandbox_file",
+        "get_sandbox_file",
+        "veryfront__read_sandbox_file",
+        "veryfront__get_sandbox_file",
+      ]
+    ) {
+      const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+        { ok: true, forkTools: { [bound]: platform, veryfront__get_file: platform } },
+        [denied],
+        [bound, "veryfront__get_file"],
+      );
+      assert(filtered.ok);
+      assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"], `${bound}: ${denied}`);
+      const excluded = defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied], {
+        ok: true,
+        forkTools: { [bound]: platform },
+      });
+      assertEquals(excluded.has(bound), true, `${bound}: ${denied}`);
+    }
+  }
+  // Any other platform tool keeps the rule that the child's selection of the
+  // reserved name stands against a denial of the bare name.
+  const other = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+    { ok: true, forkTools: { veryfront__get_file: platform } },
+    ["get_file"],
+    ["veryfront__get_file"],
+  );
+  assert(other.ok);
+  assertEquals(Object.keys(other.forkTools), ["veryfront__get_file"]);
+});
+
+it("child denials of a renamed platform tool leave a project tool with the other name alone", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  const project = { description: "Project" };
+  for (
+    const [denied, other] of [
+      ["read_sandbox_file", "get_sandbox_file"],
+      ["get_sandbox_file", "read_sandbox_file"],
+    ]
+  ) {
+    // A bare request may be a project tool, so only its exact name is denied here.
+    assertEquals(
+      defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig({
+        description: "read a file",
+        prompt: "Read the file.",
+        context: {},
+        agent_id: "reader",
+        tools: [other!, `veryfront__${other}`, denied!, `veryfront__${denied}`],
+      }, { system: "Read files.", deniedToolNames: [denied!], mcpServers: [] }).tools,
+      [other!],
+    );
+
+    // With a project tool under the other name, only the exact name is excluded.
+    assertEquals(
+      [...defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied!], {
+        ok: true,
+        forkTools: { [other!]: project, [`veryfront__${other}`]: platform },
+      })],
+      [denied!, `veryfront__${denied}`, `veryfront__${other}`],
+    );
+    // Without one, the other name names the denied platform tool.
+    assertEquals(
+      [...defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied!], {
+        ok: true,
+        forkTools: { [`veryfront__${other}`]: platform },
+      })],
+      [denied!, other!, `veryfront__${denied}`, `veryfront__${other}`],
+    );
+    // The platform tool is removed under both names and the project tool stays.
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        [other!]: project,
+        [`veryfront__${other}`]: platform,
+        [`veryfront__${denied}`]: platform,
+      },
+    }, [denied!]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), [other!]);
+    // A project tool that carries the written name does not keep the platform tool enabled.
+    const collided = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        [denied!]: project,
+        [`veryfront__${other}`]: platform,
+        [`veryfront__${denied}`]: platform,
+      },
+    }, [denied!]);
+    assert(collided.ok);
+    assertEquals(Object.keys(collided.forkTools), []);
+  }
+});

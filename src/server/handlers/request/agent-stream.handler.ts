@@ -62,6 +62,11 @@ import {
   type RemoteToolSource,
   type ToolDefinition,
 } from "#veryfront/tool";
+import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
 import { type RuntimeAgentDiscoveryDeps } from "#veryfront/channels/control-plane.ts";
@@ -543,7 +548,13 @@ function getVeryfrontApiMcpPolicy(agent: Agent): {
     }
   }
 
-  return { allowAll, requestedToolNames: [...requestedToolNames], deniedToolNames };
+  // A policy entry for either name of a renamed platform tool covers that tool
+  // under both names, for denials as well as selections.
+  return {
+    allowAll,
+    requestedToolNames: withRenamedPlatformToolNames([...requestedToolNames]),
+    deniedToolNames: new Set(withRenamedPlatformToolNames([...deniedToolNames])),
+  };
 }
 
 function hasVeryfrontPlatformRemoteToolSource(
@@ -687,7 +698,15 @@ function isPlatformToolDeniedByAgent(
   const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
   if (configuredTools[canonicalName] === false) return true;
   const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
-  return !projectTool && configuredTools[legacyName] === false;
+  if (!projectTool && configuredTools[legacyName] === false) return true;
+  // A `false` entry for either name of a renamed platform tool denies the
+  // platform tool under both names. A project tool that carries the written
+  // name is denied by that entry as well, so the entry never leaves the
+  // platform tool enabled.
+  const renamedName = renamedPlatformToolNameCounterpart(legacyName);
+  return renamedName !== undefined &&
+    (configuredTools[legacyName] === false || configuredTools[renamedName] === false ||
+      configuredTools[`veryfront__${renamedName}`] === false);
 }
 
 /** The control plane's finalize credential, validated like the other signed run credentials. */
@@ -795,7 +814,7 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       availableToolNames: input.availableToolNames,
     })
     : [];
-  const requestedToolNames = implicitlyRequestedToolNames.concat(
+  const requestedToolNames = withRenamedPlatformToolNames(implicitlyRequestedToolNames).concat(
     veryfrontApiMcpPolicy.requestedToolNames,
   );
   const programmaticNames = requestedProgrammaticPlatformNames(input);
@@ -870,7 +889,17 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       !veryfrontApiMcpPolicy.deniedToolNames.has(platformMcpLegacyName(toolName)) &&
       !veryfrontApiMcpPolicy.deniedToolNames.has(`veryfront__${platformMcpLegacyName(toolName)}`)
     );
-  const admittedProgrammaticNames = programmaticNames.filter((toolName) =>
+  // A verified dependency on either name of a renamed platform tool reaches the
+  // tool under the name the trusted catalog lists. The declaration and the
+  // grant were checked on the declared name before it arrived here.
+  const listedProgrammaticNames = [
+    ...new Set(
+      programmaticNames.map((toolName) =>
+        resolveRenamedPlatformToolName(toolName, (name) => platformToolNames.has(name))
+      ),
+    ),
+  ];
+  const admittedProgrammaticNames = listedProgrammaticNames.filter((toolName) =>
     platformToolNames.has(toolName) &&
     !isPlatformToolDeniedByAgent(input.agent, toolName) &&
     !veryfrontApiMcpPolicy.deniedToolNames.has(toolName) &&

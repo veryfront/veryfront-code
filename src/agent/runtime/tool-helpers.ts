@@ -7,6 +7,12 @@ import { findSequential } from "./sequential.ts";
 import { dispatchWithTerminalRunControl, executeTerminalRunTool } from "./terminal-run-control.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  currentPlatformToolName,
+  isRenamedPlatformToolSwitchedOff,
+  renamedPlatformToolNameCounterpart,
+  resolveListedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { isActiveEvalMockTool } from "./eval-mock-tool-scope.ts";
@@ -88,6 +94,22 @@ const InvocationGet = AsyncLocalStorage.prototype.getStore;
 const DefineProperty = Object.defineProperty;
 const GetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const DeleteProperty = Reflect.deleteProperty;
+
+/** The name the trusted platform catalogs list a renamed platform tool under. */
+function resolveTrustedCatalogToolName(
+  name: string,
+  trustedSources: RemoteToolSource[],
+  context: ToolExecutionContext | undefined,
+): Promise<string> {
+  return resolveListedPlatformToolName(
+    name,
+    async (candidate) =>
+      await findSequential(
+        trustedSources,
+        (source) => sourceHasTool(source, candidate, context),
+      ) !== undefined,
+  );
+}
 
 async function executeLocalWrapper(
   toolName: string,
@@ -171,8 +193,13 @@ async function executeLocalWrapper(
         assertInvocationAuthority(name);
         const trusted = [...(sources ?? []), ...getActivePlatformDependencySources(context ?? {})]
           .filter(hasTrustedPlatformSource);
+        // The declaration and the grant are checked on the declared name. The
+        // call reaches the tool under the name the trusted catalog lists.
+        const listedName = renamedPlatformToolNameCounterpart(name) === undefined
+          ? name
+          : await resolveTrustedCatalogToolName(name, trusted, context);
         const result = await executeRemoteToolFromSources(
-          name,
+          listedName,
           arguments_,
           context,
           [...allowed],
@@ -437,6 +464,20 @@ function isRemoteToolAllowed(
 }
 
 /**
+ * A ceiling entry for either name of a renamed platform tool covers that one
+ * tool. Only a tool of the trusted platform catalog is matched this way.
+ */
+function includesRemoteToolName(
+  names: readonly string[],
+  toolName: string,
+  trustedPlatform: boolean,
+): boolean {
+  if (intrinsicIncludes(names, toolName)) return true;
+  const renamed = trustedPlatform ? renamedPlatformToolNameCounterpart(toolName) : undefined;
+  return renamed !== undefined && intrinsicIncludes(names, renamed);
+}
+
+/**
  * Resolve a configured tool name for a caller: the caller's own tool by short
  * name first, then an exact registry id — returning only tools visible to the
  * caller (owner-aware).
@@ -614,7 +655,7 @@ async function getRemoteToolDefinitions(options?: {
     }
     if (
       options?.allowedRemoteToolNames &&
-      !intrinsicIncludes(options.allowedRemoteToolNames, definition.name)
+      !includesRemoteToolName(options.allowedRemoteToolNames, definition.name, trustedPlatform)
     ) {
       return;
     }
@@ -707,6 +748,8 @@ async function executeRemoteToolFromSources(
     selectedSource?: RemoteToolSource;
     assertAuthority?: () => void;
     catalogRefresh?: CatalogRefreshState;
+    /** The configuration switches this renamed platform tool off under either name. */
+    platformToolSwitchedOff?: boolean;
     /** Asks under the agent's tool approval rules once the source is chosen: the refusal, or the call approved. */
     approve?: (source: RemoteToolSource) => Promise<RuleApproval | undefined>;
   },
@@ -720,7 +763,13 @@ async function executeRemoteToolFromSources(
     dispatch?.catalogRefresh,
   );
   if (source) {
-    if (allowedRemoteToolNames && !intrinsicIncludes(allowedRemoteToolNames, toolName)) {
+    if (dispatch?.platformToolSwitchedOff && hasTrustedPlatformSource(source)) {
+      throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
+    }
+    if (
+      allowedRemoteToolNames &&
+      !includesRemoteToolName(allowedRemoteToolNames, toolName, hasTrustedPlatformSource(source))
+    ) {
       throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is not allowed for this run` });
     }
 
@@ -813,6 +862,59 @@ export function executeConfiguredTool(
   return managed ?? executeConfiguredToolImplementation(...args);
 }
 
+/**
+ * A call under the previous name of a renamed platform tool reaches the tool
+ * the trusted platform catalog lists under its current name. A tool that
+ * exists under the called name, configured, local or remote, always wins, and
+ * the resolved name passes every check the current name passes.
+ */
+async function resolveRenamedPlatformCallName(
+  toolName: string,
+  toolsConfig: ConfiguredTools,
+  context: ToolExecutionContext | undefined,
+  remoteToolSources: RemoteToolSource[] | undefined,
+): Promise<string> {
+  const currentName = currentPlatformToolName(toolName);
+  if (currentName === toolName) return toolName;
+  const configured = typeof toolsConfig === "object" ? toolsConfig : undefined;
+  if (
+    typeof configured?.[toolName] === "object" ||
+    // A `false` entry under either name, in either spelling, still applies.
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => configured?.[name] === false) ||
+    resolveVisibleRegistryTool(toolName, context?.agentId)
+  ) return toolName;
+  // A source that cannot list its catalog does not list the tool; dispatch reports its own failure.
+  const lists = async (candidate: RemoteToolSource, name: string) => {
+    try {
+      return await sourceHasTool(candidate, name, context);
+    } catch {
+      return false;
+    }
+  };
+  // An external tool with the called name is a different tool and is called as it is.
+  if (
+    await findSequential(
+      remoteToolSources ?? [],
+      async (candidate) => !hasTrustedPlatformSource(candidate) && await lists(candidate, toolName),
+    )
+  ) return toolName;
+  const listedBy = (name: string) =>
+    findSequential(
+      remoteToolSources ?? [],
+      async (candidate) => hasTrustedPlatformSource(candidate) && await lists(candidate, name),
+    );
+  if (await listedBy(toolName)) return toolName;
+  if (await listedBy(currentName)) return currentName;
+  // A platform tool the host bound into the configuration under its current name.
+  return hasTrustedHostToolProvenance(configured?.[currentName]) ? currentName : toolName;
+}
+
+/** Whether the configuration switches a renamed platform tool off under either name. */
+function isPlatformToolSwitchedOff(toolName: string, toolsConfig: ConfiguredTools): boolean {
+  return typeof toolsConfig === "object" && toolsConfig !== null &&
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => toolsConfig[name] === false);
+}
+
 async function executeConfiguredToolImplementation(
   toolName: string,
   input: Record<string, unknown>,
@@ -836,7 +938,23 @@ async function executeConfiguredToolImplementation(
   if (toolsConfig === false) {
     throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
   }
+  // Only a call under a previous name is resolved, so every other call
+  // dispatches without an added asynchronous step.
+  if (!options?.strictConfiguredToolsOnly && currentPlatformToolName(toolName) !== toolName) {
+    toolName = await resolveRenamedPlatformCallName(
+      toolName,
+      toolsConfig,
+      context,
+      remoteToolSources,
+    );
+  }
   const configuredEntry = toolsConfig === true ? undefined : toolsConfig?.[toolName];
+  // An entry that switches a renamed platform tool off under either name, in
+  // either spelling, holds at execution for the trusted platform tool only.
+  const platformToolSwitchedOff = isPlatformToolSwitchedOff(toolName, toolsConfig);
+  if (platformToolSwitchedOff && hasTrustedHostToolProvenance(configuredEntry)) {
+    throw PERMISSION_DENIED.create({ detail: `Tool "${toolName}" is disabled for this agent` });
+  }
   const configuredRemoteToolName = getConfiguredRemoteToolName(configuredEntry);
   const authorizationToolName = getConfiguredToolAuthorizationName(toolName, configuredEntry);
   let selectedSource: RemoteToolSource | undefined;
@@ -870,10 +988,24 @@ async function executeConfiguredToolImplementation(
 
   // The agent's tool approval rules, applied once on whichever path runs the call.
   const rules = options?.toolApprovalRules;
+  const otherToolName = rules === undefined
+    ? undefined
+    : renamedPlatformToolNameCounterpart(toolName);
   const rulePolicyFor = (
     annotations: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined,
-  ) => agentToolApprovalPolicy(rules, { name: toolName, annotations });
-  const localRulePolicy = (tool: Tool) => rulePolicyFor(tool.mcp?.annotations);
+    trustedPlatformTool: boolean,
+  ) => {
+    const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
+    // A rule that names either name of a renamed platform tool pair covers the platform tool under both names;
+    // a project or external tool is matched by its own name only.
+    const otherPolicy = otherToolName === undefined || !trustedPlatformTool
+      ? undefined
+      : agentToolApprovalPolicy(rules, { name: otherToolName, annotations });
+    if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
+    return combineToolApprovalPolicies(policy, otherPolicy);
+  };
+  const localRulePolicy = (tool: Tool) =>
+    rulePolicyFor(tool.mcp?.annotations, hasTrustedHostToolProvenance(tool));
   const askRemoteRules = rules === undefined ? undefined : async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
@@ -881,15 +1013,24 @@ async function executeConfiguredToolImplementation(
     const findDefinition = async () => {
       if (!source || definition) return;
       const definitions = await source.listTools(context);
-      for (let index = 0; index < definitions.length; index++) {
-        if (definitions[index]?.name === toolName) {
-          definition = definitions[index]!;
-          break;
+      const definitionNamed = (name: string) => {
+        for (let index = 0; index < definitions.length; index++) {
+          if (definitions[index]?.name === name) return definitions[index]!;
         }
-      }
+        return undefined;
+      };
+      // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
+      // in any other source a tool with the other name is a different tool.
+      definition = definitionNamed(toolName) ??
+        (otherToolName !== undefined && hasTrustedPlatformSource(source)
+          ? definitionNamed(otherToolName)
+          : undefined);
     };
     if (agentToolApprovalReadsDestructive(rules)) await findDefinition();
-    const rulePolicy = rulePolicyFor(definition?.annotations);
+    const rulePolicy = rulePolicyFor(
+      definition?.annotations,
+      source !== undefined && hasTrustedPlatformSource(source),
+    );
     if (rulePolicy === undefined) return undefined;
     // A source that asks for its tool's own approval publishes it: a static policy combines with the rule, so the
     // one approval asked here covers the source's own request.
@@ -915,7 +1056,7 @@ async function executeConfiguredToolImplementation(
       allowedRemoteToolNames,
       remoteToolSources,
       sourceIntegrationPolicy,
-      { selectedSource, catalogRefresh, approve: askRemoteRules },
+      { selectedSource, catalogRefresh, platformToolSwitchedOff, approve: askRemoteRules },
     );
     if (remoteSourceResult.handled) {
       return remoteSourceResult.result;
@@ -964,7 +1105,7 @@ async function executeConfiguredToolImplementation(
     allowedRemoteToolNames,
     remoteToolSources,
     sourceIntegrationPolicy,
-    { selectedSource, catalogRefresh, approve: askRemoteRules },
+    { selectedSource, catalogRefresh, platformToolSwitchedOff, approve: askRemoteRules },
   );
   if (remoteSourceResult.handled) {
     return remoteSourceResult.result;
@@ -1274,10 +1415,37 @@ export async function getAvailableTools(
     );
   }
   const remoteToolNames = createPrivateSet(mapPrivateArray(remoteDefs, (def) => def.name));
+  const trustedPlatformRemoteToolNames = createPrivateSet<string>();
+  forEachPrivateArray(remoteDefs, (def) => {
+    if (trustedPlatformDefinitions.get(def) === true) trustedPlatformRemoteToolNames.add(def.name);
+  });
   const explicitlyRequestedRemoteToolNames = createPrivateSet<string>();
   const unresolvedConfiguredToolNames: string[] = [];
   const configuredAuthorizationToolNames = createPrivateMap<string, string>();
 
+  // A reference stored under either name of a renamed platform tool selects the
+  // remote tool listed under the other name. A tool that exists under the stored
+  // name, local or remote, always wins.
+  // An entry that switches a renamed platform tool off under either name, in
+  // either spelling, applies to the tool under both names.
+  const isSwitchedOffRenamedTool = (name: string): boolean =>
+    isRenamedPlatformToolSwitchedOff(
+      name,
+      (candidate) => typeof toolsConfig === "object" && toolsConfig[candidate] === false,
+    );
+  const resolveConfiguredReferenceName = (name: string): string => {
+    const renamed = renamedPlatformToolNameCounterpart(name);
+    return renamed === undefined || strictConfiguredToolsOnly || remoteToolNames.has(name) ||
+        !trustedPlatformRemoteToolNames.has(renamed) || isSwitchedOffRenamedTool(name) ||
+        resolveVisibleRegistryTool(name, options?.callerAgentId)
+      ? name
+      : renamed;
+  };
+  // A reference to a platform tool that the configuration switches off under
+  // the other name of its pair selects nothing.
+  const isSwitchedOffPlatformReference = (name: string): boolean =>
+    !strictConfiguredToolsOnly && trustedPlatformRemoteToolNames.has(name) &&
+    isSwitchedOffRenamedTool(name) && !resolveVisibleRegistryTool(name, options?.callerAgentId);
   // Returns true when the reference falls through to the unconnected
   // integration catalog lookup, the only awaited step of entry processing.
   const addConfiguredRegistryReference = (name: string): boolean => {
@@ -1352,8 +1520,10 @@ export async function getAvailableTools(
   };
   // Returns true when the entry still needs the unconnected integration catalog lookup.
   const processConfiguredEntry = (configuredEntry: [string, ToolConfigEntry]): boolean => {
-    const name = configuredEntry[0];
     const entry = configuredEntry[1];
+    const name = entry === true
+      ? resolveConfiguredReferenceName(configuredEntry[0])
+      : configuredEntry[0];
     const configuredRemoteToolName = getConfiguredRemoteToolName(entry);
     const authorizationToolName = getConfiguredToolAuthorizationName(name, entry);
     if (
@@ -1370,10 +1540,14 @@ export async function getAvailableTools(
     }
 
     if (entry === true) {
-      return addConfiguredRegistryReference(name);
+      return !isSwitchedOffPlatformReference(name) && addConfiguredRegistryReference(name);
     }
 
-    if (entry && typeof entry === "object") {
+    if (
+      entry && typeof entry === "object" &&
+      // A trusted host binding of a switched-off renamed platform tool stays off.
+      !(hasTrustedHostToolProvenance(entry) && isSwitchedOffRenamedTool(name))
+    ) {
       addConfiguredConcreteTool(name, entry, configuredRemoteToolName, authorizationToolName);
     }
     return false;
@@ -1390,8 +1564,18 @@ export async function getAvailableTools(
       const allowed = explicitlyRequestedRemoteToolNames.size > 0
         ? explicitlyRequestedRemoteToolNames.has(definition.name)
         : options?.allowedRemoteToolNames !== undefined &&
-          intrinsicIncludes(options.allowedRemoteToolNames, definition.name);
-      if (allowed) remoteDefsToAppend[remoteDefsToAppend.length] = definition;
+          includesRemoteToolName(
+            options.allowedRemoteToolNames,
+            definition.name,
+            trustedPlatformDefinitions.get(definition) === true,
+          );
+      // An entry that switches a renamed platform tool off holds here too: no
+      // selection and no ceiling entry for either name exposes the tool.
+      if (
+        allowed &&
+        !(trustedPlatformDefinitions.get(definition) === true &&
+          isSwitchedOffRenamedTool(definition.name))
+      ) remoteDefsToAppend[remoteDefsToAppend.length] = definition;
     }
 
     for (let index = 0; index < remoteDefsToAppend.length; index++) {

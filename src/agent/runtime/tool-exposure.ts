@@ -1,4 +1,8 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   encodePrivateText,
   privateTextCharCodeAt,
   PrivateTextEncoder,
@@ -11,6 +15,7 @@ import {
 import {
   everyPrivateArray,
   filterPrivateArray,
+  forEachPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
@@ -857,7 +862,14 @@ function rankToolExposureMatches(input: {
   // tool instead of the namespace the caller actually asked for. Only the real
   // canonical name satisfies a canonical query; catalog readers can provide guidance.
   const canonical = parseCanonicalIntegrationQuery(input.query);
-  if (canonical !== null) return rankCanonicalToolMatches(canonical, candidates);
+  if (canonical !== null) {
+    const canonicalMatches = rankCanonicalToolMatches(canonical, candidates);
+    // A query for either name of a renamed platform tool finds the platform
+    // tool the catalog lists under the other name.
+    return canonicalMatches.length > 0
+      ? canonicalMatches
+      : findRenamedPlatformToolMatches(privateTextTrim(input.query), candidates);
+  }
 
   // A literal local id identifies one capability, not every tool whose schema
   // mentions it. Keep phrase searches broad while exact calls load only that schema.
@@ -873,6 +885,8 @@ function rankToolExposureMatches(input: {
     compareToolSearchMatches,
   );
   if (exactLocalMatches.length > 0) return exactLocalMatches;
+  const renamedMatches = findRenamedPlatformToolMatches(literalName, candidates);
+  if (renamedMatches.length > 0) return renamedMatches;
 
   // The query taken whole is the strongest signal for every non-canonical query.
   const wholeQueryMatches = rankWholeQueryMatches(query, candidates);
@@ -893,6 +907,25 @@ function rankToolExposureMatches(input: {
 function previewEnd(text: string, limit: number): number {
   const last = privateTextCharCodeAt(text, limit - 1);
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
+}
+
+/**
+ * Read the contract of one executable tool as the model names it. A lookup
+ * under either reserved name of a renamed platform tool reads the platform
+ * tool the catalog lists under the other name. Any other name is exact.
+ */
+export function readListedToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
+  const contract = readToolExposureContract(input);
+  if (contract !== undefined) return contract;
+  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
+    ? renamedPlatformToolNameCounterpart(input.name)
+    : undefined;
+  return renamed === undefined
+    ? undefined
+    : readToolExposureContract({ name: renamed, authorized: input.authorized });
 }
 
 /** Create fresh run-local tool exposure state. */
@@ -1486,6 +1519,23 @@ export function parseToolSearchNames(value: unknown): string[] {
  * the platform tool, and a bare name that resolves to the platform tool reports
  * the prefixed name, never the bare spelling.
  */
+/** Find the reserved platform tool listed under the other name of a renamed pair. */
+function findRenamedPlatformToolMatches(
+  name: string,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
+  if (renamed === undefined) return [];
+  const reservedPrefix = `${PLATFORM_TOOL_NAMESPACE}__`;
+  const reservedName = privateTextIndexOf(renamed, reservedPrefix) === 0
+    ? renamed
+    : `${reservedPrefix}${renamed}`;
+  return filterPrivateArray(
+    findExactNameMatches(reservedName, candidates),
+    (match) => privateTextToLowerCase(match.name) === reservedName,
+  );
+}
+
 function findExactNameMatches(
   name: string,
   candidates: readonly SearchableTool[],
@@ -1547,7 +1597,12 @@ export function loadToolExposureNames(input: {
   const notFound: string[] = [];
   for (let index = 0; index < names.length; index++) {
     const name = names[index]!;
-    const exact = findExactNameMatches(name, candidates);
+    let exact = findExactNameMatches(name, candidates);
+    if (exact.length === 0) {
+      // A request under either name of a renamed platform tool finds the
+      // platform tool the catalog lists under the other name.
+      exact = findRenamedPlatformToolMatches(name, candidates);
+    }
     if (exact.length === 0) {
       pushPrivateArray(notFound, name);
       continue;
@@ -1705,10 +1760,19 @@ export function restoreToolExposureState(
       (tool) => tool.name,
     ),
   );
-  const loadedToolNames = filterPrivateArray(
-    checkpoint.loadedToolNames,
-    (name) => authorizedNames.has(name),
-  );
+  // A name saved under either name of a renamed platform tool restores the
+  // tool that is authorized under the other name.
+  const restoredNames = createPrivateSet<string>();
+  const loadedToolNames: string[] = [];
+  forEachPrivateArray(checkpoint.loadedToolNames as readonly string[], (savedName) => {
+    const name = resolveRenamedPlatformToolName(
+      savedName,
+      (candidate) => authorizedNames.has(candidate),
+    );
+    if (!authorizedNames.has(name) || restoredNames.has(name)) return;
+    restoredNames.add(name);
+    pushPrivateArray(loadedToolNames, name);
+  });
   if (checkpoint.version === 1) sortSearchItems(loadedToolNames, compareAscii);
   return createToolExposureState(loadedToolNames);
 }

@@ -420,6 +420,9 @@ export function isTerminalRunToolName(name: string): boolean {
   return [
     "finalize",
     "veryfront__finalize",
+    // The current name of `finalize`; both names stay terminal while the API lists either.
+    "finalize_run",
+    "veryfront__finalize_run",
     "succeed_run",
     "veryfront__succeed_run",
     "fail_run",
@@ -439,7 +442,8 @@ export async function executeTerminalRunTool(
   }
   const control = (context as ControlContext | undefined)?.[controlKey];
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
-  const action = name.replace(/^veryfront__/, "");
+  const bareName = name.replace(/^veryfront__/, "");
+  const action = bareName === "finalize_run" ? "finalize" : bareName;
   // The contract takes the outcome in `input`; the flat top-level fields are the
   // deprecated shape. Either is accepted, and the contract shape is always sent.
   const envelope = Object.hasOwn(input, "input");

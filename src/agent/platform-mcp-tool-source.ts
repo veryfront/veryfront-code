@@ -18,6 +18,10 @@ import {
   hasAdaptedPlatformSource,
   markAdaptedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  currentPlatformToolName,
+  renamedPlatformToolNameCounterpart,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import type { AgentMcpToolPolicy } from "./types.ts";
 
 /** Adapt an authenticated, access-filtered platform catalog. */
@@ -41,6 +45,14 @@ export function createPlatformMcpCatalogSource(
   forEachPrivateArray(definitions, (definition) => {
     const qualified = privateTextIncludes(definition.name, "__");
     if (!qualified && canonicalNames.has(`veryfront__${definition.name}`)) return;
+    // A renamed tool listed under both names is published once, under its current name.
+    const currentName = currentPlatformToolName(definition.name);
+    if (
+      currentName !== definition.name &&
+      (canonicalNames.has(currentName) ||
+        canonicalNames.has(platformMcpLegacyName(currentName)) ||
+        canonicalNames.has(`veryfront__${currentName}`))
+    ) return;
     const name = qualified ? definition.name : `veryfront__${definition.name}`;
     if (names.has(name)) return;
     names.add(name);
@@ -56,10 +68,12 @@ export function createPlatformMcpCatalogSource(
       // source's negotiated sessions.
       ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
       listTools: async () => slicePrivateArray(catalog),
-      executeTool: (name, args, context) => {
+      executeTool: (calledName, args, context) => {
+        // A call under the previous name of a renamed tool reaches the listed current one.
+        const name = names.has(calledName) ? calledName : currentPlatformToolName(calledName);
         if (!names.has(name)) {
           throw PERMISSION_DENIED.create({
-            detail: `Tool "${name}" is not in the platform catalog`,
+            detail: `Tool "${calledName}" is not in the platform catalog`,
           });
         }
         return source.executeTool(
@@ -148,15 +162,23 @@ export function withPlatformMcpPolicyAliases(
 
 const isArrayValue = Array.isArray;
 
-/** Expand platform tool selectors to their accepted bare and canonical spellings. */
+/**
+ * Expand platform tool selectors to their accepted bare and canonical spellings.
+ * A selector for either name of a renamed tool covers both names of that tool.
+ */
 export function withPlatformMcpToolNameAliases(names: readonly string[]): string[] {
   const expanded = createPrivateSet<string>();
-  forEachPrivateArray(names, (name) => {
+  const addSpellings = (name: string): void => {
     expanded.add(name);
     const legacyName = platformMcpLegacyName(name);
     if (!legacyName || privateTextIncludes(legacyName, "__")) return;
     expanded.add(legacyName);
     expanded.add(`veryfront__${legacyName}`);
+  };
+  forEachPrivateArray(names, (name) => {
+    addSpellings(name);
+    const renamed = renamedPlatformToolNameCounterpart(name);
+    if (renamed !== undefined) addSpellings(renamed);
   });
   return [...expanded];
 }
@@ -197,7 +219,8 @@ export function createLivePlatformMcpSource(
     listTools,
     executeTool: async (name, args, context) => {
       if (!wireNames.has(name)) await listTools(context);
-      const wireName = wireNames.get(name);
+      // A call under the previous name of a renamed tool reaches the listed current one.
+      const wireName = wireNames.get(name) ?? wireNames.get(currentPlatformToolName(name));
       if (!wireName) {
         throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not in the platform catalog` });
       }
