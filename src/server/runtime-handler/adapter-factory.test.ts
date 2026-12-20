@@ -1,6 +1,14 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
+import { createDeclarativeConfigWorkerInfrastructureError } from "#veryfront/config/declarative-config-error.ts";
 import { createControlPlaneSignature } from "../handlers/request/internal-agent-run.test-helpers.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { prepareDeclarativeConfigContext } from "#veryfront/config/declarative-evaluator.ts";
@@ -1659,6 +1667,72 @@ describe("adapter-factory", () => {
       // A concurrent edit, not an adapter defect: reported as a warning.
       assertEquals(isSourceSnapshotChangedError(rejection), true);
     });
+
+    for (
+      const { label, owned, aborted } of [
+        { label: "caller cancellation", owned: true, aborted: true },
+        { label: "independent worker abort", owned: false, aborted: true },
+        { label: "unaborted caller", owned: true, aborted: false },
+      ]
+    ) {
+      it(`preserves config failure reporting for ${label}`, async () => {
+        const fault = owned
+          ? createHostedConfigRequestCancellation()
+          : createDeclarativeConfigWorkerInfrastructureError("worker-aborted");
+        const controller = new AbortController();
+        const entries: Array<{ level: string }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (entry.message === "Failed to load project config in proxy mode") entries.push(entry);
+        });
+        try {
+          // Use an extended adapter whose runWithContext throws
+          const base = createMockAdapter({});
+          const extendedFs = {
+            ...base.fs,
+            isVeryfrontAdapter: () => true,
+            getUnderlyingAdapter: () => ({}),
+            isMultiProjectMode: () => false,
+            runWithContext: () => {
+              if (aborted) controller.abort("client disconnected");
+              throw fault;
+            },
+          };
+          const adapter = { ...base, fs: extendedFs } as unknown as RuntimeAdapter;
+          const req = new Request("https://example.test/", { signal: controller.signal });
+
+          const rejection = await assertRejects(
+            () =>
+              resolveAdapter({
+                projectDir: "/base/project",
+                adapter,
+                config: undefined,
+                projectSlug: "proxy-slug",
+                projectId: "proj_proxy",
+                proxyToken: "tok-123",
+                releaseId: undefined,
+                proxyEnv: "preview",
+                branch: null,
+                environmentName: undefined,
+                parsedDomain: {
+                  slug: null,
+                  branch: null,
+                  environment: null,
+                  isVeryfrontDomain: false,
+                  isDraft: false,
+                  allowIframeEmbed: false,
+                },
+                req,
+                isProxyMode: true,
+                prepareHostedConfigContext: preparePreviewHostedConfigContext,
+              }),
+          );
+          assertStrictEquals(rejection, fault);
+          assertEquals(entries.map((entry) => entry.level), owned && aborted ? [] : ["error"]);
+        } finally {
+          unsubscribe();
+        }
+      });
+    }
 
     it("re-throws config loading errors in proxy mode", async () => {
       // Use an extended adapter whose runWithContext throws
