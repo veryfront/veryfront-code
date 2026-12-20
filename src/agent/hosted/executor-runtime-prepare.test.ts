@@ -45,6 +45,7 @@ import {
   type ExecutorRuntimePreparationGrant,
 } from "./executor-runtime-prepare.ts";
 import { createRuntimePreparationCore } from "#veryfront/agent/hosted/runtime-preparation-core.ts";
+import { registerHostedToolApprovalCapability } from "#veryfront/agent/hosted/tool-approval-capability.ts";
 import { createPreparedHostedRuntimeAgent } from "#veryfront/agent/hosted/default-chat-runtime.ts";
 import { discoverySuccess } from "#veryfront/agent/hosted/executor-discovery-schema.ts";
 import {
@@ -625,6 +626,25 @@ describe("executor runtime preparation", () => {
             return "inspected";
           },
         });
+        const project = {
+          signal: new AbortController().signal,
+          prepare: () =>
+            Promise.resolve({
+              description: discoverySuccess({ source, definition }),
+              localTools: { inspect_context: inspectContext },
+              sourceIntegrationPolicy: { schemaVersion: 1 as const, mode: "unrestricted" as const },
+            }),
+          instantiate: createPreparedHostedRuntimeAgent,
+          retainTask: () => {},
+          close: () => Promise.resolve(),
+        };
+        // The broker's approval channel for this run: a bound tool context carries it, an unbound one never does.
+        registerHostedToolApprovalCapability(project, {
+          apiUrl: "https://api.example.test",
+          authToken: "synthetic-host-only-approval",
+          runId: "run-1",
+          fetch: () => Promise.reject(new Error("No approval is asked in this test")),
+        });
         const owner = createRuntimePreparationCore({
           binding,
           source,
@@ -661,18 +681,7 @@ describe("executor runtime preparation", () => {
             toolExposureCheckpoint: { persist: () => Promise.resolve() },
             cleanup: () => Promise.resolve(),
           },
-          project: {
-            signal: new AbortController().signal,
-            prepare: () =>
-              Promise.resolve({
-                description: discoverySuccess({ source, definition }),
-                localTools: { inspect_context: inspectContext },
-                sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
-              }),
-            instantiate: createPreparedHostedRuntimeAgent,
-            retainTask: () => {},
-            close: () => Promise.resolve(),
-          },
+          project,
         });
         try {
           const prepared = await prepare(owner);
@@ -702,6 +711,10 @@ describe("executor runtime preparation", () => {
           assertEquals(contexts[0]?.projectId, projectId ?? undefined);
           assertEquals(contexts[0]?.runId, kind === "canonical" ? "run-1" : undefined);
           assertEquals(contexts[0]?.runIdBindsToolAuthorization, kind === "canonical");
+          assertEquals(
+            typeof contexts[0]?.requestToolApproval,
+            kind === "canonical" ? "function" : "undefined",
+          );
         } finally {
           await owner.close();
         }
