@@ -1,3 +1,8 @@
+import {
+  describeToolApproval,
+  readToolApprovalMetadata,
+  type ToolApprovalMetadata,
+} from "#veryfront/tool/approval.ts";
 import { normalizeToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, getJsonValueSchema, type JsonValue } from "#veryfront/schemas/index.ts";
@@ -32,6 +37,7 @@ const definitionKeys = createPrivateSet([
   "title",
   "annotations",
   "discovery",
+  "approval",
 ]);
 
 // Reserve the channel envelope, including escaped binding strings and the prefix.
@@ -193,7 +199,8 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     const key = entries[index]![0], entry = entries[index]![1];
     if (
       entry !== undefined ||
-      (key !== "title" && key !== "annotations" && key !== "discovery" && key !== "outputSchema")
+      (key !== "title" && key !== "annotations" && key !== "discovery" && key !== "outputSchema" &&
+        key !== "approval")
     ) {
       defineOwnDataProperty(record, key, entry, { enumerable: true });
     }
@@ -215,6 +222,9 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
   if (data.discovery !== undefined && discovery === undefined) {
     throw new TypeError("Invalid executor tool discovery metadata");
   }
+  const approval = data.approval === undefined
+    ? undefined
+    : executorToolApproval(data.approval, data.name);
   return {
     name: data.name,
     description: data.description,
@@ -223,7 +233,17 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     ...(data.title === undefined ? {} : { title: data.title }),
     ...(data.annotations === undefined ? {} : { annotations: data.annotations }),
     ...(discovery === undefined ? {} : { discovery }),
+    ...(approval === undefined ? {} : { approval }),
   };
+}
+
+/** A definition's published approval, validated as `tool()` validates a policy; anything else is invalid. */
+function executorToolApproval(value: JsonValue, name: string): ToolApprovalMetadata {
+  try {
+    return describeToolApproval(readToolApprovalMetadata(value, name));
+  } catch {
+    throw new TypeError("Invalid executor tool approval metadata");
+  }
 }
 
 export function executorToolProgress(

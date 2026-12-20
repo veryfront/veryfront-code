@@ -1,3 +1,4 @@
+import { readToolApprovalMetadata } from "#veryfront/tool/approval.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -110,6 +111,10 @@ export async function createExecutorRuntimeFacades(options: {
           ? {}
           : { outputSchemaJson: definition.outputSchema }),
         ...approvalHints(definition.annotations),
+        // The project asks for its tool's own approval; the host learns of it to combine agent rules with it.
+        ...(definition.approval
+          ? { sourceApproval: readToolApprovalMetadata(definition.approval, definition.name) }
+          : {}),
         async execute(args: unknown, context?: ToolExecutionContext) {
           signal.throwIfAborted();
           if (!args || typeof args !== "object" || Array.isArray(args)) {
