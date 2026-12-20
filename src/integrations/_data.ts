@@ -39613,6 +39613,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+        },
       },
     }, {
       "id": "outlook__create_reply_all_draft",
@@ -39630,6 +39636,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+        },
       },
     }, {
       "id": "outlook__create_forward_draft",
@@ -39644,6 +39656,18 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description": "Message ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+          "toRecipients": {
+            "type": "array",
+            "description":
+              "Forward recipients, each with an emailAddress object containing address",
             "required": true,
           },
         },

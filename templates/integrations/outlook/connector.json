@@ -1194,6 +1194,12 @@
             "description": "Message ID",
             "required": true
           }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message"
+          }
         }
       }
     },
@@ -1212,6 +1218,12 @@
             "description": "Message ID",
             "required": true
           }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message"
+          }
         }
       }
     },
@@ -1228,6 +1240,17 @@
             "type": "string",
             "in": "path",
             "description": "Message ID",
+            "required": true
+          }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message"
+          },
+          "toRecipients": {
+            "type": "array",
+            "description": "Forward recipients, each with an emailAddress object containing address",
             "required": true
           }
         }
