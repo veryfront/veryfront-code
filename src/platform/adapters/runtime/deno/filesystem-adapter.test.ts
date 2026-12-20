@@ -8,7 +8,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
-import { join } from "#veryfront/compat/path";
+import { join, resolve } from "#veryfront/compat/path";
 import { isNativeFileSystemAdapter } from "../../native-file-system-provenance.ts";
 import { DenoFileSystemAdapter } from "./filesystem-adapter.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
@@ -321,23 +321,26 @@ if (isDeno) {
       // reports /private-prefixed paths that the adapter must expose under the
       // path the caller asked for. An injected watcher delivers those events
       // deterministically, so the mapping is covered on every platform
-      // regardless of native delivery.
-      const exposedRoot = "/var/folders/vf/deno-watch-mapping";
-      const nativeRoot = "/private/var/folders/vf/deno-watch-mapping";
+      // regardless of native delivery. The fixtures go through the same
+      // `resolve`/`join` the adapter uses, so the host's root and separator
+      // conventions apply instead of hard-coded POSIX ones.
+      const exposedRoot = resolve("/vf-deno-watch-mapping");
+      const nativeRoot = resolve(join("/vf-deno-watch-private", "vf-deno-watch-mapping"));
       // A second root whose own native path lives inside the first one: the
       // longest native prefix has to win, or its events leak out under the
       // parent's exposed path.
-      const exposedAlias = "/var/folders/vf/deno-watch-alias";
-      const nativeAlias = `${nativeRoot}/alias`;
+      const exposedAlias = resolve("/vf-deno-watch-alias");
+      const nativeAlias = join(nativeRoot, "alias");
       const nativePaths = new Map([
         [exposedRoot, nativeRoot],
         [exposedAlias, nativeAlias],
       ]);
+      const unrelatedNativePath = resolve("/vf-deno-watch-elsewhere");
       const events: Deno.FsEvent[] = [
-        { kind: "create", paths: [`${nativeRoot}/created.txt`] },
+        { kind: "create", paths: [join(nativeRoot, "created.txt")] },
         { kind: "modify", paths: [nativeRoot] },
-        { kind: "remove", paths: [`${nativeAlias}/gone.txt`] },
-        { kind: "other", paths: ["/elsewhere/unrelated.txt"] },
+        { kind: "remove", paths: [join(nativeAlias, "gone.txt")] },
+        { kind: "other", paths: [unrelatedNativePath] },
       ];
       const requests: { paths: string[]; recursive: boolean }[] = [];
       const pending = [...events];
@@ -393,7 +396,7 @@ if (isDeno) {
         const iterator = watcher[Symbol.asyncIterator]();
         assertEquals(await iterator.next(), {
           done: false,
-          value: { kind: "create", paths: [`${exposedRoot}/created.txt`] },
+          value: { kind: "create", paths: [join(exposedRoot, "created.txt")] },
         });
         assertEquals(await iterator.next(), {
           done: false,
@@ -401,11 +404,11 @@ if (isDeno) {
         });
         assertEquals(await iterator.next(), {
           done: false,
-          value: { kind: "delete", paths: [`${exposedAlias}/gone.txt`] },
+          value: { kind: "delete", paths: [join(exposedAlias, "gone.txt")] },
         });
         assertEquals(await iterator.next(), {
           done: false,
-          value: { kind: "any", paths: ["/elsewhere/unrelated.txt"] },
+          value: { kind: "any", paths: [unrelatedNativePath] },
         });
       } finally {
         watcher.close();
