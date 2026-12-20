@@ -42,6 +42,34 @@ export interface ParsedProviderError {
   code: string;
   message: string;
   status?: number;
+  /** Which credit limit refused the request, when the gateway named one. */
+  limit?: CreditLimit;
+}
+
+/** The credit limits a gateway insufficient-credits problem can name. */
+export const CREDIT_LIMIT_KINDS = ["account_balance", "agent_run", "provider_spend"] as const;
+
+/** A credit limit kind named by the gateway's insufficient-credits problem. */
+export type CreditLimitKind = typeof CREDIT_LIMIT_KINDS[number];
+
+/** The credit limit carried, additively, on an INSUFFICIENT_CREDITS error. */
+export interface CreditLimit {
+  kind: CreditLimitKind;
+}
+
+function isCreditLimitKind(value: unknown): value is CreditLimitKind {
+  return typeof value === "string" && (CREDIT_LIMIT_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Reads `limit.kind` from a gateway problem body. Only a known kind is kept,
+ * as a fresh object, so no other provider-controlled field crosses over.
+ */
+function readCreditLimit(body: Record<string, unknown>): CreditLimit | undefined {
+  const limit = getOwnDataProperty(body, "limit");
+  if (!isErrorRecord(limit)) return undefined;
+  const kind = getOwnDataProperty(limit, "kind");
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 const DEFAULT_EXTERNAL_SERVICE_ERROR = {
@@ -262,6 +290,7 @@ function parseKnownProblemBodyInternal(
   }
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {
+    const limit = readCreditLimit(body);
     return {
       code: "INSUFFICIENT_CREDITS",
       message: formatCreditProblemMessage(
@@ -271,6 +300,7 @@ function parseKnownProblemBodyInternal(
         Boolean(suggestion),
       ),
       status: 402,
+      ...(limit ? { limit } : {}),
     };
   }
 

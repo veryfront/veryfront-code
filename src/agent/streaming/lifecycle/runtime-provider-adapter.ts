@@ -179,6 +179,7 @@ export function classifyRuntimeProviderError(
       publicMessage: known.message,
       retryable: isRetryableProviderError(error),
       terminal: true,
+      ...(known.limit ? { limit: known.limit } : {}),
     };
   }
   return {

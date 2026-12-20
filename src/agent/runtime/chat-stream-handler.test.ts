@@ -2961,6 +2961,78 @@ describe("chat-stream-handler", () => {
       }
     });
 
+    it("sends the gateway credit limit kind with the curated credit error", async () => {
+      for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+        const providerError = await buildProviderError(
+          "openai",
+          new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+            status: 402,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        const expected = {
+          type: "error",
+          error: "Insufficient AI credits",
+          code: "INSUFFICIENT_CREDITS",
+          limit: { kind },
+        } as const;
+
+        assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+        assertEquals(
+          resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+          expected,
+        );
+        assertEquals(
+          resolveRuntimeStreamErrorEvent(
+            new StreamLifecycleFailure({
+              code: "PROVIDER_TERMINAL_ERROR",
+              providerCode: "INSUFFICIENT_CREDITS",
+              providerLimit: { kind },
+              phase: "streaming",
+              source: "provider",
+              retryable: false,
+              publicMessage: "Insufficient AI credits",
+            }),
+          ),
+          expected,
+        );
+      }
+    });
+
+    it("sends no limit field when the credit error names no limit", async () => {
+      const providerError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const expected = {
+        type: "error",
+        error: "Insufficient AI credits",
+        code: "INSUFFICIENT_CREDITS",
+      } as const;
+
+      assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+      assertEquals(
+        resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+        expected,
+      );
+      assertEquals(
+        resolveRuntimeStreamErrorEvent(
+          new StreamLifecycleFailure({
+            code: "PROVIDER_TERMINAL_ERROR",
+            providerCode: "INSUFFICIENT_CREDITS",
+            phase: "streaming",
+            source: "provider",
+            retryable: false,
+            publicMessage: "Insufficient AI credits",
+          }),
+        ),
+        expected,
+      );
+    });
+
     it("keeps the unknown active lifecycle fallback code-free", () => {
       const event = resolveRuntimeStreamErrorEvent(
         new StreamLifecycleFailure({
