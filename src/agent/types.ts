@@ -314,6 +314,9 @@ export interface AgentConfig<TOutput = any> {
    * true selects all knowledge; strings and arrays select paths or globs;
    * map entries grant or exclude paths, with exclusions taking precedence.
    * Omission, false, and empty selections do not enable the framework tool.
+   * A path or glob that matches no knowledge file fails the agent's knowledge
+   * search, naming the agent and the entry; exclusions that match nothing are
+   * allowed.
    */
   knowledge?: boolean | string | string[] | Record<string, boolean>;
   /**

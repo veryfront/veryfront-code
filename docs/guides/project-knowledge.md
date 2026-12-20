@@ -44,6 +44,13 @@ and subtracts exclusions. Omission, `false`, empty selections, and exclusion-onl
 maps disable the framework capability. A selection limits browsing, search,
 counts, and exact document reads; guessing an excluded path does not grant access.
 Broad filesystem tools remain separate capabilities.
+
+Every path or glob the selection names must match a knowledge file. An entry
+that matches none fails the agent's knowledge search with an error naming the
+agent and the entry, rather than searching an empty scope. This catches a
+selector that holds document text instead of a path, and a path left behind by
+a renamed or deleted knowledge file. Exclusions that match nothing stay
+allowed, so a map can subtract a path that does not exist yet.
 With deferred tool loading, `veryfront__search_knowledge` is visible from the
 first step, so the agent can search knowledge without a tool search first.
 

@@ -764,7 +764,7 @@ function createAgent<TOutput = never>(
   }
   const knowledgeTool = preserveToolCatalog || config.tools === false
     ? undefined
-    : createAgentKnowledgeTool(config);
+    : createAgentKnowledgeTool(config, id);
   if (knowledgeTool && mergedToolsConfig !== true && mergedToolsConfig !== false) {
     const configuredKnowledgeTool = mergedToolsConfig?.veryfront__search_knowledge;
     if (

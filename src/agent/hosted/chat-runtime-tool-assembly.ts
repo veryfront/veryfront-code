@@ -856,12 +856,13 @@ function withHostedKnowledgeExecutionContext(
 function createHostedKnowledgeSource(
   knowledge: AgentConfig["knowledge"] | undefined,
   getTaskContext: () => HostedKnowledgeSourceContext,
+  agentId: string | undefined,
 ): RemoteToolSource | undefined {
   const source = createAgentKnowledgeSource({
     system: "",
     tools: true,
     knowledge,
-  });
+  }, agentId);
   if (source === undefined) return undefined;
   return inheritAgentKnowledgeSource(source, {
     ...source,
@@ -1053,12 +1054,16 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     const brokerKnowledgeContext = input.hostedKnowledgeContext;
     knowledgeSource = brokerKnowledgeContext === undefined
       ? undefined
-      : createHostedKnowledgeSource(input.knowledge, () => brokerKnowledgeContext);
+      : createHostedKnowledgeSource(
+        input.knowledge,
+        () => brokerKnowledgeContext,
+        input.taskContext.agentId,
+      );
   } else {
     knowledgeSource = createHostedKnowledgeSource(input.knowledge, () => ({
       ...input.taskContext,
       apiUrl: input.apiUrl,
-    }));
+    }), input.taskContext.agentId);
   }
   const explicitAllowedToolNames = normalizeHostedRuntimeAllowedToolNames(
     requestedAllowedToolNames,

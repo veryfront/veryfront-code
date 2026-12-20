@@ -20,6 +20,7 @@ import { clearEmbeddingProviders, registerEmbeddingProvider } from "#veryfront/e
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   createSearchKnowledgeTool,
+  findUnmatchedProjectKnowledgeScopeIncludes,
   formatKnowledgeContext,
   normalizeProjectKnowledgeScopeSelector,
   projectKnowledge,
@@ -892,6 +893,30 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("keeps a project-authored knowledge scope that matches no file", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "public.md"),
+        ["---", "type: runbook", "title: Public", "---", "", "Public content."].join("\n"),
+      );
+
+      const scopedSearch = await searchProjectKnowledge(
+        { query: "zxqv yjkp", limit: 10 },
+        { projectDir, scope: ["knowledge/absent.md"] },
+      );
+      const scopedTool = await createSearchKnowledgeTool({
+        projectDir,
+        scope: ["knowledge/absent.md"],
+      }).execute({ query: "zxqv yjkp", limit: 10 });
+
+      assertEquals(scopedSearch.total_matches, 0);
+      assertEquals(scopedSearch.shard.total_items, 0);
+      assertEquals(scopedTool.total_matches, 0);
+      assertEquals(scopedTool.shard.total_items, 0);
+    });
+  });
+
   it("does not read hosted knowledge files when scope cannot grant access", async () => {
     const requestedUrls: string[] = [];
 
@@ -1075,6 +1100,58 @@ describe("projectKnowledge", () => {
       );
       assertEquals(calls, 1);
     });
+  });
+
+  it("reports the knowledge scope entries that match no knowledge file", () => {
+    const paths = ["knowledge/bosch-steam-oven.md", "knowledge/support/login.md"];
+
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["Some sentence that is not a path."], paths),
+      ["Some sentence that is not a path."],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/manuals/**", paths),
+      ["knowledge/manuals/**"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        ["knowledge/bosch-steam-oven.md", "knowledge/absent.md"],
+        paths,
+      ),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/support/**"], paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/support/login.md", paths),
+      [],
+    );
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(undefined, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(true, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(false, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes([], paths), []);
+    // Exclusions and excluded matches resolve to files, so neither is unmatched.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes({ "knowledge/absent.md": false }, paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        { "knowledge/support/**": true, "knowledge/support/login.md": false },
+        paths,
+      ),
+      [],
+    );
+    // A manifest path the scope matcher rejects grants no entry either.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/absent.md"], [
+        "../knowledge/absent.md",
+      ]),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(Object.isFrozen(findUnmatchedProjectKnowledgeScopeIncludes([], paths)), true);
   });
 
   it("falls back to browse order and paginates local knowledge lookups", async () => {
