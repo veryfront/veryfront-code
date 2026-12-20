@@ -594,6 +594,12 @@ Run `veryfront dev` and open the page that renders the chat UI:
 If the assistant response is empty, check the dev-server log for provider or
 agent errors and confirm the AG-UI route is mounted.
 
+If the page shows "This chat isn't available right now." with a disabled
+composer, no agent can answer the chat: `GET /api/agents/<id>` and the AG-UI
+route both answer `404` with `Agent not found`. The browser console names the
+id. Use the id of an agent the project defines, in both the page and the AG-UI
+route, then reload the page.
+
 ## Next
 
 - [Chat hooks](./chat-hooks.md): Use headless chat state
