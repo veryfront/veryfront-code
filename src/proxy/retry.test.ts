@@ -591,6 +591,19 @@ describe("describeUpstreamErrorCause", () => {
     );
   });
 
+  it("drops the whole query string even when its values hold parentheses", () => {
+    const cause = new Error(
+      "error sending request for http://veryfront-server/api/x?q=(value)&token=secret-value " +
+        "(veryfront-server): client error (SendRequest): connection reset",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request for http://veryfront-server/api/x " +
+        "(veryfront-server): client error (SendRequest): connection reset",
+    );
+  });
+
   it("keeps the trailing reason when a long URL overruns the bound", () => {
     const cause = new Error(
       `error sending request for http://veryfront-server/${"p".repeat(400)}?q=${"x".repeat(250)} ` +

@@ -72,7 +72,8 @@ function errorChainMatches(
 
 const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
 
-const URL_IN_MESSAGE = /\bhttps?:\/\/[^\s()]+/g;
+// A URL runs to the next whitespace: query values may hold any other character.
+const URL_IN_MESSAGE = /\bhttps?:\/\/\S+/g;
 
 /**
  * A cause message fit to log: a fetch failure's message starts with the request
