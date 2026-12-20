@@ -5,6 +5,7 @@
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 import type { Tool, ToolApprovalPolicy, ToolExecutionContext } from "#veryfront/tool";
 import type { AgentToolApprovalRule } from "./tool-approval-rules.ts";
+import type { ActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { getTextFromMemoryParts, type Memory } from "#veryfront/agent/memory/memory-interface.ts";
@@ -355,6 +356,14 @@ export interface AgentConfig<TOutput = any> {
    * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true }]`.
    */
   toolApproval?: readonly AgentToolApprovalRule[];
+  /**
+   * Preview, not yet active: the delegated capabilities this agent may use to act for the person a
+   * run acts for, grouped by tier. Each tool lists the ones it uses in its own `actsForPerson`.
+   * Admin capabilities and `input_requests.answer` are refused. A declaration grants nothing: an
+   * account admin and then the person still have to allow it.
+   * `{ read: ["projects.search"], write: ["schedules.pause"] }`.
+   */
+  actsForPeople?: ActsForPeopleDeclaration;
   maxSteps?: number;
   /**
    * Constrain every response to a schema, produced via `defineSchema((v) => …)`

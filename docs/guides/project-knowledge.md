@@ -20,6 +20,11 @@ For turning PDFs, Office documents, and uploads into Markdown first, see
 
 Select knowledge in the TypeScript agent definition. The framework supplies
 `veryfront__search_knowledge`; no separate `tools` binding is required.
+Use `knowledge`, not `tools: { "veryfront__search_knowledge": true }`: a
+`veryfront__` tool name loads only where a Veryfront platform tool source
+exists (Veryfront Studio, or a server-side Veryfront API token). A deployed or
+local app without one fails the run with an error that names each tool it
+cannot load.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -256,6 +261,27 @@ export default createSearchKnowledgeTool({
 The tool validates its input, accepts the same query, cursor, limit, and shard
 options as `lookup()`, and returns the same compact response shape as
 Veryfront Cloud's hosted `veryfront__search_knowledge` tool.
+
+The tool's input schema has these fields. Each one carries a description the
+model reads:
+
+| Field               | Type    | Meaning                                                                                                                  |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `query`             | string  | Words to find in paths, frontmatter, and document text. Required unless `cursor` or `lookup_target` is set.              |
+| `cursor`            | string  | `page_info.next` from the previous response, copied exactly.                                                             |
+| `lookup_target`     | object  | `{ path }` naming one knowledge file. Returns that file with its full `content` instead of searching.                    |
+| `limit`             | integer | Entries per page, from 1 to 12. Defaults to 8.                                                                           |
+| `shard_count`       | integer | Splits the knowledge base into this many shards. Search every `shard_index` from 0 to `shard_count - 1` when you set it. |
+| `shard_index`       | integer | Zero-based shard to search. Use only with `shard_count`.                                                                 |
+| `project_reference` | string  | Accepted so calls written for the hosted tool also work. The local tool ignores it.                                      |
+
+The local `lookup_target` differs from the hosted tool's. Veryfront Cloud's
+`lookup_target` selects a source to search: a preview branch, an environment,
+or a release. The local tool reads the project on disk, so its
+`lookup_target` names a file by `path`, project-relative, such as
+`knowledge/support/sso.md`. A path that matches no file returns an empty
+`data` array, and `lookup_target` is ignored when `cursor` is set. The tool
+keeps the `search_knowledge` id.
 
 ## Use hosted project content
 

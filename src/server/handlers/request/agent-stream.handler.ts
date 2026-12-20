@@ -31,7 +31,10 @@ import {
   RUNTIME_MODE_HEADER,
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
-import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import {
+  inheritTerminalRunControl,
+  isTerminalRunToolName,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -939,14 +942,18 @@ export async function withVeryfrontPlatformRemoteTools(input: {
             detail: "Terminal tool context does not match the source run",
           });
         }
-        return await source.executeTool(name, args, {
-          ...context,
-          projectId,
-          runId,
-          authToken,
-          agentId,
-          runIdBindsToolAuthorization: true,
-        });
+        return await source.executeTool(
+          name,
+          args,
+          inheritTerminalRunControl(context, {
+            ...context,
+            projectId,
+            runId,
+            authToken,
+            agentId,
+            runIdBindsToolAuthorization: true,
+          }),
+        );
       },
     }));
   }

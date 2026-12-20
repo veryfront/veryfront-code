@@ -173,7 +173,7 @@ describe("default research artifact support", () => {
         error: {
           output: {
             error: "tool_error",
-            message: "File already exists: research/ai-coding-agents/sources.md",
+            condition: { slug: "resource-already-exists" },
           },
         },
       }),

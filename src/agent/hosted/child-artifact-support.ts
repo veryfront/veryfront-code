@@ -185,6 +185,13 @@ function isHostedChildCreateFileAlreadyExistsResultAtDepth(
     return false;
   }
 
+  // A structured condition decides on its own: a refusal with any other slug
+  // (a `concurrency-error`, say) is never retried as an update, whatever its text says.
+  const conditionSlug = readConditionSlug(result);
+  if (conditionSlug !== undefined) {
+    return conditionSlug === "resource-already-exists";
+  }
+
   if (
     typeof result.message === "string" &&
     privateArtifactText.match(result.message, CREATE_FILE_ALREADY_EXISTS_PATTERN) !== null
@@ -200,6 +207,12 @@ function isHostedChildCreateFileAlreadyExistsResultAtDepth(
   }
 
   return hasAlreadyExistsContentPart(result.content);
+}
+
+function readConditionSlug(result: Record<string, unknown>): string | undefined {
+  const meta = isRecord(result._meta) ? result._meta : undefined;
+  const condition = isRecord(meta?.condition) ? meta.condition : result.condition;
+  return isRecord(condition) && typeof condition.slug === "string" ? condition.slug : undefined;
 }
 
 function hasAlreadyExistsContentPart(content: unknown): boolean {

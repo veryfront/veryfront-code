@@ -16,6 +16,7 @@ import {
 
 function fixture(publicKeyPem: string) {
   let allocations = 0, requests = 0, writers = 0;
+  const requestedPaths: string[] = [];
   const unavailable = () => {
     throw new Error("Unexpected allocator request");
   };
@@ -71,13 +72,19 @@ function fixture(publicKeyPem: string) {
     modelLimits: { maxCalls: 10, maxConcurrentCalls: 2, maxOutputTokens: 4096, maxSteps: 20 },
     toolLimits: { maxCalls: 20, maxConcurrent: 2 },
     maxActive: 1,
-    fetch: () => {
+    fetch: (value) => {
       requests++;
+      requestedPaths.push(new URL(value instanceof Request ? value.url : String(value)).pathname);
       throw new Error("Unauthenticated execution must not reach the API");
     },
     resolveProvider: () => "anthropic",
   };
-  return { input, counts: () => ({ allocations, requests }), writerCalls: () => writers };
+  return {
+    input,
+    counts: () => ({ allocations, requests }),
+    requestedPaths: () => [...requestedPaths],
+    writerCalls: () => writers,
+  };
 }
 Deno.test("installed canonical service rejects writer authority before API admission or allocation", async () => {
   const base = invocation();
@@ -178,10 +185,8 @@ Deno.test("composed capabilities authenticate exact source namespace and do no A
     assertEquals(service.ready, true);
     const response = await service.capabilities.handle(request());
     assertEquals(response.status, 200);
-    assertEquals(await response.json(), {
-      project_id: projectId,
-      capabilities: { account_agent_publications: { version: 2 } },
-    });
+    // A single-project broker does not offer publication chats unless opted in.
+    assertEquals(await response.json(), { project_id: projectId, capabilities: {} });
     assertEquals((await service.capabilities.handle(request(body, "invalid"))).status, 401);
     assertEquals(
       (await service.capabilities.handle(
@@ -317,7 +322,6 @@ Deno.test("agent configuration capability acknowledges only exact composed insta
         assertEquals(await response.json(), {
           project_id: reference.projectId,
           capabilities: {
-            account_agent_publications: { version: 2 },
             agent_execution_configuration: {
               version: 1,
               ...(scenario === "discovery" ? {} : { reference }),
@@ -378,10 +382,117 @@ Deno.test("composed agent/run metadata uses the installed run registry without a
     assertEquals(response.status, 200);
     const document = await response.json();
     assertEquals(document.capabilities.project_run_execution.reference, reference);
-    assertEquals(document.capabilities.account_agent_publications.version, 2);
+    assertEquals(document.capabilities.account_agent_publications, undefined);
     assertEquals(confirmations, 1);
     assertEquals(f.counts(), { allocations: 0, requests: 0 });
   } finally {
     await service.close();
+  }
+});
+
+Deno.test("installed service advertises bound publication runs only when opted in", async () => {
+  const path = CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH;
+  const body = JSON.stringify({
+    requestId: "publication-capability",
+    projectId,
+    surface: "studio",
+  });
+  const signed = await createControlPlaneSignature(body, {
+    projectId,
+    audience: "demo-project",
+    requestId: "publication-capability",
+    requestMethod: "POST",
+    requestPath: path,
+  });
+  for (const optedIn of [false, true]) {
+    const f = fixture(signed.publicKeyPem);
+    const service = createInstalledCanonicalAgentService({
+      ...f.input,
+      ...(optedIn ? { accountAgentPublications: true as const } : {}),
+    });
+    try {
+      const response = await service.capabilities.handle(
+        new Request("https://broker.test" + path, {
+          method: "POST",
+          body,
+          headers: { "x-veryfront-control-plane-jws": signed.jws },
+        }),
+      );
+      assertEquals(response.status, 200);
+      assertEquals(
+        (await response.json()).capabilities,
+        optedIn ? { account_agent_publications: { version: 3 } } : {},
+      );
+      assertEquals(f.counts(), { allocations: 0, requests: 0 });
+    } finally {
+      await service.close();
+    }
+  }
+});
+
+Deno.test("installed service runs a bound publication dispatch only when opted in", async () => {
+  const base = invocation();
+  const consumer = "00000000-0000-4000-8000-000000000093";
+  const canonicalRunId = "30000000-3000-4000-8000-300000000001";
+  for (const optedIn of [false, true]) {
+    const signed = await signedRequest(
+      invocation({
+        run: {
+          ...base.run,
+          eventCursor: { canonicalRunId, latestEventId: 1, latestExternalEventSequence: 1 },
+          project: {
+            projectId: consumer,
+            projectSlug: "consumer",
+            runtimeTargetKind: "main_branch",
+            runtimeTargetBranchName: "main",
+          },
+        },
+        sourceProject: {
+          projectId,
+          projectSlug: "demo-project",
+          runtimeTargetKind: "environment",
+          runtimeTargetEnvironmentId: "00000000-0000-4000-8000-000000000098",
+          runtimeTargetEnvironmentName: "production",
+        },
+        agentEntrypoint: { path: "agents/selected.ts" },
+        projectEventPersistence: {
+          mode: "runtime-owned-v1",
+          canonicalRunId,
+          latestEventId: 1,
+          latestExternalEventSequence: 1,
+        },
+        accountAgentPublication: {
+          version: 1,
+          accountId: "00000000-0000-4000-8000-000000000097",
+          publicationId: "00000000-0000-4000-8000-000000000096",
+          publicationAccessKey: "access-key",
+          executionProjectId: consumer,
+          sourceProjectId: projectId,
+          releaseId: "release-1",
+          agentId: "builder",
+          requestedByUserId: userId,
+        },
+      }),
+    );
+    signed.request.headers.set("x-veryfront-run-terminal-token", "synthetic-terminal");
+    const f = fixture(signed.publicKeyPem);
+    f.input.auth.verifyRunEventAppendToken = async () => ({ verified: true });
+    f.input.auth.verifyRunTerminalToken = async () => true;
+    const service = createInstalledCanonicalAgentService({
+      ...f.input,
+      ...(optedIn ? { accountAgentPublications: true as const } : {}),
+    });
+    try {
+      const response = await service.handle(signed.request);
+      // Without the opt-in the scope check refuses it before any API call. With
+      // it, the run passes the scope check and reads its own lifecycle from the
+      // API, which this fixture then refuses.
+      if (!optedIn) assertEquals(response.status, 403);
+      assertEquals(f.requestedPaths(), optedIn ? [`/runs/${canonicalRunId}`] : []);
+      assertEquals(f.counts().allocations, 0);
+    } finally {
+      await service.close();
+      await service.settled;
+    }
   }
 });

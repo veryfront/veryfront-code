@@ -11,6 +11,10 @@ import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
 import {
+  copyActsForPeopleDeclaration,
+  snapshotActsForPeople,
+} from "#veryfront/tool/acts-for-person.ts";
+import {
   type EagerLoadingConfigFields,
   normalizeEagerLoadingConfig,
 } from "../eager-loading-config.ts";
@@ -189,6 +193,15 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     deniedTools: v.array(v.string().min(1)).optional(),
     delegates: v.array(v.string().min(1)).optional(),
     mcpServers: v.array(getRuntimeAgentMcpServerConfigSchema()).optional(),
+    /**
+     * Preview, not yet active: delegated capabilities the agent may use for the person a run acts
+     * for. `agent()` checks each name and its group when the definition becomes an agent.
+     */
+    actsForPeople: v.object({
+      read: v.array(v.string().min(1).max(128)).max(64).optional(),
+      write: v.array(v.string().min(1).max(128)).max(64).optional(),
+      sensitive: v.array(v.string().min(1).max(128)).max(64).optional(),
+    }).strict().optional(),
   })
 );
 
@@ -401,6 +414,9 @@ export function parseRuntimeAgentMarkdownDefinition(
     ? parseMcpServers(attrs.mcpServers)
     : undefined;
 
+  const actsForPeopleValue = readOptionalAlias(attrs, "acts-for-people", "actsForPeople");
+  const actsForPeople = snapshotActsForPeople(actsForPeopleValue, parsedInput.id);
+
   const definition = {
     id: parsedInput.id,
     name,
@@ -428,6 +444,9 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(deniedTools === undefined ? {} : { deniedTools }),
     ...(delegates === undefined ? {} : { delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(actsForPeople) }),
   };
   objectSetPrototypeOf(definition, null);
   return getRuntimeAgentMarkdownDefinitionSchema().parse(definition);

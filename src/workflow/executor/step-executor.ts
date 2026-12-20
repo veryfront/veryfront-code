@@ -277,6 +277,17 @@ export class StepExecutor {
         detail: `Step "${node.id}" must configure exactly one of 'agent' or 'tool'`,
       });
     }
+    // A delegated agent node is admitted as a child run before the agent is resolved,
+    // so an unknown agent would surface as the admission's refusal. Refuse it here,
+    // naming the step and the agent, before anything is admitted.
+    if (
+      !prepared && typeof config.agent === "string" && this.config.runAgentNode &&
+      this.config.agentRegistry && !this.config.agentRegistry.get(config.agent)
+    ) {
+      throw AGENT_NOT_FOUND.create({
+        detail: `Step ${node.id} calls agent ${config.agent}, which does not exist in this project`,
+      });
+    }
 
     if (config.retry) {
       validateRetryConfig(config.retry);

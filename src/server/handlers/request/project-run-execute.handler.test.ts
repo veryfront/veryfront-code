@@ -1973,6 +1973,22 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     ]);
   });
 
+  it("reports a workflow that calls a missing agent as AGENT_NOT_FOUND", async () => {
+    const message = "Step todo calls agent replace-me, which does not exist in this project";
+
+    const missing = await executeFailedWorkflow(
+      { message, code: "AGENT_NOT_FOUND" },
+      "run_workflow_missing_agent",
+    );
+    assertEquals(missing.success, false);
+    assertEquals(missing.error_code, "AGENT_NOT_FOUND");
+    assertStringIncludes(missing.error, message);
+
+    const generic = await executeFailedWorkflow({ message }, "run_workflow_generic_failure");
+    assertEquals(generic.success, false);
+    assertEquals(generic.error_code, undefined);
+  });
+
   it("fails the bridge response when parallel child-run waits exceed the aggregate cap", async () => {
     const childIds = (prefix: string) =>
       Array.from({ length: 600 }, (_, index) => `run_${prefix}_${index}`);
@@ -23319,3 +23335,34 @@ describe("workflow code steps on the run", () => {
     assertEquals(refused, 1);
   });
 });
+
+/** Execute a workflow run whose client reports it failed with `error`, and return the response body. */
+async function executeFailedWorkflow(
+  error: { message: string; code?: string },
+  runId: string,
+): Promise<Record<string, unknown> & { error: string }> {
+  const handler = new ProjectRunExecuteHandler(createDeps({
+    createWorkflowClient: () => failedWorkflowClient(error),
+  }));
+  const { request, publicKeyPem } = await signedRequest(
+    `/api/control-plane/runs/${runId}/execute`,
+    { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+  );
+  const result = await handler.handle(request, createCtx(publicKeyPem));
+  assertExists(result.response);
+  return await result.response.json();
+}
+
+function failedWorkflowClient(error: { message: string; code?: string }) {
+  return {
+    statePersistence: "durable" as const,
+    register: () => {},
+    start: (_workflowId: string, _input: unknown, options?: { runId?: string }) =>
+      Promise.resolve({ runId: options?.runId ?? "workflow-run" }),
+    getRun: () =>
+      Promise.resolve({ status: "failed", nodeStates: {}, pendingApprovals: [], error }),
+    getPendingEventWaits: () => Promise.resolve([]),
+    cancel: () => Promise.resolve(),
+    destroy: () => Promise.resolve(),
+  };
+}

@@ -1,5 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { createTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import {
+  createTerminalRunControl,
+  inheritTerminalRunControl,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
 import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -16,10 +19,13 @@ const EVENT_TOKEN = "x-veryfront-run-event-token";
 const DENIED = "[authorization-denied] A signed current run event writer authority is required";
 const PROJECT_ENDPOINT = "https://api.example/projects/project-1/mcp";
 
-const rootContext = () => ({
-  ...createTerminalRunControl({ runId: "run-1" }).context,
-  projectId: "project-1",
-});
+/** A host-made copy of a context, which keeps its terminal associations. */
+function copyContext(context: object, fields: Record<string, unknown>) {
+  return inheritTerminalRunControl(context, { ...context, ...fields });
+}
+
+const rootContext =
+  () => (createTerminalRunControl({ runId: "run-1", projectId: "project-1" }).context);
 
 function platformSource(eventToken: string | undefined, headers?: Record<string, string>) {
   const request = {
@@ -82,8 +88,8 @@ describe("hosted project MCP writer authority", () => {
       const context of [
         undefined,
         { runId: "run-1", projectId: "project-1" },
-        { ...rootContext(), projectId: "project-2" },
-        { ...createTerminalRunControl({ runId: "run-2" }).context, projectId: "project-1" },
+        copyContext(rootContext(), { projectId: "project-2" }),
+        createTerminalRunControl({ runId: "run-2", projectId: "project-1" }).context,
       ]
     ) {
       const { sent, denied } = await callPlatform(source, context);
@@ -94,10 +100,7 @@ describe("hosted project MCP writer authority", () => {
   it("never forwards run authority to a child or delegated run", async () => {
     const source = platformSource("event-token");
     const root = rootContext();
-    const child = {
-      ...createTerminalRunControl({ runId: "run-child" }).context,
-      projectId: "project-1",
-    };
+    const child = createTerminalRunControl({ runId: "run-child", projectId: "project-1" }).context;
     const inherited = bindRuntimeRemoteToolSourcesToCredentialOwner([source], root)![0]!;
     const unowned = bindRuntimeRemoteToolSourcesToCredentialOwner([source], {
       runId: "run-1",

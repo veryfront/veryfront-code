@@ -376,12 +376,6 @@ const RUN_EVENT_WRITER_V2_SCOPES = ["agent-runs:events:append"] as const;
 const PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE = "project_scoped_service_account";
 // veryfront-api `RUNTIME_SCOPES.runsCancel`.
 const PROJECT_CANCELLATION_SCOPES = ["projects:read"] as const;
-// veryfront-api `AUTHENTICATED_USER_SCOPES`, the whole scope set
-// `mintAuthenticatedUserToken` puts on a projectless cancellation bearer. This
-// list is duplicated rather than imported because the API is a separate
-// deployment unit with no shared package; the contract fixture is what forces
-// the two to stay equal.
-const AUTHENTICATED_USER_CANCELLATION_SCOPES = ["read", "write", "delete"] as const;
 // The narrow projectless bearer (veryfront-issue-inbox#4914), minted by
 // veryfront-api `mintProjectlessRunCancellationToken` when the producer's
 // `PROJECTLESS_RUN_CANCELLATION_TOKEN_MODE` is `cancellation_only`. It names
@@ -391,8 +385,10 @@ const AUTHENTICATED_USER_CANCELLATION_SCOPES = ["read", "write", "delete"] as co
 // too (veryfront-issue-inbox#4962): it identifies nobody on any other route.
 // Only the request the run cancellation route authenticates, registered with
 // `admitRunCancellationBearer`, passes, and `verifyRunCancellationToken` then
-// decides. The session shape above stays accepted until every producer has
-// switched.
+// decides. It is the only projectless cancellation bearer: the legacy shape, a
+// plain user session (`mintAuthenticatedUserToken`) with no `tokenUse`, is
+// refused for cancellation now that every producer mints this one
+// (veryfront-api#8824).
 const PROJECTLESS_RUN_CANCELLATION_TOKEN_USE = "projectless_run_cancellation";
 const PROJECTLESS_RUN_CANCELLATION_SCOPES: readonly string[] = [];
 
@@ -1208,17 +1204,11 @@ export function createHostedServiceAuth(
     ) return "scope";
     // The cancellation-only bearer: its own use and an empty scope. Session
     // scopes under this use, or this use's empty scope without it, are not
-    // a shape the API mints.
-    if (tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE) {
-      return authorityDenial(
-        hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES),
-      );
-    }
-    // The legacy projectless bearer is a plain user session, which carries
-    // no `tokenUse` at all.
+    // a shape the API mints. A plain user session, which carries no
+    // `tokenUse`, is not cancellation authority.
     return authorityDenial(
-      tokenUse === undefined &&
-        hasExactCancellationScopes(scope, AUTHENTICATED_USER_CANCELLATION_SCOPES),
+      tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE &&
+        hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES),
     );
   }
 

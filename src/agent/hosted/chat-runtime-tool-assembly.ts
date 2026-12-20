@@ -92,6 +92,7 @@ import {
   FORM_INPUT_TOOL_ID,
   LOAD_SKILL_TOOL_ID,
 } from "../platform-tool-names.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const arrayIncludes = Array.prototype.includes;
@@ -837,7 +838,7 @@ function withHostedKnowledgeExecutionContext(
   const releaseId = knowledgeContextValue(taskContext, "releaseId");
   const environmentName = knowledgeContextValue(taskContext, "environmentName");
   const apiUrl = knowledgeContextValue(taskContext, "apiUrl");
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     authToken: typeof authToken === "string" && authToken ? authToken : undefined,
     apiUrl: typeof apiUrl === "string" && apiUrl ? apiUrl : undefined,
@@ -849,7 +850,7 @@ function withHostedKnowledgeExecutionContext(
       ? environmentName
       : undefined,
     branch: branch ?? null,
-  };
+  });
 }
 
 function createHostedKnowledgeSource(

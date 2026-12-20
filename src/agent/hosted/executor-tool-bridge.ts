@@ -47,6 +47,7 @@ import {
   isExecutorToolSettledFailure,
   parseExecutorToolData,
 } from "#veryfront/agent/hosted/executor-tool-schema.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const isArray = Array.isArray;
@@ -162,7 +163,7 @@ export function createExecutorToolBroker(options: {
       list: capability.source.listTools,
       execute: capability.source.executeTool,
       allowed,
-      context: { ...capability.context },
+      context: inheritTerminalRunControl(capability.context, { ...capability.context }),
       publisher: capability.context.publishDataEvent,
       publisherReceiver: capability.context,
       retired: capability.retired,
@@ -305,12 +306,12 @@ export function createExecutorToolBroker(options: {
           }
         },
         context: capability.projectContext === "skill"
-          ? {
+          ? inheritTerminalRunControl(capability.context, {
             ...capability.context,
             activeSkillId: undefined,
             activeSkillToolAvailability: undefined,
             ...call?.projectContext,
-          }
+          })
           : capability.context,
         observedSkillBodies: skillObservation?.observedSkillBodies() ?? [],
         publisher: capability.publisher,
@@ -454,7 +455,7 @@ async function* callWithProgress(options: {
   const assertPublicationHealthy = () => {
     if (failed) throw failure;
   };
-  const context: ToolExecutionContext = {
+  const context: ToolExecutionContext = inheritTerminalRunControl(options.context, {
     ...options.context,
     toolCallId: options.correlation.toolCallId,
     progressToken: options.correlation.progressToken,
@@ -519,7 +520,7 @@ async function* callWithProgress(options: {
         throw error;
       }
     },
-  };
+  });
   // Only host-verified observations count; executor-side state never crosses the channel.
   setProviderObservedSkillBodies(context, options.observedSkillBodies);
   const started = chainPrivatePromise(resolvePrivatePromise(), () => {

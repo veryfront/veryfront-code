@@ -6,6 +6,7 @@ export {
 } from "./managed-broker-ingress.ts";
 /** Managed broker composition without project runtime or application imports. */
 export { createCanonicalManagedBrokerHandler } from "./canonical-managed-broker.ts";
+export type { ManagedBrokerRunScope } from "./publication-run-scope.ts";
 export {
   createManagedExecutorBroker,
   type ManagedExecutorBrokerOptions,

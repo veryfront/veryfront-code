@@ -3,7 +3,10 @@ import {
   resolveCalledPlatformToolName,
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
-import { bindTerminalRunCredentialOwner } from "./terminal-run-control.ts";
+import {
+  bindTerminalRunCredentialOwner,
+  inheritTerminalRunControl,
+} from "./terminal-run-control.ts";
 import {
   createLivePlatformMcpSource,
   platformMcpLegacyName,
@@ -512,7 +515,7 @@ function withBoundRemoteToolContext(
   boundContext: ToolExecutionContext,
   keys: readonly (typeof REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS)[number][],
 ): ToolExecutionContext {
-  const mergedContext = { ...(context ?? {}) };
+  const mergedContext = inheritTerminalRunControl(context, { ...context });
   for (const key of keys) {
     if (key === "runIdBindsToolAuthorization") {
       if (boundContext.runId === undefined) continue;
@@ -583,7 +586,7 @@ function withServerProject(
   context: ToolExecutionContext | undefined,
   projectId: string,
 ): ToolExecutionContext {
-  return { ...(context ?? {}), projectId };
+  return inheritTerminalRunControl(context, { ...context, projectId });
 }
 
 function withoutProjectReference(args: unknown): Record<string, unknown> {

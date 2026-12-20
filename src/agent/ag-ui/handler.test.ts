@@ -1678,6 +1678,44 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(captured, [searchFirst, undefined]);
   });
 
+  it("fails a deployed run whose agent names platform tools it cannot load", async () => {
+    // The agent shape a build wrote for a knowledge agent: platform tool names,
+    // no knowledge selector. Without a platform source the run used to reach
+    // the model with no tools and answer from memory.
+    const toolChoices: unknown[] = [];
+    const deployedAgent = createEphemeralAgent({
+      id: "ag-ui-unloadable-platform-tools",
+      system: "Answer only from the book knowledge.",
+      tools: { veryfront__get_file: true, veryfront__search_knowledge: true },
+      resolveModelTransport: () =>
+        Promise.resolve({ model: createKnowledgeSearchProbeModel(toolChoices, ["answer"]) }),
+    });
+    const response = await createAgUiHandler({ agent: deployedAgent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runId: "run_unloadable_platform_tools",
+          threadId: crypto.randomUUID(),
+          messages: [{
+            id: "msg-1",
+            role: "user",
+            parts: [{ type: "text", text: "How does Father Mapple get into his pulpit?" }],
+          }],
+        }),
+      }),
+    );
+    const frames = parseSseFrames(await response.text());
+
+    const runError = frames.find((frame) => frame.event === "RunError");
+    assertStringIncludes(
+      String(runError?.payload.message),
+      "cannot load: veryfront__get_file, veryfront__search_knowledge.",
+    );
+    assertEquals(frames.some((frame) => frame.event === "TextMessageContent"), false);
+    assertEquals(toolChoices, []);
+  });
+
   it("leaves the first step unconstrained when a knowledge agent opts out of searching first", async () => {
     const toolChoices: unknown[] = [];
     const body = await runKnowledgeAgentTurn(
