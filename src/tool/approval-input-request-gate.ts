@@ -69,12 +69,19 @@ interface InputRequestResource {
   created_at?: string | null;
   expires_at?: string | null;
   resolved_at?: string | null;
-  metadata?: { tool_call_occurrence?: unknown } | null;
+  metadata?: { tool_call_occurrence?: unknown; mcp_server_id?: unknown } | null;
   response?: {
     values?: Record<string, unknown>;
     // A historical response may carry no authenticated actor, only `type: "unavailable"`.
     actor?: { type: string; id?: string };
   } | null;
+}
+
+/** What recovery compares of a gated call, besides its call id, rules, window and occurrence. */
+interface GatedCall {
+  toolName: string;
+  input: unknown;
+  mcpServerId?: string;
 }
 
 interface InputRequestPage {
@@ -305,14 +312,14 @@ export function createInputRequestApprovalGate(
       },
     );
   /**
-   * Every request on the run about this exact call: the same tool call id, tool, arguments and rules, open no
-   * longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
+   * Every request on the run about this exact call: the same tool call id, tool, MCP server, arguments and rules,
+   * open no longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
    * any, as only an explicit resume may. An approval never carries over to other arguments.
    */
   const matching = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     occurrence: string | undefined | null,
@@ -332,6 +339,9 @@ export function createInputRequestApprovalGate(
         const item = items[index]!;
         const matchesCall = item.tool_call_id === toolCallId &&
           item.tool_call?.name === request.toolName &&
+          // An approval for one MCP server never authorizes the same call on another, nor a local
+          // tool's call on a server (a request without a server id was asked for no server).
+          item.metadata?.mcp_server_id === request.mcpServerId &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
           // A request asked under another policy (a shorter step-up, say) never stands in for this one.
           sameRules(item.responder_rules, rules) &&
@@ -356,7 +366,7 @@ export function createInputRequestApprovalGate(
   const recover = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     occurrence: string | undefined,
@@ -388,7 +398,7 @@ export function createInputRequestApprovalGate(
   const adopt = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     signal?: AbortSignal,
@@ -461,16 +471,18 @@ export function createInputRequestApprovalGate(
     // part of the key, so a call with other arguments never replays this call's request. So are the
     // rules recovery compares: a wrapper whose inner gate names other approvers asks them anew.
     const argumentsHash = await computeHash(canonicalJson(request.input));
-    const callHash = await computeHash(
-      privateJsonStringify([
-        options.runId,
-        toolCallId,
-        request.toolName,
-        occurrence ?? null,
-        argumentsHash,
-        canonicalJson(rules),
-      ])!,
-    );
+    // The MCP server is part of the key only when there is one, so a call without one keeps the
+    // key it always had and an earlier attempt's request still replays.
+    const callIdentity: unknown[] = [
+      options.runId,
+      toolCallId,
+      request.toolName,
+      occurrence ?? null,
+      argumentsHash,
+      canonicalJson(rules),
+    ];
+    if (request.mcpServerId !== undefined) callIdentity[callIdentity.length] = request.mcpServerId;
+    const callHash = await computeHash(privateJsonStringify(callIdentity)!);
     const summary = fillToolApprovalSummary(request.policy.summary, request.input);
     if (request.policy.summary !== undefined && summary === undefined) {
       // Never log the arguments: they can be private.
@@ -513,7 +525,7 @@ export function createInputRequestApprovalGate(
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
-        // Keyed by run, tool call, tool, occurrence and arguments, so a retry after a lost response
+        // Keyed by run, tool call, tool, MCP server, occurrence and arguments, so a retry after a lost response
         // gets the committed request back instead of a conflict with it.
         headers: {
           "Idempotency-Key": `tool-approval:${callHash}`,
@@ -528,7 +540,16 @@ export function createInputRequestApprovalGate(
           tool_call: { name: request.toolName, arguments: request.input },
           // This gate reads the decision itself; the gated call never parks for a tool result.
           delivery: "none",
-          ...(occurrence ? { metadata: { tool_call_occurrence: occurrence } } : {}),
+          ...(occurrence || request.mcpServerId !== undefined
+            ? {
+              metadata: {
+                ...(occurrence ? { tool_call_occurrence: occurrence } : {}),
+                ...(request.mcpServerId !== undefined
+                  ? { mcp_server_id: request.mcpServerId }
+                  : {}),
+              },
+            }
+            : {}),
           expires_at: apply(dateToISOString, new IntrinsicDate(expiresAt), []) as string,
         }),
       });
