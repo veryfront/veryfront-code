@@ -100,6 +100,54 @@ it("defaultHostedInvokeAgentInputSchema accepts child-agent selection", () => {
   );
 });
 
+it("defaultHostedInvokeAgentInputSchema accepts a model call that omits description", () => {
+  // Shape of a real model call that the runtime used to refuse before any child run started.
+  const modelCall = {
+    prompt: "Synthesize the child findings in the root voice.",
+    context: { source: "notes" },
+    agent_id: "child-agent",
+    result_mode: "summary" as const,
+  };
+  assertEquals(defaultHostedInvokeAgentInputSchema.parse(modelCall), modelCall);
+
+  const jsonSchema = schemaToJsonSchema(getDefaultHostedInvokeAgentInputSchema());
+  assertEquals(jsonSchema.required?.includes("description") ?? false, false);
+  assertEquals(jsonSchema.required?.includes("agent_id"), true);
+});
+
+it("invoke_agent resolves a missing description before selecting the child agent", async () => {
+  const seenDescriptions: string[] = [];
+  const invokeTool = createDefaultHostedInvokeAgentTool(createTestOptions({
+    options: {
+      resolveChildAgentId: (input) => {
+        seenDescriptions.push(input.description);
+        throw new Error("stop after child selection");
+      },
+    },
+  }));
+
+  for (
+    const call of [
+      { prompt: "Synthesize the child findings in the root voice please." },
+      { description: "  ", prompt: "Review auth" },
+      { description: " inspect auth ", prompt: "Inspect auth flow." },
+      { prompt: "   " },
+    ]
+  ) {
+    await assertRejects(
+      () => invokeTool.execute({ ...call, context: {}, agent_id: "child-agent" }),
+      Error,
+      "stop after child selection",
+    );
+  }
+  assertEquals(seenDescriptions, [
+    "Synthesize the child findings in",
+    "Review auth",
+    "inspect auth",
+    "Delegated task",
+  ]);
+});
+
 it("invoke_agent exposes provider-compatible selection bounds and preserves runtime nonblank validation", () => {
   const inputSchema = getDefaultHostedInvokeAgentInputSchema();
   const jsonSchema = schemaToJsonSchema(inputSchema);

@@ -1232,6 +1232,7 @@ export {
 export {
   DEFAULT_HOSTED_CHILD_AGENT_ID,
   type HostedChildForkRuntimeConfig,
+  type HostedChildForkToolCallInput,
   type HostedChildForkToolInput,
   hostedChildForkToolInputSchema,
   resolveHostedChildForkRuntimeConfig,
@@ -1259,6 +1260,7 @@ export {
   type DefaultHostedInvokeAgentProjectRefresh,
   type DefaultHostedInvokeAgentProjectRefresh as DefaultAgentServiceInvokeAgentProjectRefresh,
   defaultHostedInvokeAgentSelectionSchema,
+  type DefaultHostedInvokeAgentToolCallInput,
   type DefaultHostedInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolOptions as DefaultAgentServiceInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolResult,
