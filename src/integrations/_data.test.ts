@@ -141,7 +141,6 @@ describe("integration endpoint specs", () => {
       ["hetzner", "create_server", "Create billable server"],
       ["fal", "run_model", "Run model (billed per run)"],
       ["fal", "queue_submit", "Submit queue request (billed per run)"],
-      ["stability-ai", "text_to_image", "Generate image (consumes credits)"],
       ["north-data", "get_person", "Get person (billed lookup)"],
       ["north-data", "suggest", "Suggest companies and people (unbilled)"],
       ["google-bigquery", "preview_table_data", "Preview table data without query charges"],
@@ -2048,6 +2047,28 @@ describe("integration endpoint specs", () => {
     );
     assertEquals(addComment.endpoint?.body?.pageId?.required, true);
     assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("calls only Stability AI endpoints that were not retired on 10 Dec 2026", () => {
+    // Stability retired the v1 engines list, v1 SDXL/SD 1.6 generation and
+    // every /v2beta/stable-image endpoint; v1 account and balance remain.
+    const stability = getConnector("stability-ai");
+    assert(stability.tools.length > 0);
+    for (const tool of stability.tools) {
+      const url = tool.endpoint?.url ?? "";
+      assert(
+        !/\/v1\/engines\/|\/v1\/generation\/|\/v2beta\/stable-image\//.test(url),
+        `${tool.id} calls retired endpoint ${url}`,
+      );
+    }
+    assertEquals(
+      getTool("stability-ai", "get_balance").endpoint?.url,
+      "https://api.stability.ai/v1/user/balance",
+    );
+    assertEquals(
+      getTool("stability-ai", "get_account").endpoint?.url,
+      "https://api.stability.ai/v1/user/account",
+    );
   });
 
   it("reads Langfuse traces and observations through the v2 observations endpoint", () => {

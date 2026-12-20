@@ -54569,8 +54569,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "stability-ai",
     "displayName": "Stability AI",
     "icon": "stability-ai.svg",
-    "description":
-      "Generate images with Stable Diffusion models and check engines, account, and credit balance via the Stability AI API",
+    "description": "Check your Stability AI account and credit balance",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -54589,26 +54588,6 @@ export const connectors: IntegrationConfig[] = [
       "docsUrl": "https://platform.stability.ai/account/keys",
     }],
     "tools": [{
-      "id": "stability-ai__list_engines",
-      "name": "List Engines",
-      "description": "List engines",
-      "requiresWrite": false,
-      "endpoint": {
-        "method": "GET",
-        "url": "https://api.stability.ai/v1/engines/list",
-        "response": {
-          "historicalSummary": {
-            "collectionKeys": ["engines"],
-            "collectionName": "engines",
-            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
-              "name": "description",
-              "maxLength": 200,
-            }],
-            "omitted": "provider-specific payload fields",
-          },
-        },
-      },
-    }, {
       "id": "stability-ai__get_balance",
       "name": "Get Balance",
       "description": "Get balance",
@@ -54620,83 +54599,11 @@ export const connectors: IntegrationConfig[] = [
       "description": "Get account",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.stability.ai/v1/user/account" },
-    }, {
-      "id": "stability-ai__text_to_image",
-      "name": "Text to Image",
-      "description": "Generate image (consumes credits)",
-      "requiresWrite": true,
-      "endpoint": {
-        "method": "POST",
-        "url": "https://api.stability.ai/v1/generation/{engine_id}/text-to-image",
-        "params": {
-          "engine_id": {
-            "type": "string",
-            "in": "path",
-            "description":
-              "Generation engine ID (see List Engines), e.g. stable-diffusion-xl-1024-v1-0",
-            "default": "stable-diffusion-xl-1024-v1-0",
-          },
-          "accept": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "Response format: application/json returns base64-encoded image artifacts; image/png returns raw bytes",
-            "default": "application/json",
-            "headerName": "Accept",
-          },
-        },
-        "body": {
-          "text_prompts": {
-            "type": "array",
-            "description":
-              'Prompt objects with text and optional weight (negative prompts use a negative weight), e.g. [{"text":"a lighthouse at dawn","weight":1}]',
-            "required": true,
-          },
-          "cfg_scale": {
-            "type": "number",
-            "description": "How strictly the diffusion process adheres to the prompt (0-35)",
-            "default": 7,
-          },
-          "width": {
-            "type": "number",
-            "description": "Image width in pixels (must be an allowed dimension for the engine)",
-            "default": 1024,
-          },
-          "height": {
-            "type": "number",
-            "description": "Image height in pixels (must be an allowed dimension for the engine)",
-            "default": 1024,
-          },
-          "samples": {
-            "type": "number",
-            "description": "Number of images to generate",
-            "default": 1,
-          },
-          "steps": {
-            "type": "number",
-            "description": "Number of diffusion steps (10-50)",
-            "default": 30,
-          },
-          "seed": { "type": "number", "description": "Random noise seed (0 = random)" },
-          "style_preset": {
-            "type": "string",
-            "description": "Style preset, e.g. photographic, digital-art, anime, cinematic",
-          },
-        },
-      },
     }],
     "prompts": [{
-      "id": "generate_image",
-      "title": "Generate an image",
-      "prompt":
-        "Generate an image with Stability AI from a prompt I provide and show me the seed used.",
-      "category": "ai",
-      "icon": "image",
-    }, {
       "id": "check_credits",
       "title": "Check my credits",
-      "prompt":
-        "Check my Stability AI credit balance and list the engines available to my account.",
+      "prompt": "Check my Stability AI credit balance and show my account details.",
       "category": "ai",
       "icon": "wallet",
     }],
@@ -54706,8 +54613,7 @@ export const connectors: IntegrationConfig[] = [
       "steps": [{
         "step": 1,
         "title": "Create a Stability AI account",
-        "description":
-          "Sign up at https://platform.stability.ai — new accounts receive 25 free credits, enough to test image generation.",
+        "description": "Sign up at https://platform.stability.ai.",
       }, {
         "step": 2,
         "title": "Create an API key",
@@ -54720,13 +54626,10 @@ export const connectors: IntegrationConfig[] = [
       }, {
         "step": 4,
         "title": "Verify access",
-        "description":
-          "Run the Get Balance tool to confirm the key works, then List Engines and try Text to Image with a simple prompt.",
+        "description": "Run the Get Balance tool to confirm the key works.",
       }],
       "notes": [
-        "Image generation is billed in credits per image — buy credits at https://platform.stability.ai/account/credits",
-        "Text to Image defaults the Accept header to application/json so images return as base64 artifacts (each with its seed and finishReason)",
-        "The newer v2beta Stable Image endpoints require multipart/form-data uploads and are not exposed here; tools use the JSON v1 generation API (SDXL)",
+        "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026; only the v1 account and balance endpoints are exposed here",
       ],
       "documentation": "https://platform.stability.ai/docs/api-reference",
     },
