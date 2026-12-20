@@ -9,6 +9,7 @@ import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertInstanceOf,
   assertRejects,
   assertStrictEquals,
   assertStringIncludes,
@@ -515,6 +516,7 @@ describe("agent factory", () => {
         '"knowledge/public/**"',
     );
     assertEquals(unscopedCalls, 0);
+    assertInstanceOf(error, Error);
     assertEquals(error.message.includes("unscoped"), false);
   });
 

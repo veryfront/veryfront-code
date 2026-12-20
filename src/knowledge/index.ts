@@ -591,14 +591,7 @@ export function normalizedProjectKnowledgeScopeGrantsAnyPath(
   return scope.includeAll || scope.includes.length > 0;
 }
 
-/**
- * Scope entries that grant paths but match none of `paths`.
- *
- * Only positive entries resolve to files, so `true`, `false` and exclusion
- * rules never appear in the result. An entry whose match is excluded by another
- * rule still counts as matched: exclusions narrow a resolved selector rather
- * than leaving it unresolved.
- */
+/** The scope matcher's view of a manifest path, or nothing when it rejects it. */
 function toMatchableKnowledgePath(path: string): string | undefined {
   try {
     return validateRelativeKnowledgePath(path, "Invalid knowledge path");
@@ -607,6 +600,14 @@ function toMatchableKnowledgePath(path: string): string | undefined {
   }
 }
 
+/**
+ * Scope entries that grant paths but match none of `paths`.
+ *
+ * Only positive entries resolve to files, so `true`, `false` and exclusion
+ * rules never appear in the result. An entry whose match is excluded by another
+ * rule still counts as matched: exclusions narrow a resolved selector rather
+ * than leaving it unresolved.
+ */
 export function findUnmatchedProjectKnowledgeScopeIncludes(
   selector: ProjectKnowledgeScopeSelector | undefined,
   paths: readonly string[],
@@ -651,6 +652,10 @@ function describeKnowledgeScopeEntry(pattern: string): string {
  * instead, naming the agent and every entry that resolved to no file.
  * `knowledge: true`, `knowledge: false` and exclusion rules select files
  * without naming them, so they never fail here.
+ *
+ * Only a lookup that reads a manifest reaches this. A native hosted agent
+ * stream resolves its scope in Veryfront Cloud's search endpoint, which returns
+ * results rather than a manifest, so that endpoint owns the same rule.
  */
 function assertAgentKnowledgeScopeMatchesFiles(
   selector: ProjectKnowledgeScopeSelector | undefined,
