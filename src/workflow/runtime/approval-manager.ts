@@ -6,7 +6,9 @@ import type {
   WorkflowContext,
   WorkflowRun,
 } from "../types.ts";
-import type { Schema, ValidationIssue } from "#veryfront/extensions/schema/index.ts";
+import type { JsonSchema, Schema, ValidationIssue } from "#veryfront/extensions/schema/index.ts";
+import { isOptionalSchema, schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { generateId, parseDuration } from "../types.ts";
 import {
   isSameWaitNodeExecution,
@@ -36,8 +38,35 @@ import {
 
 const logger = baseLogger.component("approval-manager");
 
-/** The input-free reason of each data mismatch: issue codes, never validator text or paths. */
-const approvalDataMismatchReasons = new WeakMap<object, string>();
+/**
+ * One refused field of an approval answer (veryfront-issue-inbox#5601). `path` holds only keys the
+ * responseSchema declares and array indexes (`[]` for the answer as a whole); `message` is a fixed
+ * text for the issue code. Neither repeats the answer.
+ */
+export interface ApprovalAnswerError {
+  path: (string | number)[];
+  message: string;
+}
+
+/** At most this many field errors travel with a refused approval answer. */
+export const MAX_APPROVAL_ANSWER_ERRORS = 20;
+const MAX_APPROVAL_ANSWER_ERROR_PATH_DEPTH = 32;
+const MAX_APPROVAL_ANSWER_ERROR_KEY_LENGTH = 200;
+
+const APPROVAL_ANSWER_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  invalid_type: "Wrong type",
+  too_small: "Too small or too short",
+  too_big: "Too big or too long",
+  invalid_format: "Wrong format",
+  invalid_value: "Not an allowed value",
+  unrecognized_keys: "Unknown field",
+};
+
+/** The input-free forms of each data mismatch: issue codes and declared paths, never validator text. */
+const approvalDataMismatches = new WeakMap<
+  object,
+  { reason: string; errors: ApprovalAnswerError[] }
+>();
 
 const VALIDATION_ISSUE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -55,29 +84,155 @@ export function describeApprovalDataIssues(issues: readonly ValidationIssue[]): 
 }
 
 /**
+ * The control plane stores at most this much JSON per schema; a larger one is
+ * reported as withheld. The control plane withholds one past its own bound too,
+ * so the two bounds drifting never refuses the pause.
+ */
+export const MAX_APPROVAL_RESPONSE_SCHEMA_BYTES = 16_384;
+
+/**
+ * The JSON Schema a pause publishes for an approval `responseSchema`, or undefined when it is
+ * withheld: an optional schema (a JSON Schema cannot say a decision may carry no data), one with no
+ * JSON form, or one over {@link MAX_APPROVAL_RESPONSE_SCHEMA_BYTES} (`onTooLarge` gets its size).
+ * It says what the runtime accepts, not what it returns, so an answer the runtime would coerce,
+ * such as "12" for a coerced number, is not refused.
+ */
+export function publishedApprovalResponseSchema(
+  schema: Schema<unknown>,
+  onTooLarge?: (bytes: number) => void,
+): JsonSchema | undefined {
+  if (isOptionalSchema(schema)) return undefined;
+  const jsonSchema = schemaToInputJsonSchema(schema);
+  if (!jsonSchema) return undefined;
+  const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
+  if (bytes <= MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) return jsonSchema;
+  onTooLarge?.(bytes);
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function declaredProperty(node: Record<string, unknown>, key: string): unknown {
+  const declared = key.length <= MAX_APPROVAL_ANSWER_ERROR_KEY_LENGTH &&
+    isRecord(node.properties) && Object.hasOwn(node.properties, key);
+  return declared ? (node.properties as Record<string, unknown>)[key] : undefined;
+}
+
+function declaredItem(node: Record<string, unknown>, index: number): unknown {
+  if (!Number.isSafeInteger(index) || index < 0) return undefined;
+  if (Array.isArray(node.prefixItems) && index < node.prefixItems.length) {
+    return node.prefixItems[index];
+  }
+  return isRecord(node.items) ? node.items : undefined;
+}
+
+/**
+ * Every schema `node` declares for `segment`: a named property or an array item, in `node` itself
+ * and in each `anyOf`, `oneOf` and `allOf` branch. Union variants can declare the same key
+ * differently, so all of them are followed.
+ */
+function declaredChildSchemas(node: unknown, segment: string | number): unknown[] {
+  if (!isRecord(node)) return [];
+  const own = typeof segment === "string"
+    ? declaredProperty(node, segment)
+    : declaredItem(node, segment);
+  const branches = ["anyOf", "oneOf", "allOf"].flatMap((keyword) => {
+    const value = node[keyword];
+    return Array.isArray(value) ? value : [];
+  });
+  return [
+    ...(own === undefined ? [] : [own]),
+    ...branches.flatMap((branch) => declaredChildSchemas(branch, segment)),
+  ];
+}
+
+function childValue(value: unknown, segment: string | number): unknown {
+  return typeof value === "object" && value !== null && Object.hasOwn(value, segment)
+    ? (value as Record<string | number, unknown>)[segment]
+    : undefined;
+}
+
+/**
+ * `path` up to the first segment that could come from the answer: a key `schema` does not declare,
+ * or an index the answer's own array does not have (a validator can report any number).
+ */
+function declaredPath(
+  schema: JsonSchema | undefined,
+  path: readonly (string | number)[],
+  data: unknown,
+): (string | number)[] {
+  const declared: (string | number)[] = [];
+  let nodes: unknown[] = [schema];
+  let value = data;
+  for (const segment of path.slice(0, MAX_APPROVAL_ANSWER_ERROR_PATH_DEPTH)) {
+    if (typeof segment === "number" && !(Array.isArray(value) && segment < value.length)) break;
+    nodes = nodes.flatMap((node) => declaredChildSchemas(node, segment));
+    if (nodes.length === 0) break;
+    declared.push(segment);
+    value = childValue(value, segment);
+  }
+  return declared;
+}
+
+function approvalAnswerErrorMessage(code: string | undefined, missing: boolean): string {
+  if (code === "invalid_type" && missing) return "Required";
+  return code !== undefined && Object.hasOwn(APPROVAL_ANSWER_ERROR_MESSAGES, code)
+    ? APPROVAL_ANSWER_ERROR_MESSAGES[code]!
+    : "Invalid value";
+}
+
+/**
+ * Name each refused field without repeating the answer. A path is cut at the first segment the
+ * published `schema` does not declare (a record key the answer chose), so the error lands on the
+ * nearest declared field; a withheld schema keeps no path. The message is a fixed text for the issue code, never the validator's.
+ */
+export function toApprovalAnswerErrors(
+  issues: readonly ValidationIssue[],
+  schema: JsonSchema | undefined,
+  data: unknown,
+): ApprovalAnswerError[] {
+  return issues.slice(0, MAX_APPROVAL_ANSWER_ERRORS).map((issue) => {
+    const path = declaredPath(schema, issue.path, data);
+    const missing = path.length === issue.path.length &&
+      path.reduce(childValue, data) === undefined;
+    return { path, message: approvalAnswerErrorMessage(issue.code, missing) };
+  });
+}
+
+/**
  * The error a decision gets when its `data` does not match the wait node's
  * `responseSchema`. Nothing was applied: the approval stays open for another
  * answer (veryfront-issue-inbox#5586). `message` goes to the caller that sent
- * the data; `reason` is the input-free form that may be logged or recorded.
+ * the data; `reason` and `errors` are the input-free forms that may be recorded.
  */
 export function createApprovalDataMismatch(
   approvalId: string,
   message: string,
   reason: string,
+  errors: ApprovalAnswerError[] = [],
 ): Error {
   const error = INVALID_ARGUMENT.create({
     detail:
       `Approval "${approvalId}" data does not match the wait node's responseSchema: ${message}`,
   });
-  approvalDataMismatchReasons.set(error, reason);
+  approvalDataMismatches.set(error, { reason, errors });
   return error;
 }
 
 /** The input-free reason `error` refused a decision's data, leaving the approval open. */
 export function approvalDataMismatchReason(error: unknown): string | undefined {
   return typeof error === "object" && error !== null
-    ? approvalDataMismatchReasons.get(error)
+    ? approvalDataMismatches.get(error)?.reason
     : undefined;
+}
+
+/** The refused fields of an approval data mismatch; `[]` for any other error. */
+export function approvalDataMismatchErrors(error: unknown): ApprovalAnswerError[] {
+  return typeof error === "object" && error !== null
+    ? approvalDataMismatches.get(error)?.errors ?? []
+    : [];
 }
 
 /** Default interval for checking expired approvals */
@@ -622,7 +777,18 @@ export class ApprovalManager {
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
     }
-    throw createApprovalDataMismatch(approval.id, message, describeApprovalDataIssues(issues));
+    let published: JsonSchema | undefined;
+    try {
+      published = publishedApprovalResponseSchema(schema);
+    } catch {
+      // Withheld from the pause as well: the errors below keep no path.
+    }
+    throw createApprovalDataMismatch(
+      approval.id,
+      message,
+      describeApprovalDataIssues(issues),
+      toApprovalAnswerErrors(issues, published, decision.data),
+    );
   }
 
   /** Wait for in-flight decision recovery without starting another scan. */

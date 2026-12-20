@@ -10209,18 +10209,17 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   it("keeps the run waiting on an approval whose answer does not match its responseSchema", async () => {
     const { client, calls } = resumableClient(waitingOnReview);
     const approve = client.approve;
-    client.approve = (runId, approvalId, approver, comment, data) => {
+    client.approve = async (runId, approvalId, approver, comment, data) => {
       if ((data as { amount?: unknown } | undefined)?.amount === "lots") {
         calls.push(["approve-refused"]);
-        return Promise.reject(
-          createApprovalDataMismatch(
-            approvalId,
-            'amount: Expected number, received "lots"',
-            "invalid_type",
-          ),
+        throw createApprovalDataMismatch(
+          approvalId,
+          'amount: Expected number, received "lots"',
+          "invalid_type",
+          [{ path: ["amount"], message: "Wrong type" }],
         );
       }
-      return approve(runId, approvalId, approver, comment, data);
+      return await approve(runId, approvalId, approver, comment, data);
     };
     const warnings: Array<{ message: string; context?: Record<string, unknown> }> = [];
     const events: Record<string, unknown>[] = [];
@@ -10290,6 +10289,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             node_id: "manager-review",
             // The validator's own message can quote the answer, so only the issue code reaches the run.
             reason: "invalid_type",
+            // veryfront-issue-inbox#5601: each refused field, by its declared path.
+            errors: [{ path: ["amount"], message: "Wrong type" }],
           },
         }],
       );
@@ -10299,6 +10300,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       assertExists(logged);
       assertEquals(logged.context?.nodeId, "manager-review");
       assertEquals(logged.context?.reason, "invalid_type");
+      assertEquals(Object.hasOwn(logged.context ?? {}, "errors"), false);
       assertEquals(JSON.stringify([events, warnings]).includes("lots"), false);
     } finally {
       unsubscribe();
