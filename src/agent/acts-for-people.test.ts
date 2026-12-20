@@ -340,28 +340,54 @@ describe("agent.md actsForPeople", () => {
 });
 
 describe("capability lists", () => {
-  it("classify each capability once, and cover every one the hosted delegated tools use", async () => {
-    const lists = [
-      ACTS_FOR_PEOPLE_READ_CAPABILITIES,
-      ACTS_FOR_PEOPLE_WRITE_CAPABILITIES,
-      ACTS_FOR_PEOPLE_SENSITIVE_CAPABILITIES,
-      ACTS_FOR_PEOPLE_FORBIDDEN_CAPABILITIES,
-    ];
-    const all: string[] = lists.flatMap((list) => [...list]);
-    // The API's contract has 28 delegated capabilities; every one is classified exactly once.
-    assertEquals(all.length, 28);
-    assertEquals(new Set(all).size, all.length);
+  // A copy of DELEGATED_USER_CAPABILITY_TIERS in veryfront-api's
+  // src/lib/auth/delegated-user-contract.ts. Update both together.
+  const API_CAPABILITY_TIERS: Record<string, "read" | "write" | "approval"> = {
+    "projects.search": "read",
+    "projects.open": "read",
+    "runs.list": "read",
+    "conversations.list": "read",
+    "inbox.read": "read",
+    "billing.read": "read",
+    "account.members.read": "read",
+    "projects.create": "write",
+    "agents.create": "approval",
+    "schedules.activate": "write",
+    "schedules.pause": "write",
+    "schedules.list": "read",
+    "input_requests.answer": "write",
+    "approvals.read": "read",
+    "agents.share": "approval",
+    "agents.audience.update": "approval",
+    "agents.unshare": "approval",
+    "agents.sharing.read": "read",
+    "account.invitations.create": "approval",
+    "deployments.promote": "approval",
+    "account.members.role.update": "approval",
+    "account.members.remove": "approval",
+    "account.seats.update": "approval",
+    "account.budgets.read": "read",
+    "account.budgets.update": "approval",
+    "account.api_keys.read": "read",
+    "account.api_keys.create": "approval",
+    "account.api_keys.revoke": "approval",
+  };
 
-    const source = await Deno.readTextFile(
-      new URL("./hosted/delegated-user-tools.ts", import.meta.url),
-    );
-    const used = new Set(
-      source.match(
-        /"(?:projects|runs|conversations|inbox|billing|account|schedules|input_requests|approvals|agents|deployments)\.[a-z_.]+"/g,
-      )?.map((literal) => literal.slice(1, -1)) ?? [],
-    );
-    for (const capability of used) {
-      assertEquals(all.includes(capability), true, `unclassified capability ${capability}`);
+  it("classify every API capability exactly once, each group holding its own tier", () => {
+    const groups: Array<[readonly string[], string | undefined]> = [
+      [ACTS_FOR_PEOPLE_READ_CAPABILITIES, "read"],
+      [ACTS_FOR_PEOPLE_WRITE_CAPABILITIES, "write"],
+      [ACTS_FOR_PEOPLE_SENSITIVE_CAPABILITIES, "approval"],
+      [ACTS_FOR_PEOPLE_FORBIDDEN_CAPABILITIES, undefined],
+    ];
+    const all = groups.flatMap(([list]) => [...list]);
+    assertEquals(new Set(all).size, all.length);
+    assertEquals([...all].sort(), Object.keys(API_CAPABILITY_TIERS).sort());
+    for (const [list, tier] of groups) {
+      if (tier === undefined) continue;
+      for (const capability of list) {
+        assertEquals(API_CAPABILITY_TIERS[capability], tier, capability);
+      }
     }
   });
 });
