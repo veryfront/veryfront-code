@@ -44,6 +44,38 @@ describe("agent/ag-ui-host-support", () => {
     assertEquals(parsed.tools, []);
   });
 
+  it("keeps the text of a message sent as an AG-UI content string", async () => {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: crypto.randomUUID(),
+        messages: [
+          { id: "sys-1", role: "system", content: "Be brief." },
+          { id: "msg-1", role: "user", content: "hello" },
+          {
+            id: "msg-2",
+            role: "user",
+            content: "ignored",
+            parts: [{ type: "text", text: "parts win" }],
+          },
+        ],
+      }),
+    });
+
+    const parsed = await parseAgUiRequest(request);
+    const messages = normalizeAgUiMessages(parsed.messages);
+
+    assertEquals(
+      messages.map((message) => [message.role, message.parts]),
+      [
+        ["system", [{ type: "text", text: "Be brief." }]],
+        ["user", [{ type: "text", text: "hello" }]],
+        ["user", [{ type: "text", text: "parts win" }]],
+      ],
+    );
+  });
+
   it("returns a 400 Response from parseAgUiRequestOrError for invalid AG-UI payloads", async () => {
     const request = new Request("http://localhost/api/ag-ui", {
       method: "POST",
