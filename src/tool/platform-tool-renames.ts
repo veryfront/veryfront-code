@@ -48,6 +48,7 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
   ["get_account_agent_audience_people", "list_account_agent_audience_people"],
   ["get_conversation_analytics", "get_account_conversation_analytics"],
   ["list_connected_agents", "list_agent_runtimes"],
+  ["list_eval_run_projections", "list_eval_run_summaries"],
 ];
 
 // Selection, policy and dispatch read these translations, so they use captured
