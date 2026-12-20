@@ -10,9 +10,16 @@ import {
 } from "../../../../cli/test-utils/deploy-test-support.ts";
 import { createDeployProject } from "../../../../cli/shared/deployment/deploy-project.ts";
 
-const EXCHANGED_SESSION_TOKEN =
-  "eyJhbGciOiJSUzI1NiJ9.eyJ1c2VySWQiOiJ1XzEiLCJ0b2tlblVzZSI6ImVudmlyb25tZW50X2FjY2VzcyJ9.sig";
-const API_KEY_TOKEN = "vf_d157f0000000000000000000000000000000000";
+/** A JWT-shaped placeholder, assembled so no token literal sits in the source. */
+function unsignedJwt(payload: Record<string, unknown>): string {
+  const encode = (value: unknown) =>
+    btoa(JSON.stringify(value)).replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
+  return [encode({ alg: "RS256" }), encode(payload), "sig"].join(".");
+}
+
+const EXCHANGED_SESSION_TOKEN = unsignedJwt({ userId: "u_1", tokenUse: "environment_access" });
+/** An API key, which cannot pass the gate itself and so is exchanged first. */
+const API_KEY_TOKEN = `vf_${"0".repeat(40)}`;
 const PUSHED = "veryfront-source-snapshot-multiset-v1:pushed";
 const PREVIOUS = "veryfront-source-snapshot-multiset-v1:previous";
 
