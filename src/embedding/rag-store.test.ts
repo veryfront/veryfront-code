@@ -1915,6 +1915,9 @@ describe("ragStore", () => {
             },
           });
 
+          assertEquals(await knowledge.search("secret", { topK: 0 }), []);
+          await knowledge.search("secret", { topK: 8, threshold: 0 });
+          await knowledge.search("secret", { topK: 101, threshold: 0 });
           const result = await knowledge.retrieve("secret", { topK: 1, threshold: 0 });
           assertEquals(result.matches.map((match) => match.source), ["knowledge/allowed/topic.md"]);
         },
@@ -1922,7 +1925,7 @@ describe("ragStore", () => {
 
       const observedBody = observedBodies.at(-1);
       assert(observedBody !== undefined);
-      assertEquals(observedBody.limit, 75);
+      assertEquals(observedBodies.map((body) => body.limit), [8, 100, 1]);
       assertEquals(observedBody.model, { name: "demo", provider: "test" });
       const documentScope = observedBody.document_scope as Record<string, unknown> | undefined;
       assertEquals(documentScope?.version, 1);
