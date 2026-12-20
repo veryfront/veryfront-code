@@ -1195,19 +1195,17 @@ describe("ApprovalManager", () => {
         })
       );
       // veryfront-issue-inbox#5586: a caller can tell a bad answer from a failed decision.
-      // Its reason names the field and the issue code, never the validator's message or the answer.
-      assertEquals(
-        approvalDataMismatchReason(error),
-        "/correctedName: invalid_type; /confirmed: invalid_type",
-      );
+      // Its reason is the issue codes only: no validator message, no path, nothing from the answer.
+      assertEquals(approvalDataMismatchReason(error), "invalid_type");
       assertEquals(approvalDataMismatchReason(new Error("other")), undefined);
       assertEquals(
         describeApprovalDataIssues([
-          { path: ["card", 0], message: 'Rejected "4111 1111"', code: "custom" },
+          { path: ["byEmail", "ada@example.com"], message: 'Rejected "4111 1111"', code: "custom" },
           { path: [], message: "token=abc", code: "token=abc" },
           { path: ["note"], message: "bad" },
+          { path: ["other"], message: "bad", code: "custom" },
         ]),
-        "/card/0: custom; <root>: invalid; /note: invalid",
+        "custom, invalid",
       );
       assertEquals(describeApprovalDataIssues([]), "invalid");
 

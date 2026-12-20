@@ -29,7 +29,6 @@ import {
   PERMISSION_DENIED,
   RESOURCE_NOT_FOUND,
 } from "#veryfront/errors";
-import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import {
   formatSchemaValidationErrors,
   toSchemaValidationErrors,
@@ -37,23 +36,22 @@ import {
 
 const logger = baseLogger.component("approval-manager");
 
-/** The input-free reason of each data mismatch: field paths and issue codes, never validator text. */
+/** The input-free reason of each data mismatch: issue codes, never validator text or paths. */
 const approvalDataMismatchReasons = new WeakMap<object, string>();
 
 const VALIDATION_ISSUE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /**
- * Say where an answer failed without repeating it: `/amount: invalid_type`. A validator's message
- * can quote the submitted value, so only each issue's path and machine code are kept.
+ * Say why an answer failed without repeating any of it: `invalid_type, custom`. A validator's
+ * message can quote the submitted value and a path can hold a key the answer chose (a record keyed
+ * by email), so only each issue's machine code is kept, once.
  */
 export function describeApprovalDataIssues(issues: readonly ValidationIssue[]): string {
-  const errors = toSchemaValidationErrors(
-    issues.map((issue) => ({
-      path: issue.path,
-      message: issue.code && VALIDATION_ISSUE_CODE.test(issue.code) ? issue.code : "invalid",
-    })),
-  );
-  return sanitizeBoundedDiagnosticText(formatSchemaValidationErrors(errors) || "invalid");
+  const codes = new Set<string>();
+  for (const issue of issues) {
+    codes.add(issue.code && VALIDATION_ISSUE_CODE.test(issue.code) ? issue.code : "invalid");
+  }
+  return codes.size > 0 ? [...codes].join(", ") : "invalid";
 }
 
 /**

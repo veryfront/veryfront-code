@@ -10216,7 +10216,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           createApprovalDataMismatch(
             approvalId,
             'amount: Expected number, received "lots"',
-            "/amount: invalid_type",
+            "invalid_type",
           ),
         );
       }
@@ -10288,8 +10288,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           kind: "workflow_approval_answer_refused",
           value: {
             node_id: "manager-review",
-            // The validator's own message can quote the answer, so it never reaches the run.
-            reason: "/amount: invalid_type",
+            // The validator's own message can quote the answer, so only the issue code reaches the run.
+            reason: "invalid_type",
           },
         }],
       );
@@ -10298,7 +10298,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       );
       assertExists(logged);
       assertEquals(logged.context?.nodeId, "manager-review");
-      assertEquals(logged.context?.reason, "/amount: invalid_type");
+      assertEquals(logged.context?.reason, "invalid_type");
       assertEquals(JSON.stringify([events, warnings]).includes("lots"), false);
     } finally {
       unsubscribe();

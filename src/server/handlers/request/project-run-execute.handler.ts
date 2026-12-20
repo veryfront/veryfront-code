@@ -2121,7 +2121,7 @@ async function applyResumeSignal(
 }
 
 /**
- * Put a refused approval answer on the run. `reason` names field paths and issue codes only, so
+ * Put a refused approval answer on the run. `reason` holds validation issue codes only, so
  * neither the event nor the log repeats the answer. Evidence, not control: a lost write is logged.
  */
 async function recordRefusedApprovalAnswer(
