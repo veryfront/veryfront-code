@@ -2114,6 +2114,14 @@ describe("integration endpoint specs", () => {
       getTool("greenhouse", "list_job_stages").endpoint?.url,
       "https://harvest.greenhouse.io/v3/job_interview_stages",
     );
+    for (const tool of greenhouse.tools.filter((t) => t.id?.startsWith("greenhouse__list_"))) {
+      assertEquals(tool.endpoint?.response?.linkCursor, "cursor");
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query");
+    }
+    assertEquals(
+      getTool("greenhouse", "list_job_stages").endpoint?.params?.jobId?.required,
+      undefined,
+    );
     const note = getTool("greenhouse", "add_candidate_note").endpoint;
     assertEquals(note?.url, "https://harvest.greenhouse.io/v3/notes");
     assertEquals(note?.body?.candidate_id?.required, true);

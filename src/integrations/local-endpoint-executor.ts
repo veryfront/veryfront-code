@@ -71,6 +71,9 @@ const removeEventListener = EventTarget.prototype.removeEventListener;
 const readableStreamCancel = ReadableStream.prototype.cancel;
 const RegExpConstructor = RegExp;
 const regexpTest = RegExp.prototype.test;
+const regexpExec = RegExp.prototype.exec;
+const stringSplit = String.prototype.split;
+const urlSearchParamsGetAll = URLSearchParams.prototype.getAll;
 const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")?.get;
@@ -1106,7 +1109,8 @@ async function executeTransportRequest(
   write = false,
   rawBinaryMaxBytes?: number,
   textResponse = false,
-): Promise<{ readonly status: number; readonly value: unknown }> {
+  includeLink = false,
+): Promise<{ readonly status: number; readonly value: unknown; readonly link?: string | null }> {
   let response: Response;
   try {
     response = await transport(request);
@@ -1134,6 +1138,7 @@ async function executeTransportRequest(
   return freeze({
     status,
     value: await readResponseJson(response, signal, identity, status, write, textResponse),
+    ...(includeLink ? { link: responseHeaderValue(response, "link") } : {}),
   });
 }
 
@@ -1179,6 +1184,44 @@ function transformResponse(
   return freeze(result);
 }
 
+/** Extract a continuation token without exposing or following a provider URL. */
+function preserveLinkCursor(
+  value: unknown,
+  endpoint: IntegrationEndpoint,
+  link?: string | null,
+): unknown {
+  const name = endpoint.response?.linkCursor;
+  if (!name || name === "data" || !arrayIsArray(value) || !link || link.length > 8192) return value;
+  const parts = apply(stringSplit, link, [/,\s*(?=<)/]) as string[];
+  let target: string | undefined;
+  for (let index = 0; index < parts.length; index++) {
+    const part = apply(stringTrim, parts[index], []) as string;
+    const match = apply(regexpExec, /^<([^<>\s]+)>\s*;\s*rel\s*=\s*(?:"next"|next)$/i, [part]) as
+      | RegExpExecArray
+      | null;
+    if (!match) continue;
+    if (target !== undefined) return value;
+    target = match[1];
+  }
+  if (
+    !target || slice(target, 0, endpoint.url.length + 1) !== endpoint.url + "?" ||
+    callStringBoolean(stringIncludes, target, "#")
+  ) return value;
+  let url: URL;
+  try {
+    url = new URLConstructor(target);
+  } catch {
+    return value;
+  }
+  const params = apply(urlSearchParams!, url, []) as URLSearchParams;
+  const cursors = apply(urlSearchParamsGetAll, params, [name]) as string[];
+  if (cursors.length !== 1 || !cursors[0]) return value;
+  const result = objectCreate(null) as Record<string, unknown>;
+  objectDefineProperty(result, "data", { enumerable: true, value });
+  objectDefineProperty(result, name, { enumerable: true, value: cursors[0] });
+  return freeze(result);
+}
+
 /** Execute one admitted catalog REST endpoint through a bounded guarded transport. */
 export async function executeLocalIntegrationEndpoint(
   options: ExecuteLocalIntegrationEndpointOptions,
@@ -1215,6 +1258,7 @@ export async function executeLocalIntegrationEndpoint(
       write,
       options.rawBinaryMaxBytes,
       options.endpoint.response?.encoding === "text",
+      options.endpoint.response?.linkCursor !== undefined,
     );
     throwIfCallerAborted(options.signal);
     if (binary) return result.value;
@@ -1222,7 +1266,11 @@ export async function executeLocalIntegrationEndpoint(
     if (result.value instanceof ResponseOmitted) omitted = result.value.reason;
     else {
       try {
-        return transformResponse(result.value, options.endpoint.response, options, result.status);
+        return preserveLinkCursor(
+          transformResponse(result.value, options.endpoint.response, options, result.status),
+          options.endpoint,
+          result.link,
+        );
       } catch (cause) {
         // A completed write must not fail on its response shape either.
         if (!write) throw cause;
