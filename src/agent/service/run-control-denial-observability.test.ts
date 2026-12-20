@@ -195,7 +195,7 @@ describe("run control denial observability", () => {
           OAUTH_PUBLIC_KEY: "test-public-key",
           ...(withServerId ? { SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: serverId } : {}),
         }),
-        authProvider: { verifyWithPublicKey: async () => await claims as TokenPayload },
+        authProvider: { verifyWithPublicKey: () => Promise.resolve(claims as TokenPayload) },
         logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
       });
       const accepted = await auth[verify]({ token: TOKEN, runId });
@@ -228,11 +228,9 @@ describe("run control denial observability", () => {
         VERYFRONT_API_URL: "https://api.example.test",
         OAUTH_PUBLIC_KEY: "test-public-key",
       }),
-      // A provider whose resolution rejects, like a default extension that fails to import.
-      authProvider: {
-        then: (_resolve: unknown, reject: (error: Error) => void) =>
-          reject(new Error("provider failed to load")),
-      } as never,
+      get authProvider(): never {
+        throw new Error("provider failed to load");
+      },
       logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
     });
 

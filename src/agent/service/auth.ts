@@ -893,11 +893,6 @@ function classifyJwtVerificationError(error: unknown): RunControlDenialReason {
   return "verifier";
 }
 
-/** `null` when a verified bearer carries the operation's authority, else `"scope"`. */
-function authorityDenial(authorized: boolean): RunControlDenialReason | null {
-  return authorized ? null : "scope";
-}
-
 /** Create hosted service auth. */
 export function createHostedServiceAuth(
   options: HostedServiceAuthOptions,
@@ -1194,12 +1189,12 @@ export function createHostedServiceAuth(
       // use; every other use (writer, inference) is a different authority and
       // must not cancel.
       if (typeof serverId !== "string" || !serverId) return "config";
-      return authorityDenial(
-        tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
-          typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
+      return tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
+          serviceAccountId === serverId &&
           userId === serviceAccountId && typeof projectId === "string" && projectId.length > 0 &&
-          hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES),
-      );
+          hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES)
+        ? null
+        : "scope";
     }
     // A projectless bearer never names a service account or a project.
     if (
@@ -1209,10 +1204,10 @@ export function createHostedServiceAuth(
     // scopes under this use, or this use's empty scope without it, are not
     // a shape the API mints. A plain user session, which carries no
     // `tokenUse`, is not cancellation authority.
-    return authorityDenial(
-      tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE &&
-        hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES),
-    );
+    return tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE &&
+        hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES)
+      ? null
+      : "scope";
   }
 
   async function verifyRunResumeToken(
@@ -1254,17 +1249,17 @@ export function createHostedServiceAuth(
     // relation value is required, which keeps the collaborator policy the
     // API's decision rather than a creator-only rule invented here.
     if (tokenUse === RUN_SCOPED_SERVICE_ACCOUNT_TOKEN_USE) {
-      return authorityDenial(typeof grantId === "string" && grantId.length > 0);
+      return typeof grantId === "string" && grantId.length > 0 ? null : "scope";
     }
     // The project-scoped shape is the `veryfront-server` credential, which
     // carries no grant. Every other use (the writer, the inference uses) is a
     // different authority and must not resume.
     if (typeof serverId !== "string" || !serverId) return "config";
-    return authorityDenial(
-      tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
-        typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
-        grantId === undefined,
-    );
+    return tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
+        serviceAccountId === serverId &&
+        grantId === undefined
+      ? null
+      : "scope";
   }
 
   async function verifyRunTerminalToken(
