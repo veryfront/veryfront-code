@@ -194,7 +194,7 @@ describe("projectKnowledge", () => {
     });
   });
 
-  it("overscans scoped RAG search before filtering to the requested topK", async () => {
+  it("returns the requested topK after filtering scoped RAG documents", async () => {
     registerTestEmbeddingProvider();
 
     await withTempDir(async (projectDir) => {
@@ -1013,6 +1013,68 @@ describe("projectKnowledge", () => {
       Error,
       "Invalid knowledge scope selector",
     );
+  });
+
+  it("keeps local continuations within their project, selectors and run", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      for (const name of ["a", "b", "c"]) {
+        await writeTextFile(join(projectDir, "knowledge", name + ".md"), "billing");
+      }
+      const config = { projectDir, scope: { "knowledge/**": true, "knowledge/c.md": false } };
+      const context = { runId: "parent", agentId: "reader" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, config, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      const next = await searchProjectKnowledge({ cursor }, config, context);
+      assertEquals(next.data.map((item) => item.path), ["knowledge/b.md"]);
+      for (
+        const scope of [true, false, "knowledge/b.md", {
+          "knowledge/**": true,
+          "knowledge/a.md": false,
+        }]
+      ) {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { projectDir, scope }, context)
+        );
+      }
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, config, { ...context, runId: "child" })
+      );
+      await withTempDir(async (other) => {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { ...config, projectDir: other }, context)
+        );
+      });
+    });
+  });
+
+  it("refuses a cursor for a different hosted branch before listing files", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({
+        data: ["a", "b"].map((id) => ({
+          id,
+          version_id: id,
+          path: `knowledge/${id}.md`,
+          content: "billing",
+          type: "file",
+          size: 7,
+          updated_at: "2026-06-26T00:00:00.000Z",
+        })),
+        page_info: { self: null, first: null, next: null, prev: null },
+      }));
+    }, async () => {
+      const context = { projectSlug: "acme", authToken: "fixture", branch: "one" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, {}, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, {}, { ...context, branch: "two" })
+      );
+      assertEquals(calls, 1);
+    });
   });
 
   it("falls back to browse order and paginates local knowledge lookups", async () => {

@@ -983,7 +983,12 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       const queryEmbedder = createEmbedder(config);
       const vector = await queryEmbedder.embed(query);
       const topK = options?.topK ?? DEFAULT_TOP_K;
-      const limit = Math.min(MAX_SEARCH_LIMIT, topK + SEARCH_OVERSCAN);
+      // Scope version 1 excludes manifests and padding before ranking.
+      // Only unscoped responses need extra candidates for client-side filtering.
+      const limit = Math.min(
+        MAX_SEARCH_LIMIT,
+        options?.documentScope ? topK : topK + SEARCH_OVERSCAN,
+      );
       const dimension = toSupportedDimension(vector.length);
       const response = await requestJson<CloudSearchResponse>(
         context,

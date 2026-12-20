@@ -1,9 +1,14 @@
 import { serverLogger } from "#veryfront/utils";
+import { unrefTimer } from "#veryfront/compat/process.ts";
+import { getRegisteredRedisRuntimeProvider } from "#veryfront/extensions/distributed/defaults.ts";
+import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { reapTerminalRuns, RedisBackend, type WorkflowBackend } from "#veryfront/workflow";
 
 /** Finished workflow runs are deleted from the runtime store after this long. */
 export const WORKFLOW_RUN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const WORKFLOW_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+/** How often the timer asks whether a sweep is due; a due sweep starts at most this late. */
+export const WORKFLOW_RETENTION_TIMER_TICK_MS = 5 * 60 * 1000;
 /** Every project workflow store lives under this prefix. */
 export const PROJECT_WORKFLOW_STORE_PREFIX = "vf:workflow:project:";
 
@@ -155,4 +160,63 @@ export function sweepExpiredWorkflowRunsWhenDue(
     }
     return result;
   }).finally(() => sweepsInFlight.delete(key));
+}
+
+/** Options for `startWorkflowRetentionTimer`. Tests replace the clock, timer and stores. */
+export interface WorkflowRetentionTimerOptions {
+  stores?: WorkflowRetentionStores;
+  now?: () => number;
+  /** Calls `tick` repeatedly and returns a function that stops it. */
+  schedule?: (tick: () => void) => () => void;
+}
+
+function scheduleRetentionTicks(tick: () => void): () => void {
+  const interval = setInterval(tick, WORKFLOW_RETENTION_TIMER_TICK_MS);
+  unrefTimer(interval);
+  return () => clearInterval(interval);
+}
+
+/**
+ * Sweep every project store on the host Redis at `url` once an hour, whether or not workflow
+ * runs execute. Request-started sweeps only run when a workflow client opens a store, so an idle
+ * server would otherwise never delete finished runs. Shares the throttle key with those sweeps,
+ * so a process never sweeps the host Redis more than once an hour.
+ *
+ * @returns `stop`, which cancels the timer. A sweep still running is left to finish or fail on
+ * its own: shutdown must not wait for it, and an interrupted sweep resumes from the progress it
+ * keeps in Redis.
+ */
+export function startWorkflowRetentionTimer(
+  url: string,
+  options: WorkflowRetentionTimerOptions = {},
+): { stop(): void } {
+  const scope = PROJECT_WORKFLOW_STORE_PREFIX;
+  const key = workflowRetentionSweepKey(url, scope);
+  const stores = options.stores ?? redisWorkflowRetentionStores(url, scope);
+  const now = options.now ?? Date.now;
+  let stopped = false;
+  const tick = () => {
+    if (!stopped) void sweepExpiredWorkflowRunsWhenDue(key, stores, now());
+  };
+  const cancel = (options.schedule ?? scheduleRetentionTicks)(tick);
+  tick();
+  return {
+    stop() {
+      stopped = true;
+      cancel();
+    },
+  };
+}
+
+/**
+ * The host Redis that uncaptured workflow runs use, when this process serves hosted projects
+ * and has the Redis runtime loaded. Otherwise `undefined`: there is no shared store to sweep.
+ */
+export function hostedWorkflowRetentionRedisUrl(
+  proxyMode: boolean,
+  readHostEnv: typeof getHostEnv = getHostEnv,
+): string | undefined {
+  if (!proxyMode || getRegisteredRedisRuntimeProvider() === undefined) return undefined;
+  const url = readHostEnv("REDIS_URL")?.trim();
+  return url === "" ? undefined : url;
 }
