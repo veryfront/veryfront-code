@@ -94,7 +94,7 @@ export type HostedChildForkToolInput =
 
 /** Returns the tool call input with its task description resolved. */
 export function withResolvedHostedChildForkDescription<
-  TInput extends { description?: string | undefined; prompt: string },
+  TInput extends { description?: string; prompt: string },
 >(input: TInput): Omit<TInput, "description"> & { description: string } {
   return { ...input, description: resolveChildTaskDescription(input) };
 }

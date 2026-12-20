@@ -108,7 +108,7 @@ it("defaultHostedInvokeAgentInputSchema accepts a model call that omits descript
     agent_id: "child-agent",
     result_mode: "summary" as const,
   };
-  assertEquals(defaultHostedInvokeAgentInputSchema.parse(modelCall), modelCall);
+  assertEquals(getDefaultHostedInvokeAgentInputSchema().parse(modelCall), modelCall);
 
   const jsonSchema = schemaToJsonSchema(getDefaultHostedInvokeAgentInputSchema());
   assertEquals(jsonSchema.required?.includes("description") ?? false, false);

@@ -15,7 +15,7 @@ export const OPTIONAL_CHILD_TASK_DESCRIPTION_HINT =
  * words, and then to a fixed label.
  */
 export function resolveChildTaskDescription(
-  input: { description?: string | undefined; prompt: string },
+  input: { description?: string; prompt: string },
 ): string {
   const explicit = input.description?.trim();
   if (explicit) {
