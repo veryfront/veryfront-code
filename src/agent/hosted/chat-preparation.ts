@@ -189,6 +189,8 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   };
   projectId: string | null;
   authToken: string;
@@ -634,6 +636,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledgeSearchFirst !== undefined
         ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
         : {}),
+      ...(input.agentConfig.toolApproval !== undefined
+        ? { toolApproval: input.agentConfig.toolApproval as AgentConfig["toolApproval"] }
+        : {}),
     };
   }
 
@@ -757,6 +762,8 @@ export async function prepareHostedChatExecution<
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
     knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   },
   TRuntimeResult extends HostedChatRuntimeCreationResult,
 >(

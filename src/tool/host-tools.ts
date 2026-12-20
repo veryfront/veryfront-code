@@ -23,6 +23,7 @@ import {
   askToolCallApproval,
   combineToolApprovalPolicies,
   grantToolCallApproval,
+  isPerCallToolApprovalPolicy,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
@@ -219,7 +220,8 @@ function normalizeExecutionContext(
  * The input check a gated host tool runs before asking: the definition's own schema parser, the
  * same one its ungated call runs, captured once so a later change to the schema cannot skip it.
  */
-function captureHostInputParser(
+/** @internal A parser for a tool's input schema that reports a failure as the tool's input validation error. */
+export function captureHostInputParser(
   schema: unknown,
 ): ((toolName: string, input: unknown) => unknown) | undefined {
   if (!isRecord(schema) || typeof schema.parse !== "function") return undefined;
@@ -299,7 +301,11 @@ export function createToolsFromHostDefinitions(
 
     // A gated tool asks under the name it is exposed as, which its execute reads from `this.id`
     // (see below); every other tool keeps its original receiver.
-    const declaredApproval = objectHasOwn(definition, "approval") ? definition.approval : undefined;
+    const ownApproval = objectHasOwn(definition, "approval") ? definition.approval : undefined;
+    // A tool with an approval function decides each call in its own execute, so its marker is not
+    // a host policy: asking under it would add a gate the function may have decided against.
+    const perCallApproval = isPerCallToolApprovalPolicy(ownApproval);
+    const declaredApproval = perCallApproval ? undefined : ownApproval;
     const receiverNamed = (name: string) =>
       objectCreate(originalDefinition as object, { id: { value: name, enumerable: true } });
     const execute = async (input: unknown, context: ToolExecutionContext | undefined) =>
@@ -438,6 +444,14 @@ export function createToolsFromHostDefinitions(
         markSelfParsingExecute(materializedTool.execute, {
           inputSchema: definition.inputSchema,
           approval: inner.approval,
+        });
+      }
+      if (materializedTool && !askPolicy && perCallApproval) {
+        // Still gated, by the function: readers of the tool and later wrappers see the marker.
+        defineOwnDataProperty(materializedTool, "approval", ownApproval, {
+          enumerable: true,
+          configurable: true,
+          writable: false,
         });
       }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson

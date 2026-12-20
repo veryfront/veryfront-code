@@ -66,6 +66,7 @@ const getRequestSchema = defineSchema((v) =>
         ]),
       ).min(1).max(MAX_TOOL_APPROVERS).optional(),
       stepUpSeconds: v.number().int().positive().optional(),
+      quorum: v.number().int().min(2).max(10).optional(),
       expiresInSeconds: v.number().int().positive().optional(),
       summary: v.string().min(1).max(MAX_TOOL_APPROVAL_SUMMARY_LENGTH).optional(),
     }).strict(),

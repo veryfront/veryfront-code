@@ -1,3 +1,4 @@
+import type { AgentConfig } from "../types.ts";
 import { inheritHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { getToolResultReaderReservedToolSlots } from "#veryfront/agent/runtime/tool-result-context.ts";
@@ -1032,6 +1033,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         ...(definition.knowledge !== undefined ? { knowledge: definition.knowledge } : {}),
         ...(definition.knowledgeSearchFirst !== undefined
           ? { knowledgeSearchFirst: definition.knowledgeSearchFirst }
+          : {}),
+        ...(definition.toolApproval !== undefined
+          ? { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }
           : {}),
       });
       const canonicalPersistenceOptions = () => ({
