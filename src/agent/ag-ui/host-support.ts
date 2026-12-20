@@ -87,9 +87,17 @@ const getAgUiMessageSchema = defineSchema((v) =>
     id: v.string().min(1),
     role: v.enum(["user", "assistant", "system", "tool"]),
     parts: v.array(getAgUiMessagePartSchema()).default([]),
+    // The AG-UI protocol sends a message's text as a `content` string. Without
+    // this field it was dropped, and the model was called with no prompt.
+    content: v.string().max(MAX_TEXT_PART_LENGTH).optional(),
     metadata: v.record(v.string(), v.unknown()).optional(),
     createdAt: v.string().optional(),
-  })
+  }).transform(({ content, ...message }) =>
+    // `parts` win when both are sent. A tool result is not text: it keeps its parts.
+    content && message.parts.length === 0 && message.role !== "tool"
+      ? { ...message, parts: [{ type: "text", text: content }] }
+      : message
+  )
 );
 
 export const getAgUiRequestSchema = defineSchema((v) =>
