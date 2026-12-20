@@ -102,6 +102,12 @@ const getAgUiMessageSchema = defineSchema((v) =>
 
 export const getAgUiRequestSchema = defineSchema((v) =>
   v.object({
+    /**
+     * The agent the request is for. A route that names its own agent ignores
+     * it; a route that names none resolves the agent from this id, refusing
+     * any the app does not offer.
+     */
+    agentId: v.string().min(1).max(128).regex(AGENT_ID_PATTERN).optional(),
     threadId: v.string().uuid().optional(),
     runId: getAgUiRunIdSchema().optional(),
     messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST),

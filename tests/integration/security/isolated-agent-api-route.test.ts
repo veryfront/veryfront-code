@@ -395,6 +395,44 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(missing.worker, missing.host);
   });
 
+  it("streams the project's only agent for a route that names none, as on the host", async () => {
+    // What the `ai-agent` starter ships: the published page and its route name
+    // no agent id, so a project whose agent carries another id still answers.
+    registerIn("project-a", createFakeAgent("house_sitter_helper", "hello from the sitter").agent);
+
+    const { host, worker } = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler()`),
+      hostModule: { POST: createAgUiHandler() },
+    }, () => agUiRequest());
+
+    assertEquals(host.status, 200);
+    assertEquals(host.contentType, "text/event-stream");
+    assertStringIncludes(host.body ?? "", "hello from the sitter");
+    assertEquals(worker, host);
+  });
+
+  it("refuses a sub-agent id on a route that names no agent, as on the host", async () => {
+    const subAgent = createFakeAgent("retriever", "never answers");
+    subAgent.agent.config = { ...subAgent.agent.config, listed: false } as Agent["config"];
+    registerIn("project-a", createFakeAgent("book-club", "hello from the club").agent);
+    registerIn("project-a", subAgent.agent);
+
+    const { host, worker } = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler()`),
+      hostModule: { POST: createAgUiHandler() },
+    }, () => agUiRequest({ ...defaultAgUiBody(), agentId: "retriever" }));
+
+    assertEquals(host.status, 404);
+    assertEquals(JSON.parse(host.body ?? "null"), { error: "Agent not found" });
+    assertEquals(worker, host);
+  });
+
   it("rejects a malformed AG-UI body as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "unused").agent);
 

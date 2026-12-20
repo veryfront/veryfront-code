@@ -87,13 +87,12 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     assertStringIncludes(html, 'aria-busy="true"');
   });
 
-  it("renders without throwing when agentId is omitted entirely", () => {
+  it("renders the initializing skeleton when agentId is omitted entirely", () => {
+    // Changed with the app-agent resolution: without an `agentId`, app mode
+    // resolves the app's agent from `GET /api/agents` first, so the skeleton
+    // covers that load instead of a composer that cannot name an agent yet.
     const html = renderToString(<ConversationBoundChat api="/api/ag-ui" />);
-    assertStringIncludes(html, "Type a message...", "composer renders when agentId is omitted");
-    assert(
-      !html.includes('aria-busy="true"'),
-      "no initializing skeleton without an agentId to resolve",
-    );
+    assertStringIncludes(html, 'aria-busy="true"');
   });
 
   it("renders a composer even while agent metadata is still resolving", () => {
@@ -284,5 +283,108 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
       { metadata: () => new Response("<h1>Not found</h1>", { status: 404 }) },
       assertUsable,
     );
+  });
+});
+
+describe("ConversationBoundChat — app mode without an agentId", () => {
+  /**
+   * Answer `GET /api/agents` with `agents`, and `GET /api/agents/:id` with the
+   * matching entry, recording every request the chat makes.
+   */
+  function installAgentsFetch(
+    agents: Array<{ id: string; name: string }>,
+  ): { urls: string[]; restore: () => void } {
+    const urls: string[] = [];
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      urls.push(url);
+      const wire = agents.map((agent) => ({ ...agent, description: null, avatar_url: null }));
+      if (url === "/api/agents") {
+        return Promise.resolve(new Response(JSON.stringify({ agents: wire })));
+      }
+      const id = decodeURIComponent(url.slice("/api/agents/".length));
+      const agent = wire.find((candidate) => candidate.id === id);
+      return agent ? Promise.resolve(new Response(JSON.stringify({ agent }))) : Promise.resolve(
+        new Response(JSON.stringify({ error: "Agent not found" }), {
+          status: 404,
+        }),
+      );
+    }) as typeof fetch;
+    return { urls, restore: () => void (globalThis.fetch = previousFetch) };
+  }
+
+  async function renderChat(
+    agents: Array<{ id: string; name: string }>,
+    element: React.ReactElement,
+    inspect?: (root: HTMLElement) => void,
+  ): Promise<{ text: string; urls: string[] }> {
+    const restoreDom = installDom();
+    const fetchStub = installAgentsFetch(agents);
+    let root: ReturnType<typeof createRoot> | undefined;
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "root element exists");
+      const createdRoot = createRoot(rootElement);
+      root = createdRoot;
+      flushSync(() => createdRoot.render(element));
+      await settle();
+      inspect?.(rootElement);
+      return { text: rootElement.textContent ?? "", urls: fetchStub.urls };
+    } finally {
+      if (root) await unmountReactRoot(root);
+      fetchStub.restore();
+      restoreDom();
+    }
+  }
+
+  it("chats with the project's only agent whatever its id", async () => {
+    const { text, urls } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat />,
+    );
+
+    assertStringIncludes(text, "House Sitter Helper");
+    assert(urls.includes("/api/agents"), "resolves the app's agent from the agents list");
+    assert(
+      !urls.includes("/api/agents/house_sitter_helper"),
+      `the list already carries the agent's metadata, got ${urls.join(", ")}`,
+    );
+  });
+
+  it("offers a switcher when the app exposes several agents", async () => {
+    const { text } = await renderChat(
+      [{ id: "book-club", name: "Book Club" }, { id: "house-sitter", name: "House Sitter" }],
+      <ConversationBoundChat />,
+      (root) => {
+        assertStringIncludes(root.textContent ?? "", "Book Club");
+        const trigger = Array.from(root.querySelectorAll<HTMLElement>("[aria-haspopup]"))
+          .find((element) => element.textContent?.includes("Book Club"));
+        assert(trigger, "the composer offers an agent picker");
+        flushSync(() => trigger.click());
+        const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
+        assertEquals(
+          options.map((option) => option.querySelector("span.min-w-0.flex-1")?.textContent?.trim()),
+          [
+            "Book Club",
+            "House Sitter",
+          ],
+        );
+        const sitter = options.find((option) => option.textContent?.includes("House Sitter"));
+        assert(sitter, "the other app agent is offered");
+        flushSync(() => sitter.click());
+      },
+    );
+    assertStringIncludes(text, "House Sitter");
+  });
+
+  it("keeps an explicit agentId and skips resolution", async () => {
+    const { text, urls } = await renderChat(
+      [{ id: "book-club", name: "Book Club" }, { id: "house-sitter", name: "House Sitter" }],
+      <ConversationBoundChat agentId="house-sitter" />,
+    );
+
+    assertStringIncludes(text, "House Sitter");
+    assert(!urls.includes("/api/agents"), "an explicit agentId needs no agents list");
   });
 });

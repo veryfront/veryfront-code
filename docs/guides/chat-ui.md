@@ -61,7 +61,7 @@ All three forms use the same message renderer and streaming contracts:
 
 | Need            | Interface                                                    |
 | --------------- | ------------------------------------------------------------ |
-| Default layout  | `<Chat agentId="assistant" />`                               |
+| Default layout  | `<Chat />`, or `<Chat agentId="assistant" />`                |
 | Own the session | `<Chat chat={chat} />` with `useChat({ api: "/api/ag-ui" })` |
 | Own the layout  | `<Chat.Root chat={chat}>` with the composed parts below      |
 
@@ -75,6 +75,51 @@ Keep application navigation and run links outside the transcript renderer.
 Conversation persistence is optional: use an ephemeral session, a memory or local
 store, or your own `ConversationStore` adapter. Connecting Cloud must not require
 a different message renderer or a second child-stream implementation.
+
+## Let the app resolve its agent
+
+An app that names its agent id in the page, the AG-UI route and the tab title
+must keep all three in step with `agents/`: rename the agent, and the published
+chat answers 404. Name no agent instead. `<Chat>` without an `agentId` and
+`createAgUiHandler()` without an id both resolve the agent the project exposes:
+
+```ts
+// app/api/ag-ui/route.ts
+import { createAgUiHandler } from "veryfront/agent";
+
+export const POST = createAgUiHandler();
+```
+
+```tsx
+// app/page.tsx
+"use client";
+
+import { Chat, useAppAgent } from "veryfront/chat";
+import { Head } from "veryfront/head";
+
+export default function ChatPage() {
+  const { agent } = useAppAgent();
+  return (
+    <>
+      <Head>
+        <title>{agent?.name ?? "Chat"}</title>
+      </Head>
+      <Chat className="h-screen" />
+    </>
+  );
+}
+```
+
+How the agent resolves:
+
+- One agent in `agents/`: the app chats with it, whatever its id.
+- Several: `<Chat>` offers them in a switcher and sends the chosen id with each
+  request. `useAppAgent()` returns the first by name as `agent`, and the whole
+  list as `agents`.
+- A sub-agent (`listed: false`) is never resolved and never reachable through a
+  route that names no agent. It stays callable as a delegate.
+- An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
+  wins over resolution.
 
 ## Add request preprocessing
 

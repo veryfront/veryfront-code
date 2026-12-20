@@ -64,6 +64,8 @@ const expectedRuntimeExports = [
   "normalizeAgentMetadata",
   "normalizeAgentsListResponse",
   "useAgents",
+  "pickAppAgent",
+  "useAppAgent",
   "CodeBlock",
   "CodeSurface",
   "CopyButton",

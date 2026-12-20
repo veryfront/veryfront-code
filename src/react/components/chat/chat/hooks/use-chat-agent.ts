@@ -48,8 +48,13 @@ async function chatRouteHasNoAgent(api: string, signal: AbortSignal): Promise<bo
 }
 
 /** Load the chat's agent and decide whether the chat can be answered. */
-export function useChatAgent(api: string, agentId: string | undefined): UseChatAgentResult {
-  const { agent, error } = useAgentMetadata(agentId);
+export function useChatAgent(
+  api: string,
+  agentId: string | undefined,
+  listedAgent: AgentMetadata | null = null,
+): UseChatAgentResult {
+  const { agent: fetchedAgent, error } = useAgentMetadata(listedAgent ? undefined : agentId);
+  const agent = listedAgent ?? fetchedAgent;
   // Metadata says the project has no such agent; the chat route has the last word.
   const suspected = Boolean(agentId) && isVeryfrontErrorInstance(error) &&
     error.slug === AGENT_NOT_FOUND.slug;

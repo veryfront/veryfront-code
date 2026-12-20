@@ -6,6 +6,20 @@ versions are listed at
 
 ## Unreleased
 
+### Added: an app can resolve its agent instead of naming an id
+
+`createAgUiHandler()` without an agent id, and `<Chat>` without an `agentId`,
+now resolve the agent the project exposes: the only agent in `agents/`, or the
+one the request names when there are several. An id the app does not offer,
+such as a sub-agent marked `listed: false`, is refused with 404. The new
+`useAppAgent()` hook returns the same resolved agent for everything around the
+chat, such as the tab title.
+
+The `ai-agent` starter uses this: its page, AG-UI route and title no longer
+repeat `"assistant"`, so an agent built with another id keeps a working
+published chat. An explicit `agentId`, or `createAgUiHandler("assistant")`,
+behaves as before.
+
 ### Changed: a request too large for the model is `REQUEST_TOO_LARGE`, not `RATE_LIMITED`
 
 OpenAI and OpenAI-compatible providers refuse one request that alone is over

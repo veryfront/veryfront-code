@@ -3063,7 +3063,7 @@ async function serializeAgentHandoff(
   ]);
   const stream = apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
   return {
-    agentId: handoff.agentId,
+    ...(handoff.agentId === undefined ? {} : { agentId: handoff.agentId }),
     request: {
       url: apply(requestUrlGetter, request, []) as string,
       method: apply(requestMethodGetter, request, []) as string,
