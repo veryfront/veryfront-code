@@ -22,7 +22,10 @@ const projectClaims = { ...apiRunCancellationContract.projectScoped.payload, exp
 
 type Logged = { message: string; metadata?: Record<string, unknown> };
 
-function observedAuth(verify: () => Promise<Record<string, unknown>>) {
+function observedAuth(
+  verify: () => Promise<Record<string, unknown>>,
+  publicKey: string | undefined = "test-public-key",
+) {
   const spans: string[] = [];
   const logs: Logged[] = [];
   const record = (message: string, metadata?: Record<string, unknown>) =>
@@ -30,7 +33,7 @@ function observedAuth(verify: () => Promise<Record<string, unknown>>) {
   const auth = createHostedServiceAuth({
     getConfig: () => ({
       VERYFRONT_API_URL: "https://api.example.test",
-      OAUTH_PUBLIC_KEY: "test-public-key",
+      OAUTH_PUBLIC_KEY: publicKey,
       SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: serverId,
     }),
     authProvider: { verifyWithPublicKey: async () => await verify() as TokenPayload },
@@ -126,7 +129,10 @@ describe("run control denial observability", () => {
   // A hosted Stop request is authenticated before the run check, so an
   // expired, malformed or badly signed bearer is refused there. That refusal
   // must name its class too.
-  const routeCases: Array<[string, () => Promise<Record<string, unknown>>, string]> = [
+  const routeCases: Array<
+    [string, () => Promise<Record<string, unknown>>, string, string?]
+  > = [
+    ["no configured public key", () => Promise.resolve(projectClaims), "config", ""],
     [
       "an expired bearer",
       () =>
@@ -147,9 +153,9 @@ describe("run control denial observability", () => {
     ],
   ];
 
-  for (const [label, verify, reason] of routeCases) {
+  for (const [label, verify, reason, publicKey] of routeCases) {
     it(`logs the class when a Stop request with ${label} is refused at authentication`, async () => {
-      const { auth, spans, logs } = observedAuth(verify);
+      const { auth, spans, logs } = observedAuth(verify, publicKey);
       const tracker = createDetachedRunTracker<AgUiResumeValue>();
       const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
       const routes = createHostedAgentServiceRouteSet({

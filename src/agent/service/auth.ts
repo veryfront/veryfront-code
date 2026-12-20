@@ -932,6 +932,7 @@ export function createHostedServiceAuth(
         ) {
           return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
         }
+        options.logger?.debug?.("JWT refused", { reason: "config" });
         return {
           success: false,
           error: {
@@ -945,6 +946,7 @@ export function createHostedServiceAuth(
       try {
         const authProvider = await getAuthProvider(options);
         if (!authProvider) {
+          options.logger?.debug?.("JWT refused", { reason: "config" });
           return {
             success: false,
             error: {
