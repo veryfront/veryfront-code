@@ -296,17 +296,21 @@ export function cancelQueuedDistributedWrites(
   releaseBucketIfIdle(bucket);
 }
 
+/** Every drain currently running, reads and writes. */
+function activeDrains(): Promise<void>[] {
+  const drains: Promise<void>[] = [];
+  for (const byAuthority of buckets.values()) {
+    for (const bucket of byAuthority.values()) {
+      if (bucket.writeDrain) drains.push(bucket.writeDrain);
+      drains.push(...bucket.readDrains);
+    }
+  }
+  return drains;
+}
+
 /** Wait until every queued write has been sent (for shutdown and tests). */
 export async function flushDistributedWrites(): Promise<void> {
-  for (;;) {
-    const drains: Promise<void>[] = [];
-    for (const byAuthority of buckets.values()) {
-      for (const bucket of byAuthority.values()) {
-        if (bucket.writeDrain) drains.push(bucket.writeDrain);
-        for (const drain of bucket.readDrains) drains.push(drain);
-      }
-    }
-    if (drains.length === 0) return;
+  for (let drains = activeDrains(); drains.length > 0; drains = activeDrains()) {
     await Promise.allSettled(drains);
   }
 }
@@ -433,28 +437,38 @@ async function readChunk(
   );
 }
 
+function resolveReadChunk(
+  bucket: Bucket,
+  chunk: Map<string, ReadWaiter[]>,
+  values: ReadonlyMap<string, string | null>,
+): void {
+  for (const [key, waiters] of chunk) {
+    // A write queued while the read was in flight is newer than the read.
+    const value = localWriteFor(bucket, key) ?? values.get(key) ?? null;
+    for (const waiter of waiters) waiter.resolve(value);
+  }
+}
+
+async function readChunkAsMisses(
+  backend: CacheBackend,
+  keys: string[],
+): Promise<Map<string, string | null>> {
+  try {
+    return await readChunk(backend, keys);
+  } catch (error) {
+    logger.debug("Distributed cache batch read failed", { keyCount: keys.length, error });
+    return new Map();
+  }
+}
+
 async function drainReads(bucket: Bucket): Promise<void> {
   while (bucket.pendingReads.size > 0) {
-    if (authorityKeyFor(bucket.backend) !== bucket.authorityKey) {
-      // Never read under a different authority: report the keys as misses.
-      const stranded = takeReadChunk(bucket);
-      for (const waiters of stranded.values()) for (const w of waiters) w.resolve(null);
-      continue;
-    }
     const chunk = takeReadChunk(bucket);
-    const keys = [...chunk.keys()];
-    let values: Map<string, string | null>;
-    try {
-      values = await readChunk(bucket.backend, keys);
-    } catch (error) {
-      logger.debug("Distributed cache batch read failed", { keyCount: keys.length, error });
-      values = new Map();
-    }
-    for (const [key, waiters] of chunk) {
-      // A write queued while the read was in flight is newer than the read.
-      const value = localWriteFor(bucket, key) ?? values.get(key) ?? null;
-      for (const waiter of waiters) waiter.resolve(value);
-    }
+    // Never read under a different authority: report the keys as misses.
+    const values = authorityKeyFor(bucket.backend) === bucket.authorityKey
+      ? await readChunkAsMisses(bucket.backend, [...chunk.keys()])
+      : new Map<string, string | null>();
+    resolveReadChunk(bucket, chunk, values);
   }
 }
 
