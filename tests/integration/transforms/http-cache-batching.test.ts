@@ -222,7 +222,7 @@ describe("transforms/esm/http-cache-batcher cold render", () => {
     });
 
     assertEquals(entries.size, 0);
-    assertEquals(getHttpCacheBatcherStats().queuedWriteBytes, 0, "failed writes are released");
+    assertEquals(getHttpCacheBatcherStats().queuedWriteChars, 0, "failed writes are released");
     assertEquals(getHttpCacheBatcherStats().buckets, 0, "an idle backend holds no state");
   });
 });

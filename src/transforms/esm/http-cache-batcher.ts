@@ -21,7 +21,7 @@
  * another tenant's credential.
  *
  * No timers are used: a drain starts when work is queued and stops when the
- * queue is empty. The number of pending write bytes is capped; writes over the
+ * queue is empty. The size of pending writes is capped; writes over the
  * cap are dropped and logged, and a failed write is logged and never reaches
  * the caller.
  *
@@ -33,23 +33,32 @@ import type { CacheBackend, CacheSetBatchEntry } from "#veryfront/cache/types.ts
 
 const logger = rendererLogger.component("http-cache-batcher");
 
-/** Most keys in one batch read; large bundle values share one response. */
-export const READ_BATCH_MAX_KEYS = 50;
+/**
+ * Most keys in one coalesced batch read. Bundle values can be large and share
+ * one response, so this stays small; a failed batch is retried key by key.
+ */
+export const READ_BATCH_MAX_KEYS = 16;
 /** Batch reads in flight per backend authority before new reads wait. */
 export const READ_MAX_IN_FLIGHT = 4;
 /** Most entries in one batch write request (the cache API's limit). */
 export const WRITE_BATCH_MAX_ENTRIES = 100;
-/** Soft cap on value bytes in one batch write request; one entry always goes. */
-export const WRITE_BATCH_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * Soft cap on the size of one batch write request, in UTF-16 code units
+ * (string length); one entry always goes.
+ */
+export const WRITE_BATCH_MAX_CHARS = 8 * 1024 * 1024;
 /** Batch write requests sent concurrently by one drain (distinct keys). */
 export const WRITE_MAX_PARALLEL_REQUESTS = 4;
-/** Cap on queued, unsent write bytes across all backends. */
-export const WRITE_QUEUE_MAX_BYTES = 64 * 1024 * 1024;
+/**
+ * Cap on queued, unsent writes across all backends, in UTF-16 code units
+ * (string length): at most twice that many bytes of string memory.
+ */
+export const WRITE_QUEUE_MAX_CHARS = 32 * 1024 * 1024;
 
 interface QueuedWrite {
   value: string;
   ttl: number;
-  bytes: number;
+  chars: number;
 }
 
 interface ReadWaiter {
@@ -63,7 +72,12 @@ interface Bucket {
   readonly pendingWrites: Map<string, QueuedWrite>;
   /** Writes sent but not yet acknowledged; still served to readers. */
   readonly sendingWrites: Map<string, string>;
+  /** True from the start of a write drain until its loop has stopped. */
+  writeDraining: boolean;
+  /** The running write drain, for flushes. */
   writeDrain: Promise<void> | null;
+  /** Settles when the batch writes currently on the wire have settled. */
+  sendRound: Promise<void> | null;
   /** Keys waiting for a batch read, with every caller waiting on each. */
   readonly pendingReads: Map<string, ReadWaiter[]>;
   readsInFlight: number;
@@ -71,18 +85,18 @@ interface Bucket {
 }
 
 const buckets = new Map<CacheBackend, Map<string, Bucket>>();
-let queuedWriteBytes = 0;
+let queuedWriteChars = 0;
 let droppedWrites = 0;
 
 /** Counters exposed for tests and diagnostics. */
 export function getHttpCacheBatcherStats(): {
-  queuedWriteBytes: number;
+  queuedWriteChars: number;
   droppedWrites: number;
   buckets: number;
 } {
   let count = 0;
   for (const byAuthority of buckets.values()) count += byAuthority.size;
-  return { queuedWriteBytes, droppedWrites, buckets: count };
+  return { queuedWriteChars, droppedWrites, buckets: count };
 }
 
 /**
@@ -110,7 +124,9 @@ function getBucket(backend: CacheBackend, authorityKey: string): Bucket {
       authorityKey,
       pendingWrites: new Map(),
       sendingWrites: new Map(),
+      writeDraining: false,
       writeDrain: null,
+      sendRound: null,
       pendingReads: new Map(),
       readsInFlight: 0,
       readDrains: new Set(),
@@ -122,7 +138,7 @@ function getBucket(backend: CacheBackend, authorityKey: string): Bucket {
 
 function releaseBucketIfIdle(bucket: Bucket): void {
   if (
-    bucket.pendingWrites.size > 0 || bucket.sendingWrites.size > 0 || bucket.writeDrain ||
+    bucket.pendingWrites.size > 0 || bucket.sendingWrites.size > 0 || bucket.writeDraining ||
     bucket.pendingReads.size > 0 || bucket.readsInFlight > 0
   ) return;
   const byAuthority = buckets.get(bucket.backend);
@@ -160,31 +176,38 @@ export function enqueueDistributedWrites(
 
   let dropped = 0;
   for (const { key, value, ttl } of entries) {
-    const bytes = key.length + value.length;
+    const chars = key.length + value.length;
     const previous = bucket.pendingWrites.get(key);
-    const delta = bytes - (previous?.bytes ?? 0);
-    if (queuedWriteBytes + delta > WRITE_QUEUE_MAX_BYTES) {
+    // Re-insert so that a key written again moves behind keys queued before it.
+    if (previous) {
+      bucket.pendingWrites.delete(key);
+      queuedWriteChars -= previous.chars;
+    }
+    if (queuedWriteChars + chars > WRITE_QUEUE_MAX_CHARS) {
+      // The older value for this key is gone too: sending it would break
+      // "the last write to a key wins".
       dropped++;
       continue;
     }
-    // Re-insert so that a key written again moves behind keys queued before it.
-    bucket.pendingWrites.delete(key);
-    bucket.pendingWrites.set(key, { value, ttl, bytes });
-    queuedWriteBytes += delta;
+    bucket.pendingWrites.set(key, { value, ttl, chars });
+    queuedWriteChars += chars;
   }
   if (dropped > 0) {
     droppedWrites += dropped;
     logger.warn("Distributed cache write queue is full; dropped writes", {
       dropped,
-      queuedBytes: queuedWriteBytes,
+      queuedChars: queuedWriteChars,
     });
   }
 
-  if (!bucket.writeDrain && bucket.pendingWrites.size > 0) startWriteDrain(bucket);
+  if (!bucket.writeDraining && bucket.pendingWrites.size > 0) startWriteDrain(bucket);
   else releaseBucketIfIdle(bucket);
 }
 
 function startWriteDrain(bucket: Bucket): void {
+  // Set synchronously: a writer queued after the drain's loop has stopped
+  // sees `writeDraining === false` and starts a new drain.
+  bucket.writeDraining = true;
   const drain = drainWrites(bucket)
     .catch((error) => {
       logger.warn("Distributed cache write drain failed", { error });
@@ -200,22 +223,19 @@ function startWriteDrain(bucket: Bucket): void {
 function takeWriteChunks(bucket: Bucket): CacheSetBatchEntry[][] {
   const chunks: CacheSetBatchEntry[][] = [];
   let chunk: CacheSetBatchEntry[] = [];
-  let chunkBytes = 0;
+  let chunkChars = 0;
   for (const [key, write] of bucket.pendingWrites) {
     if (
       chunk.length > 0 &&
-      (chunk.length >= WRITE_BATCH_MAX_ENTRIES || chunkBytes + write.bytes > WRITE_BATCH_MAX_BYTES)
+      (chunk.length >= WRITE_BATCH_MAX_ENTRIES || chunkChars + write.chars > WRITE_BATCH_MAX_CHARS)
     ) {
       chunks.push(chunk);
-      if (chunks.length >= WRITE_MAX_PARALLEL_REQUESTS) {
-        chunk = [];
-        break;
-      }
       chunk = [];
-      chunkBytes = 0;
+      chunkChars = 0;
+      if (chunks.length >= WRITE_MAX_PARALLEL_REQUESTS) break;
     }
     chunk.push({ key, value: write.value, ttl: write.ttl });
-    chunkBytes += write.bytes;
+    chunkChars += write.chars;
   }
   if (chunk.length > 0) chunks.push(chunk);
 
@@ -223,7 +243,7 @@ function takeWriteChunks(bucket: Bucket): CacheSetBatchEntry[][] {
     for (const entry of taken) {
       const write = bucket.pendingWrites.get(entry.key)!;
       bucket.pendingWrites.delete(entry.key);
-      queuedWriteBytes -= write.bytes;
+      queuedWriteChars -= write.chars;
       bucket.sendingWrites.set(entry.key, entry.value);
     }
   }
@@ -242,56 +262,83 @@ async function sendWriteChunk(backend: CacheBackend, chunk: CacheSetBatchEntry[]
   if (failed) throw (failed as PromiseRejectedResult).reason;
 }
 
-async function drainWrites(bucket: Bucket): Promise<void> {
-  // Let writers queued in the same turn join the first batch.
-  await Promise.resolve();
-  while (bucket.pendingWrites.size > 0) {
-    // Requests are made under the authority of the context that started this
-    // drain. Stop if it no longer resolves to the bucket's authority; the next
-    // writer in a matching context starts a new drain.
-    if (authorityKeyFor(bucket.backend) !== bucket.authorityKey) {
-      logger.warn("Distributed cache write drain stopped: authority changed");
-      return;
-    }
-    const chunks = takeWriteChunks(bucket);
+/** Drop every queued write of a bucket, releasing its share of the cap. */
+function dropPendingWrites(bucket: Bucket, reason: string): void {
+  const count = bucket.pendingWrites.size;
+  for (const write of bucket.pendingWrites.values()) queuedWriteChars -= write.chars;
+  bucket.pendingWrites.clear();
+  droppedWrites += count;
+  logger.warn("Dropped queued distributed cache writes", { reason, count });
+}
+
+/** Send one round of chunks and settle it; never throws. */
+async function sendWriteRound(bucket: Bucket, chunks: CacheSetBatchEntry[][]): Promise<void> {
+  const round = Promise.withResolvers<void>();
+  bucket.sendRound = round.promise;
+  try {
     const results = await Promise.allSettled(
       chunks.map((chunk) => sendWriteChunk(bucket.backend, chunk)),
     );
-    for (let index = 0; index < chunks.length; index++) {
+    results.forEach((result, index) => {
       const chunk = chunks[index]!;
       for (const entry of chunk) {
         if (bucket.sendingWrites.get(entry.key) === entry.value) {
           bucket.sendingWrites.delete(entry.key);
         }
       }
-      const result = results[index]!;
       if (result.status === "rejected") {
         logger.warn("Distributed cache batch write failed", {
           entryCount: chunk.length,
           error: result.reason,
         });
       }
+    });
+  } finally {
+    bucket.sendRound = null;
+    round.resolve();
+  }
+}
+
+async function drainWrites(bucket: Bucket): Promise<void> {
+  try {
+    // Let writers queued in the same turn join the first batch.
+    await Promise.resolve();
+    while (bucket.pendingWrites.size > 0) {
+      // Requests are made under the authority of the context that started
+      // this drain. If it no longer resolves to the bucket's authority, drop
+      // the queue rather than send it under another credential or hold it.
+      if (authorityKeyFor(bucket.backend) !== bucket.authorityKey) {
+        dropPendingWrites(bucket, "authority changed");
+        break;
+      }
+      await sendWriteRound(bucket, takeWriteChunks(bucket));
     }
+  } finally {
+    // No await between the loop's last check and this line, so no writer can
+    // be queued behind a drain that has already decided to stop.
+    bucket.writeDraining = false;
   }
 }
 
 /**
- * Forget queued writes for `keys`, so a delete is not undone by a write that
- * was queued before it.
+ * Forget queued writes for `keys` and wait for writes of them already on the
+ * wire, so a delete issued next lands after them and is not undone.
  */
-export function cancelQueuedDistributedWrites(
+export async function settleDistributedWritesBeforeDelete(
   backend: CacheBackend,
   keys: readonly string[],
-): void {
+): Promise<void> {
   const bucket = existingBucket(backend, authorityKeyFor(backend));
   if (!bucket) return;
   for (const key of keys) {
     const write = bucket.pendingWrites.get(key);
     if (write) {
       bucket.pendingWrites.delete(key);
-      queuedWriteBytes -= write.bytes;
+      queuedWriteChars -= write.chars;
     }
-    bucket.sendingWrites.delete(key);
+  }
+  while (bucket.sendRound && keys.some((key) => bucket.sendingWrites.has(key))) {
+    await bucket.sendRound;
   }
   releaseBucketIfIdle(bucket);
 }
@@ -395,13 +442,14 @@ export async function readDistributedKey(
 }
 
 function startReadDrain(bucket: Bucket): void {
+  // Released by drainReads itself, synchronously after its last check, so a
+  // reader queued after that starts a new drain.
   bucket.readsInFlight++;
   const drain = drainReads(bucket)
     .catch((error) => {
       logger.warn("Distributed cache read drain failed", { error });
     })
     .finally(() => {
-      bucket.readsInFlight--;
       bucket.readDrains.delete(drain);
       releaseBucketIfIdle(bucket);
     });
@@ -418,12 +466,11 @@ function takeReadChunk(bucket: Bucket): Map<string, ReadWaiter[]> {
   return chunk;
 }
 
-async function readChunk(
+/** Read keys one request each; a failed read is a miss. */
+async function readEach(
   backend: CacheBackend,
   keys: string[],
 ): Promise<Map<string, string | null>> {
-  // One key goes as a plain read; coalesced keys share one batch request.
-  if (backend.getBatch && keys.length > 1) return await backend.getBatch(keys);
   const values = await Promise.allSettled(keys.map((key) => backend.get(key)));
   return new Map(
     keys.map((key, index) => {
@@ -435,6 +482,15 @@ async function readChunk(
       return [key, result.value] as const;
     }),
   );
+}
+
+async function readChunk(
+  backend: CacheBackend,
+  keys: string[],
+): Promise<Map<string, string | null>> {
+  // One key goes as a plain read; coalesced keys share one batch request.
+  if (backend.getBatch && keys.length > 1) return await backend.getBatch(keys);
+  return await readEach(backend, keys);
 }
 
 function resolveReadChunk(
@@ -449,6 +505,7 @@ function resolveReadChunk(
   }
 }
 
+/** Read a chunk; if the batch fails, read its keys one by one, misses on failure. */
 async function readChunkAsMisses(
   backend: CacheBackend,
   keys: string[],
@@ -457,18 +514,24 @@ async function readChunkAsMisses(
     return await readChunk(backend, keys);
   } catch (error) {
     logger.debug("Distributed cache batch read failed", { keyCount: keys.length, error });
-    return new Map();
+    if (keys.length === 1) return new Map();
+    // One oversized or slow value must not turn its neighbours into misses.
+    return await readEach(backend, keys);
   }
 }
 
 async function drainReads(bucket: Bucket): Promise<void> {
-  while (bucket.pendingReads.size > 0) {
-    const chunk = takeReadChunk(bucket);
-    // Never read under a different authority: report the keys as misses.
-    const values = authorityKeyFor(bucket.backend) === bucket.authorityKey
-      ? await readChunkAsMisses(bucket.backend, [...chunk.keys()])
-      : new Map<string, string | null>();
-    resolveReadChunk(bucket, chunk, values);
+  try {
+    while (bucket.pendingReads.size > 0) {
+      const chunk = takeReadChunk(bucket);
+      // Never read under a different authority: report the keys as misses.
+      const values = authorityKeyFor(bucket.backend) === bucket.authorityKey
+        ? await readChunkAsMisses(bucket.backend, [...chunk.keys()])
+        : new Map<string, string | null>();
+      resolveReadChunk(bucket, chunk, values);
+    }
+  } finally {
+    bucket.readsInFlight--;
   }
 }
 
@@ -483,6 +546,6 @@ export function __resetHttpCacheBatcherForTests(): void {
     }
   }
   buckets.clear();
-  queuedWriteBytes = 0;
+  queuedWriteChars = 0;
   droppedWrites = 0;
 }

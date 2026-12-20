@@ -15,8 +15,10 @@ import {
 import {
   __resetHttpCacheBatcherForTests,
   enqueueDistributedWrites,
+  getHttpCacheBatcherStats,
   readDistributedKey,
   readDistributedKeys,
+  WRITE_QUEUE_MAX_CHARS,
 } from "./http-cache-batcher.ts";
 
 /** Requests the cache API would receive, counted the way the API backend sends them. */
@@ -42,7 +44,11 @@ function createCountingBackend(options: {
 } = {}): { backend: CacheBackend; entries: Map<string, string>; trips: RoundTrips } {
   const entries = new Map<string, string>();
   const trips: RoundTrips = { get: 0, set: 0, getBatch: 0, setBatch: 0 };
-  const latency = () => new Promise<void>((resolve) => setTimeout(resolve, options.latencyMs ?? 2));
+  // Zero latency settles in a microtask, which exposes drain hand-off races.
+  const latency = () =>
+    options.latencyMs === 0
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => setTimeout(resolve, options.latencyMs ?? 2));
   const write = async (batch: CacheSetBatchEntry[]) => {
     await latency();
     await options.writeGate;
@@ -92,7 +98,7 @@ describe("transforms/esm/http-cache-batcher", () => {
       );
 
       assertEquals(values, Array.from({ length: 60 }, (_, index) => `v${index}`));
-      assert(total(trips) <= 6, `expected coalesced reads, got ${JSON.stringify(trips)}`);
+      assert(total(trips) <= 8, `expected coalesced reads, got ${JSON.stringify(trips)}`);
     });
 
     it("returns this process's queued writes before they reach the backend", async () => {
@@ -105,6 +111,57 @@ describe("transforms/esm/http-cache-batcher", () => {
 
       gate.resolve();
       await flushHttpBundleCacheWrites();
+    });
+
+    it("serves a read queued as the previous read drains finish", async () => {
+      for (let delay = 0; delay < 12; delay++) {
+        let started = 0;
+        let late: Promise<string | null> | undefined;
+        const backend: CacheBackend = {
+          type: "memory",
+          get: (key) => {
+            // Once every slot is busy, queue one more read `delay` ticks later,
+            // which lands while the busy drains are finishing.
+            if (++started === 4) {
+              void (async () => {
+                for (let tick = 0; tick < delay; tick++) await Promise.resolve();
+                late = readDistributedKey(backend, "late");
+              })();
+            }
+            return Promise.resolve(key);
+          },
+          set: () => Promise.resolve(),
+          del: () => Promise.resolve(),
+        };
+        await Promise.all(
+          Array.from({ length: 4 }, (_, index) => readDistributedKey(backend, `a${index}`)),
+        );
+        while (!late) await Promise.resolve();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stuck = new Promise<"stuck">((resolve) => {
+          timer = setTimeout(() => resolve("stuck"), 1_000);
+        });
+        try {
+          assertEquals(await Promise.race([late, stuck]), "late", `delay ${delay}`);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    });
+
+    it("retries a failed batch read key by key", async () => {
+      const backend: CacheBackend = {
+        type: "memory",
+        get: (key) => Promise.resolve(key === "big" ? Promise.reject(new Error("too large")) : key),
+        getBatch: () => Promise.reject(new Error("response too large")),
+        set: () => Promise.resolve(),
+        del: () => Promise.resolve(),
+      };
+      // Four single reads fill the in-flight slots; the next keys share a batch.
+      const values = await Promise.all(
+        ["w1", "w2", "w3", "w4", "big", "small"].map((key) => readDistributedKey(backend, key)),
+      );
+      assertEquals(values, ["w1", "w2", "w3", "w4", null, "small"]);
     });
 
     it("reports a failed read as a miss", async () => {
@@ -154,6 +211,57 @@ describe("transforms/esm/http-cache-batcher", () => {
         assertEquals(entries.get("other"), "x");
       } finally {
         __setDistributedCacheAccessorForTests(null);
+      }
+    });
+
+    it("lands a delete after a write of the same bundle already on the wire", async () => {
+      const gate = Promise.withResolvers<void>();
+      const { backend, entries, trips } = createCountingBackend({ writeGate: gate.promise });
+      __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+      try {
+        await httpBundleCache.setCode("sent", "export {};" as never, "https://esm.sh/s", 60);
+        while (trips.setBatch === 0) await Promise.resolve();
+        // The bundle's batch write is in flight and blocked; delete it now.
+        const deleting = httpBundleCache.deleteCode("sent");
+        gate.resolve();
+        assertEquals(await deleting, true);
+        await flushHttpBundleCacheWrites();
+
+        assertEquals(entries.has(`${VERSION}:code:sent`), false, "the delete must land last");
+      } finally {
+        __setDistributedCacheAccessorForTests(null);
+      }
+    });
+
+    it("drops the older queued value when a newer one for the key does not fit", async () => {
+      const gate = Promise.withResolvers<void>();
+      const { backend, entries } = createCountingBackend({ writeGate: gate.promise });
+      const half = Math.floor(WRITE_QUEUE_MAX_CHARS / 2);
+      // The first write holds the drain so later writes stay queued.
+      enqueueDistributedWrites(backend, [{ key: "hold", value: "x", ttl: 60 }]);
+      await Promise.resolve();
+      await Promise.resolve();
+      enqueueDistributedWrites(backend, [{ key: "k", value: "old", ttl: 60 }]);
+      enqueueDistributedWrites(backend, [{ key: "filler", value: "f".repeat(half), ttl: 60 }]);
+      enqueueDistributedWrites(backend, [{ key: "k", value: "n".repeat(half + 10), ttl: 60 }]);
+
+      assertEquals(await readDistributedKey(backend, "k"), null, "no stale value is served");
+      gate.resolve();
+      await flushHttpBundleCacheWrites();
+      assertEquals(entries.has("k"), false, "neither value for the key is sent");
+      assertEquals(getHttpCacheBatcherStats().queuedWriteChars, 0);
+    });
+
+    it("starts a new drain for writes queued as the previous drain finishes", async () => {
+      for (let delay = 0; delay < 12; delay++) {
+        const { backend, entries, trips } = createCountingBackend({ latencyMs: 0 });
+        enqueueDistributedWrites(backend, [{ key: "first", value: "1", ttl: 60 }]);
+        while (trips.setBatch === 0) await Promise.resolve();
+        while (!entries.has("first")) await Promise.resolve();
+        for (let tick = 0; tick < delay; tick++) await Promise.resolve();
+        enqueueDistributedWrites(backend, [{ key: "late", value: "2", ttl: 60 }]);
+        await flushHttpBundleCacheWrites();
+        assertEquals(entries.get("late"), "2", `a write queued ${delay} ticks late is sent`);
       }
     });
 

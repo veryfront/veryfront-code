@@ -44,10 +44,10 @@ import {
   MAX_SERVER_EXTERNAL_PACKAGE_COUNT,
 } from "#veryfront/config/server-external-packages.ts";
 import {
-  cancelQueuedDistributedWrites,
   enqueueDistributedWrites,
   readDistributedKey,
   readDistributedKeysDirect,
+  settleDistributedWritesBeforeDelete,
 } from "./http-cache-batcher.ts";
 
 /** Maximum number of keys per batch request to distributed cache API */
@@ -735,8 +735,8 @@ class HttpBundleCache {
       const keys = ["url", "code", "hash", "identity"].map((prefix) =>
         distributedKey(prefix, hashStr)
       );
-      // A write queued before this delete must not bring the bundle back.
-      cancelQueuedDistributedWrites(distributed, keys);
+      // A write queued or sent before this delete must not bring the bundle back.
+      await settleDistributedWritesBeforeDelete(distributed, keys);
       // Delete all keys associated with this hash
       await Promise.all(keys.map((key) => distributed.del(key)));
 

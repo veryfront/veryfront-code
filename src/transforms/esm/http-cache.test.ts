@@ -584,6 +584,123 @@ describe("HTTP Bundle Cache", { sanitizeResources: false, sanitizeOps: false }, 
     });
   });
 
+  it("rechecks publication quarantine after a cache lookup yields", async () => {
+    using time = new FakeTime();
+    const moduleUrl = "https://93.184.216.34/committed-lookup-owner.js";
+    const cacheLookupStarted = Promise.withResolvers<void>();
+    const releaseCacheLookup = Promise.withResolvers<void>();
+    // The committed owner's publication is held in its atomic rename (it used
+    // to be held in the distributed-cache write, which is now queued).
+    const firstRenameStarted = Promise.withResolvers<void>();
+    const releaseFirstRename = Promise.withResolvers<void>();
+    const originalStat = Deno.stat.bind(Deno);
+    const originalRename = Deno.rename.bind(Deno);
+    let cacheLookupBlocked = false;
+    let renameBlocked = false;
+    let fetchCount = 0;
+    const mockFetch = (() => {
+      fetchCount++;
+      return Promise.resolve(
+        new Response('export const generation = "committed";', {
+          headers: { "content-type": "application/javascript" },
+        }),
+      );
+    }) as typeof fetch;
+
+    try {
+      await withIsolatedHttpCache(
+        "vf-esm-committed-rename-lookup-",
+        mockFetch,
+        async (tempDir) => {
+          Deno.stat = async (path) => {
+            if (
+              !cacheLookupBlocked && String(path).startsWith(tempDir) &&
+              String(path).endsWith(".mjs")
+            ) {
+              cacheLookupBlocked = true;
+              cacheLookupStarted.resolve();
+              await releaseCacheLookup.promise;
+            }
+            return await originalStat(path);
+          };
+          Deno.rename = async (from, to) => {
+            if (!renameBlocked && String(to).startsWith(tempDir)) {
+              renameBlocked = true;
+              firstRenameStarted.resolve();
+              await releaseFirstRename.promise;
+            }
+            return await originalRename(from, to);
+          };
+          const controller = new AbortController();
+          const source = `import { generation } from "${moduleUrl}"; export { generation };`;
+          const options = { cacheDir: tempDir, importMap: { imports: {}, scopes: {} } };
+          const lateEntrant = cacheHttpImportsToLocal(source, options);
+          let abandoned: ReturnType<typeof cacheHttpImportsToLocal> | undefined;
+          let recovery: ReturnType<typeof cacheHttpImportsToLocal> | undefined;
+
+          try {
+            await cacheLookupStarted.promise;
+            const abandonedOwner = cacheHttpImportsToLocal(source, {
+              ...options,
+              abortSignal: controller.signal,
+            });
+            abandoned = abandonedOwner;
+            await firstRenameStarted.promise;
+            controller.abort(new DOMException("render abandoned", "AbortError"));
+            await assertRejects(() => abandonedOwner, DOMException, "render abandoned");
+
+            await runNextFakeTimer(time, tempDir);
+            await time.runMicrotasks();
+
+            assertEquals(inFlightHttpFetches.size, 0);
+            assertEquals(fetchCount, 1);
+
+            releaseCacheLookup.resolve();
+            const lateEntrantOutcome = lateEntrant.catch((error) => error);
+            await runNextFakeTimer(time, tempDir);
+            await time.runMicrotasks();
+
+            const lateEntrantError = await lateEntrantOutcome;
+            assertInstanceOf(lateEntrantError, Error);
+            assert(lateEntrantError.message.includes("Failed to cache absolute HTTP module"));
+            assertEquals(inFlightHttpFetches.size, 0);
+            assertEquals(fetchCount, 1);
+
+            recovery = cacheHttpImportsToLocal(source, options);
+            await time.runMicrotasks();
+            releaseFirstRename.resolve();
+            const result = await recovery;
+            assert(result.code.includes("file://"));
+            const bundleFiles: string[] = [];
+            for await (const entry of readDir(tempDir)) {
+              if (
+                entry.isFile && entry.name.startsWith("http-") &&
+                entry.name.endsWith(".mjs")
+              ) {
+                bundleFiles.push(entry.name);
+              }
+            }
+            assertEquals(bundleFiles.length, 1);
+            const publishedCode = await readTextFile(join(tempDir, bundleFiles[0]!));
+            assert(publishedCode.includes('generation = "committed"'));
+            assertEquals(fetchCount, 1);
+          } finally {
+            releaseCacheLookup.resolve();
+            releaseFirstRename.resolve();
+            await Promise.allSettled(
+              [lateEntrant, abandoned, recovery].filter((value) => value),
+            );
+          }
+        },
+      );
+    } finally {
+      releaseCacheLookup.resolve();
+      releaseFirstRename.resolve();
+      Deno.stat = originalStat;
+      Deno.rename = originalRename;
+    }
+  });
+
   it("keeps a publishing generation authoritative through an atomic rename", async () => {
     using time = new FakeTime();
     const moduleUrl = "https://93.184.216.34/committed-rename-owner.js";
