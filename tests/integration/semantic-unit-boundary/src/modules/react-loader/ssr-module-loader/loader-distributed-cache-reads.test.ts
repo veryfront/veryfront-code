@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts";
@@ -15,6 +15,9 @@ import {
   initializeSSRDistributedCache,
 } from "#veryfront/modules/react-loader/ssr-module-loader/cache/index.ts";
 import { SSRModuleLoader } from "#veryfront/modules/react-loader/ssr-module-loader/index.ts";
+import type { SSRDependencyValidator } from "#veryfront/modules/react-loader/ssr-module-loader/ssr-dependency-validator.ts";
+import { createDependencyHashCache } from "#veryfront/cache/dependency-graph.ts";
+import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 
 const LAYERS = 5;
 const SIBLINGS = ["a", "b", "c", "d"];
@@ -110,15 +113,34 @@ function createCountingBackend() {
   return { backend, store, requests };
 }
 
-function render(adapter: RuntimeAdapter) {
-  const loader = new SSRModuleLoader({
+/** Wait for work in flight to reach a state, instead of guessing how long it takes. */
+async function waitUntil(reached: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    if (reached()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`timed out waiting until ${what}`);
+}
+
+/** Let every queued continuation run, so what is pending has settled where it waits. */
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function createLoader(adapter: RuntimeAdapter): SSRModuleLoader {
+  return new SSRModuleLoader({
     projectDir: "/app",
     projectId: "distributed-reads",
     contentSourceId: "release-1",
     adapter,
     dev: true,
   });
-  // A hosted render runs inside a request context and a request cache-batching scope.
+}
+
+/** A hosted render runs inside a request context and a request cache-batching scope. */
+function inRequest<T>(run: () => Promise<T>): Promise<T> {
   return runWithRuntimeRequestContext(
     {
       projectSlug: "distributed-reads",
@@ -126,8 +148,13 @@ function render(adapter: RuntimeAdapter) {
       token: "test-token",
       productionMode: true,
     },
-    () => runWithCacheBatching(() => loader.loadRawModule(PAGE_PATH, PAGE_SOURCE)),
+    () => runWithCacheBatching(run),
   );
+}
+
+function render(adapter: RuntimeAdapter) {
+  const loader = createLoader(adapter);
+  return inRequest(() => loader.loadRawModule(PAGE_PATH, PAGE_SOURCE));
 }
 
 /**
@@ -136,6 +163,10 @@ function render(adapter: RuntimeAdapter) {
  */
 describe("SSRModuleLoader distributed cache reads", () => {
   const originalSSRModuleBackend = CacheBackends.ssrModule;
+  // One backend for the file: the gateway accessor keeps the first backend it
+  // resolved for a cache directory, so a second one would never be read.
+  const { backend, store, requests } = createCountingBackend();
+  CacheBackends.ssrModule = () => Promise.resolve(backend);
 
   afterAll(async () => {
     CacheBackends.ssrModule = originalSSRModuleBackend;
@@ -144,8 +175,6 @@ describe("SSRModuleLoader distributed cache reads", () => {
   });
 
   it("sends one cache request per import wave on a fresh pod", async () => {
-    const { backend, store, requests } = createCountingBackend();
-    CacheBackends.ssrModule = () => Promise.resolve(backend);
     assert(await initializeSSRDistributedCache(), "distributed cache must initialize");
 
     const files = createBarrelGraph();
@@ -186,6 +215,88 @@ describe("SSRModuleLoader distributed cache reads", () => {
     assert(
       total <= waves,
       `expected at most ${waves} cache requests for ${moduleCount} modules, got ${total}`,
+    );
+  });
+
+  it("keeps a live importer's dependency when the shared lookup's importer aborts", async () => {
+    assert(await initializeSSRDistributedCache(), "distributed cache must initialize");
+    const storedKeys = store.size;
+
+    // Two importers of one module, each walked under its own transform's signal.
+    const files: Record<string, string> = {
+      "a.tsx": 'export * from "./child.ts";',
+      "child.ts": "export const child = 1;",
+    };
+    const sourceReads = { count: 0 };
+    const adapter = createAdapter(files, sourceReads);
+    const loader = createLoader(adapter);
+    const validator = (loader as unknown as { depValidator: SSRDependencyValidator }).depValidator;
+    const childImport = [{
+      absolutePath: "/app/child.ts",
+      specifier: "./child.ts",
+      rewriteSpecifier: "file:///app/child.ts",
+    }];
+
+    clearSSRModuleCache();
+    await inRequest(() => loader.loadRawModule("/app/a.tsx", files["a.tsx"]!));
+    await drainBackgroundWrites();
+    assert(store.size > storedKeys, "the shared cache must hold the child module");
+
+    // A fresh pod again, with the child's read held open so both importers
+    // reach the same lookup.
+    clearSSRModuleCache();
+    requests.get = 0;
+    requests.getBatch = 0;
+    sourceReads.count = 0;
+    let releaseRead!: () => void;
+    const readHeld = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const storedGet = backend.get.bind(backend);
+    // Counted as the read starts, not as it answers: the test waits on it.
+    const started = { reads: 0 };
+    backend.get = async (key: string) => {
+      started.reads++;
+      await readHeld;
+      return await storedGet(key);
+    };
+
+    // One load's graph, walked by two importers under two signals.
+    const graphForLoad = createDependencyHashCache();
+    const abandoned = new AbortController();
+    const live = new AbortController();
+    const walk = (signal: AbortSignal, from: string) =>
+      validator.processLocalImports(
+        childImport,
+        from,
+        0,
+        createFileSystem(),
+        graphForLoad,
+        signal,
+      );
+
+    const abandonedWalk = walk(abandoned.signal, "/app/a.tsx");
+    abandonedWalk.catch(() => {});
+    await waitUntil(() => started.reads > 0, "the first importer's read is in flight");
+    const liveWalk = walk(live.signal, "/app/b.tsx");
+    await waitUntil(() => sourceReads.count > 1, "the second importer reaches the dependency");
+    await settle();
+    assertEquals(started.reads, 1, "the second importer must join the first one's lookup");
+
+    // The importer that started the lookup goes away; the other one stays.
+    abandoned.abort(new DOMException("render cancelled", "AbortError"));
+    releaseRead();
+
+    await assertRejects(() => abandonedWalk);
+    const livePaths = await liveWalk;
+    assert(
+      livePaths.get("./child.ts") !== undefined,
+      "the live importer must still resolve the dependency",
+    );
+    assertEquals(
+      validator.missingDependencies,
+      [],
+      "an abort of another importer must not report the module as missing",
     );
   });
 });

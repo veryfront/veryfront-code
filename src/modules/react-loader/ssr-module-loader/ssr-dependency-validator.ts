@@ -134,6 +134,8 @@ function isCircularImportError(error: unknown): boolean {
     reflectApply(weakSetHas, circularImportErrors, [error]) as boolean;
 }
 
+const importChainTooLongErrors = new weakSetConstructor<object>();
+
 /** @internal exported for the loader */
 export function importChainTooLongError(
   filePath: string,
@@ -141,7 +143,7 @@ export function importChainTooLongError(
   chain: ImportChain,
   projectDir: string,
 ): Error {
-  return toError(
+  const error = toError(
     createError({
       type: "build",
       message: `Max transform depth exceeded (${MAX_TRANSFORM_DEPTH}, depth=${depth}) for ` +
@@ -150,6 +152,22 @@ export function importChainTooLongError(
       context: { file: filePath, phase: "transform" },
     }),
   );
+  reflectApply(weakSetAdd, importChainTooLongErrors, [error]);
+  return error;
+}
+
+/**
+ * Whether an error is the depth limit of one import chain.
+ *
+ * The chain belongs to the importer that walked it, so another importer of the
+ * same module, which reaches it through a shorter chain, is not bound by it.
+ * A cycle is not of this kind: it holds for every waiter of the module.
+ *
+ * @internal exported for the loader
+ */
+export function isImportChainTooLongError(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    reflectApply(weakSetHas, importChainTooLongErrors, [error]) as boolean;
 }
 
 /**

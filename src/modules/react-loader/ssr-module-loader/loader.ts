@@ -68,6 +68,7 @@ import {
   type ImportChain,
   importChainTooLongError,
   importGraphNode,
+  isImportChainTooLongError,
   SSRDependencyValidator,
 } from "./ssr-dependency-validator.ts";
 import { preflightLocalImports } from "./preflight-imports.ts";
@@ -274,6 +275,17 @@ function claimDependencyWalk(graph: DependencyHashCache, moduleKey: string): boo
   return true;
 }
 
+/**
+ * Give up a claim whose walk did not finish.
+ *
+ * A claim stands for a completed walk: the next importer in the load skips the
+ * walk because of it. A walk that rejected registered no CSS import and
+ * reported no missing dependency, so it must not keep the claim.
+ */
+function releaseDependencyWalk(graph: DependencyHashCache, moduleKey: string): void {
+  walkedByGraph.get(graph)?.delete(moduleKey);
+}
+
 const distributedLookupsByGraph = new WeakMap<
   DependencyHashCache,
   Map<string, Promise<ModuleCacheEntry | null>>
@@ -289,16 +301,19 @@ const distributedLookupsByGraph = new WeakMap<
  * first lookup instead. A miss (`null`) falls through to the transform, where
  * in-progress transforms are already shared.
  *
- * A shared lookup runs under the first importer's observer signal, so its
- * failure belongs to that importer alone: a rejection is never kept for the
- * rest of the load, and an importer that joined a lookup which then failed
- * runs its own under its own signal, the way {@link waitForInProgressTransform}
- * keeps one observer's abort from failing another's.
+ * A shared lookup runs under the first importer's observer signal, depth and
+ * import chain, so a failure that belongs to that importer alone is not the
+ * joining importer's: the rejection is dropped from the map, and the joiner
+ * runs its own lookup under its own signal, the way
+ * {@link waitForInProgressTransform} keeps one observer's abort from failing
+ * another's. Every other failure reaches every joiner, as
+ * {@link processLocalImports} already requires of a cycle.
  */
 function lookupDistributedOnce(
   graph: DependencyHashCache,
   moduleKey: string,
   lookup: () => Promise<ModuleCacheEntry | null>,
+  observerSignal?: AbortSignal,
 ): Promise<ModuleCacheEntry | null> {
   let lookups = distributedLookupsByGraph.get(graph);
   if (!lookups) {
@@ -307,10 +322,30 @@ function lookupDistributedOnce(
   }
   const pending = lookups.get(moduleKey);
   if (!pending) return startDistributedLookup(lookups, moduleKey, lookup);
-  // The joining importer is not the one whose signal aborted, so give it its
-  // own lookup (or the one another joiner already started) instead of the
-  // shared failure.
-  return pending.catch(() => lookupDistributedOnce(graph, moduleKey, lookup));
+  return pending.catch((error: unknown) => {
+    if (!isOtherImportersLookupFailure(error, observerSignal)) throw error;
+    // Either this importer's own lookup, or the one another joiner started.
+    return lookupDistributedOnce(graph, moduleKey, lookup, observerSignal);
+  });
+}
+
+/**
+ * Whether a shared lookup's failure is the starting importer's alone.
+ *
+ * Its abort is: this importer's signal is live, so the work it asked for can
+ * still finish. Its depth limit is: the chain that hit it is the other
+ * importer's. An abort of this importer's own signal, a cycle and a terminal
+ * module fetch hold for every importer of the module, and reach them all.
+ *
+ * A foreign abort is recognized by its name, the shape `createAbortError`
+ * gives a reason that is not already an error. An abort reason that is a
+ * custom error is not recognized and reaches every joiner, which costs a
+ * re-transform but never a wrong result.
+ */
+function isOtherImportersLookupFailure(error: unknown, observerSignal?: AbortSignal): boolean {
+  if (observerSignal?.aborted) return false;
+  if (isImportChainTooLongError(error)) return true;
+  return error instanceof Error && error.name === "AbortError";
 }
 
 function startDistributedLookup(
@@ -320,6 +355,8 @@ function startDistributedLookup(
 ): Promise<ModuleCacheEntry | null> {
   const pending = lookup();
   lookups.set(moduleKey, pending);
+  // Registered before any joiner's handler, so a joiner that retries never
+  // finds the rejected lookup still in the map.
   pending.catch(() => {
     if (lookups.get(moduleKey) === pending) lookups.delete(moduleKey);
   });
@@ -992,7 +1029,7 @@ export class SSRModuleLoader {
           );
           if (isValidRedisCode) {
             // The memory path need not walk this module again in this load.
-            claimDependencyWalk(dependencyHashCache, contentCacheKey);
+            const claimed = claimDependencyWalk(dependencyHashCache, contentCacheKey);
             const resolvedDependencies = await this.depValidator.ensureDependenciesExist(
               code,
               filePath,
@@ -1001,7 +1038,12 @@ export class SSRModuleLoader {
               importChain,
               importNode,
               dependencyHashCache,
-            );
+            ).catch((error: unknown) => {
+              // This walk registered no CSS import and reported no missing
+              // dependency, so the next importer must walk the module itself.
+              if (claimed) releaseDependencyWalk(dependencyHashCache, contentCacheKey);
+              throw error;
+            });
             if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
               logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
                 file: logPath(filePath),
@@ -1031,6 +1073,7 @@ export class SSRModuleLoader {
           }
           return null;
         },
+        observerSignal,
       );
       if (distributedEntry) return distributedEntry;
     }
