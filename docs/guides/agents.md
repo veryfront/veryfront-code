@@ -517,6 +517,9 @@ agent does not start, and the error names each unresolved tool.
 
 The API decides which tools are available:
 
+- The API serves a tool only when its full name `<slug>__<tool>` has 64
+  characters or fewer. The runtime does not resolve a longer name as a tool of
+  a registered server.
 - A tool that the server's allowed tools leave out, or that the server stopped
   listing, returns the API's reason to the model as a tool error, if the API
   lists other tools of the same server.

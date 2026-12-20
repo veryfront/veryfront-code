@@ -2263,6 +2263,27 @@ describe("registered MCP server tools (#4640)", () => {
     assertEquals(JSON.stringify(result).includes("is not in the allowed tools"), true);
   });
 
+  it("treats only names of at most 64 characters as registered-server tools", async () => {
+    // The API serves `<slug>__<tool>` only up to 64 characters.
+    const longest = `acme-crm__${"G".repeat(54)}`;
+    const tooLong = `acme-crm__${"G".repeat(55)}`;
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["acme-crm__getContact"] },
+      () => getAvailableTools({ [longest]: true }),
+    );
+    assertEquals(defs.map((def) => def.name), [longest]);
+    const error = await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: ["acme-crm__getContact"] },
+          () => getAvailableTools({ [tooLong]: true }),
+        ),
+      Error,
+      `Unknown tool reference: ${tooLong}.`,
+    );
+    assertEquals((error as Error).message.includes("MCP server"), false);
+  });
+
   it("names a tool whose slug is neither an integration nor a listed server", async () => {
     await assertRejects(
       () =>

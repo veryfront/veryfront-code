@@ -9,7 +9,6 @@
 
 import type { IntegrationName } from "./schema.ts";
 import { INTEGRATION_NAMES } from "./integration-names.ts";
-import { MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH } from "./limits.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   forEachPrivateArray,
@@ -299,6 +298,12 @@ const catalogIntegrationNames = createPrivateSet<string>(INTEGRATION_NAMES);
 const RESERVED_MCP_SERVER_SLUG = "veryfront";
 const MIN_MCP_SERVER_SLUG_LENGTH = 2;
 const MAX_MCP_SERVER_SLUG_LENGTH = 40;
+/**
+ * Longest full `<slug>__<tool>` name the Veryfront API serves for a registered
+ * MCP server. The API drops a longer name as unservable, so the runtime never
+ * treats one as a registered server tool.
+ */
+export const MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH = 64;
 
 /** A registered MCP server slug: `^[a-z][a-z0-9-]{1,39}$`. */
 function mcpServerSlug(value: string): boolean {
@@ -336,7 +341,9 @@ function mcpServerToolSegment(value: string): boolean {
 export function parseRegisteredMcpServerToolName(
   toolName: string,
 ): { slug: string; tool: string } | null {
-  if (typeof toolName !== "string" || toolName.length > MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH) {
+  if (
+    typeof toolName !== "string" || toolName.length > MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH
+  ) {
     return null;
   }
   const separator = stringIndex(stringIndexOf, toolName, "__");

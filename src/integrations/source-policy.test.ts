@@ -6,6 +6,7 @@ import {
   intersectSourceIntegrationPolicies,
   isIntegrationToolAllowedBySourcePolicy,
   isSourceIntegrationPolicyManifest,
+  MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH,
   normalizeSourceIntegrationPolicy,
   parseIntegrationToolIdentity,
   parseRegisteredMcpServerToolName,
@@ -120,11 +121,26 @@ describe("source integration policy", () => {
     assertEquals(parseRegisteredMcpServerToolName(`${"a".repeat(41)}__search`), null);
     assertEquals(parseRegisteredMcpServerToolName("acme__search.contacts"), null);
     assertEquals(parseRegisteredMcpServerToolName("acme__"), null);
-    assertEquals(parseRegisteredMcpServerToolName(`acme__${"a".repeat(123)}`), null);
-    assertEquals(parseRegisteredMcpServerToolName(`acme__${"a".repeat(122)}`), {
-      slug: "acme",
-      tool: "a".repeat(122),
+  });
+
+  it("refuses registered MCP server tool names longer than the API serves (#4640)", () => {
+    assertEquals(MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH, 64);
+    // `acme-crm__` is 10 characters; the tool part fills the rest.
+    const longest = `acme-crm__${"A".repeat(54)}`;
+    const tooLong = `acme-crm__${"A".repeat(55)}`;
+    assertEquals(longest.length, 64);
+    assertEquals(tooLong.length, 65);
+    assertEquals(parseRegisteredMcpServerToolName(longest), {
+      slug: "acme-crm",
+      tool: "A".repeat(54),
     });
+    assertEquals(parseIntegrationToolIdentity(longest), {
+      integration: "acme-crm",
+      toolId: "A".repeat(54),
+    });
+    assertEquals(parseRegisteredMcpServerToolName(tooLong), null);
+    // The capital letters keep the name out of the canonical integration grammar too.
+    assertEquals(parseIntegrationToolIdentity(tooLong), null);
   });
 
   it("narrows registered MCP server tools by their slug like integrations", () => {
