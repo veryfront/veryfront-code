@@ -687,3 +687,55 @@ describe("listTestFiles does not hide a failed traversal", () => {
     });
   });
 });
+
+describe("splitIntoShardsByDuration", () => {
+  it("balances by duration and starts each shard with its slowest file", async () => {
+    const { splitIntoShardsByDuration } = await import(utilsUrl);
+    const durations = { "a.test.ts": 60, "b.test.ts": 20, "c.test.ts": 20, "d.test.ts": 20 };
+    const files = ["d.test.ts", "c.test.ts", "b.test.ts", "a.test.ts", "new.test.ts"];
+
+    const shards = splitIntoShardsByDuration(files, 2, durations, 20);
+
+    deepStrictEqual(shards, [
+      ["a.test.ts", "new.test.ts"],
+      ["b.test.ts", "c.test.ts", "d.test.ts"],
+    ]);
+    deepStrictEqual(splitIntoShardsByDuration([...files].reverse(), 2, durations, 20), shards);
+    deepStrictEqual(splitIntoShardsByDuration(files, 8, durations, 20).length, files.length);
+    deepStrictEqual(splitIntoShardsByDuration([], 2, durations), [[]]);
+  });
+});
+
+describe("node timing reporter", () => {
+  it("records whole-file durations only", async () => {
+    const { fileTimingFromEvent, TIMING_LINE_PREFIX } = await import(
+      new URL("./node/timing-reporter.mjs", import.meta.url).href
+    );
+    const cwd = resolve("/repo");
+    const fileEvent = (name, nesting = 0) => ({
+      type: "test:complete",
+      data: {
+        name,
+        nesting,
+        file: join(cwd, "src", "a.test.ts"),
+        details: { duration_ms: 1234.6 },
+      },
+    });
+
+    deepStrictEqual(fileTimingFromEvent(fileEvent(join(cwd, "src", "a.test.ts")), cwd), {
+      file: "src/a.test.ts",
+      ms: 1235,
+    });
+    deepStrictEqual(fileTimingFromEvent(fileEvent("src/a.test.ts"), cwd), {
+      file: "src/a.test.ts",
+      ms: 1235,
+    });
+    deepStrictEqual(fileTimingFromEvent(fileEvent("a suite"), cwd), undefined);
+    deepStrictEqual(fileTimingFromEvent(fileEvent("src/a.test.ts", 1), cwd), undefined);
+    deepStrictEqual(
+      fileTimingFromEvent({ ...fileEvent("src/a.test.ts"), type: "test:pass" }, cwd),
+      undefined,
+    );
+    ok(TIMING_LINE_PREFIX.endsWith(" "));
+  });
+});

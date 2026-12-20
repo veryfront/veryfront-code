@@ -1,3 +1,4 @@
+import nodeDurations from "./node-durations.json" with { type: "json" };
 import integrationDurations from "./integration-durations.json" with {
   type: "json",
 };
@@ -258,7 +259,16 @@ export async function planSuiteFiles(
   files = sortedUnique(files);
 
   if (options.shard) {
-    files = selectOrdinalShard(files, options.shard);
+    // Node files vary from under a second to about a minute, so ordinal
+    // round-robin left one shard minutes behind the rest (#5642).
+    files = options.suite === "runtime:node"
+      ? selectDurationShard(
+        files,
+        options.shard,
+        nodeDurations,
+        medianDuration(nodeDurations),
+      )
+      : selectOrdinalShard(files, options.shard);
   }
 
   const filteredNodeEmpty = options.suite === "runtime:node" &&
@@ -296,19 +306,35 @@ export function selectOrdinalShard(
   );
 }
 
-/** Longest-first allocation; unknown files retain coverage with a one-second estimate. */
+/**
+ * Longest-first allocation; unknown files retain coverage with the fallback
+ * estimate (one second unless the caller passes one).
+ */
 export function selectDurationShard(
   files: readonly string[],
   shard: SuiteShard,
   durations: Readonly<Record<string, number>>,
+  fallback = 1,
 ): string[] {
+  return planDurationShards(files, shard.total, durations, fallback)[
+    validShardIndex(shard)
+  ]!.files;
+}
+
+/** Every shard of a longest-first allocation, with its estimated load. */
+export function planDurationShards(
+  files: readonly string[],
+  total: number,
+  durations: Readonly<Record<string, number>>,
+  fallback = 1,
+): { files: string[]; load: number }[] {
   // Reuse the planner's fail-closed shard validation.
-  selectOrdinalShard([], shard);
+  selectOrdinalShard([], { index: 1, total });
   const ordered = sortedUnique(files);
-  const weight = (path: string) => durations[path] ?? 1;
+  const weight = (path: string) => durations[path] ?? fallback;
   ordered.sort((a, b) => weight(b) - weight(a));
   const shards = Array.from(
-    { length: shard.total },
+    { length: total },
     () => ({ files: [] as string[], load: 0 }),
   );
   for (const path of ordered) {
@@ -319,7 +345,27 @@ export function selectDurationShard(
     target.files.push(path);
     target.load += weight(path);
   }
-  return sortedUnique(shards[shard.index - 1]!.files);
+  return shards.map((entry) => ({
+    files: sortedUnique(entry.files),
+    load: entry.load,
+  }));
+}
+
+function validShardIndex(shard: SuiteShard): number {
+  selectOrdinalShard([], shard);
+  return shard.index - 1;
+}
+
+/** Median recorded duration, the estimate for files without a measurement. */
+export function medianDuration(
+  durations: Readonly<Record<string, number>>,
+): number {
+  const values = Object.values(durations).sort((a, b) => a - b);
+  if (values.length === 0) return 1;
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 === 1
+    ? values[middle]!
+    : (values[middle - 1]! + values[middle]!) / 2;
 }
 
 /**
