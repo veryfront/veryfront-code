@@ -44,7 +44,7 @@ const getPauseRequestSchema = defineSchema((v) =>
     stop: v.boolean(),
     checkpoint: v.null(),
     pauseRequested: v.boolean().optional(),
-    pauseRequestedAt: v.union([v.null(), v.string().min(1).max(64)]).optional(),
+    pause_requested_at: v.union([v.null(), v.string().min(1).max(64)]).optional(),
   })
     .strict()
 );
@@ -284,14 +284,14 @@ export function createRunBoundAgentManualPause(input: {
           throw agentManualPauseBoundary();
         }
         // No pending request (or a control plane that cannot name it): nothing to refuse.
-        if (typeof boundary.pauseRequestedAt !== "string") return false;
+        if (typeof boundary.pause_requested_at !== "string") return false;
         const reply = await request(
           "pause-ack",
           privateJsonStringify({
             checkpoint: null,
             refused: "continuation_too_large",
             continuation_bytes: continuationBytes,
-            pause_requested_at: boundary.pauseRequestedAt,
+            pause_requested_at: boundary.pause_requested_at,
           })!,
           (value) => getAckSchema().parse(value),
         );

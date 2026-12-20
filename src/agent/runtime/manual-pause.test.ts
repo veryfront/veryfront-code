@@ -470,7 +470,7 @@ function oversizedPauseControlPlane(input: {
         stop: input.stopped?.() ?? false,
         checkpoint: null,
         pauseRequested: !withdrawn,
-        pauseRequestedAt: withdrawn ? null : PAUSE_REQUESTED_AT,
+        pause_requested_at: withdrawn ? null : PAUSE_REQUESTED_AT,
       }));
     }
     if (target.includes("?boundary=true")) {
