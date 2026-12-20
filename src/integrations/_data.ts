@@ -15239,6 +15239,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Whether to move the document to trash",
             "default": true,
+            "fixed": true,
           },
         },
       },

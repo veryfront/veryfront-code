@@ -2183,6 +2183,7 @@ describe("integration endpoint specs", () => {
       "https://www.googleapis.com/drive/v3/files/{documentId}",
     );
     assertEquals(docsTrashDocument.endpoint?.body?.trashed?.default, true);
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.fixed, true);
 
     const sheetsReadRange = getTool("sheets", "read_range");
     assertEquals(sheetsReadRange.endpoint?.params?.spreadsheetId?.in, "path");
