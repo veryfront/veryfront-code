@@ -15104,6 +15104,7 @@ export const connectors: IntegrationConfig[] = [
       "scopes": [
         "https://www.googleapis.com/auth/documents",
         "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file",
       ],
       "requiredApis": [{
         "name": "Google Docs API",
@@ -15218,6 +15219,30 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "docs-google__trash_document",
+      "name": "Trash Document",
+      "description": "Trash document",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://www.googleapis.com/drive/v3/files/{documentId}",
+        "params": {
+          "documentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Google Docs document ID / Drive file ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "trashed": {
+            "type": "boolean",
+            "description": "Whether to move the document to trash",
+            "default": true,
+          },
+        },
+      },
+    }, {
       "id": "docs-google__search_documents",
       "name": "Search Documents",
       "description": "Search documents",
@@ -15311,7 +15336,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Documents (read-only). It returns documents from the connected Google account without changing them.",
       }],
       "notes": [
-        "The connection requests https://www.googleapis.com/auth/documents and https://www.googleapis.com/auth/drive.readonly. drive.readonly lets the tools list and search documents; documents lets them read, create and edit them.",
+        "The connection requests https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file. drive.readonly lets the tools list and search documents; documents lets them read, create and edit them; drive.file lets Trash Document move documents this app created to the trash.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://developers.google.com/workspace/docs/api/how-tos/overview",
