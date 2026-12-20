@@ -73,22 +73,20 @@ function errorChainMatches(
 const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
 
 // A URL runs to the next whitespace: query values may hold any other character.
-const URL_IN_MESSAGE = /\bhttps?:\/\/\S+/g;
+// A URL runs to the next whitespace: query values may hold any other character.
+// Deno names the destination host again, in parentheses, right after the URL.
+const URL_IN_MESSAGE = /\bhttps?:\/\/\S+(?:\s+\([^()\s]+\))?/g;
+const IP_ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d+)?/g;
 
 /**
- * A cause message fit to log: a fetch failure's message starts with the request
- * URL, whose query string can carry tokens, so every URL keeps only its origin
- * and path. The reason comes last, so an overlong message keeps its tail.
+ * A cause message fit to log. A fetch failure's message names the request URL,
+ * whose query string can carry tokens and whose host can be an internal name,
+ * and the socket addresses. The log line already names the path, so every URL
+ * (with the host Deno repeats after it) and every IP address is replaced. The
+ * reason comes last, so an overlong message keeps its tail.
  */
 function boundCauseMessage(message: string): string {
-  const redacted = message.replace(URL_IN_MESSAGE, (raw) => {
-    try {
-      const url = new URL(raw);
-      return `${url.origin}${url.pathname}`;
-    } catch {
-      return "<url>";
-    }
-  });
+  const redacted = message.replace(URL_IN_MESSAGE, "<url>").replace(IP_ADDRESS, "<address>");
   return redacted.length <= MAX_LOGGED_CAUSE_MESSAGE_LENGTH
     ? redacted
     : `…${redacted.slice(-(MAX_LOGGED_CAUSE_MESSAGE_LENGTH - 1))}`;
