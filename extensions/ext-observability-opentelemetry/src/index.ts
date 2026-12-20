@@ -1109,6 +1109,23 @@ class OtlpTracingExporter implements TracingExporter {
   }
 }
 
+/** Trace standalone service requests with the existing Node SDK, without starting another SDK. */
+export async function createNodeServiceTrace(serviceName: string) {
+  const [api, { createOpenTelemetryServiceTracer }] = await Promise.all([
+    import("@opentelemetry/api"),
+    import("veryfront/observability"),
+  ]);
+  const { tracer } = createOpenTelemetryServiceTracer({
+    serviceName,
+    context: api.context,
+    // The SDK accepts mutable attribute arrays and the framework also types
+    // readonly arrays. Only expose trace(), which never supplies array attributes.
+    trace: api.trace as unknown as Parameters<typeof createOpenTelemetryServiceTracer>[0]["trace"],
+    errorStatusCode: api.SpanStatusCode.ERROR,
+  });
+  return tracer.trace;
+}
+
 class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
   private sdk: { shutdown(): Promise<void> } | null = null;
 
