@@ -198,6 +198,30 @@ describe("knowledge/source-parts", () => {
     }
   });
 
+  it("splits one page that starts at the body's first offset", async () => {
+    // The page marker opens the body, so no cut can precede it: every part must
+    // repeat it instead of cutting there and leaving nothing before it.
+    const body = `<!-- page 1 -->\n\n${"word ".repeat(4000).trim()}`;
+    const source = `${buildFrontmatter("pdf")}\n${body}`;
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 2,
+    });
+    assert(parts);
+    assert(parts.length >= 2, `expected at least two parts, got ${parts.length}`);
+    for (const part of parts) {
+      const chunks = await planKnowledgeDocumentChunks(
+        inspectOkfDocument(PATH, part.content).body,
+        "pdf",
+      );
+      assert(chunks.length > 0 && chunks.length <= 2, `part ${part.part} holds ${chunks.length}`);
+      for (const chunk of chunks) assertEquals(chunk.page, 1);
+    }
+  });
+
   it("splits a source without page markers at chunk boundaries", async () => {
     const source = buildPagedSource(12, "txt");
     const parts = await planKnowledgeSourceParts({

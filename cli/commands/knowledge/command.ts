@@ -917,6 +917,11 @@ async function writeKnowledgePartOutput(input: {
   const free = await ownsKnowledgePartOutput(owned, input.part.sourceKey);
   const slug = free ? named : `${named}-${(await computeHash(input.part.sourceKey)).slice(0, 8)}`;
   const path = free ? owned : join(directory, `${slug}.md`);
+  // The exact writer replaces a regular file whatever wrote it, so the
+  // key-derived name needs the same ownership check as the plain one.
+  if (!free && !await ownsKnowledgePartOutput(path, input.part.sourceKey)) {
+    throw new Error(`Knowledge part output belongs to another document: ${slug}.md`);
+  }
   await input.session.directWrite(
     input.outputDir,
     () => writeExactKnowledgeOutput(input.outputDir, path, input.part.content, input.signal),

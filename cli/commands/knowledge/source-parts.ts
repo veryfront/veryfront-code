@@ -62,31 +62,87 @@ function buildPartTitle(title: string, part: number, partCount: number): string 
 }
 
 /**
- * Where a part ends, and the page marker its continuation must carry.
- *
- * Extraction marks each page with `<!-- page N -->`, and a chunk records the
- * page it starts on. Cutting at the marker of that page leaves the marker with
- * the next part, so both parts keep the page of every chunk they index true.
- * A page that alone needs more chunks than the cap has its marker before the
- * part even starts: the cut falls back to the chunk boundary at the cap, and
- * the continuation repeats the marker so its chunks keep that page.
+ * Marks the start of a page in extracted document text. The page number has at
+ * most six digits, the bound {@link chunkWithPages} recognizes.
  */
-function selectBodyCut(
+const PAGE_MARKER = /<!-- page \d{1,6} -->/g;
+
+/** The marker of the page the text ends on, or `undefined` before the first. */
+function activePageMarker(text: string): string | undefined {
+  let active: string | undefined;
+  for (const match of text.matchAll(PAGE_MARKER)) active = match[0];
+  return active;
+}
+
+/**
+ * The furthest prefix of a body that still indexes within `maxChunks` chunks,
+ * or `undefined` when no chunk boundary does.
+ *
+ * Counting chunk offsets cannot answer this. Chunks overlap, and the splitter
+ * emits one degenerate chunk per separator level at the head of a body whose
+ * first line is shorter than the overlap, because the overlap then carries that
+ * whole line forward: a body opening with a page marker begins with chunks
+ * spanning 15 and 16 characters, so the first `maxChunks` chunk ends can cover
+ * 16 characters of a 20,000-character body. Each candidate here is instead a
+ * chunk end, which is a boundary the splitter flushes a chunk at, and is
+ * measured by planning the prefix it cuts. So a part's span is always counted
+ * with the plan its own index request is built from, and a cut is never
+ * accepted on the assumption that chunk ends partition the body.
+ */
+async function selectFittingPrefix(
   body: string,
+  sourceType: unknown,
   chunks: PagedTextChunk[],
   maxChunks: number,
-): { cut: number; carriedMarker?: string } {
-  const boundary = chunks[maxChunks]!.startOffset;
-  const page = chunks[maxChunks]!.page;
-  if (page !== undefined) {
-    const marker = `<!-- page ${page} -->`;
-    const offset = body.lastIndexOf(marker, boundary);
-    // Cutting at a marker inside the first chunk would leave the part with the
-    // text before it alone, so a page this long keeps its marker repeated.
-    if (offset >= chunks[1]!.startOffset) return { cut: offset };
-    if (offset >= 0) return { cut: boundary, carriedMarker: marker };
+): Promise<number | undefined> {
+  const ends = [...new Set(chunks.map((part) => part.endOffset))]
+    .filter((end) => end > 0 && end < body.length)
+    .sort((left, right) => left - right);
+  let low = 0;
+  let high = ends.length - 1;
+  let fitting: number | undefined;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const end = ends[middle]!;
+    const planned = await planKnowledgeDocumentChunks(body.slice(0, end), sourceType);
+    if (planned.length <= maxChunks) {
+      fitting = end;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
   }
-  return { cut: boundary };
+  return fitting;
+}
+
+/**
+ * Where a part ends, and the page marker its continuation must carry.
+ *
+ * Extraction marks each page with `<!-- page N -->`. Cutting at the last marker
+ * the part's span reaches leaves that marker with the next part, so both parts
+ * keep the page of every chunk they index true. A page whose marker precedes
+ * the end of the part's first chunk cannot be cut at: that cut would hand the
+ * whole span to the continuation and, for a marker at the head of the body,
+ * would return the source unchanged. Such a part ends at the fitting prefix
+ * instead, and the continuation repeats the marker to keep indexing that page.
+ */
+async function selectBodyCut(
+  body: string,
+  sourceType: unknown,
+  chunks: PagedTextChunk[],
+  maxChunks: number,
+): Promise<{ cut: number; carriedMarker?: string } | undefined> {
+  const cut = await selectFittingPrefix(body, sourceType, chunks, maxChunks);
+  if (cut === undefined) return undefined;
+  const head = body.slice(0, cut);
+  const marker = activePageMarker(head);
+  if (marker === undefined) return { cut };
+  // A prefix of a fitting prefix fits, so cutting the span short at the marker
+  // keeps the part within the cap. The part keeps its first chunk, which is what
+  // makes the cut shorten the remainder.
+  const offset = head.lastIndexOf(marker);
+  if (offset >= chunks[0]!.endOffset) return { cut: offset };
+  return { cut, carriedMarker: marker };
 }
 
 /** Splits a body into spans that each index within `maxChunks` chunks. */
@@ -103,15 +159,19 @@ async function splitBody(
       spans.push(remainder);
       return spans;
     }
-    const { cut, carriedMarker } = selectBodyCut(remainder, chunks, maxChunks);
-    if (cut <= 0 || cut >= remainder.length) {
+    const selected = await selectBodyCut(remainder, sourceType, chunks, maxChunks);
+    if (!selected) throw new Error("Knowledge source has no chunk boundary to split on.");
+    const next = selected.carriedMarker === undefined
+      ? remainder.slice(selected.cut)
+      : `${selected.carriedMarker}\n\n${remainder.slice(selected.cut).replace(/^\s*\n/, "")}`;
+    // Repeating a carried marker costs the continuation the characters the cut
+    // won, so a cut that leaves the remainder no shorter has to fail loudly
+    // rather than emit parts that never reach the end of the source.
+    if (next.length >= remainder.length) {
       throw new Error("Knowledge source has no chunk boundary to split on.");
     }
-    spans.push(remainder.slice(0, cut));
-    const tail = remainder.slice(cut);
-    remainder = carriedMarker === undefined
-      ? tail
-      : `${carriedMarker}\n\n${tail.replace(/^\s*\n/, "")}`;
+    spans.push(remainder.slice(0, selected.cut));
+    remainder = next;
   }
   throw new Error(
     `Knowledge source needs more than ${MAX_SOURCE_PARTS} part documents. Split the source by hand and retry.`,
