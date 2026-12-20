@@ -6,6 +6,9 @@ import { isNormalizedAgentEntrypointPath } from "./agent-entrypoint-path.ts";
  * tools, agents, resources, prompts, and workflows.
  */
 
+import { readAgentSelectorObservation } from "#veryfront/agent/factory.ts";
+import type { Agent } from "#veryfront/agent/types.ts";
+import { type NormalizedProjectKnowledgeScopeSelector } from "#veryfront/knowledge/index.ts";
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
@@ -38,6 +41,68 @@ import {
 import { filenameToId } from "./discovery-utils.ts";
 
 const logger = agentLogger.component("discovery");
+
+type SelectorObservation = Readonly<{
+  agentId: string;
+  exportName: string;
+  path: string;
+  // null means no declared selector. Explicit false normalizes to deny all.
+  selector: NormalizedProjectKnowledgeScopeSelector | null;
+}>;
+
+const observations = new WeakMap<
+  DiscoveryResult,
+  Map<string, { agent: Agent; observation: SelectorObservation }>
+>();
+
+/**
+ * Read the exact TypeScript discovery observation before applying runtime overrides.
+ * This is untrusted evidence only. A tenant can control its module and process.
+ * Never grant access from this value or forward it as an authorization receipt.
+ * @internal
+ */
+export function readDiscoveredSelector(
+  result: DiscoveryResult,
+  id: string,
+  agent: Agent,
+): SelectorObservation | undefined {
+  const saved = observations.get(result)?.get(id);
+  if (
+    !saved || saved.agent !== agent || result.agents.get(id) !== agent ||
+    (result.agentEntrypointErrors ?? result.errors).length
+  ) return undefined;
+  const current = readAgentSelectorObservation(agent);
+  const original = saved.observation.selector;
+  if (current === undefined) return undefined;
+  if (current === null || original === null) {
+    return current === original ? saved.observation : undefined;
+  }
+  const same = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((value, index) => right[index] === value);
+  return current.includeAll === original.includeAll && same(current.includes, original.includes) &&
+      same(current.excludes, original.excludes)
+    ? saved.observation
+    : undefined;
+}
+
+function exactAgentHandler(result: DiscoveryResult, path: string): DiscoveryHandler<Agent> {
+  const entries = new Map<string, { agent: Agent; observation: SelectorObservation }>();
+  observations.set(result, entries);
+  return {
+    ...agentHandler,
+    register(id, agent, file, dir, exportName) {
+      const selector = readAgentSelectorObservation(agent);
+      const registered = agentHandler.register(id, agent, file, dir, exportName);
+      if (exportName && selector !== undefined && registered === agent) {
+        entries.set(id, {
+          agent,
+          observation: Object.freeze({ agentId: id, exportName, path, selector }),
+        });
+      }
+      return registered;
+    },
+  };
+}
 
 type DiscoveryCandidate<Candidate, Prepared> = {
   exportName: string;
@@ -341,7 +406,14 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     const file = resolveDiscoveryDir(baseDir, config.agentEntrypoint.path);
     const dir = file.slice(0, file.lastIndexOf("/"));
     if (/\.tsx?$/.test(file)) {
-      await discoverItems(dir, result, context, agentHandler, config.verbose, [`file://${file}`]);
+      await discoverItems(
+        dir,
+        result,
+        context,
+        exactAgentHandler(result, config.agentEntrypoint.path),
+        config.verbose,
+        [`file://${file}`],
+      );
     } else if (file.endsWith(".md")) {
       await discoverRuntimeAgentMarkdownEntrypoint(
         file,

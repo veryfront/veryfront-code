@@ -1,3 +1,8 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import {
+  type NormalizedProjectKnowledgeScopeSelector,
+  normalizeProjectKnowledgeScopeSelector,
+} from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
 import { parseAgentListed, parseAgentVisibility } from "./agent-visibility.ts";
 import type {
@@ -576,6 +581,73 @@ export function createEphemeralAgentWithRuntimeOptions<TOutput = never>(
   return createAgent(config, { register: false, runtimeOptions });
 }
 
+type ObservedSelector = NormalizedProjectKnowledgeScopeSelector | null | undefined;
+const disabledToolsSelectors = createPrivateWeakStore<
+  object,
+  { config: object; selector: ObservedSelector }
+>();
+
+function observeSelectorPaths(
+  selector: readonly unknown[],
+): NormalizedProjectKnowledgeScopeSelector | undefined {
+  // The path normalizer accepts coercible values. Never run an author's
+  // coercion hooks or array getters while collecting the declaration.
+  const length = Object.getOwnPropertyDescriptor(selector, "length")?.value;
+  if (
+    !Number.isSafeInteger(length) || length < 0 || length > 1024 ||
+    Object.getOwnPropertyNames(selector).length !== length + 1
+  ) return undefined;
+  const paths: string[] = [];
+  for (let i = 0; i < length; i++) {
+    const item = Object.getOwnPropertyDescriptor(selector, i);
+    if (!item?.enumerable || !Object.hasOwn(item, "value") || typeof item.value !== "string") {
+      return undefined;
+    }
+    paths.push(item.value);
+  }
+  return normalizeProjectKnowledgeScopeSelector(paths);
+}
+
+function observeSelector(config: unknown): ObservedSelector {
+  try {
+    if (!config || typeof config !== "object") return undefined;
+    const proto = Object.getPrototypeOf(config);
+    if (proto !== null && proto !== Object.prototype) return undefined;
+    const field = Object.getOwnPropertyDescriptor(config, "knowledge");
+    if (!field) return "knowledge" in config ? undefined : null;
+    if (!Object.hasOwn(field, "value") || !field.enumerable) return undefined;
+    if (field.value === undefined) return null;
+    const selector = field.value;
+    if (selector && typeof selector === "object" && Object.getOwnPropertySymbols(selector).length) {
+      return undefined;
+    }
+    if (Array.isArray(selector)) return observeSelectorPaths(selector);
+    return normalizeProjectKnowledgeScopeSelector(selector);
+  } catch {
+    // Invalid selectors have no observation. Never reinterpret them as absent.
+    return undefined;
+  }
+}
+
+/** @internal Read the authored rule for discovery only. This never grants a capability. */
+export function readAgentSelectorObservation(agent: Agent): ObservedSelector {
+  try {
+    const property = Object.getOwnPropertyDescriptor(agent, "config");
+    if (!property || !Object.hasOwn(property, "value")) return undefined;
+    const config = property.value;
+    const saved = disabledToolsSelectors.get(agent);
+    const tools = Object.getOwnPropertyDescriptor(config, "tools");
+    if (tools && !Object.hasOwn(tools, "value")) return undefined;
+    if (!saved) return tools?.value === false ? undefined : observeSelector(config);
+    if (saved.config !== config || tools?.value !== false || observeSelector(config) !== null) {
+      return undefined;
+    }
+    return saved.selector;
+  } catch {
+    return undefined;
+  }
+}
+
 function createAgent<TOutput = never>(
   authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
@@ -612,6 +684,9 @@ function createAgent<TOutput = never>(
     resolveSkillSnapshot();
   }
 
+  // The disabled-tools public config intentionally omits knowledge. Capture
+  // its source declaration separately before normalizing the runtime view.
+  const disabledSelector = config.tools === false ? observeSelector(authoredConfig) : undefined;
   const publicConfig: ResolvedAgentConfig = {
     ...config,
     ...(config.tools === false
@@ -728,6 +803,12 @@ function createAgent<TOutput = never>(
     shouldAttachAllowedSkillIds,
   });
 
+  if (mergedToolsConfig === false) {
+    disabledToolsSelectors.set(agentInstance, {
+      config: agentInstance.config,
+      selector: disabledSelector,
+    });
+  }
   if (config.model === undefined) registerOmittedModelConfig(agentInstance.config);
   setEffectiveAgentSystem(agentInstance, augmentedSystem);
   if (options.register) {

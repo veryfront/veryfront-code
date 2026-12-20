@@ -301,7 +301,8 @@ export async function discoverProjectAgentRuntime(
             });
             return discovery;
           });
-          return { ...discovery, sourceIntegrationPolicy };
+          // Preserve the exact discovery identity used for pre-override selector observations.
+          return Object.assign(discovery, { sourceIntegrationPolicy });
         },
       );
     },
