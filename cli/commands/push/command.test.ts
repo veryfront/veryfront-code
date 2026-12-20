@@ -7966,10 +7966,11 @@ describe("push dependency pin reconciliation", () => {
 
   it("names a recovery the operator can actually run when it cannot ask", async () => {
     // The issue's headline command is `veryfront up`, which reaches this push
-    // with `quiet: true` and therefore cannot prompt. `--adopt-new-deps` is
-    // registered on `push` only, so a refusal that says "re-run with
-    // --adopt-new-deps" sends the operator to a flag the command they ran
-    // rejects.
+    // with `quiet: true` and therefore cannot prompt. The same refusal is
+    // reached from `veryfront dev`, which takes no `--adopt-new-deps`, so a
+    // refusal that says "re-run with --adopt-new-deps" can send the operator
+    // to a flag the command they ran rejects. It names the explicit push
+    // first, then the commands that forward the flag.
     const withAddition = `${
       JSON.stringify(
         { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
@@ -7997,6 +7998,10 @@ describe("push dependency pin reconciliation", () => {
         assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
         const text = output.map(stripAnsi).join("\n");
         assertStringIncludes(text, "veryfront push --adopt-new-deps");
+        assertStringIncludes(
+          text,
+          "veryfront up and veryfront deploy also take --adopt-new-deps",
+        );
         assertEquals(
           /re-run with/i.test(text),
           false,

@@ -142,6 +142,16 @@ export interface DeployProjectRequest {
        * stale source reaches {@link validatePushReceipt} as a refusal.
        */
       refreshStaleSource?: boolean;
+      /**
+       * Let the source push accept dependencies the platform's resolver added
+       * to `package.json` or moved out of `devDependencies`.
+       *
+       * That push runs quiet, so it can never ask, and left off it refuses
+       * those changes and reports the conflict. Only an explicit operator
+       * opt-in (`--adopt-new-deps`) may set this: it writes a server-chosen
+       * package into the checkout.
+       */
+      adoptNewDeps?: boolean;
     }
     | {
       kind: "already-pushed";
@@ -2002,10 +2012,13 @@ export function createDeployProject(options: {
   polling?: DeployPollingPolicy;
   controlPlaneFactory?: (config: ResolvedConfig) => DeployControlPlane;
   observeSource?: typeof observeLocalSource;
+  /** Source push override for tests; production uses `pushCommand`. */
+  pushSource?: typeof pushCommand;
 } = {}): DeployProject {
   const polling = options.polling ?? {};
   const createControlPlane = options.controlPlaneFactory ?? createHttpDeployControlPlane;
   const observeSource = options.observeSource ?? observeLocalSource;
+  const pushSource = options.pushSource ?? pushCommand;
 
   return {
     async execute(unresolvedRequest, observer) {
@@ -2120,7 +2133,7 @@ export function createDeployProject(options: {
             localSource?.gitSource.repositoryAvailable === false;
           const refreshWithCommit = isRefresh &&
             localSource?.gitSource.commitSha !== null;
-          await pushCommand({
+          await pushSource({
             projectDir: request.projectDir,
             branch,
             // Only the very first push of a project has no receipt to
@@ -2139,6 +2152,10 @@ export function createDeployProject(options: {
               : undefined,
             dryRun: request.mode === "dry-run",
             quiet: true,
+            // Quiet means this push cannot ask, so without the operator's
+            // opt-in it keeps refusing a dependency the resolver added or moved.
+            adoptNewDeps: request.source.kind === "ensure-pushed" &&
+              request.source.adoptNewDeps === true,
             // This deploy already settled the inferred reference (created,
             // confirmed, or linked it). A dry run links nothing, so the push
             // would otherwise meet the same folder name and refuse it.

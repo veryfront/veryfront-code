@@ -300,6 +300,16 @@ describe("Up Command", () => {
       assertEquals(result.data.dryRun, true);
     });
 
+    it("should parse --adopt-new-deps and leave it off by default", () => {
+      const optedIn = parseUpArgs(createArgs({ "adopt-new-deps": true }));
+      assertSuccess(optedIn);
+      assertEquals(optedIn.data.adoptNewDeps, true);
+
+      const byDefault = parseUpArgs(createArgs());
+      assertSuccess(byDefault);
+      assertEquals(byDefault.data.adoptNewDeps, false, "refusing stays the default");
+    });
+
     it("should parse --name as the name of the project up creates", () => {
       const result = parseUpArgs(createArgs({ name: "Support Desk" }));
       assertSuccess(result);
@@ -451,6 +461,35 @@ describe("Up Command", () => {
       } finally {
         setJsonMode(false);
         await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
+    it("hands --adopt-new-deps to the refresh push through Deploy Execution", async () => {
+      // up refreshes with a quiet push that cannot ask, so the opt-in is the
+      // only way a dependency the resolver added or moved gets accepted here.
+      const projectDir = await createLinkedProjectDir();
+      const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
+
+      try {
+        setNonInteractive(true);
+        await captureLog(() =>
+          withMockFetch(
+            authCheckOnlyFetch(),
+            () =>
+              upCommand({ projectDir, adoptNewDeps: true }, authenticatedEnv(projectDir), {
+                deployProject,
+              }),
+          )
+        );
+
+        assertEquals(requests.map((request) => request.source), [{
+          kind: "ensure-pushed",
+          refreshStaleSource: true,
+          adoptNewDeps: true,
+        }]);
+      } finally {
+        setNonInteractive(false);
+        await Deno.remove(projectDir, { recursive: true });
       }
     });
 

@@ -22,6 +22,11 @@ export const upHelp: CommandHelp = {
       flag: "--dry-run",
       description: "Preview without executing",
     },
+    {
+      flag: "--adopt-new-deps",
+      description:
+        "When up pushes again, accept resolved dependencies package.json does not declare, or that the resolver moved between dependencies and devDependencies. Without it, up refuses them",
+    },
   ],
   examples: [
     "veryfront up",

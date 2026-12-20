@@ -1424,13 +1424,13 @@ function reportDeclinedPinAdoption(): void {
  *
  * The refusal names `veryfront push --adopt-new-deps` rather than telling the
  * reader to "re-run with" the flag, because the command they ran is usually
- * not `push`. `--adopt-new-deps` is registered on `push` only, and every
- * embedded caller — the `veryfront up` / `veryfront deploy` refresh push and
- * the `veryfront dev` watch push — reaches here with `quiet: true`, which is
- * exactly what makes `canPrompt` false. Those callers cannot be given the flag
- * without also letting a watch-triggered background push write a server-chosen
- * package into the tree unattended, so the honest recovery is the explicit
- * push, which any of them can run first.
+ * not `push`. Every embedded caller — the `veryfront up` / `veryfront deploy`
+ * source push and the `veryfront dev` watch push — reaches here with
+ * `quiet: true`, which is exactly what makes `canPrompt` false. `up` and
+ * `deploy` forward their own `--adopt-new-deps`, an explicit opt-in for that
+ * one run. The watch push takes no such flag: it would let a background push
+ * write a server-chosen package into the tree unattended. The explicit push
+ * is the recovery all of them can run first, so it is named first.
  */
 async function confirmAdoptedDependencyChanges(
   changed: readonly AdoptedPin[],
@@ -1445,7 +1445,7 @@ async function confirmAdoptedDependencyChanges(
         `Veryfront's dependency resolver changed ${subject}. Those changes were not written ` +
           `to this checkout, so this push is still reported as a conflict. Run ` +
           `"veryfront push --adopt-new-deps" to accept them and then retry; ` +
-          `veryfront up and veryfront deploy do not take that flag; or run ` +
+          `veryfront up and veryfront deploy also take --adopt-new-deps; or run ` +
           `"veryfront pull" to take the platform's ${PACKAGE_JSON_PATH}.`,
       );
     }

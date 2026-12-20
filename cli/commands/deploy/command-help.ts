@@ -34,6 +34,11 @@ export const deployHelp: CommandHelp = {
       flag: "-q, --quiet",
       description: "Suppress progress and summary output",
     },
+    {
+      flag: "--adopt-new-deps",
+      description:
+        "When deploy pushes source, accept resolved dependencies package.json does not declare, or that the resolver moved between dependencies and devDependencies. Without it, that push refuses them",
+    },
   ],
   examples: [
     "veryfront deploy",
