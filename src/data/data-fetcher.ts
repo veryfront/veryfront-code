@@ -11,6 +11,7 @@ import type { DataFunctionSelection } from "#veryfront/security/sandbox/worker-t
 import { StaticDataFetcher } from "./static-data-fetcher.ts";
 import { validateDataResult } from "./data-result-validation.ts";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
 import { StaticPathsFetcher } from "./static-paths-fetcher.ts";
 import type { DataContext, DataResult, PageWithData, StaticPathsResult } from "./types.ts";
@@ -152,11 +153,14 @@ export class DataFetcher {
 
     // The module is built once per call; its digest says which data function
     // an earlier run of exactly this module chose.
+    throwIfAborted(context.signal);
     const module = await withTimeoutThrow(
       options.prepareModule(),
       timeoutMs,
       `data module build for ${pathname}`,
+      { signal: context.signal },
     );
+    throwIfAborted(context.signal);
     const prepareModule = () => Promise.resolve(module);
     const kindKey = `${module.sha256}|${options.select}`;
     const remainingMs = () => Math.floor(deadlineAt - performance.now());
@@ -192,6 +196,7 @@ export class DataFetcher {
       prepareModule,
       timeoutMs: budget,
     });
+    throwIfAborted(context.signal);
     if (isolated.fetcher === "static") {
       const result = validateDataResult(isolated.result, "getStaticData");
       this.rememberStaticModule(kindKey);

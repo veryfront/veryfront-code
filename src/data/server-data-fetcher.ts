@@ -3,7 +3,12 @@ import { isDataControlResult, toDataControlResult } from "./helpers.ts";
 import { validateDataResult } from "./data-result-validation.ts";
 import { serverLogger } from "#veryfront/utils";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
-import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import {
+  TimeoutError,
+  withDeadlineSignal,
+  withTimeoutThrow,
+} from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
 import { getWorkerPool, isDataIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -207,17 +212,19 @@ export class ServerDataFetcher {
         useIsolation
           ? (await this.executeWithDeadline(options!, context, {}, DATA_FETCH_TIMEOUT_MS, label))
             .result
-          : await withTimeoutThrow(
+          : await withDeadlineSignal(
             // A data function on the host uses the same project-relative
             // store as the project's API routes.
-            Promise.resolve(
-              runInRagStoreProjectDir(
-                options?.projectDir,
-                () => pageModule.getServerData!(context),
+            (signal) =>
+              Promise.resolve(
+                runInRagStoreProjectDir(
+                  options?.projectDir,
+                  () => pageModule.getServerData!({ ...context, signal }),
+                ),
               ),
-            ),
             DATA_FETCH_TIMEOUT_MS,
             label,
+            context.signal,
           ),
     );
   }
@@ -241,7 +248,10 @@ export class ServerDataFetcher {
     let fetcher: DataFunctionKind = "none";
     const result = await this.runGuarded(context, options.workerScope, true, async () => {
       const label = `data fetch for ${pathname}`;
-      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label);
+      throwIfAborted(context.signal);
+      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label, {
+        signal: context.signal,
+      });
       const remainingMs = Math.floor(deadlineAt - performance.now());
       if (remainingMs <= 0) throw new TimeoutError(label, timeoutMs);
       const isolated = await this.executeWithDeadline(
@@ -271,12 +281,11 @@ export class ServerDataFetcher {
     timeoutMs: number,
     label: string,
   ): Promise<{ result: DataResult; fetcher?: DataFunctionKind }> {
-    const cancel = new AbortController();
-    return await withTimeoutThrow(
-      this.executeDataRequest(options, context, prepared, cancel.signal),
+    return await withDeadlineSignal(
+      (signal) => this.executeDataRequest(options, context, prepared, signal),
       timeoutMs,
       label,
-      { onTimeout: () => cancel.abort(new TimeoutError(label, timeoutMs)) },
+      context.signal,
     );
   }
 
@@ -320,13 +329,15 @@ export class ServerDataFetcher {
               if (isDataControlResult(error)) return toDataControlResult(error);
               throw error;
             }
-          });
+          }, { isNeutralError: () => context.signal?.aborted === true });
 
+          throwIfAborted(context.signal);
           const validated = validateDataResult(result, "getServerData");
           if (validated.redirect || validated.notFound) return validated;
 
           return { ...validated, props: validated.props ?? {} };
         } catch (error) {
+          throwIfAborted(context.signal);
           const durationMs = Math.round(performance.now() - start);
 
           if (error instanceof CircuitBreakerOpen) {
@@ -390,9 +401,11 @@ export class ServerDataFetcher {
       : undefined;
     const applicationIdentity = context.applicationIdentity ?? context.identity ?? null;
 
+    throwIfAborted(signal);
     const admission = await resolveDataWorkerAdmission(options);
 
     try {
+      throwIfAborted(signal);
       const workerResponse: WorkerResponse = await pool.execute(
         admission.workerId,
         [projectDir],

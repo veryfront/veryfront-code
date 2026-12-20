@@ -1,3 +1,4 @@
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { HTMLGenerationOptions } from "#veryfront/html";
 import { getProjectCSS } from "#veryfront/html/styles-builder/index.ts";
@@ -90,7 +91,9 @@ export function startProjectCSSPreparation(
   if (!projectScope || projectScope === "default") return undefined;
 
   const getProjectCss = deps.getProjectCSS ?? getProjectCSS;
-  return getProjectCss(
+  const signal = context.options?.abortSignal;
+  throwIfAborted(signal);
+  const compilation = getProjectCss(
     projectScope,
     htmlOptions.globalCSS,
     new Set([...(htmlOptions.projectClasses ?? [])]),
@@ -100,6 +103,11 @@ export function startProjectCSSPreparation(
       buildMode: htmlOptions.mode as "development" | "production",
     },
   );
+  if (!signal) return compilation;
+  const waiting = awaitAbortable(compilation, signal);
+  // Shell preparation may fail before the prefetched stylesheet is awaited.
+  waiting.catch(() => {});
+  return waiting;
 }
 
 export function startPreparedCSSWarmup(

@@ -1,3 +1,4 @@
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { pathToFileURL } from "node:url";
 import { isBuiltin } from "node:module";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
@@ -47,6 +48,7 @@ type ScriptModuleOutput =
   | null;
 
 interface ScriptPageOptions {
+  signal?: AbortSignal;
   mode: string;
   /** Captured peers for browser imports; local script execution uses the native loader. */
   reactPeers?: LocalReactPeerSnapshot;
@@ -103,6 +105,7 @@ async function collectModuleMetadata(
     const generated = await mod.generateMetadata(ctx);
     return generated && typeof generated === "object" ? (generated as Record<string, unknown>) : {};
   } catch (e) {
+    throwIfAborted(ctx.signal);
     const error = e instanceof Error ? e : new Error(String(e));
     logger.warn("generateMetadata threw for TS/JS page", error);
 
@@ -188,18 +191,30 @@ export async function handleScriptPage(
   try {
     logger.debug(`Loading TS/JS page module: ${pageInfo.entity.path}`);
 
-    const mod = await loadScriptModule(
-      pageInfo.entity.path,
-      options.projectDir,
-      options.adapter,
-      options.mode,
+    const { signal } = options;
+    throwIfAborted(signal);
+    const mod = await awaitAbortable(
+      loadScriptModule(
+        pageInfo.entity.path,
+        options.projectDir,
+        options.adapter,
+        options.mode,
+        signal,
+      ),
+      signal,
     );
-    const ctx = buildPageContext(pageInfo, slug, options.params, options.url);
+    const ctx = { ...buildPageContext(pageInfo, slug, options.params, options.url), signal };
 
-    let output = await executeModuleRender(mod, ctx);
-    const generatedMetadata = await collectModuleMetadata(mod, ctx);
+    let output = await awaitAbortable(executeModuleRender(mod, ctx), signal);
+    const generatedMetadata = await awaitAbortable(collectModuleMetadata(mod, ctx), signal);
 
-    if (output instanceof Response) output = await output.text();
+    if (output instanceof Response) {
+      // Cancelling the pipe also cancels the producer of a streaming response.
+      output = signal && output.body
+        ? await new Response(output.body.pipeThrough(new TransformStream(), { signal })).text()
+        : await output.text();
+    }
+    throwIfAborted(signal);
 
     const { htmlBody, outputMetadata } = extractHtmlAndMetadata(output);
 
@@ -209,18 +224,24 @@ export async function handleScriptPage(
       ...generatedMetadata,
     } as MDXFrontmatter;
 
-    const appComponentPath = await resolveAppComponentPath(options.projectDir, options.adapter);
+    const appComponentPath = await awaitAbortable(
+      resolveAppComponentPath(options.projectDir, options.adapter),
+      signal,
+    );
 
-    const fullHtml = await generateFullHtml(htmlBody, {
-      mergedFrontmatter,
-      outputMetadata,
-      pageInfo,
-      slug,
-      appComponentPath,
-      options,
-    });
+    const fullHtml = await awaitAbortable(
+      generateFullHtml(htmlBody, {
+        mergedFrontmatter,
+        outputMetadata,
+        pageInfo,
+        slug,
+        appComponentPath,
+        options,
+      }),
+      signal,
+    );
 
-    const ssrHash = await computeHash(fullHtml);
+    const ssrHash = await awaitAbortable(computeHash(fullHtml), signal);
 
     return {
       html: fullHtml,
@@ -231,6 +252,7 @@ export async function handleScriptPage(
       ssrHash,
     };
   } catch (error) {
+    throwIfAborted(options.signal);
     throw RENDER_ERROR.create({
       detail: `Failed to render TS/JS page: ${
         error instanceof Error ? error.message : String(error)
@@ -451,6 +473,7 @@ async function loadScriptModule(
   projectDir: string,
   adapter: RuntimeAdapter,
   mode: string,
+  signal?: AbortSignal,
 ): Promise<ScriptPageModule> {
   const prepared = getRuntimeModuleLoader(adapter);
   if (prepared) {
@@ -461,18 +484,24 @@ async function loadScriptModule(
 
   logger.debug(`Checking if file exists locally: ${normalizedPath}`);
 
-  if (await fs.exists(normalizedPath)) {
+  if (await awaitAbortable(fs.exists(normalizedPath), signal)) {
     logger.debug(`File exists locally, using direct import: ${normalizedPath}`);
     return (await import(createFileUrl(normalizedPath, mode))) as ScriptPageModule;
   }
 
   logger.debug(`File not local, using adapter-based loading: ${modulePath}`);
 
-  const source = await readFileWithFallback(adapter, modulePath, normalizedPath);
+  const source = await awaitAbortable(
+    readFileWithFallback(adapter, modulePath, normalizedPath),
+    signal,
+  );
   logger.debug(`Read ${source.length} bytes from adapter`);
 
   const resolveDir = dirname(normalizedPath) || projectDir;
-  const transpiled = await transpileWithEsbuild(source, modulePath, resolveDir);
+  const transpiled = await awaitAbortable(
+    transpileWithEsbuild(source, modulePath, resolveDir),
+    signal,
+  );
   logger.debug(`Transpiled ${modulePath}`);
 
   return importFromTempFile(fs, rewriteNpmImports(transpiled, projectDir));
