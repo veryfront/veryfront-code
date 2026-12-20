@@ -2,7 +2,12 @@
  * Tool type definitions
  */
 
-import type { ToolApproval, ToolApprovalGate, ToolApprovalPolicy } from "./approval.ts";
+import type {
+  ToolApproval,
+  ToolApprovalGate,
+  ToolApprovalMetadata,
+  ToolApprovalPolicy,
+} from "./approval.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/annotations.ts";
@@ -267,6 +272,11 @@ export interface ToolDefinition {
   discovery?: ToolDiscoveryMetadata;
   title?: string;
   annotations?: ToolAnnotations;
+  /**
+   * The approval the tool asks for, as its source publishes it. The source enforces it; a host reads it to know the
+   * tool is gated and whom it asks.
+   */
+  approval?: ToolApprovalMetadata;
 }
 
 /**

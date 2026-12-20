@@ -5,6 +5,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool";
 import type { RemoteToolSource, ToolApprovalRequest, ToolExecutionContext } from "#veryfront/tool";
 import { list, requireToolApproval, role } from "#veryfront/tool/approval.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import { executeConfiguredTool } from "./runtime/tool-helpers.ts";
 import { getRuntimeAgentMarkdownDefinitionSchema } from "./runtime/agent-definition.ts";
@@ -401,6 +402,115 @@ describe("agent tool approval rules at the tool call", () => {
     assertEquals(await run({ destructiveHint: true }), { ok: true });
     assertEquals(asked.length, 1);
     assertEquals(await run({ readOnlyHint: true }), { ok: true });
+    assertEquals(asked.length, 1);
+    assertEquals(ran, 2);
+  });
+
+  it("asks once for a tool that runs elsewhere and publishes its own approval", async () => {
+    toolRegistryInternal.clearAll();
+    const asked: ToolApprovalRequest[] = [];
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: ["github__*"], stepUpSeconds: 300 }],
+      "agent",
+    );
+    const own = { approvers: [role("owner")] };
+    let ran = 0;
+    const source = {
+      id: "remote",
+      listTools: () =>
+        Promise.resolve([{
+          name: "github__delete_repo",
+          description: "Delete a repository",
+          parameters: { type: "object" },
+          approval: own,
+        }]),
+      // Stands in for a project tool in a sandbox: it asks under its own policy through the run's gate.
+      executeTool: async (
+        _name: string,
+        args: Record<string, unknown>,
+        context?: ToolExecutionContext,
+      ) => {
+        const refusal = await requireToolApproval("github__delete_repo", own, args, context);
+        if (refusal) return refusal;
+        ran++;
+        return { ok: true };
+      },
+    } as unknown as RemoteToolSource;
+    const result = await executeConfiguredTool(
+      "github__delete_repo",
+      { repo: "x" },
+      undefined,
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      [source],
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(ran, 1);
+    assertEquals(asked.length, 1);
+    assertEquals(asked[0]!.policy.approvers?.map((target) => ({ ...target })), [{
+      kind: "role",
+      role: "owner",
+    }]);
+    assertEquals(asked[0]!.policy.stepUpSeconds, 300);
+  });
+
+  it("asks once for a host tool whose source enforces its own approval", async () => {
+    toolRegistryInternal.clearAll();
+    const asked: ToolApprovalRequest[] = [];
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: ["transfer_*"], stepUpSeconds: 300 }],
+      "agent",
+    );
+    const own = { approvers: [list("finance")] };
+    let ran = 0;
+    const tools = createToolsFromHostDefinitions({
+      transfer_money: {
+        description: "Move money",
+        inputSchemaJson: { type: "object", properties: { amount: { type: "number" } } },
+        sourceApproval: own,
+        // Stands in for the project process: it asks under its own policy through the run's gate.
+        execute: async (args: unknown, context?: ToolExecutionContext) => {
+          const refusal = await requireToolApproval(
+            "transfer_money",
+            own,
+            args as Record<string, unknown>,
+            context,
+          );
+          if (refusal) return refusal;
+          ran++;
+          return { ok: true };
+        },
+      },
+    });
+    const result = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 5 },
+      tools,
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(ran, 1);
+    assertEquals(asked.length, 1);
+    assertEquals(asked[0]!.policy.approvers?.map((target) => ({ ...target })), [{
+      kind: "list",
+      name: "finance",
+    }]);
+    assertEquals(asked[0]!.policy.stepUpSeconds, 300);
+
+    // The host itself never asks under the source's approval: without a rule, only the source asks.
+    asked.length = 0;
+    await executeConfiguredTool(
+      "transfer_money",
+      { amount: 5 },
+      tools,
+      { toolCallId: "call-2", requestToolApproval: approvingGate(asked) },
+    );
     assertEquals(asked.length, 1);
     assertEquals(ran, 2);
   });

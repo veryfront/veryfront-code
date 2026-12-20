@@ -8,7 +8,8 @@ import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/te
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
-import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
+import type { Tool, ToolConfig, ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { list } from "#veryfront/tool/approval.ts";
 import { executorToolBytes } from "./executor-tool-schema.ts";
 import {
   createExecutorChannel,
@@ -450,6 +451,39 @@ describe("executor project tools", () => {
       for (const name of ["hidden", "load_skill", "internal"]) {
         await assertRejects(() => source.executeTool(name, { query: "hello" }, correlation));
       }
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("publishes each tool's own approval with its definition", async () => {
+    const make = (id: string, approval?: ToolConfig["approval"]): Tool =>
+      tool({
+        id,
+        description: "Synthetic tool",
+        inputSchema,
+        ...(approval ? { approval } : {}),
+        execute: (args) => args,
+      });
+    const tools = new Map([
+      ["plain", make("plain")],
+      [
+        "gated",
+        make("gated", { approvers: [list("finance")], quorum: 2, summary: "Not published" }),
+      ],
+      ["decided", make("decided", () => "required")],
+    ]);
+    const allowedToolNames = new Set(["plain", "gated", "decided"]);
+    const f = fixture(undefined, { tools, allowedToolNames });
+    try {
+      const source = await f.source({ allowedToolNames });
+      const byName = new Map((await source.listTools()).map((item) => [item.name, item.approval]));
+      assertEquals(byName.get("plain"), undefined);
+      assertEquals(byName.get("gated"), {
+        approvers: [{ kind: "list", name: "finance" }],
+        quorum: 2,
+      });
+      assertEquals(byName.get("decided"), { perCall: true });
     } finally {
       await f.close();
     }

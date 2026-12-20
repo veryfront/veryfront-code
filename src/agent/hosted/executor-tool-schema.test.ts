@@ -102,6 +102,44 @@ describe("executor tool schema", () => {
     );
   });
 
+  it("carries a tool's published approval and refuses one that is not a valid policy", () => {
+    const source = { name: "transfer", description: "Move money", parameters: { type: "object" } };
+    const limits = executorToolLimits();
+    const approval = {
+      approvers: [{ kind: "role" as const, role: "admin" as const }],
+      stepUpSeconds: 300,
+    };
+    assertEquals(executorToolDefinition({ ...source, approval }, limits).approval, approval);
+    assertEquals(
+      executorToolDefinition({ ...source, approval: { perCall: true } }, limits).approval,
+      {
+        perCall: true,
+      },
+    );
+    assertEquals(
+      executorToolDefinition({ ...source, approval: undefined }, limits).approval,
+      undefined,
+    );
+    for (
+      const invalid of [
+        { perCall: false },
+        { perCall: true, quorum: 2 },
+        { summary: "text" },
+        { approvers: [] },
+        { approvers: [{ kind: "group", name: "x" }] },
+        { quorum: 0 },
+        { unknown: 1 },
+        "required",
+        null,
+      ]
+    ) {
+      assertThrows(
+        () => executorToolDefinition({ ...source, approval: invalid }, limits),
+        TypeError,
+      );
+    }
+  });
+
   it("preserves bounded discovery metadata through executor definition validation", () => {
     const discovery = {
       version: 1 as const,

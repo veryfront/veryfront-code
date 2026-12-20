@@ -52,6 +52,9 @@ import {
   combineToolApprovalPolicies,
   coverToolApprovalGate,
   grantToolCallApproval,
+  isPerCallToolApprovalPolicy,
+  readSourceToolApproval,
+  readToolApprovalMetadata,
   requireToolApproval,
   type ResolvedToolApproval,
   revokeToolCallApproval,
@@ -120,6 +123,7 @@ async function executeLocalWrapper(
   // policy combined, and grant the call so the tool's own gate does not ask again.
   let approved: { policy: ToolApprovalPolicy; input: Record<string, unknown> } | undefined;
   let parsed: { value: unknown; resolved?: ResolvedToolApproval } | undefined;
+  let coversSource = false;
   if (rulePolicy !== undefined) {
     const args = snapshotToolApprovalArguments(toolName, input);
     // Input the tool's schema rejects could never run, so nobody is asked to approve it. A `tool()` gets this parse
@@ -129,6 +133,13 @@ async function executeLocalWrapper(
     if (contract?.parse) parsed = { value: contract.parse(args) };
     else captureHostInputParser(localTool.inputSchema)?.(toolName, args);
     let own = intrinsicHasOwn(localTool, "approval") ? localTool.approval : undefined;
+    // A tool whose source asks for its own approval (a project tool run in the project's process) asks through this
+    // run's gate. Its static policy combines with the rule here and that one approval covers the source's request.
+    const sourceApproval = own === undefined ? readSourceToolApproval(localTool) : undefined;
+    if (sourceApproval && !isPerCallToolApprovalPolicy(sourceApproval)) {
+      own = sourceApproval;
+      coversSource = true;
+    }
     // A tool with an approval function decides first, so the rule combines with the approvers it chose for this call
     // and one request covers both. Its decision is handed to the tool with the parse, so the function runs once.
     if (parsed && contract?.resolveApproval) {
@@ -217,10 +228,14 @@ async function executeLocalWrapper(
         if (approved) grantToolCallApproval(receiver, toolName, approved.policy, approved.input);
         if (parsed) provideParsedToolInput(receiver, input, parsed.value, parsed.resolved);
         try {
-          return await dispatchWithTerminalRunControl(
-            context,
-            () => intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]),
-          );
+          const run = () =>
+            dispatchWithTerminalRunControl(
+              context,
+              () => intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]),
+            );
+          return await (approved && coversSource
+            ? withCoveredApproval(executionContext, toolName, approved.policy, approved.input, run)
+            : run());
         } finally {
           if (approved) revokeToolCallApproval(receiver);
         }
@@ -891,26 +906,35 @@ async function executeConfiguredToolImplementation(
   const askRemoteRules = rules === undefined ? undefined : async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
-    let annotations: ToolDefinition["annotations"] | undefined;
-    if (source && agentToolApprovalReadsDestructive(rules)) {
+    let definition: ToolDefinition | undefined;
+    const findDefinition = async () => {
+      if (!source || definition) return;
       const definitions = await source.listTools(context);
-      const annotationsOf = (name: string) => {
+      const definitionNamed = (name: string) => {
         for (let index = 0; index < definitions.length; index++) {
-          if (definitions[index]?.name === name) {
-            return { found: true, annotations: definitions[index]!.annotations };
-          }
+          if (definitions[index]?.name === name) return definitions[index]!;
         }
-        return { found: false, annotations: undefined };
+        return undefined;
       };
-      const exact = annotationsOf(toolName);
       // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
       // in any other source a tool with the other name is a different tool.
-      annotations = exact.found || otherToolName === undefined || !hasTrustedPlatformSource(source)
-        ? exact.annotations
-        : annotationsOf(otherToolName).annotations;
-    }
-    const policy = rulePolicyFor(annotations);
-    if (policy === undefined) return undefined;
+      definition = definitionNamed(toolName) ??
+        (otherToolName !== undefined && hasTrustedPlatformSource(source)
+          ? definitionNamed(otherToolName)
+          : undefined);
+    };
+    if (agentToolApprovalReadsDestructive(rules)) await findDefinition();
+    const rulePolicy = rulePolicyFor(definition?.annotations);
+    if (rulePolicy === undefined) return undefined;
+    // A source that asks for its tool's own approval publishes it: a static policy combines with the rule, so the
+    // one approval asked here covers the source's own request.
+    await findDefinition();
+    const sourcePolicy = definition?.approval === undefined
+      ? undefined
+      : readToolApprovalMetadata(definition.approval, toolName);
+    const policy = sourcePolicy && !isPerCallToolApprovalPolicy(sourcePolicy)
+      ? combineToolApprovalPolicies(rulePolicy, sourcePolicy)
+      : rulePolicy;
     const args = snapshotToolApprovalArguments(toolName, input);
     const refusal = await requireToolApproval(toolName, policy, args, context);
     if (refusal) return { refusal };
