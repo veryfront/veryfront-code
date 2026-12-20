@@ -1,6 +1,6 @@
 ---
 title: "veryfront/scaffold"
-description: "Create a Veryfront project from a starter template. `materializeScaffold()` returns the complete contents of a new project - every file `veryfront init` writes, including `package.json`, `AGENTS.md` and `.gitignore` - without touching a disk. A service that creates projects on a user's behalf can write them wherever it stores project files and get a project identical to one scaffolded on the command line. Templates are addressed by name (`minimal`, `ai-agent`, `docs-agent`, `agentic-workflow`, `multi-agent-system`, `coding-agent`, `saas-starter`). `listScaffoldTemplates()` enumerates every accepted name and `resolveScaffoldTemplate()` reports which starter a name selects."
+description: "Create a Veryfront project from a starter template. `materializeScaffold()` returns the complete contents of a new project - every file `veryfront init` writes, including `package.json`, `AGENTS.md` and `.gitignore` - without touching a disk. A service that creates projects on a user's behalf can write them wherever it stores project files and get a project identical to one scaffolded on the command line. Templates are addressed by name (`minimal`, `ai-agent`, `docs-agent`, `agentic-workflow`, `multi-agent-system`, `coding-agent`, `saas-starter`). `listScaffoldTemplates()` enumerates every accepted name and `resolveScaffoldTemplate()` reports which starter a name selects. `generateRandomSlug()` names a project as `veryfront init` does (`amber-canyon`)."
 order: 35
 ---
 
@@ -8,6 +8,7 @@ order: 35
 
 ```ts
 import {
+  generateRandomSlug,
   listScaffoldTemplates,
   materializeScaffold,
   resolveScaffoldTemplate,
@@ -42,11 +43,12 @@ for (const file of files) {
 
 ### Functions
 
-| Name                      | Description                                                             | Source                                                                                         |
-| ------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `listScaffoldTemplates`   | Every template slug a caller may ask for, canonical names and aliases.  | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts) |
-| `materializeScaffold`     | Produce the complete contents of a new project without touching a disk. | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts) |
-| `resolveScaffoldTemplate` | Canonical starter template for a slug, or `null` when nothing matches.  | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts) |
+| Name                      | Description                                                             | Source                                                                                            |
+| ------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `generateRandomSlug`      | A random two-word project slug, such as `amber-canyon`.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/random-project-slug.ts) |
+| `listScaffoldTemplates`   | Every template slug a caller may ask for, canonical names and aliases.  | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts)    |
+| `materializeScaffold`     | Produce the complete contents of a new project without touching a disk. | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts)    |
+| `resolveScaffoldTemplate` | Canonical starter template for a slug, or `null` when nothing matches.  | [source](https://github.com/veryfront/veryfront-code/blob/main/cli/shared/project-creation.ts)    |
 
 ### Types
 
