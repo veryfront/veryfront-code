@@ -1346,6 +1346,22 @@ describe("guide content contracts", () => {
     }
   });
 
+  it("says what useChat() holds on the page that first hands its result to Chat", async () => {
+    const guide = await Deno.readTextFile("docs/guides/chat-ui.md");
+
+    // `const chat = useChat()` then `<Chat chat={chat} />` only makes sense
+    // once the reader knows the hook holds the thread's state. This page used
+    // to describe `useChat()` by its transport alone ("connects to
+    // /api/ag-ui"), so a reader who stops here learns where the hook posts but
+    // not what it gives them, and cannot tell what a custom layout reads from
+    // the result. `apps/chat-page.md` already states the state role; the
+    // canonical Code guide must not be the one page that omits it.
+    assertStringIncludes(guide, "holds the chat's state");
+    for (const part of ["messages", "input", "streaming"]) {
+      assertStringIncludes(guide, part);
+    }
+  });
+
   it("gives Deno an install path on every surface the installation guide offers", async () => {
     const installation = await Deno.readTextFile(
       "docs/getting-started/installation.md",
