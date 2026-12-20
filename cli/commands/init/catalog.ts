@@ -221,7 +221,7 @@ export const INTEGRATION_CATEGORIES: readonly IntegrationCategory[] = [
       { id: "elevenlabs", label: "ElevenLabs", description: "Voice synthesis" },
       { id: "deepgram", label: "Deepgram", description: "Speech-to-text" },
       { id: "assemblyai", label: "AssemblyAI", description: "Speech-to-text" },
-      { id: "stability-ai", label: "Stability AI", description: "Image generation" },
+      { id: "stability-ai", label: "Stability AI", description: "Account and credit balance" },
       { id: "fal", label: "fal", description: "Generative media inference" },
     ],
   },

@@ -3533,15 +3533,6 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "cursor" }],
     "omitted": "card details, processing fees, and risk evaluation blocks",
   },
-  "stability-ai__list_engines": {
-    "collectionKeys": ["engines"],
-    "collectionName": "engines",
-    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
-      "name": "description",
-      "maxLength": 200,
-    }],
-    "omitted": "provider-specific payload fields",
-  },
   "stackit__list_machine_types": {
     "collectionKeys": ["items"],
     "collectionName": "machine_types",
