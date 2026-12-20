@@ -64,20 +64,17 @@ function hexToRgb(hex: string): RgbColor {
  * moves.
  */
 function tokenValue(css: string, token: string): string {
-  const declaration = css.match(new RegExp(`${token}:([^;}]+)`));
-  assert(declaration, `${token} is declared in this colour mode`);
-  const value = declaration[1].trim();
-  const alias = value.match(/^var\((--[\w-]+)\)$/);
-  return alias ? tokenValue(css, alias[1]) : value;
+  const value = new RegExp(`${token}:([^;}]+)`).exec(css)?.[1]?.trim();
+  assert(value, `${token} is declared in this colour mode`);
+  const alias = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+  return alias ? tokenValue(css, alias) : value;
 }
 
 /** The surfaces a status graphic can sit on, read from the sheet it belongs to. */
-function surfaces(css: string): Record<string, RgbColor> {
-  return Object.fromEntries(
-    ["--muted", "--background", "--secondary", "--accent"].map((
-      token,
-    ) => [token, hexToRgb(tokenValue(css, token))]),
-  );
+function surfaces(css: string): [token: string, color: RgbColor][] {
+  return ["--muted", "--background", "--secondary", "--accent"].map((
+    token,
+  ) => [token, hexToRgb(tokenValue(css, token))]);
 }
 
 /** The status families that have a graphic-only companion token. */
@@ -314,7 +311,7 @@ describe("design-tokens dual scope", () => {
 
       for (const family of STATUS_FAMILIES) {
         const graphic = hexToRgb(tokenValue(light, `--status-${family}-graphic`));
-        for (const [surface, background] of Object.entries(lightSurfaces)) {
+        for (const [surface, background] of lightSurfaces) {
           const ratio = contrastRatio(graphic, background);
           assert(
             ratio >= NON_TEXT_CONTRAST,
@@ -328,7 +325,7 @@ describe("design-tokens dual scope", () => {
 
     it("keeps the pastel base tokens, which is why the graphic tokens exist", () => {
       const { light } = splitByColorMode();
-      const muted = surfaces(light)["--muted"];
+      const muted = hexToRgb(tokenValue(light, "--muted"));
 
       // The regression this guards: #5869 gave the framework Studio's pastels,
       // which is right for text-bearing fills and wrong for bare graphics. If a
@@ -355,7 +352,7 @@ describe("design-tokens dual scope", () => {
           `the dark ${family} graphic aliases its base token`,
         );
         const graphic = hexToRgb(tokenValue(dark, `--status-${family}-graphic`));
-        for (const [surface, background] of Object.entries(darkSurfaces)) {
+        for (const [surface, background] of darkSurfaces) {
           const ratio = contrastRatio(graphic, background);
           assert(
             ratio >= NON_TEXT_CONTRAST,
