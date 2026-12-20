@@ -4,6 +4,7 @@ import {
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import type {
   AgentConfig,
   AgentMcpServerConfig,
@@ -111,15 +112,19 @@ function isAllowedBooleanReference(allowedTools: ToolNameLookup, toolName: strin
 /**
  * Whether the configuration switches a selected renamed platform tool off
  * under either of its names. Narrowing must not keep such a selection while
- * dropping the entry that switches the tool off. A reference that a project
- * tool serves is not a platform tool, so only its own entry applies to it.
+ * dropping the entry that switches the tool off. A trusted host binding of
+ * the tool is held to the same entries. A reference that a project tool
+ * serves is not a platform tool, so only its own entry applies to it.
  */
 function isSwitchedOffRenamedReference(
   tools: Exclude<AgentConfig["tools"], boolean | undefined>,
   toolName: string,
   sourceAgentId: string | undefined,
 ): boolean {
-  return tools[toolName] === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&
+  const configuredTool = tools[toolName];
+  const namesPlatformTool = hasTrustedHostToolProvenance(configuredTool) ||
+    (configuredTool === true && !resolveVisibleLocalTool(toolName, sourceAgentId));
+  return namesPlatformTool &&
     isRenamedPlatformToolSwitchedOff(toolName, (name) => tools[name] === false);
 }
 

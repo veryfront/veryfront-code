@@ -4,6 +4,7 @@ import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { Agent } from "#veryfront/agent";
 import { defineSchema } from "#veryfront/schemas";
 import { tool, toolRegistry } from "#veryfront/tool";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";
 import { buildMergedTools, createRuntimeAgentStreamResponse } from "./run-stream.ts";
 
@@ -146,6 +147,31 @@ describe("renamed platform tools in run tool assembly", () => {
       }
     });
   }
+
+  it("drops a trusted host binding that is switched off under either name", () => {
+    for (const [bound, other] of [[CURRENT, PREVIOUS], [PREVIOUS, CURRENT]]) {
+      const id = `veryfront__${bound}`;
+      const binding = markTrustedHostToolProvenance({
+        id,
+        description: "Host binding",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({ ok: true }),
+      });
+      for (const off of [bound!, other!, `veryfront__${other}`]) {
+        const agent = agentWith({ tools: { [id]: binding, [off]: false } });
+        assertEquals(
+          Object.keys(buildMergedTools(agent, runInput(), new AgentRunSessionManager()) ?? {}),
+          [],
+          `${id} without ${off}`,
+        );
+      }
+      const kept = agentWith({ tools: { [id]: binding } });
+      assertEquals(
+        Object.keys(buildMergedTools(kept, runInput(), new AgentRunSessionManager()) ?? {}),
+        [id],
+      );
+    }
+  });
 
   it("still denies a caller tool that carries the exact name written", () => {
     const agent = agentWith({ tools: { [CURRENT]: false } });

@@ -11,6 +11,7 @@ import {
   type ToolDefinition,
   toolRegistry,
 } from "#veryfront/tool";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { applyAgUiRuntimeRestrictions } from "./runtime-restrictions.ts";
 
 const PREVIOUS = "veryfront__read_sandbox_file";
@@ -143,6 +144,39 @@ describe("renamed platform tools under an allowed tools restriction", () => {
       );
     }
     toolRegistry.clear();
+  });
+
+  it("does not keep a trusted host binding that is switched off under either name", () => {
+    for (const bound of [CURRENT, PREVIOUS]) {
+      const binding = markTrustedHostToolProvenance({
+        id: bound,
+        type: "function",
+        description: "Host binding",
+        inputSchema: { type: "object", properties: {} },
+        execute: () => Promise.resolve({ ok: true }),
+      } as unknown as Tool);
+      for (const off of [CURRENT, PREVIOUS, "get_sandbox_file", "read_sandbox_file"]) {
+        if (off === bound) continue;
+        assertEquals(
+          applyAgUiRuntimeRestrictions(
+            config({ tools: { [bound]: binding, [off]: false, [OTHER]: true } }),
+            { allowedTools: [bound] },
+          ).tools,
+          {},
+          `${bound} without ${off}`,
+        );
+      }
+      // Without a denial the binding is kept.
+      assertEquals(
+        Object.keys(
+          applyAgUiRuntimeRestrictions(
+            config({ tools: { [bound]: binding, [OTHER]: true } }),
+            { allowedTools: [bound] },
+          ).tools as Record<string, unknown>,
+        ),
+        [bound],
+      );
+    }
   });
 
   it("keeps a project tool when the platform tool of the other name is switched off", () => {

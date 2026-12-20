@@ -806,10 +806,12 @@ export function buildMergedTools(
   }
 
   // A `false` entry for either name of a renamed platform tool also drops a
-  // selection of that platform tool stored under the other name or spelling.
+  // selection or a trusted host binding of that platform tool stored under the
+  // other name or spelling.
   for (const toolName of Object.keys(merged)) {
     if (
-      merged[toolName] === true && isReservedPlatformToolName(toolName) &&
+      (merged[toolName] === true || hasTrustedHostToolProvenance(merged[toolName])) &&
+      isReservedPlatformToolName(toolName) &&
       renamedPlatformToolNameCounterpart(toolName) !== undefined &&
       isExplicitlyDeniedToolName(agent, explicitlyDeniedToolNames, toolName, availableLocalTools)
     ) delete merged[toolName];
