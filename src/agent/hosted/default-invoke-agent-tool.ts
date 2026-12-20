@@ -30,6 +30,7 @@ import type {
 } from "#veryfront/sandbox";
 import { createAgentServiceSandboxTools } from "#veryfront/sandbox";
 import {
+  createRemoteMCPToolSource,
   createToolsFromRemoteDefinitions,
   type HostToolSet,
   type RemoteMCPToolSourceConfig,
@@ -37,7 +38,6 @@ import {
   sleepTool,
   type ToolExecutionContext,
 } from "#veryfront/tool";
-import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
@@ -437,7 +437,7 @@ async function prepareForkToolSources<TContext extends DefaultHostedInvokeAgentC
     createAgentServiceSandboxTools: options.createAgentServiceSandboxTools ??
       createAgentServiceSandboxTools,
     createLiveStudioTools: options.createLiveStudioTools ?? createLiveStudioMcpTools,
-    createRemoteToolSource: options.createRemoteToolSource ?? createHostRemoteMCPToolSource,
+    createRemoteToolSource: options.createRemoteToolSource ?? createRemoteMCPToolSource,
     createToolsFromRemoteDefinitions: options.createToolsFromRemoteDefinitions ??
       createToolsFromRemoteDefinitions,
     onConfirmedStudioProjectSwitch: (projectId, confirmedProject) =>

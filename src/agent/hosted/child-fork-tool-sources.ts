@@ -4,12 +4,12 @@ import {
   withPlatformMcpPolicyAliases,
 } from "../platform-mcp-tool-source.ts";
 import {
+  createRemoteMCPToolSource,
   createToolsFromRemoteDefinitions,
   type HostToolSet,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
 } from "#veryfront/tool";
-import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
 import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
@@ -126,7 +126,7 @@ export async function prepareDefaultHostedChildForkToolSources(
   // Raw sources created here may negotiate sessions; the returned closer and
   // every failure path release them together with the Studio tools.
   const remoteSources = createRemoteToolSourceOwner();
-  const createSource = input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
+  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
   const createRemoteToolSource = (
     config: RemoteMCPToolSourceConfig,
     server?: AgentServiceMcpServerConfig,

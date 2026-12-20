@@ -26,6 +26,7 @@ import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
+  createRemoteMCPToolSource,
   createToolsFromHostDefinitions,
   type HostToolSet,
   type HostToolTraceAttributes,
@@ -38,7 +39,6 @@ import {
   traceHostTools,
   type TraceHostToolsOptions,
 } from "#veryfront/tool";
-import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
   type DefaultResearchArtifactContext,
   fetchLatestConversationUserText,
@@ -1135,7 +1135,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     : sortedLocalTools;
   const createRemoteToolSource = "remoteToolSources" in input
     ? undefined
-    : input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
+    : input.createRemoteToolSource ?? createRemoteMCPToolSource;
 
   const configuredRemoteToolSources = "remoteToolSources" in input
     ? mapValues(input.remoteToolSources, (source) => {
@@ -1553,7 +1553,7 @@ async function prepareOwnedHostedChatRuntimeToolAssembly<
   configDerivedSelector: boolean,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
   const owner = createRemoteToolSourceOwner();
-  const createSource = input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
+  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
   try {
     const result = await prepareHostedChatRuntimeToolAssemblyInternal({
       ...input,

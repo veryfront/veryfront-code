@@ -31,12 +31,12 @@ import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
   createProjectScopedRemoteToolCatalog,
+  createRemoteMCPToolSource,
   isToolVisibleTo,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   toolRegistry,
 } from "#veryfront/tool";
-import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type {
   AgentConfig,
@@ -282,7 +282,7 @@ function isHttpMcpServerConfig(server: AgentMcpServerConfig): server is AgentHtt
 }
 
 function createMcpServerToolSource(server: AgentHttpMcpServerConfig): RemoteToolSource {
-  const source = createHostRemoteMCPToolSource({
+  const source = createRemoteMCPToolSource({
     id: server.id,
     endpoint: (context) => resolveValue(server.transport.url, context),
     headers: (context) => resolveHeaders(server.auth, context),
@@ -679,7 +679,7 @@ function createVeryfrontApiMcpServerToolSource(
     });
   }
   const configuredHeaders = remoteConfig.headers;
-  const createSource = dependencies.createRemoteToolSource ?? createHostRemoteMCPToolSource;
+  const createSource = dependencies.createRemoteToolSource ?? createRemoteMCPToolSource;
   const source = createSource({
     ...remoteConfig,
     // Direct application routes use the server bootstrap identity. Request

@@ -21,7 +21,7 @@ import {
   type ProjectScopedRemoteToolOptions,
 } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import {
-  createHostRemoteMCPToolSource,
+  createRemoteMCPToolSource,
   type RemoteMCPToolSourceConfig,
 } from "#veryfront/tool/remote-mcp.ts";
 import type {
@@ -795,7 +795,7 @@ export function createHostedMcpToolPolicySource(
 export function createHostedProjectRemoteToolSources(
   input: CreateHostedProjectRemoteToolSourcesInput,
 ): RemoteToolSource[] {
-  const createRemoteToolSource = input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
+  const createRemoteToolSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
   const sources: RemoteToolSource[] = [];
   const mcpServers = resolveHostedProjectMcpServers(input);
   const hasExplicitMcpServers = input.mcpServers !== undefined;

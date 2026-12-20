@@ -60,8 +60,11 @@ import { clearProjectDiscoveryCacheForScope } from "./api/project-discovery.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent } from "#veryfront/agent";
 import type { AgentMcpServerConfig } from "#veryfront/agent/types.ts";
-import { type RemoteToolSource, type ToolDefinition } from "#veryfront/tool";
-import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
+import {
+  createRemoteMCPToolSource,
+  type RemoteToolSource,
+  type ToolDefinition,
+} from "#veryfront/tool";
 import {
   renamedPlatformToolNameCounterpart,
   resolveRenamedPlatformToolName,
@@ -1144,7 +1147,7 @@ async function withExplicitVeryfrontStudioRemoteTools(input: {
       policy: createMcpToolPolicyGate(withPlatformMcpPolicyAliases(server.toolPolicy)),
       remoteConfig,
       source: createLivePlatformMcpSource(
-        ownStudioSource(createHostRemoteMCPToolSource(remoteConfig)),
+        ownStudioSource(createRemoteMCPToolSource(remoteConfig)),
         {
           runId: input.currentRunId,
           runIdBindsToolAuthorization: true,
