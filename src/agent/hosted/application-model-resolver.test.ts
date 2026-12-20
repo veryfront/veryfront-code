@@ -14,7 +14,12 @@ function resolverOptions() {
   const owner = new AbortController();
   return {
     authToken: "synthetic-application-token",
-    apiBaseUrl: "https://example.com",
+    // Preparing a model loads the served catalog from this gateway. A public
+    // host made that a real request under Node, which has no network denial,
+    // and the connection it left open held the test process for about seven
+    // minutes (#5642). The egress guard refuses a loopback origin before any
+    // socket opens, so the load fails at once on every runtime.
+    apiBaseUrl: "http://127.0.0.1:9",
     allowedModelIds: new Set([modelId]),
     scope: {
       binding: { allocationId: "allocation-test", generation: 1, invocationId: "invocation-test" },
