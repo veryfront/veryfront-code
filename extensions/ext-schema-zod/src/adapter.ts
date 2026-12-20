@@ -958,8 +958,7 @@ export function createZodAdapter(): SchemaValidator {
 
     toJsonSchema: (schema: Schema<unknown>): JsonSchema => zodToJsonSchema(toZod(schema)),
 
-    toInputJsonSchema: (schema: Schema<unknown>): JsonSchema =>
-      zodToInputJsonSchema(toZod(schema)),
+    toInputJsonSchema: (schema: Schema<unknown>): JsonSchema => zodToInputJsonSchema(toZod(schema)),
 
     isOptional: (schema: Schema<unknown>): boolean => isOptionalSchema(toZod(schema)),
   };
