@@ -320,6 +320,9 @@ export function createAgentServiceRuntime<
       toolResultContext: agentConfig.toolResultContext,
       knowledge: agentConfig.knowledge,
       knowledgeSearchFirst: agentConfig.knowledgeSearchFirst,
+      ...(agentConfig.actsForPeople === undefined
+        ? {}
+        : { actsForPeople: agentConfig.actsForPeople as AgentConfig["actsForPeople"] }),
     }),
     server: {
       port: config.PORT,

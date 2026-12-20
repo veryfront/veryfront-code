@@ -463,6 +463,8 @@ export function tool<TInput = unknown, TOutput = unknown>(
 export interface DynamicToolConfig {
   /** Platform dependency requests, never authorization by themselves. */
   delegatedPlatformTools?: readonly string[];
+  /** Preview, not yet active: delegated capabilities this tool declares; grants nothing. */
+  actsForPerson?: ToolConfig["actsForPerson"];
   id?: string;
   description: string;
   /** Catalog navigation hints for `veryfront__tool_search`, without execution authority. */
@@ -509,11 +511,13 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
   const delegatedPlatformTools = config.delegatedPlatformTools
     ? [...config.delegatedPlatformTools]
     : undefined;
+  const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
 
   const createdTool: Tool<unknown, unknown> = {
     id,
     type: "dynamic" as const,
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
+    ...(actsForPerson ? { actsForPerson } : {}),
     description: config.description,
     ...(discovery ? { discovery } : {}),
     inputSchema: inputSchema as Schema<unknown>,

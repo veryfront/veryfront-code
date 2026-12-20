@@ -643,8 +643,9 @@ function createAgent<TOutput = never>(
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
-  registerConfiguredLocalTools(config);
+  // Before registration, so an agent refused here leaves no tool registered.
   assertToolsActForPeopleWithinAgent(config, id, actsForPeople);
+  registerConfiguredLocalTools(config);
 
   let mergedToolsConfig: AgentConfig["tools"];
   if (preserveToolCatalog) {

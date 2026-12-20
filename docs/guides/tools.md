@@ -168,8 +168,8 @@ The definition fails when:
 
 - a capability sits in a group other than its own, or the name is unknown;
 - it names an account admin capability (`account.members.role.update`,
-  `account.api_keys.create` and the rest of the account admin set), which a
-  customer agent can never hold;
+  `account.api_keys.create` and the rest of the account admin set), which an
+  agent can never hold;
 - it names `input_requests.answer`, because answering the person's own cards
   would let the agent approve its own requests;
 - a tool in the agent's `tools` map declares a capability the agent does not.

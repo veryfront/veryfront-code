@@ -38,6 +38,7 @@ import { CONFIG_INVALID } from "#veryfront/errors";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { copyActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 const objectFreeze = Object.freeze;
@@ -377,15 +378,9 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
-    ...(config.actsForPeople === undefined ? {} : {
-      actsForPeople: {
-        ...(config.actsForPeople.read ? { read: [...config.actsForPeople.read] } : {}),
-        ...(config.actsForPeople.write ? { write: [...config.actsForPeople.write] } : {}),
-        ...(config.actsForPeople.sensitive
-          ? { sensitive: [...config.actsForPeople.sensitive] }
-          : {}),
-      },
-    }),
+    ...(config.actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
   };
 }
 

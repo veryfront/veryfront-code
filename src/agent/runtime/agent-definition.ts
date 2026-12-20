@@ -11,7 +11,7 @@ import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
 import {
-  type ActsForPeopleDeclaration,
+  copyActsForPeopleDeclaration,
   snapshotActsForPeople,
 } from "#veryfront/tool/acts-for-person.ts";
 import {
@@ -326,17 +326,6 @@ function parseMcpServers(value: unknown): RuntimeAgentMcpServerConfig[] {
   return value.map((server) => getRuntimeAgentMcpServerConfigSchema().parse(server));
 }
 
-/** A plain, mutable copy of a validated declaration, as the definition schema expects. */
-function copyActsForPeople(
-  declaration: Readonly<ActsForPeopleDeclaration>,
-): ActsForPeopleDeclaration {
-  return {
-    ...(declaration.read ? { read: [...declaration.read] } : {}),
-    ...(declaration.write ? { write: [...declaration.write] } : {}),
-    ...(declaration.sensitive ? { sensitive: [...declaration.sensitive] } : {}),
-  };
-}
-
 /** Definition for parse runtime agent markdown. */
 export function parseRuntimeAgentMarkdownDefinition(
   input: ParseRuntimeAgentMarkdownDefinitionInput,
@@ -455,7 +444,9 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(deniedTools === undefined ? {} : { deniedTools }),
     ...(delegates === undefined ? {} : { delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
-    ...(actsForPeople === undefined ? {} : { actsForPeople: copyActsForPeople(actsForPeople) }),
+    ...(actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(actsForPeople) }),
   };
   objectSetPrototypeOf(definition, null);
   return getRuntimeAgentMarkdownDefinitionSchema().parse(definition);
