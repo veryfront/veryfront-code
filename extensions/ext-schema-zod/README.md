@@ -111,3 +111,13 @@ cache limit is exceeded.
 ```sh
 deno task test
 ```
+
+When the runtime prohibits string code generation, raw schemas use an
+interpreter. It supports primitives, union type arrays, `const`, `enum`, object
+properties and required keys, additional properties, homogeneous array items,
+string lengths and patterns, numeric bounds, `anyOf`, `oneOf`, `allOf`, and
+acyclic local JSON Pointer references. String lengths count Unicode code points.
+Draft 7 references ignore sibling assertions; newer drafts enforce them.
+Unsupported keywords, recursive references, and nested schema resources fail
+at compilation. Assertions are never silently dropped. The same schema and
+input budgets, snapshots, and cache apply to both execution modes.

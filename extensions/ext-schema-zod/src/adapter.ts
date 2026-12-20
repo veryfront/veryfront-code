@@ -15,6 +15,7 @@ import { Ajv2019 } from "ajv/dist/2019.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
 import { z } from "zod";
+import { compileNoEvalJsonSchema } from "./no-eval-json-schema.ts";
 import type {
   InferShape,
   JsonSchema,
@@ -792,8 +793,24 @@ function compileJsonSchemaValidator<T>(
   schema: JsonSchema,
   limits: CanonicalizationLimits,
 ): JsonSchemaValidationFunction<T> {
-  const validate = createJsonSchemaCompiler(schema).compile(schemaForCompilation(schema));
+  let validate: ValidateFunction<unknown>;
+  const compiler = createJsonSchemaCompiler(schema);
+  try {
+    // Probe before Ajv: it logs generated source when its Function constructor fails.
+    new Function("");
+  } catch (error) {
+    if (!(error instanceof EvalError)) throw error;
+    validate = compileNoEvalJsonSchema(schema);
+    return wrapJsonSchemaValidator<T>(validate, limits);
+  }
+  validate = compiler.compile(schemaForCompilation(schema));
+  return wrapJsonSchemaValidator<T>(validate, limits);
+}
 
+function wrapJsonSchemaValidator<T>(
+  validate: ValidateFunction<unknown>,
+  limits: CanonicalizationLimits,
+): JsonSchemaValidationFunction<T> {
   return (input) => {
     const inputSnapshot = snapshotJsonInstance(input, limits);
     if (!inputSnapshot) return DATA_ONLY_INPUT_FAILURE;
