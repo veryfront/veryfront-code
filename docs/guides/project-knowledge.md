@@ -89,6 +89,12 @@ For scoped semantic searches, the SDK requests up to `topK` matches from
 Veryfront Cloud, capped at 100. The local store filters documents before
 ranking their chunks.
 
+Scoped local searches exclude links to files outside the selection before
+ranking documents or quoting passages. Direct reads of selected files preserve
+the original Markdown. For npm installations, use the matching version of
+`@veryfront/ext-content-mdx` to search scoped Markdown with link syntax.
+The standalone CLI includes the parser.
+
 ## Add knowledge files
 
 Create Markdown files under `knowledge/`.

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "exports": {
     ".": "./src/index.ts",
+    "./markdown-links": "./src/markdown-links.ts",
     "./analysis": "./src/analysis/index.ts"
   },
   "veryfront": {

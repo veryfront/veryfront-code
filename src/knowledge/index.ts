@@ -22,6 +22,7 @@ export {
 } from "./okf-document.ts";
 
 import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
+import { restrictExcerpts } from "./scoped-excerpts.ts";
 import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
@@ -221,6 +222,8 @@ export interface CreateSearchKnowledgeToolOptions extends ProjectKnowledgeConfig
 export type SearchKnowledgeTool = Tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>;
 
 interface ProjectKnowledgeManifestEntry {
+  contentRoot: string;
+  allowsLinkTarget?: (path: string) => boolean;
   path: string;
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
   searchableFrontmatter: ProjectKnowledgeLookupFrontmatterField[];
@@ -628,7 +631,12 @@ function applyKnowledgeScope(
   const scopedManifest: ProjectKnowledgeManifestEntry[] = [];
   for (let index = 0; index < manifest.length; index += 1) {
     const entry = manifest[index]!;
-    if (isInScope(entry.path)) appendArrayElement(scopedManifest, entry);
+    if (!isInScope(entry.path)) continue;
+    const previous = entry.allowsLinkTarget;
+    const allowsLinkTarget = previous
+      ? (path: string) => previous(path) && isInScope(path)
+      : isInScope;
+    appendArrayElement(scopedManifest, { ...entry, allowsLinkTarget });
   }
   return scopedManifest;
 }
@@ -1100,10 +1108,11 @@ async function getProjectKnowledgeManifest(
 ): Promise<ProjectKnowledgeManifestEntry[]> {
   if (hosted) return getHostedProjectKnowledgeManifest(config, hosted);
 
-  const contentDir = resolveProjectPath(
-    config.projectDir,
-    config.contentDir ?? DEFAULT_CONTENT_DIR,
-  );
+  const configured = config.contentDir ?? DEFAULT_CONTENT_DIR;
+  const contentDir = resolveProjectPath(config.projectDir, configured);
+  const contentRoot = isAbsolute(configured)
+    ? toPosixPath(relative(config.projectDir ?? configured, configured))
+    : toPosixPath(configured);
   const files = (await collectMarkdownFiles(contentDir)).sort((left, right) =>
     buildManifestPath(config, left).localeCompare(buildManifestPath(config, right))
   );
@@ -1116,6 +1125,7 @@ async function getProjectKnowledgeManifest(
       content = await readTextFile(file);
       parsedFrontmatter = extract<Record<string, unknown>>(content).attrs;
       manifest.push({
+        contentRoot,
         path: buildManifestPath(config, file),
         content,
         ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1126,6 +1136,7 @@ async function getProjectKnowledgeManifest(
     }
 
     manifest.push({
+      contentRoot,
       path: buildManifestPath(config, file),
       ...(content === undefined ? {} : { content }),
       ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1236,6 +1247,7 @@ function buildHostedKnowledgeManifest(
     }
 
     manifest.push({
+      contentRoot: trimLeadingSlash(toPosixPath(contentDir)),
       path: manifestPath,
       content: file.content,
       ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1245,11 +1257,11 @@ function buildHostedKnowledgeManifest(
   return manifest.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-function lookupKnowledgeManifest(
+async function lookupKnowledgeManifest(
   manifest: ProjectKnowledgeManifestEntry[],
   input: ProjectKnowledgeLookupInput,
   { binding, normalizedCursor, cursorState }: Awaited<ReturnType<typeof lookupBinding>>,
-): ProjectKnowledgeLookupOutput {
+): Promise<ProjectKnowledgeLookupOutput> {
   const providedQuery = input.query?.trim() ?? "";
   const resolvedQuery = (cursorState?.query ?? providedQuery).trim();
   const lookupTargetPath = cursorState ? null : getLookupTargetPath(input.lookup_target);
@@ -1311,6 +1323,7 @@ function lookupKnowledgeManifest(
     .filter((entry) => hashPath(entry.path) % resolvedShardCount === resolvedShardIndex)
     .map(toSearchableEntry);
 
+  await restrictExcerpts(shardEntries);
   const scoredEntries = shardEntries
     .map((entry) => ({
       entry,
