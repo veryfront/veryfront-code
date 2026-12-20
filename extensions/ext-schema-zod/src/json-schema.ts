@@ -47,6 +47,7 @@ interface ConversionContext {
   /**
    * Describe what parsing accepts rather than what it returns: never stricter than the parser. A
    * coercing value accepts anything, and a check that runs after the input changed is left out.
+   * The one exception: an unknown key an object would strip is refused, not silently dropped.
    */
   input?: boolean;
 }
@@ -495,7 +496,8 @@ function convertSchema(schema: z.ZodTypeAny, context: ConversionContext): JsonSc
 
 /**
  * The JSON Schema of what parsing `schema` accepts (veryfront-issue-inbox#5586): a check made with it
- * before parsing never refuses a value the parser would take. It may accept more; the parser still decides.
+ * before parsing never refuses a value the parser would take, except one carrying an unknown key the
+ * parser would strip. It may accept more; the parser still decides.
  */
 export function zodToInputJsonSchema(schema: z.ZodTypeAny): JsonSchema {
   return convertSchema(schema, {
@@ -801,9 +803,11 @@ function getObjectAdditionalProperties(
 ): boolean | JsonSchema | undefined {
   if (def.unknownKeys === "passthrough") return true;
   if (def.unknownKeys === "strict") return false;
-  if (def.unknownKeys === "strip") return undefined;
+  // An object that strips unknown keys would drop them unseen, so an input schema refuses them
+  // (veryfront-issue-inbox#5586): a caller learns its key is unknown instead of losing it.
+  if (def.unknownKeys === "strip") return context.input ? false : undefined;
 
-  if (!def.catchall) return undefined;
+  if (!def.catchall) return context.input ? false : undefined;
 
   const catchallTag = getTypeTag(def.catchall);
   if (catchallTag === "unknown" || catchallTag === "ZodUnknown") return true;

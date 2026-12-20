@@ -6,7 +6,7 @@ import type {
   WorkflowContext,
   WorkflowRun,
 } from "../types.ts";
-import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import type { Schema, ValidationIssue } from "#veryfront/extensions/schema/index.ts";
 import { generateId, parseDuration } from "../types.ts";
 import {
   isSameWaitNodeExecution,
@@ -29,8 +29,56 @@ import {
   PERMISSION_DENIED,
   RESOURCE_NOT_FOUND,
 } from "#veryfront/errors";
+import {
+  formatSchemaValidationErrors,
+  toSchemaValidationErrors,
+} from "#veryfront/schemas/validation-errors.ts";
 
 const logger = baseLogger.component("approval-manager");
+
+/** The input-free reason of each data mismatch: issue codes, never validator text or paths. */
+const approvalDataMismatchReasons = new WeakMap<object, string>();
+
+const VALIDATION_ISSUE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * Say why an answer failed without repeating any of it: `invalid_type, custom`. A validator's
+ * message can quote the submitted value and a path can hold a key the answer chose (a record keyed
+ * by email), so only each issue's machine code is kept, once.
+ */
+export function describeApprovalDataIssues(issues: readonly ValidationIssue[]): string {
+  const codes = new Set<string>();
+  for (const issue of issues) {
+    codes.add(issue.code && VALIDATION_ISSUE_CODE.test(issue.code) ? issue.code : "invalid");
+  }
+  return codes.size > 0 ? [...codes].join(", ") : "invalid";
+}
+
+/**
+ * The error a decision gets when its `data` does not match the wait node's
+ * `responseSchema`. Nothing was applied: the approval stays open for another
+ * answer (veryfront-issue-inbox#5586). `message` goes to the caller that sent
+ * the data; `reason` is the input-free form that may be logged or recorded.
+ */
+export function createApprovalDataMismatch(
+  approvalId: string,
+  message: string,
+  reason: string,
+): Error {
+  const error = INVALID_ARGUMENT.create({
+    detail:
+      `Approval "${approvalId}" data does not match the wait node's responseSchema: ${message}`,
+  });
+  approvalDataMismatchReasons.set(error, reason);
+  return error;
+}
+
+/** The input-free reason `error` refused a decision's data, leaving the approval open. */
+export function approvalDataMismatchReason(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null
+    ? approvalDataMismatchReasons.get(error)
+    : undefined;
+}
 
 /** Default interval for checking expired approvals */
 const DEFAULT_EXPIRATION_CHECK_INTERVAL_MS = 60_000;
@@ -562,14 +610,19 @@ export class ApprovalManager {
     const schema = await this.resolveResponseSchema(runId, approval);
     if (!schema) return;
 
+    let issues: readonly ValidationIssue[] = [];
+    let message: string;
     try {
-      schema.parse(decision.data);
+      const result = schema.safeParse(decision.data);
+      if (result.success) return;
+      issues = result.issues;
+      message = result.error instanceof Error
+        ? result.error.message
+        : formatSchemaValidationErrors(toSchemaValidationErrors(issues));
     } catch (error) {
-      throw INVALID_ARGUMENT.create({
-        detail: `Approval "${approval.id}" data does not match the wait node's responseSchema: ` +
-          `${error instanceof Error ? error.message : String(error)}`,
-      });
+      message = error instanceof Error ? error.message : String(error);
     }
+    throw createApprovalDataMismatch(approval.id, message, describeApprovalDataIssues(issues));
   }
 
   /** Wait for in-flight decision recovery without starting another scan. */
