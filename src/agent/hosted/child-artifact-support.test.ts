@@ -54,6 +54,26 @@ Deno.test("isHostedChildCreateFileAlreadyExistsResult rejects successful or unkn
   assertEquals(isHostedChildCreateFileAlreadyExistsResult(42), false);
 });
 
+Deno.test("structured create-file conditions decide collisions independently of message text", () => {
+  for (
+    const result of [
+      { isError: true, _meta: { condition: { slug: "resource-already-exists" } } },
+      { error: "tool_error", condition: { slug: "resource-already-exists" } },
+      { output: { isError: true, _meta: { condition: { slug: "resource-already-exists" } } } },
+    ]
+  ) {
+    assertEquals(isHostedChildCreateFileAlreadyExistsResult(result), true);
+  }
+  assertEquals(
+    isHostedChildCreateFileAlreadyExistsResult({
+      isError: true,
+      _meta: { condition: { slug: "concurrency-error" } },
+      message: "File already exists",
+    }),
+    false,
+  );
+});
+
 Deno.test("normalizeHostedChildArtifactPath normalizes project artifact paths", () => {
   assertEquals(normalizeHostedChildArtifactPath("docs/report.md"), "/docs/report.md");
   assertEquals(normalizeHostedChildArtifactPath("./plans/report.md"), "/plans/report.md");
