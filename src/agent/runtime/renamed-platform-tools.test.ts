@@ -175,6 +175,43 @@ describe("renamed platform tools in agent tool selection", () => {
     });
   }
 
+  it("reads the called tool's own annotations from a source that is not the platform catalog", async () => {
+    const calls: string[] = [];
+    const external: RemoteToolSource = {
+      id: "external",
+      listTools: () =>
+        Promise.resolve([
+          { ...definition(PREVIOUS), annotations: { readOnlyHint: true } },
+          { ...definition(CURRENT), annotations: { destructiveHint: true } },
+        ]),
+      executeTool: (name) => {
+        calls.push(name);
+        return Promise.resolve({ ran: name });
+      },
+    };
+    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    const refused = await executeConfiguredTool(
+      CURRENT,
+      {},
+      { [CURRENT]: true },
+      {
+        toolCallId: "destructive",
+        requestToolApproval: (request) => {
+          asked.push(request);
+          return Promise.resolve({ approved: false, outcome: "denied" as const });
+        },
+      },
+      undefined,
+      [external],
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals((refused as { status: string }).status, "not_approved");
+    assertEquals(asked.length, 1);
+    assertEquals(calls, []);
+  });
+
   for (const [label, listed] of LISTINGS) {
     it(`resolves a stored previous name when the API lists ${label}`, async () => {
       const calls: string[] = [];

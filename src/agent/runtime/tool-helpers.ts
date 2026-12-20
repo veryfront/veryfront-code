@@ -894,16 +894,20 @@ async function executeConfiguredToolImplementation(
     let annotations: ToolDefinition["annotations"] | undefined;
     if (source && agentToolApprovalReadsDestructive(rules)) {
       const definitions = await source.listTools(context);
-      for (let index = 0; index < definitions.length; index++) {
-        const listedName = definitions[index]?.name;
-        // The catalog may list a renamed platform tool under the other name of its pair.
-        if (
-          listedName === toolName || (otherToolName !== undefined && listedName === otherToolName)
-        ) {
-          annotations = definitions[index]!.annotations;
-          break;
+      const annotationsOf = (name: string) => {
+        for (let index = 0; index < definitions.length; index++) {
+          if (definitions[index]?.name === name) {
+            return { found: true, annotations: definitions[index]!.annotations };
+          }
         }
-      }
+        return { found: false, annotations: undefined };
+      };
+      const exact = annotationsOf(toolName);
+      // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
+      // in any other source a tool with the other name is a different tool.
+      annotations = exact.found || otherToolName === undefined || !hasTrustedPlatformSource(source)
+        ? exact.annotations
+        : annotationsOf(otherToolName).annotations;
     }
     const policy = rulePolicyFor(annotations);
     if (policy === undefined) return undefined;

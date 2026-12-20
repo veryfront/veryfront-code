@@ -39,6 +39,9 @@ export function isCanonicalFileMutationTool(name: string): boolean {
     case "update_project_file_draft":
     case "delete_project_file_draft":
     case "publish_project_files":
+    case "upsert_file_draft":
+    case "delete_file_draft":
+    case "commit_files":
     case "veryfront__create_file":
     case "veryfront__update_file":
     case "veryfront__move_file":
@@ -46,6 +49,9 @@ export function isCanonicalFileMutationTool(name: string): boolean {
     case "veryfront__update_project_file_draft":
     case "veryfront__delete_project_file_draft":
     case "veryfront__publish_project_files":
+    case "veryfront__upsert_file_draft":
+    case "veryfront__delete_file_draft":
+    case "veryfront__commit_files":
       return true;
     default:
       return false;

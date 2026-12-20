@@ -9,6 +9,7 @@ import {
   dispatchWithTerminalRunControl,
   executeTerminalRunTool,
   isTerminalRunControlError,
+  isTerminalRunToolName,
   terminalCompletionResponse,
   terminalDispatchRecord,
   TerminalRunControlError,
@@ -567,5 +568,31 @@ for (const { name, request, status } of terminalCalls) {
       assertEquals(dispatched, false);
       assertEquals(control.signal.aborted, false);
     }
+  });
+}
+
+for (const name of ["finalize_run", "veryfront__finalize_run"]) {
+  it(`${name} is the terminal finalize call under its current name`, async () => {
+    assertEquals(isTerminalRunToolName(name), true);
+    const control = createAdmittedControl({ runId: "run-current" });
+    let dispatched = 0;
+    await assertRejects(() =>
+      executeTerminalRunTool(
+        name,
+        { status: "cancelled", output: null },
+        control.context,
+        async () => ++dispatched,
+      )
+    );
+    assertEquals(dispatched, 0);
+    const input = { status: "completed", output: "done" };
+    await assertRejects(() =>
+      executeTerminalRunTool(name, input, control.context, async () => {
+        dispatched++;
+        return { run: { run_id: "run-current", status: "completed", output: "done" } };
+      })
+    );
+    assertEquals(dispatched, 1);
+    assertEquals(terminalCompletionResponse(control.signal.reason)?.object, "done");
   });
 }
