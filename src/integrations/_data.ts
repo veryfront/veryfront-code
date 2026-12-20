@@ -15221,7 +15221,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "docs-google__trash_document",
       "name": "Trash Document",
-      "description": "Trash document",
+      "description":
+        "Move a Google Docs document to the Drive trash, where it can be restored for 30 days. Pass the documentId of a document this app created or opened. Drive does not check the file type, so pass only Google Docs document IDs.",
       "requiresWrite": true,
       "endpoint": {
         "method": "PATCH",

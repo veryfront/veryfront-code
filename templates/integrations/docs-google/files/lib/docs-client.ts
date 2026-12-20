@@ -460,6 +460,12 @@ export function createDocsClient(userId: string): {
   }
 
   async function trashDocument(documentId: string): Promise<{ trashed: true; documentId: string }> {
+    const file = await driveApiRequest<{ mimeType?: string }>(
+      `/files/${encodeURIComponent(documentId)}?fields=mimeType`,
+    );
+    if (file.mimeType !== "application/vnd.google-apps.document") {
+      throw new Error(`${documentId} is not a Google Docs document`);
+    }
     await driveApiRequest(`/files/${encodeURIComponent(documentId)}`, {
       method: "PATCH",
       body: JSON.stringify({ trashed: true }),
