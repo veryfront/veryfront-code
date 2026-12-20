@@ -134,19 +134,19 @@ describe("sweepExpiredWorkflowRuns", () => {
   });
 });
 
-describe("sweepExpiredWorkflowRunsWhenDue", () => {
-  function countingStores(): WorkflowRetentionStores & { sweeps: number } {
-    const stores = {
-      sweeps: 0,
-      listPrefixes: () => {
-        stores.sweeps++;
-        return Promise.resolve([]);
-      },
-      open: () => new MemoryBackend(),
-    };
-    return stores;
-  }
+function countingStores(): WorkflowRetentionStores & { sweeps: number } {
+  const stores = {
+    sweeps: 0,
+    listPrefixes: () => {
+      stores.sweeps++;
+      return Promise.resolve([]);
+    },
+    open: () => new MemoryBackend(),
+  };
+  return stores;
+}
 
+describe("sweepExpiredWorkflowRunsWhenDue", () => {
   it("sweeps a scope at most once per interval and keeps no timer", async () => {
     const scope = `vf:workflow:project:${crypto.randomUUID()}:`;
     const stores = countingStores();
@@ -230,18 +230,6 @@ describe("workflowRetentionSweepKey", () => {
 });
 
 describe("startWorkflowRetentionTimer", () => {
-  function countingStores(): WorkflowRetentionStores & { sweeps: number } {
-    const stores = {
-      sweeps: 0,
-      listPrefixes: () => {
-        stores.sweeps++;
-        return Promise.resolve([]);
-      },
-      open: () => new MemoryBackend(),
-    };
-    return stores;
-  }
-
   function manualTimer() {
     const timer = {
       tick: undefined as (() => void) | undefined,
