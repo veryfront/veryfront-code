@@ -3006,6 +3006,157 @@ describe("environment URL readiness", () => {
     assertStringIncludes(error ?? "", "(last response: network error (TypeError))");
   });
 
+  const connectFailure = (address: string, code: string) =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error(`connect ${code} ${address}:443`), {
+        code,
+        address,
+        port: 443,
+      }),
+    });
+  const probeConnectFailure = (
+    address: string,
+    code: string,
+    retry: "up" | "deploy" = "deploy",
+  ) =>
+    withMockFetch(
+      () => Promise.reject(connectFailure(address, code)),
+      () =>
+        expectErrorMessage(
+          () =>
+            waitForEnvironmentReady({ ...hostedTarget, retry }, {
+              pollIntervalMs: 1,
+              timeoutMs: 2,
+            }),
+        ),
+    );
+
+  it("names the reserved peer address and the network remedy when a probe found no route", async () => {
+    assertEquals(
+      await probeConnectFailure("10.0.0.5", "EHOSTUNREACH", "up"),
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s " +
+        "(last response: network error: host unreachable (TypeError EHOSTUNREACH)). " +
+        "The host resolves to a private address (10.0.0.5), which this network has no route to; " +
+        "sandboxes, containers and CI runners commonly block those ranges. Run veryfront up from " +
+        "a network that can reach that address.",
+    );
+
+    for (
+      const [address, kind] of [
+        ["172.16.9.9", "private"],
+        ["192.168.1.10", "private"],
+        ["100.100.0.1", "private"],
+        ["169.254.10.1", "link-local"],
+        ["fe80::1", "link-local"],
+        ["fe80::1%eth0", "link-local"],
+        ["fd00::5", "private"],
+        ["::ffff:10.0.0.4", "private"],
+      ] as const
+    ) {
+      assertStringIncludes(
+        await probeConnectFailure(address, "ENETUNREACH") ?? "",
+        `The host resolves to a ${kind} address (${address}), which this network has no route to`,
+      );
+    }
+  });
+
+  it("mentions a reserved address after the advice when the connection was refused", async () => {
+    // A refusal came back from somewhere: a host with nothing listening yet
+    // refuses the same way, so the range cannot overrule the usual advice.
+    assertEquals(
+      await probeConnectFailure("10.0.0.5", "ECONNREFUSED", "up"),
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s " +
+        "(last response: network error: connection refused (TypeError ECONNREFUSED)). " +
+        "Check the project in Studio and run veryfront up again. The host also resolves to a " +
+        "private address (10.0.0.5): if this network blocks those ranges, as a sandbox, container " +
+        "or CI runner commonly does, run veryfront up from a network that can reach that address " +
+        "instead.",
+    );
+  });
+
+  it("says nothing about routing when the refused address is loopback", async () => {
+    for (const address of ["127.0.0.1", "::1"]) {
+      const error = await probeConnectFailure(address, "ECONNREFUSED");
+      assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+      assertEquals((error ?? "").includes(address), false, error);
+    }
+  });
+
+  it("keeps the deployment advice when the probe reached a public address", async () => {
+    for (const address of ["203.0.113.7", "2001:db8::1", "fd5::1"]) {
+      const error = await probeConnectFailure(address, "ECONNREFUSED");
+      assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+      assertEquals((error ?? "").includes(address), false, error);
+    }
+  });
+
+  it("reports the attempt whose address is reserved, with that attempt's code", async () => {
+    // Node lists one connect attempt per address family; only the reserved one
+    // can explain a blocked range, whichever came first.
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: new AggregateError([
+              connectFailure("2001:db8::1", "ECONNREFUSED"),
+              connectFailure("192.168.1.10", "EHOSTUNREACH"),
+            ]),
+          }),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "The host resolves to a private address (192.168.1.10), which this network has no route to",
+    );
+    assertEquals((error ?? "").includes("2001:db8::1"), false, error);
+  });
+
+  it("does not read a host name in the address field as an address", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("connect EHOSTUNREACH"), {
+              code: "EHOSTUNREACH",
+              address: "fd-internal-host.example:9000",
+            }),
+          }),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+    assertEquals((error ?? "").includes("fd-internal-host.example"), false, error);
+  });
+
+  it("drops the routing advice once the host answers", async () => {
+    let requests = 0;
+    const error = await withMockFetch(
+      () => {
+        if (requests++ === 0) {
+          return Promise.reject(connectFailure("10.0.0.5", "EHOSTUNREACH"));
+        }
+        return Promise.resolve(new Response("not ready", { status: 404 }));
+      },
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 30 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: HTTP 404)");
+    assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+    assertEquals((error ?? "").includes("10.0.0.5"), false, error);
+  });
+
   it("reports a probe that hangs until the deadline as a timeout", async () => {
     const error = await withMockFetch(
       (_input, init) =>
