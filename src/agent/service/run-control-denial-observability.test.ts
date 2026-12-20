@@ -188,6 +188,28 @@ describe("run control denial observability", () => {
     assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), false);
   });
 
+  it("still refuses request authentication, without throwing, when the logger throws", async () => {
+    const auth = createHostedServiceAuth({
+      // No public key: the first refusal path that logs.
+      getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.test", OAUTH_PUBLIC_KEY: "" }),
+      authProvider: { verifyWithPublicKey: () => Promise.reject(new Error("Unexpected verify")) },
+      logger: {
+        debug: () => {
+          throw new Error("logger down");
+        },
+      },
+    });
+
+    const refused = await auth.authenticateRequest(
+      new Request(`https://agent.example.test/api/runs/${runId}`, {
+        method: "DELETE",
+        headers: { cookie: `authToken=${TOKEN}` },
+      }),
+    );
+
+    assertEquals(refused instanceof Response ? refused.status : "authenticated", 401);
+  });
+
   // A hosted Stop request is authenticated before the run check, so an
   // expired, malformed or badly signed bearer is refused there. That refusal
   // must name its class too.

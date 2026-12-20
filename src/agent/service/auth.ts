@@ -907,6 +907,15 @@ export function createHostedServiceAuth(
 ): HostedServiceAuth {
   const trace = options.trace ?? defaultTrace;
 
+  /** Best-effort refusal log: a throwing logger never turns a refusal into a rejection. */
+  function logRefusal(message: string, metadata: Record<string, unknown>): void {
+    try {
+      options.logger?.debug?.(message, metadata);
+    } catch {
+      // Logging is diagnostics only.
+    }
+  }
+
   async function verifyJwt(token: string): Promise<HostedServiceJwtResult> {
     return await verifyBearer(token, false);
   }
@@ -932,7 +941,7 @@ export function createHostedServiceAuth(
         ) {
           return decodeHostedServiceJwtWithoutVerify(token, admitRunCancellationUse);
         }
-        options.logger?.debug?.("JWT refused", { reason: "config" });
+        logRefusal("JWT refused", { reason: "config" });
         return {
           success: false,
           error: {
@@ -946,7 +955,7 @@ export function createHostedServiceAuth(
       try {
         const authProvider = await getAuthProvider(options);
         if (!authProvider) {
-          options.logger?.debug?.("JWT refused", { reason: "config" });
+          logRefusal("JWT refused", { reason: "config" });
           return {
             success: false,
             error: {
@@ -963,7 +972,7 @@ export function createHostedServiceAuth(
 
         const userId = typeof payload.userId === "string" ? payload.userId : null;
         if (!userId) {
-          options.logger?.debug?.("JWT refused", { reason: "malformed" });
+          logRefusal("JWT refused", { reason: "malformed" });
           return {
             success: false,
             error: makeUnauthenticatedError("Invalid token: missing userId"),
@@ -976,7 +985,7 @@ export function createHostedServiceAuth(
           admitRunCancellationUse,
         );
         if (refusal) {
-          options.logger?.debug?.("JWT refused", { reason: "binding" });
+          logRefusal("JWT refused", { reason: "binding" });
           return { success: false, error: refusal };
         }
 
@@ -987,7 +996,7 @@ export function createHostedServiceAuth(
           token,
         };
       } catch (error) {
-        options.logger?.debug?.("JWT verification failed", {
+        logRefusal("JWT verification failed", {
           reason: classifyJwtVerificationError(error),
           error: error instanceof Error ? error.message : String(error),
         });
@@ -1144,7 +1153,7 @@ export function createHostedServiceAuth(
           reason = "malformed";
         }
         if (reason === null) return true;
-        options.logger?.debug?.("Run control token refused", { operation, reason });
+        logRefusal("Run control token refused", { operation, reason });
         return false;
       });
     } catch {
