@@ -1,7 +1,6 @@
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
-  computeSourceDigest,
   getProjectTarget,
   normalizeControlPlane,
   type ProjectTarget,
@@ -101,14 +100,13 @@ export interface DeployControlPlane {
    * `branch` as the API lists it now. `snapshot` is the
    * `x-veryfront-source-snapshot` value Preview serves once it renders that
    * list, from the renderer's own fingerprint function; `undefined` when the
-   * list has no fingerprint. `sourceDigest` is the push digest of the same
-   * list, so the caller can tell whether it still holds the pushed source.
+   * list has no fingerprint.
    */
   getBranchSourceSnapshot?(
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-  ): Promise<{ snapshot: string | undefined; sourceDigest: string }>;
+  ): Promise<{ snapshot: string | undefined }>;
 }
 
 export interface EnvironmentAccessTarget {
@@ -297,12 +295,7 @@ export function createHttpDeployControlPlane(
         signal ? { signal } : {},
         { type: "branch", name: branch },
       );
-      return {
-        snapshot: await computeSourceSnapshotHeaderValue(files),
-        sourceDigest: await computeSourceDigest(
-          files.map((file) => ({ path: file.path, content: file.content ?? "" })),
-        ),
-      };
+      return { snapshot: await computeSourceSnapshotHeaderValue(files) };
     },
 
     async getProject(reference) {

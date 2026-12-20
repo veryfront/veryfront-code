@@ -269,8 +269,6 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
   deploymentReadCount = 0;
   /** The branch fingerprint `getBranchSourceSnapshot` answers; `undefined` means none. */
   branchSourceSnapshot: string | undefined;
-  /** The branch's push digest; `undefined` answers the digest of `releaseFiles`. */
-  branchSourceDigest: string | undefined;
   readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
   /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
   branchSourceSnapshotHangs = false;
@@ -288,7 +286,7 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-  ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
+  ): Promise<{ snapshot: string | undefined }> {
     this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
     if (this.branchSourceSnapshotHangs) {
       // A control plane that never answers: only the caller's signal ends the read.
@@ -300,11 +298,7 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
         );
       });
     }
-    return {
-      snapshot: this.branchSourceSnapshot,
-      // The default release files are the source `createPushedProject` pushes.
-      sourceDigest: this.branchSourceDigest ?? await computeSourceDigest(this.releaseFiles),
-    };
+    return { snapshot: this.branchSourceSnapshot };
   }
 
   async getEnvironment(_reference: string, name: string): Promise<DeployEnvironment | null> {

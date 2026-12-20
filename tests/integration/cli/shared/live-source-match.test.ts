@@ -31,8 +31,8 @@ async function publish(options: {
   protected: boolean;
   expected: string | undefined;
   served: (attempt: number) => string | null;
-  /** The branch's push digest now; defaults to the digest of the pushed source. */
-  branchSourceDigest?: string;
+  /** The source the API stores for the branch; defaults to the pushed source. */
+  storedSource?: Array<{ path: string; content: string }>;
   /** Answer the source probe with this redirect instead of a page. */
   redirect?: string;
   /** The control plane never answers the branch read. */
@@ -44,11 +44,14 @@ async function publish(options: {
   controlPlane.environmentProtected = options.protected;
   controlPlane.environmentAccessToken = EXCHANGED_SESSION_TOKEN;
   controlPlane.branchSourceSnapshot = options.expected;
-  controlPlane.branchSourceDigest = options.branchSourceDigest;
   controlPlane.branchSourceSnapshotHangs = options.branchReadHangs ?? false;
+  if (options.storedSource) controlPlane.releaseFiles = [...options.storedSource];
+  /** Branch reads seen before the first probe, so ordering is observable. */
+  let branchReadsBeforeFirstProbe: number | undefined;
   let attempts = 0;
   try {
     const outcome = await withFetchStub(() => {
+      branchReadsBeforeFirstProbe ??= controlPlane.branchSourceSnapshotRequests.length;
       const served = options.served(attempts++);
       const headers: Record<string, string> = served === null
         ? {}
@@ -77,7 +80,7 @@ async function publish(options: {
         source: { kind: "already-pushed" },
       }));
     if (outcome.kind !== "live-source") throw new Error(`unexpected outcome ${outcome.kind}`);
-    return { result: outcome.result, attempts, controlPlane };
+    return { result: outcome.result, attempts, controlPlane, branchReadsBeforeFirstProbe };
   } finally {
     await Deno.remove(projectDir, { recursive: true });
   }
@@ -155,18 +158,41 @@ describe("veryfront up source match", () => {
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
-  it("never confirms a push the branch no longer holds", async () => {
+  it("confirms although the API stores source the push did not upload byte for byte", async () => {
     await withDeployEnv(async () => {
-      // Someone pushed since: Preview and the branch listing agree on newer source.
-      const { result, attempts } = await publish({
+      // Push resolves the dependency ranges in package.json to the versions it
+      // pinned, so the stored branch never equals the uploaded bytes. Only the
+      // stored source can be served, so that difference must not block a match.
+      const { result } = await publish({
         protected: true,
         expected: PUSHED,
         served: () => PUSHED,
-        branchSourceDigest: "sha256:someone-else",
+        storedSource: [
+          { path: "app/page.tsx", content: "export default () => <p>pushed</p>;\n" },
+          { path: "package.json", content: `{ "dependencies": { "react": "19.3.1" } }\n` },
+        ],
       });
 
+      assertEquals(result.urlVerification, "responded");
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("reads the branch before probing, so the fingerprint belongs to this push", async () => {
+    await withDeployEnv(async () => {
+      // A push that lands after this one changes the branch, so the captured
+      // fingerprint stops being served instead of confirming someone else's source.
+      const { result, branchReadsBeforeFirstProbe, controlPlane } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PREVIOUS,
+      });
+
+      assertEquals(branchReadsBeforeFirstProbe, 1);
+      assertEquals(controlPlane.branchSourceSnapshotRequests, [
+        { projectId: PROJECT_ID, branch: "main" },
+      ]);
       assertEquals(result.sourceMatch, "unconfirmed");
-      assertEquals(attempts, 1);
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
