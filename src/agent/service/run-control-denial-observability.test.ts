@@ -2,6 +2,9 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createHostedServiceAuth } from "./auth.ts";
+import { createHostedAgentServiceRouteSet } from "./routes.ts";
+import { createDetachedRunTracker } from "./detached-run-tracker.ts";
+import type { AgUiResumeValue } from "../ag-ui/tool-shared.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
 // The errors the default `ext-auth-jwt` provider throws, from the version it pins.
 import { errors as joseErrors } from "npm:jose@5.9.6";
@@ -64,6 +67,18 @@ describe("run control denial observability", () => {
       "expired",
     ],
     [
+      "a future nbf",
+      () =>
+        Promise.reject(
+          new joseErrors.JWTClaimValidationFailed(
+            '"nbf" claim timestamp check failed',
+            { nbf: FUTURE_EXP },
+            "nbf",
+          ),
+        ),
+      "claims",
+    ],
+    [
       "a malformed token",
       () => Promise.reject(new joseErrors.JWSInvalid("Invalid Compact JWS")),
       "malformed",
@@ -107,6 +122,64 @@ describe("run control denial observability", () => {
     assertEquals(logs[0]?.metadata?.operation, "resume");
     assertTokenNotLogged(logs);
   });
+
+  // A hosted Stop request is authenticated before the run check, so an
+  // expired, malformed or badly signed bearer is refused there. That refusal
+  // must name its class too.
+  const routeCases: Array<[string, () => Promise<Record<string, unknown>>, string]> = [
+    [
+      "an expired bearer",
+      () =>
+        Promise.reject(
+          new joseErrors.JWTExpired('"exp" claim timestamp check failed', { exp: 1 }, "exp"),
+        ),
+      "expired",
+    ],
+    [
+      "a badly signed bearer",
+      () => Promise.reject(new joseErrors.JWSSignatureVerificationFailed()),
+      "signature",
+    ],
+    [
+      "a bearer for another audience",
+      () => Promise.resolve({ ...projectClaims, aud: "someone-else" }),
+      "binding",
+    ],
+  ];
+
+  for (const [label, verify, reason] of routeCases) {
+    it(`logs the class when a Stop request with ${label} is refused at authentication`, async () => {
+      const { auth, spans, logs } = observedAuth(verify);
+      const tracker = createDetachedRunTracker<AgUiResumeValue>();
+      const signal = tracker.sessionManager.startRun({ runId, threadId: "thread" });
+      const routes = createHostedAgentServiceRouteSet({
+        tracker,
+        authenticateRequest: auth.authenticateRequest,
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunCancellationToken: auth.verifyRunCancellationToken,
+        prepareExecution: () => Promise.reject(new Error("Unexpected preparation")),
+        streamExecutionToAgUiResponse: () => new Response(),
+        startDetachedExecution: () => Promise.reject(new Error("Unexpected execution")),
+      });
+      try {
+        const response = await routes.handleDurableChatRunCancelRequest({
+          request: new Request(`https://agent.example.test/api/runs/${runId}`, {
+            method: "DELETE",
+            headers: { cookie: `authToken=${TOKEN}` },
+          }),
+          runId,
+        });
+        assertEquals(response.status, 401);
+        assertEquals(signal.aborted, false);
+      } finally {
+        tracker.reset();
+      }
+
+      assertEquals(spans.includes("auth.verifyJwt"), true);
+      assertEquals(deniedReasons(logs), [reason]);
+      assertTokenNotLogged(logs);
+    });
+  }
 
   it("traces an accepted cancellation without a denial log", async () => {
     const { auth, spans, logs } = observedAuth(() => Promise.resolve(projectClaims));

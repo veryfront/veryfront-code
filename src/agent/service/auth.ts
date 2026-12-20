@@ -859,7 +859,7 @@ function recordVerifiedWriterGrants(
 }
 
 /**
- * Class of a refused run control (cancel or resume) bearer. Logged, never
+ * Class of a refused bearer (run control or request authentication). Logged, never
  * returned to the caller, and never paired with the token or a claim value.
  */
 type RunControlDenialReason =
@@ -867,6 +867,8 @@ type RunControlDenialReason =
   | "config"
   | "signature"
   | "expired"
+  | "claims"
+  | "verifier"
   | "run_mismatch"
   | "binding"
   | "scope";
@@ -886,8 +888,12 @@ function classifyJwtVerificationError(error: unknown): RunControlDenialReason {
     return "malformed";
   }
   if (code === "ERR_JWT_EXPIRED") return "expired";
+  if (code === "ERR_JWT_CLAIM_VALIDATION_FAILED") return "claims";
   if (code === "ERR_JWS_INVALID" || code === "ERR_JWT_INVALID") return "malformed";
-  return "signature";
+  if (code === "ERR_JWS_SIGNATURE_VERIFICATION_FAILED" || code === "ERR_JOSE_ALG_NOT_ALLOWED") {
+    return "signature";
+  }
+  return "verifier";
 }
 
 /** `null` when a verified bearer carries the operation's authority, else `"scope"`. */
@@ -955,6 +961,7 @@ export function createHostedServiceAuth(
 
         const userId = typeof payload.userId === "string" ? payload.userId : null;
         if (!userId) {
+          options.logger?.debug?.("JWT refused", { reason: "malformed" });
           return {
             success: false,
             error: makeUnauthenticatedError("Invalid token: missing userId"),
@@ -966,7 +973,10 @@ export function createHostedServiceAuth(
           payload as Record<string, unknown>,
           admitRunCancellationUse,
         );
-        if (refusal) return { success: false, error: refusal };
+        if (refusal) {
+          options.logger?.debug?.("JWT refused", { reason: "binding" });
+          return { success: false, error: refusal };
+        }
 
         return {
           success: true,
@@ -976,6 +986,7 @@ export function createHostedServiceAuth(
         };
       } catch (error) {
         options.logger?.debug?.("JWT verification failed", {
+          reason: classifyJwtVerificationError(error),
           error: error instanceof Error ? error.message : String(error),
         });
 
