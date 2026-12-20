@@ -23,16 +23,7 @@ interface ControlledChatProps extends Omit<ChatProps, "chat"> {
   chat: UseChatResult;
   /** App mode can replace the session submit to fold in managed attachments. */
   submit?: (e?: React.FormEvent) => void | Promise<void>;
-  /**
-   * App mode sets this when the chat cannot answer (its agent does not exist):
-   * the line is shown above the composer, and the composer, attachments and
-   * the edit and regenerate actions are turned off.
-   */
-  unavailable?: string;
 }
-/** The composer's fieldset only carries `disabled`: it adds no box of its own. */
-const COMPOSER_FIELDSET_STYLE: React.CSSProperties = { display: "contents" };
-
 /** Render controlled chat from one complete session object. */
 export function ControlledChat(
   {
@@ -47,7 +38,6 @@ export function ControlledChat(
     onSuggestionSelect,
     emptyState,
     initializing = false,
-    unavailable,
     skeleton,
     agent,
     onSourceClick,
@@ -108,11 +98,8 @@ export function ControlledChat(
   const upload = useUpload({ url: uploadApi });
   const manageAttachments = !isAttachControlled;
 
-  // An unavailable chat takes no files either: no `+` control and no drop target.
-  const attachHandler = isAttachControlled ? onAttach : upload.upload;
-  const dropHandler = isAttachControlled ? onDrop : upload.upload;
-  const effectiveOnAttach = unavailable ? undefined : attachHandler;
-  const effectiveOnDrop = unavailable ? undefined : dropHandler;
+  const effectiveOnAttach = isAttachControlled ? onAttach : upload.upload;
+  const effectiveOnDrop = isAttachControlled ? onDrop : upload.upload;
   const effectiveAttachments = isAttachControlled ? attachments : upload.attachments;
   const effectiveOnRemove = isAttachControlled ? onRemoveAttachment : upload.remove;
 
@@ -120,10 +107,6 @@ export function ControlledChat(
   // The session's `handleSubmit` only carries text, so any resolved files use
   // `sendMessage({ text, files })` and the text-only path delegates normally.
   const handleSubmit = React.useCallback((e?: React.FormEvent) => {
-    if (unavailable) {
-      e?.preventDefault();
-      return;
-    }
     const submittedAttachments = effectiveAttachments ?? [];
     // Wait for pending uploads: sending now would carry only the resolved
     // files and silently drop the one still in flight.
@@ -154,44 +137,11 @@ export function ControlledChat(
     upload,
     effectiveOnRemove,
     onSubmit,
-    unavailable,
   ]);
-
-  const unavailableNotice = React.useMemo(() => new Error(unavailable), [unavailable]);
-  // Editing or regenerating a message would send to the same absent agent.
-  const editMessageAction = unavailable ? undefined : editMessage;
-  const reloadAction = unavailable ? undefined : reload;
 
   const isEmpty = messages.length === 0;
   // The message list renders unless an empty thread shows the skeleton or the idle hero.
   const showsTranscript = !isEmpty || (!isLoading && !initializing && !emptyState);
-
-  const composer = (
-    <ChatInput
-      input={input}
-      onChange={onChange}
-      setInput={setInput}
-      onSubmit={handleSubmit}
-      isLoading={isLoading}
-      placeholder={placeholder}
-      theme={theme}
-      stop={stop}
-      models={models}
-      model={model}
-      onModelChange={onModelChange}
-      onAttach={effectiveOnAttach}
-      onSelectAttachment={onSelectAttachment}
-      onDrop={effectiveOnDrop}
-      attachAccept={attachAccept}
-      attachments={effectiveAttachments}
-      onRemoveAttachment={effectiveOnRemove}
-      toolbarStart={toolbarStart}
-    >
-      {inferenceMode && inferenceMode !== "cloud" && (
-        <InferenceBadge inferenceMode={inferenceMode} />
-      )}
-    </ChatInput>
-  );
 
   return (
     <ChatRoot
@@ -205,7 +155,7 @@ export function ControlledChat(
       setInput={setInput}
       onSubmit={handleSubmit}
       onStop={stop}
-      onReload={reloadAction}
+      onReload={reload}
       model={model}
       models={models}
       onModelChange={onModelChange}
@@ -213,7 +163,7 @@ export function ControlledChat(
       attachments={effectiveAttachments}
       onAttach={effectiveOnAttach}
       onRemoveAttachment={effectiveOnRemove}
-      editMessage={editMessageAction}
+      editMessage={editMessage}
       getBranches={getBranches}
       switchBranch={switchBranch}
       onFeedback={onFeedback}
@@ -232,7 +182,7 @@ export function ControlledChat(
             icon={emptyState.icon}
             title={emptyState.title}
             description={emptyState.description}
-            suggestions={unavailable ? undefined : suggestions}
+            suggestions={suggestions}
             onSuggestionSelect={onSuggestionSelect}
           />
         )
@@ -241,7 +191,7 @@ export function ControlledChat(
             messages={messages}
             isLoading={isLoading}
             error={error}
-            onRetry={reloadAction}
+            onRetry={reload}
             theme={theme}
             renderMessage={renderMessage}
             model={activeModel || model}
@@ -250,7 +200,7 @@ export function ControlledChat(
             )}
             onSourceClick={onSourceClick}
             inferenceMode={inferenceMode}
-            editMessage={editMessageAction}
+            editMessage={editMessage}
             getBranches={getBranches}
             switchBranch={switchBranch}
             onFeedback={onFeedback}
@@ -258,17 +208,32 @@ export function ControlledChat(
         )}
 
       {/* With no transcript to end, the notice sits above the composer instead. */}
-      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reloadAction} />}
+      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
-      {unavailable && <ErrorBanner error={unavailableNotice} />}
-
-      {
-        /* An unavailable chat keeps its composer on the page but takes no input:
-          a disabled fieldset turns off the field and every control in it. */
-      }
-      {unavailable
-        ? <fieldset disabled style={COMPOSER_FIELDSET_STYLE}>{composer}</fieldset>
-        : composer}
+      <ChatInput
+        input={input}
+        onChange={onChange}
+        setInput={setInput}
+        onSubmit={handleSubmit}
+        isLoading={isLoading}
+        placeholder={placeholder}
+        theme={theme}
+        stop={stop}
+        models={models}
+        model={model}
+        onModelChange={onModelChange}
+        onAttach={effectiveOnAttach}
+        onSelectAttachment={onSelectAttachment}
+        onDrop={effectiveOnDrop}
+        attachAccept={attachAccept}
+        attachments={effectiveAttachments}
+        onRemoveAttachment={effectiveOnRemove}
+        toolbarStart={toolbarStart}
+      >
+        {inferenceMode && inferenceMode !== "cloud" && (
+          <InferenceBadge inferenceMode={inferenceMode} />
+        )}
+      </ChatInput>
 
       {children}
     </ChatRoot>

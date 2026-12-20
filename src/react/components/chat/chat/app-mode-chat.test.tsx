@@ -26,6 +26,7 @@ import type * as React from "react";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
 const UNAVAILABLE = "This chat isn't available right now.";
@@ -156,18 +157,20 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
    */
   async function renderWithResponses(
     responses: { metadata: () => Response; chatRoute?: () => Response },
-    read: (rootElement: HTMLElement, chatRouteBodies: string[]) => void,
+    read: (rootElement: HTMLElement, agentChecks: number) => void,
     props: Partial<React.ComponentProps<typeof ConversationBoundChat>> = {},
   ): Promise<void> {
     const restoreDom = installDom();
-    const chatRouteBodies: string[] = [];
+    let agentChecks = 0;
     let root: ReturnType<typeof createRoot> | undefined;
     try {
       await withMockFetch((input, init) => {
         const url = String(input instanceof Request ? input.url : input);
         if (url.endsWith("/api/agents/assistant")) return Promise.resolve(responses.metadata());
         if (url.endsWith("/api/ag-ui") && responses.chatRoute) {
-          chatRouteBodies.push(String(init?.body));
+          assert(new Headers(init?.headers).has(AGENT_CHECK_HEADER), "an agent check");
+          assertEquals(init?.body, undefined, "the check carries no message");
+          agentChecks++;
           return Promise.resolve(responses.chatRoute());
         }
         return Promise.reject(new Error(`unexpected request: ${url}`));
@@ -181,7 +184,7 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
         );
         await settle();
         await settle();
-        read(rootElement, chatRouteBodies);
+        read(rootElement, agentChecks);
       });
     } finally {
       if (root) await unmountReactRoot(root);
@@ -204,7 +207,7 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     try {
       await renderWithResponses(
         { metadata: agentNotFound, chatRoute: agentNotFound },
-        (rootElement, chatRouteBodies) => {
+        (rootElement, agentChecks) => {
           assertStringIncludes(rootElement.textContent ?? "", UNAVAILABLE);
           const field = rootElement.querySelector("textarea");
           assert(field, "the composer field still renders");
@@ -216,11 +219,7 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
             !rootElement.querySelector('[aria-busy="true"]'),
             "the loading skeleton is gone",
           );
-          assertEquals(
-            chatRouteBodies,
-            ['{"messages":[]}'],
-            "the chat route is asked once, with a request that carries no message",
-          );
+          assertEquals(agentChecks, 1, "the chat route is asked once");
         },
       );
       const named = warn.messages.filter((message) =>
@@ -264,12 +263,11 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     await renderWithResponses(
       {
         metadata: agentNotFound,
-        chatRoute: () =>
-          new Response(JSON.stringify({ error: "Invalid AG-UI request" }), { status: 400 }),
+        chatRoute: () => new Response(null, { status: 204 }),
       },
-      (rootElement, chatRouteBodies) => {
+      (rootElement, agentChecks) => {
         assertUsable(rootElement);
-        assertEquals(chatRouteBodies.length, 1, "the chat route was asked");
+        assertEquals(agentChecks, 1, "the chat route was asked");
       },
     );
   });

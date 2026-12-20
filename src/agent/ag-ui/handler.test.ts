@@ -18,6 +18,7 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createError, toError } from "#veryfront/errors/veryfront-error.ts";
 import { type AgUiCompletion, AgUiRequestSchema, createAgUiHandler } from "./handler.ts";
+import { AGENT_CHECK_HEADER, AGENT_NOT_FOUND_RESPONSE_ERROR } from "./agent-check.ts";
 import {
   type ApplicationInferenceAdmission,
   runWithApplicationInferenceAdmission,
@@ -298,6 +299,23 @@ describe("agent/ag-ui-handler", () => {
 
     assertEquals(parsed.tools, []);
     assertEquals(parsed.context, []);
+  });
+
+  it("answers an agent check without reading the body or running the agent", async () => {
+    const testAgent = createTestAgent();
+    const check = () =>
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { [AGENT_CHECK_HEADER]: "1" },
+      });
+
+    const present = await createAgUiHandler({ agent: testAgent.agent })(check());
+    assertEquals(present.status, 204);
+    assertEquals(testAgent.capturedMessages.length, 0, "the agent did not run");
+
+    const missing = await createAgUiHandler("agent-check-missing-agent")(check());
+    assertEquals(missing.status, 404);
+    assertEquals(await missing.json(), { error: AGENT_NOT_FOUND_RESPONSE_ERROR });
   });
 
   it("streams AG-UI events from a direct agent instance", async () => {

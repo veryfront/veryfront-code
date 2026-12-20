@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isAgentNotFoundResponse } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { AGENT_NOT_FOUND } from "#veryfront/errors/error-registry/agent.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors/error-registry/general.ts";
 import { NETWORK_ERROR } from "#veryfront/errors/error-registry/server.ts";
@@ -217,21 +218,6 @@ export function getAgentPromptSuggestionItems(
   });
 }
 
-/**
- * True for the runtime's own answer that the project has no such agent: a 404
- * with the `{ error: "Agent not found" }` body. A 404 from a host that does not
- * serve `/api/agents/:id` at all (a static export, say) is not that answer.
- */
-async function isAgentNotFoundResponse(response: Response): Promise<boolean> {
-  if (response.status !== 404) return false;
-  try {
-    const body: unknown = await response.json();
-    return isRecord(body) && body.error === AGENT_NOT_FOUND.title;
-  } catch {
-    return false;
-  }
-}
-
 /** React hook for browser-safe source-defined agent metadata. */
 export function useAgentMetadata(agentId: string | null | undefined): UseAgentMetadataResult {
   const [agent, setAgent] = useState<AgentMetadata | null>(null);
@@ -259,6 +245,8 @@ export function useAgentMetadata(agentId: string | null | undefined): UseAgentMe
         });
 
         if (!response.ok) {
+          // The runtime's own answer that the project has no such agent. A 404 from a
+          // host that does not serve this route at all (a static export) is not that.
           if (await isAgentNotFoundResponse(response)) {
             throw AGENT_NOT_FOUND.create({ detail: `Agent not found: ${resolvedAgentId}` });
           }

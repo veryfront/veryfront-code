@@ -26,12 +26,16 @@ separately.
 agent could answer it, so a visitor could type into a chat that could not
 reply. When agent metadata and the chat route both answer `404` with
 `{ "error": "Agent not found" }`, the chat now shows "This chat isn't
-available right now.", disables the composer, attachments, edit and
-regenerate, and names the agent id in a console warning. To confirm, `<Chat>`
-sends the chat route one request without a message, which a route that has an
-agent refuses with `400`. A route built from an inline `agent()` therefore
-keeps working without metadata. `useAgentMetadata` reports the runtime's
-`404` as the `agent-not-found` error instead of the generic `network-error`.
+available right now." with a disabled composer, offers no attach, edit or
+regenerate, and names the agent id in a console warning.
+
+To ask the chat route, `<Chat>` sends it one `POST` with the `x-agent-check`
+header and no body. `createAgUiHandler` answers that request before it reads a
+body or runs anything: `204` when the route has an agent, `404` when it has
+none. A route built from an inline `agent()` therefore keeps working without
+metadata. If you wrap the handler, pass this request through.
+`useAgentMetadata` reports the runtime's `404` as the `agent-not-found` error
+instead of the generic `network-error`.
 
 ### Fixed: remote MCP tools whose annotations carry a title
 
