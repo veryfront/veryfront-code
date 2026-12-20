@@ -85,8 +85,9 @@ scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects
 scoped responses without the server's scope acknowledgement. The API enforces
 persisted runtime authorization; the SDK selector only narrows the request.
-Custom vector stores still use bounded overscan and post-filtering unless they
-support filtering before ranking.
+For scoped semantic searches, the SDK requests up to `topK` matches from
+Veryfront Cloud, capped at 100. The local store filters documents before
+ranking their chunks.
 
 ## Add knowledge files
 
