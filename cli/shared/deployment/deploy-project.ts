@@ -1683,6 +1683,158 @@ function findProbeFailureCode(error: unknown, depth = 0): string | undefined {
   return findProbeFailureCode(probeFailureField(error, "cause"), depth + 1);
 }
 
+/** One connect attempt a failed probe reports: where it went and how it failed. */
+type ProbeConnectAttempt = Readonly<{ address: string; code: string | undefined }>;
+
+/**
+ * Every connect attempt in the error, in the order the runtime listed them.
+ *
+ * Node carries the peer address in `address` next to that attempt's transport
+ * code, so a refused or unreachable probe can be placed without resolving the
+ * host a second time. Deno's fetch exposes no such field, and readiness then
+ * falls back to the transport reason alone.
+ */
+function collectProbeConnectAttempts(
+  error: unknown,
+  depth = 0,
+  found: ProbeConnectAttempt[] = [],
+): ProbeConnectAttempt[] {
+  if (depth > 4 || found.length >= 8 || typeof error !== "object" || error === null) return found;
+  const address = probeFailureField(error, "address");
+  if (typeof address === "string" && address.length <= 45) {
+    const code = probeFailureField(error, "code");
+    found.push({
+      address,
+      code: typeof code === "string" && PROBE_FAILURE_CODE_PATTERN.test(code) ? code : undefined,
+    });
+  }
+  const attempts = probeFailureField(error, "errors");
+  if (Array.isArray(attempts)) {
+    for (const attempt of attempts.slice(0, 8)) {
+      collectProbeConnectAttempts(attempt, depth + 1, found);
+    }
+  }
+  return collectProbeConnectAttempts(probeFailureField(error, "cause"), depth + 1, found);
+}
+
+/**
+ * The attempt worth reporting.
+ *
+ * A dual-stack host produces one attempt per family, and only an attempt to a
+ * reserved address can explain a blocked range, so that one outranks whichever
+ * the runtime listed first. Its own code travels with it: pairing one attempt's
+ * address with another's code would assert a cause neither of them reported.
+ */
+function findProbeConnectAttempt(error: unknown): ProbeConnectAttempt | undefined {
+  const attempts = collectProbeConnectAttempts(error);
+  return attempts.find((attempt) => reservedAddressKind(attempt.address) !== undefined) ??
+    attempts[0];
+}
+
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+type ReservedAddressKind = "private" | "loopback" | "link-local";
+
+/** RFC 1918 and carrier-grade NAT, loopback and link-local; every other IPv4 is public. */
+function reservedIpv4Kind(address: string): ReservedAddressKind | undefined {
+  const octets = IPV4_PATTERN.exec(address)?.slice(1).map(Number);
+  if (octets === undefined || octets.some((octet) => octet > 255)) return undefined;
+  const [first, second] = octets;
+  if (first === undefined || second === undefined) return undefined;
+  if (first === 127) return "loopback";
+  if (first === 169 && second === 254) return "link-local";
+  if (first === 10) return "private";
+  if (first === 172 && second >= 16 && second <= 31) return "private";
+  if (first === 192 && second === 168) return "private";
+  if (first === 100 && second >= 64 && second <= 127) return "private";
+  return undefined;
+}
+
+/**
+ * Which reserved range an address sits in, if any.
+ *
+ * RFC 1918 and carrier-grade NAT, loopback and link-local for IPv4; loopback,
+ * link-local and unique-local for IPv6, from the first hextet rather than a
+ * full parse. Anything this cannot place counts as public: a wrong "not
+ * reachable from here" sends an operator after the wrong cause.
+ */
+function reservedAddressKind(address: string): ReservedAddressKind | undefined {
+  // A link-local literal may carry a zone id, as in fe80::1%eth0.
+  const literal = (address.split("%")[0] ?? "").toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(literal)?.[1];
+  const ipv4Kind = reservedIpv4Kind(mapped ?? literal);
+  if (ipv4Kind !== undefined) return ipv4Kind;
+  // Only an IPv6 literal gets past here: the field this came from is not
+  // guaranteed to hold an address at all, and a host name must never be
+  // printed as one.
+  if (!/^[0-9a-f:]+$/.test(literal) || !literal.includes(":")) return undefined;
+  if (literal === "::1") return "loopback";
+  // Compression hides leading zeros, so fd5:: is 0fd5:: and not unique-local.
+  const hextet = literal.split(":")[0];
+  if (hextet === undefined || hextet === "") return undefined;
+  const prefix = Number.parseInt(hextet, 16);
+  if (!Number.isFinite(prefix)) return undefined;
+  if (prefix >= 0xfe80 && prefix <= 0xfebf) return "link-local";
+  if (prefix >= 0xfc00 && prefix <= 0xfdff) return "private";
+  return undefined;
+}
+
+/** Codes that report an attempt which never reached the host at all. */
+function isRoutingFailureCode(code: string | undefined): boolean {
+  return code === "EHOSTUNREACH" || code === "ENETUNREACH" || code === "ETIMEDOUT" ||
+    code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
+/**
+ * What a readiness timeout tells an operator to do, and the peer address, if
+ * any, that earned more than the usual advice.
+ *
+ * `up` and `deploy` from a sandbox, a container or a CI runner commonly land
+ * here: the environment host resolves to an address inside the cluster, and
+ * that network has no route to it or blocks reserved ranges outright. The
+ * transport reason on its own reads as a broken deployment and sends the
+ * operator to Studio, which cannot help.
+ *
+ * How far that goes depends on the code. A code that reports no route proves
+ * the network never reached the host, so it replaces the advice. A refusal or
+ * a reset came back from somewhere, and a host with nothing listening yet
+ * refuses exactly the same way, so there the range is only worth mentioning
+ * after the advice it cannot overrule. Loopback is left out entirely: it is
+ * always reachable, so a refusal there is never about routing.
+ *
+ * The address is reported because it is the evidence, and only when it sits in
+ * a reserved range: a public peer address, and every host name the thrown
+ * message carries, stay out of the output.
+ */
+function describeReadinessTimeoutRemedy(input: {
+  attempt: ProbeConnectAttempt | undefined;
+  retry: ReadinessRetry;
+  advice: string;
+}): Readonly<{ remedy: string; peerAddress: string | undefined }> {
+  const { attempt, retry, advice } = input;
+  const kind = attempt === undefined ? undefined : reservedAddressKind(attempt.address);
+  if (attempt === undefined || kind === undefined || kind === "loopback") {
+    return { remedy: advice, peerAddress: undefined };
+  }
+  const range = `a ${kind} address (${attempt.address})`;
+  if (isRoutingFailureCode(attempt.code)) {
+    return {
+      remedy: `The host resolves to ${range}, which this network has no route to; sandboxes, ` +
+        `containers and CI runners commonly block those ranges. ${
+          retry === "up" ? "Run veryfront up" : "Deploy"
+        } from a network that can reach that address.`,
+      peerAddress: attempt.address,
+    };
+  }
+  return {
+    remedy: `${advice} The host also resolves to ${range}: if this network blocks those ranges, ` +
+      `as a sandbox, container or CI runner commonly does, ${
+        retry === "up" ? "run veryfront up" : "deploy"
+      } from a network that can reach that address instead.`,
+    peerAddress: attempt.address,
+  };
+}
+
 function isProbeDeadlineAbort(error: unknown): boolean {
   const name = probeFailureField(error, "name");
   return name === "TimeoutError" || name === "AbortError";
@@ -1900,6 +2052,7 @@ export async function waitForEnvironmentReady(
       headers.set("Cookie", `authToken=${target.environmentAccessToken ?? target.apiToken}`);
     }
     let lastResponse = "no response";
+    let lastConnectAttempt: ProbeConnectAttempt | undefined;
 
     for (;;) {
       let response: Response | undefined;
@@ -1916,11 +2069,15 @@ export async function waitForEnvironmentReady(
         // cause an earlier attempt of this probe already recorded.
         if (!isProbeDeadlineAbort(error) || lastResponse === "no response") {
           lastResponse = describeProbeFailure(error);
+          lastConnectAttempt = findProbeConnectAttempt(error);
         }
       }
 
       if (response) {
         lastResponse = `HTTP ${response.status}`;
+        // The host answered, so the address an earlier attempt could not reach
+        // no longer explains anything.
+        lastConnectAttempt = undefined;
         const signInRedirect = isSignInRedirect(response, probe.url);
         const authenticationChallenge = signInRedirect ||
           response.status === 401 ||
@@ -1963,15 +2120,20 @@ export async function waitForEnvironmentReady(
 
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
+        const { remedy, peerAddress } = describeReadinessTimeoutRemedy({
+          attempt: lastConnectAttempt,
+          retry: target.retry ?? "deploy",
+          advice: target.retry === "up"
+            ? "Check the project in Studio and run veryfront up again."
+            : "Check the deployment and run deploy again.",
+        });
         throw DEPLOYMENT_ERROR.create({
           detail: `Environment URL ${probe.url} did not become ready within ${
             Math.ceil(timeoutMs / 1000)
-          }s (last response: ${lastResponse}). ${
-            target.retry === "up"
-              ? "Check the project in Studio and run veryfront up again."
-              : "Check the deployment and run deploy again."
-          }`,
-          context: { url: probe.url, timeoutMs },
+          }s (last response: ${lastResponse}). ${remedy}`,
+          context: peerAddress === undefined
+            ? { url: probe.url, timeoutMs }
+            : { url: probe.url, timeoutMs, peerAddress },
         });
       }
       await wait(Math.min(pollIntervalMs, remainingMs));
