@@ -194,12 +194,14 @@ async function readText(response: WorkerRouteStreamResponse): Promise<string> {
 
 /** The message a body ends with when it fails, or undefined when it ends normally. */
 async function bodyFailure(response: WorkerRouteStreamResponse): Promise<string | undefined> {
-  try {
-    await readText(response);
-    return undefined;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
+  // Only the body's own failure counts: a body that never ends fails the test.
+  return await within(
+    new Response(response.response.body).text().then(
+      () => undefined,
+      (error) => error instanceof Error ? error.message : String(error),
+    ),
+    "the response body",
+  );
 }
 
 testSuite("streamed route responses of a project worker", () => {
@@ -390,6 +392,10 @@ testSuite("streamed route responses of a project worker", () => {
     it(`fails the worker and the body on ${name}`, async () => {
       const worker = createWorker();
       const response = await openStream(worker, plan);
+      // The body is read only after the worker has failed. A reader that is
+      // already waiting takes each frame at once, so the host grants the next
+      // credit and a frame sent without waiting for it would be in order.
+      await until(() => worker.status === "crashed", "the violation must fail the worker");
       assertEquals(typeof await bodyFailure(response), "string", "the body must fail");
       await within(response.completion, "the completion");
       assertEquals(worker.status, "crashed");
