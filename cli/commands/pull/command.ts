@@ -144,9 +144,16 @@ export interface PullOptions {
  * Resolve pull source from options
  * Priority: env > release > branch > main
  */
+/** Releases are stored by bare version (0.0.1); accept the common "v0.0.1" form too. */
+function normalizeReleaseVersion(version: string): string {
+  return version.trim().replace(/^[vV](?=\d)/, "");
+}
+
 export function resolvePullSource(options: PullOptions): PullSource {
   if (options.env) return { type: "environment", name: options.env };
-  if (options.release) return { type: "release", version: options.release };
+  if (options.release) {
+    return { type: "release", version: normalizeReleaseVersion(options.release) };
+  }
   if (options.branch && options.branch !== "main") return { type: "branch", name: options.branch };
   return { type: "main" };
 }

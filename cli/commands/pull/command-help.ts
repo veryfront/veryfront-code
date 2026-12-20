@@ -58,7 +58,7 @@ export const pullHelp: CommandHelp = {
     "veryfront pull --dir ./my-project",
     "veryfront pull --branch feature-header",
     "veryfront pull --env production",
-    "veryfront pull --release v1.2.0",
+    "veryfront pull --release 1.2.0",
     "veryfront pull --projects project-a,project-b,project-c",
     "veryfront pull --projects my-app --dir ./apps",
     "veryfront pull --branch studio-change --prune --dry-run",
