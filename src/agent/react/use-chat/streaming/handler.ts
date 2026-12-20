@@ -268,7 +268,7 @@ function processStreamEvent(
       return;
 
     case "text-end":
-      handleTextEnd(parsed, state);
+      handleTextEnd(parsed, state, onUpdate, getBuildParts);
       return;
 
     case "tool-input-start":
@@ -379,7 +379,7 @@ function processChatStreamEvent(
       return;
 
     case "text-end":
-      handleTextEnd(event, state);
+      handleTextEnd(event, state, onUpdate, getBuildParts);
       return;
 
     case "tool-input-start":
@@ -551,7 +551,12 @@ function handleTextDelta(
   emitUpdate(state, onUpdate, getBuildParts);
 }
 
-function handleTextEnd(parsed: Record<string, unknown>, state: StreamingState): void {
+function handleTextEnd(
+  parsed: Record<string, unknown>,
+  state: StreamingState,
+  onUpdate: StreamingCallbacks["onUpdate"],
+  getBuildParts: () => ChatMessagePart[],
+): void {
   const textId = getTextBlockId(parsed) ?? state.currentTextId;
   const block = state.textBlocks.get(textId);
   if (!block) return;
@@ -560,6 +565,7 @@ function handleTextEnd(parsed: Record<string, unknown>, state: StreamingState): 
   if (block.text) {
     state.messageParts.push({ type: "text", text: block.text, state: "done" });
   }
+  emitUpdate(state, onUpdate, getBuildParts);
 }
 
 function handleDataPart(
