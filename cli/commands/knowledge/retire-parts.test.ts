@@ -80,13 +80,13 @@ describe("planObsoleteKnowledgeParts", () => {
   it("finds every part beyond the ones the source needs now", async () => {
     const scope = createScope(createParts([1, 2, 3]));
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), [
-      { part: 3, remotePath: "knowledge/moby-dick-part-3.md" },
+      { part: 3, remotePath: "knowledge/moby-dick-part-3.md", versionId: "v3" },
     ]);
     // A source back within the chunk cap publishes one document again, so every
     // later part of the previous split is obsolete.
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), [
-      { part: 2, remotePath: "knowledge/moby-dick-part-2.md" },
-      { part: 3, remotePath: "knowledge/moby-dick-part-3.md" },
+      { part: 2, remotePath: "knowledge/moby-dick-part-2.md", versionId: "v2" },
+      { part: 3, remotePath: "knowledge/moby-dick-part-3.md", versionId: "v3" },
     ]);
   });
 
@@ -174,6 +174,57 @@ describe("retireObsoleteKnowledgeParts", () => {
     );
     assertEquals(error.message.includes("403 Forbidden"), true);
     // Part 3 failed first, so part 2 is never deleted and the run stays contiguous.
+    assertEquals(scope.deleted, []);
+  });
+
+  /**
+   * Answers the plan's read of part 2 from the scope and its guarded read, the
+   * one immediately before the delete, with `republished`. That is the window a
+   * concurrent ingest of a longer version of this source writes in.
+   */
+  function readPart2AgainAs(
+    scope: ReturnType<typeof createScope>,
+    republished: { content: string; versionId?: string } | undefined,
+  ) {
+    let guarded = false;
+    return (remotePath: string) => {
+      if (!remotePath.endsWith("-part-2.md")) return scope.input.readRemoteFile(remotePath);
+      if (guarded) return Promise.resolve(republished);
+      guarded = true;
+      return scope.input.readRemoteFile(remotePath);
+    };
+  }
+
+  it("refuses a part another run republished after the plan confirmed it", async () => {
+    const scope = createScope(createParts([1, 2]));
+    const error = await assertRejects(
+      () =>
+        retireObsoleteKnowledgeParts({
+          ...scope.input,
+          partCount: 1,
+          readRemoteFile: readPart2AgainAs(scope, {
+            content: buildPartDocument(2),
+            versionId: "published-by-another-run",
+          }),
+        }),
+      Error,
+      "another run published it",
+    );
+    assertEquals(error.message.includes("knowledge/moby-dick-part-2.md"), true);
+    assertEquals(scope.deleted, []);
+  });
+
+  it("passes over a part another run already retired", async () => {
+    const scope = createScope(createParts([1, 2]));
+    // Found by the plan, gone by the time this run deletes it. Nothing is lost,
+    // so the retirement reports nothing retired rather than failing.
+    const retired = await retireObsoleteKnowledgeParts({
+      ...scope.input,
+      partCount: 1,
+      readRemoteFile: readPart2AgainAs(scope, undefined),
+    });
+
+    assertEquals(retired, []);
     assertEquals(scope.deleted, []);
   });
 

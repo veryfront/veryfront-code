@@ -1495,7 +1495,10 @@ export async function ingestResolvedSources(
           }),
           ...(canonicalIndex ? { canonicalIndex } : {}),
           ...(document ? { part: document.part, partCount: document.partCount } : {}),
-          ...(retired.length > 0 ? { retired } : {}),
+          // The verified version guards the delete; it is not part of the result.
+          ...(retired.length > 0
+            ? { retired: retired.map(({ part, remotePath }) => ({ part, remotePath })) }
+            : {}),
         },
       );
     } catch (error) {

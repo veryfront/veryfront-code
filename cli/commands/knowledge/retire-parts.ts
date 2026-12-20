@@ -8,6 +8,12 @@ export interface ObsoleteKnowledgePart {
   /** Its position in the previous split, counted from 1. */
   part: number;
   remotePath: string;
+  /**
+   * The version the document carried when its identity was confirmed. A delete
+   * is refused when the document has moved on from it, so a part another run
+   * republished in the meantime is never deleted as obsolete.
+   */
+  versionId: string;
 }
 
 /** Resolves the current document of one ingest identity in the writable scope. */
@@ -107,7 +113,11 @@ export async function planObsoleteKnowledgeParts(
       // so retiring it would delete something this source never published.
       return obsolete;
     }
-    obsolete.push({ part, remotePath: found.path });
+    obsolete.push({
+      part,
+      remotePath: found.path,
+      versionId: document.versionId ?? found.versionId,
+    });
   }
   return obsolete;
 }
@@ -119,6 +129,15 @@ export async function planObsoleteKnowledgeParts(
  * a delete that fails leaves a run the next ingest of this source finds and
  * retries from. The forward order would strand every later part behind the gap
  * it opens, because the search stops at the first absent position.
+ *
+ * Each delete is guarded: the document is read again immediately before it, and
+ * a part that no longer carries the identity and version the plan confirmed is
+ * left in place and fails this source's retirement. A concurrent ingest of the
+ * same source publishing a longer version would otherwise lose the part it had
+ * just written. The content API deletes by path only — `required_version_id`
+ * guards a write, not a delete — so the guard is enforced here, which narrows
+ * the window to one request rather than closing it. Closing it needs a
+ * conditional delete on the content API.
  *
  * A failed delete throws, so the caller fails this source's ingest. The parts
  * the run published stay published: the source answers from its current content
@@ -134,6 +153,16 @@ export async function retireObsoleteKnowledgeParts(
   const retired: ObsoleteKnowledgePart[] = [];
   for (let index = obsolete.length - 1; index >= 0; index--) {
     const part = obsolete[index]!;
+    input.signal?.throwIfAborted();
+    const current = await input.readRemoteFile(part.remotePath);
+    // Another run retiring the same split already removed it. Nothing is lost.
+    if (!current) continue;
+    if ((current.versionId ?? part.versionId) !== part.versionId) {
+      throw new Error(
+        `Refused to retire ${part.remotePath}, which this source no longer needs: ` +
+          "another run published it while this one was retiring it.",
+      );
+    }
     input.signal?.throwIfAborted();
     try {
       await input.deleteRemoteFile(part.remotePath);
