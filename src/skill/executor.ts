@@ -485,6 +485,27 @@ function requireVerifiedSkillScriptExecutionCredential(): VerifiedSkillScriptExe
 }
 
 /**
+ * Local `.ts` scripts run under Deno only. Outside Deno there is no bundled
+ * runtime, and falling back to `npx tsx` would download tsx at run time and
+ * force npm into the runtime images, so fail closed instead.
+ */
+export function detectLocalTypeScriptRuntime(
+  scriptPath: string,
+  deno: boolean,
+): { command: string; args: string[] } {
+  if (!deno) {
+    throw new TypeError(
+      "Cannot run TypeScript skill scripts locally: no TypeScript runtime is bundled. " +
+        "Configure a Veryfront cloud script credential so it runs in the sandbox, or use a .js, .py or .sh script.",
+    );
+  }
+  return {
+    command: "deno",
+    args: ["run", "--allow-read", "--allow-env", "--allow-net", "--allow-write", scriptPath],
+  };
+}
+
+/**
  * Detect the runtime command for a script based on file extension.
  */
 export function detectRuntime(scriptPath: string): { command: string; args: string[] } {
@@ -498,13 +519,7 @@ export function detectRuntime(scriptPath: string): { command: string; args: stri
     case ".js":
       return { command: "node", args: [scriptPath] };
     case ".ts":
-      if (isDeno) {
-        return {
-          command: "deno",
-          args: ["run", "--allow-read", "--allow-env", "--allow-net", "--allow-write", scriptPath],
-        };
-      }
-      return { command: "npx", args: ["tsx", scriptPath] };
+      return detectLocalTypeScriptRuntime(scriptPath, isDeno);
     default:
       return { command: scriptPath, args: [] };
   }

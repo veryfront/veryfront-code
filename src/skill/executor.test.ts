@@ -1,6 +1,11 @@
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -18,7 +23,12 @@ import {
   installMockFetch as installHostMockFetch,
   restoreMockFetch as restoreHostMockFetch,
 } from "#veryfront/testing/mock-fetch.ts";
-import { detectRuntime, getSkillScriptExecutor, LocalScriptExecutor } from "./executor.ts";
+import {
+  detectLocalTypeScriptRuntime,
+  detectRuntime,
+  getSkillScriptExecutor,
+  LocalScriptExecutor,
+} from "./executor.ts";
 import { runWithVerifiedSkillScriptExecutionCredential } from "./execution-credential.ts";
 
 const SKILL_ENV_KEYS = [
@@ -202,6 +212,10 @@ describe("src/skill/executor", () => {
     });
 
     it("should detect TypeScript files", () => {
+      if (!isDeno) {
+        assertThrows(() => detectRuntime("scripts/run.ts"), TypeError, "no TypeScript runtime");
+        return;
+      }
       const result = detectRuntime("scripts/run.ts");
       if (isDeno) {
         assertEquals(result.command, "deno", "TypeScript runs under deno");
@@ -212,8 +226,15 @@ describe("src/skill/executor", () => {
         );
         return;
       }
-      assertEquals(result.command, "npx", "TypeScript runs under npx outside Deno");
-      assertEquals(result.args, ["tsx", "scripts/run.ts"], "npx runs the script through tsx");
+      assertEquals(result.command, "deno");
+    });
+
+    it("should fail closed for local TypeScript outside Deno instead of using npx tsx", () => {
+      assertThrows(
+        () => detectLocalTypeScriptRuntime("scripts/run.ts", false),
+        TypeError,
+        "no TypeScript runtime is bundled",
+      );
     });
 
     it("should use direct execution for unknown extensions", () => {
@@ -302,6 +323,18 @@ describe("src/skill/executor", () => {
     });
 
     it("preserves the TypeScript media type for materialized adapter content", async () => {
+      if (!isDeno) {
+        await assertRejects(
+          () =>
+            new LocalScriptExecutor().execute({
+              scriptPath: "skills/adapter-only/scripts/run.ts",
+              scriptContent: "console.log(1);",
+            }),
+          TypeError,
+          "no TypeScript runtime",
+        );
+        return;
+      }
       const result = await new LocalScriptExecutor().execute({
         scriptPath: "skills/adapter-only/scripts/run.ts",
         scriptContent: 'const value: string = "adapter-typescript";\nconsole.log(value);',
@@ -313,6 +346,18 @@ describe("src/skill/executor", () => {
     });
 
     it("materializes sibling modules from the validated script snapshot", async () => {
+      if (!isDeno) {
+        await assertRejects(
+          () =>
+            new LocalScriptExecutor().execute({
+              scriptPath: "skills/adapter-only/scripts/run.ts",
+              scriptContent: "console.log(1);",
+            }),
+          TypeError,
+          "no TypeScript runtime",
+        );
+        return;
+      }
       const result = await new LocalScriptExecutor().execute({
         scriptPath: "skills/adapter-only/scripts/run.ts",
         scriptContent: 'import { message } from "./helper.ts";\nconsole.log(message);',
