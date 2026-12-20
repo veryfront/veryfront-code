@@ -89,7 +89,7 @@ export function createHostedRuntimeStateResolver<
       currentBranchId !== lastAppliedBranchId;
 
     let nextSystem: AgentSystem = structuredSystem === undefined ? system : [...structuredSystem];
-    const nextContextRecord = inheritTerminalRunControl(context, { ...(context ?? {}) });
+    const nextContextRecord = inheritTerminalRunControl(context, { ...context });
     if (options.taskContext.submittedFormInputResult) {
       nextContextRecord[SUBMITTED_FORM_INPUT_CONTEXT_KEY] = true;
     }

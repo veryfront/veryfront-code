@@ -515,7 +515,7 @@ function withBoundRemoteToolContext(
   boundContext: ToolExecutionContext,
   keys: readonly (typeof REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS)[number][],
 ): ToolExecutionContext {
-  const mergedContext = inheritTerminalRunControl(context, { ...(context ?? {}) });
+  const mergedContext = inheritTerminalRunControl(context, { ...context });
   for (const key of keys) {
     if (key === "runIdBindsToolAuthorization") {
       if (boundContext.runId === undefined) continue;
@@ -586,7 +586,7 @@ function withServerProject(
   context: ToolExecutionContext | undefined,
   projectId: string,
 ): ToolExecutionContext {
-  return inheritTerminalRunControl(context, { ...(context ?? {}), projectId });
+  return inheritTerminalRunControl(context, { ...context, projectId });
 }
 
 function withoutProjectReference(args: unknown): Record<string, unknown> {
