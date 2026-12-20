@@ -18,6 +18,10 @@ import {
 } from "../hosted/executor-runtime-prepare-schema.ts";
 import { BrokerIngressError, type BrokerRuntimeAgentIngress } from "./broker-ingress.ts";
 import { createManagedBrokerHandler } from "./managed-broker-handler.ts";
+import {
+  type ManagedBrokerRunScope,
+  resolveManagedBrokerRunScope,
+} from "./publication-run-scope.ts";
 
 type Start = Omit<
   ManagedExecutorStartInput,
@@ -29,7 +33,10 @@ type HandlerOptions<T> = Parameters<typeof createManagedBrokerHandler<T>>[0];
  * Signed canonical admission with API-owned lifecycle, append cursors and persistence.
  * The API consumes the live dispatch once before deployment preparation or allocation.
  * The deployment supplies executor/image/model/tool policy, never application callbacks.
- * This does not advertise a protocol or enable account-chat execution.
+ * This does not advertise a protocol. Account-agent publication runs are refused
+ * unless the deployment sets `accountAgentPublications`; then each one must carry
+ * the API's signed publication binding for its exact execution home, source,
+ * release, agent and person.
  */
 export function createCanonicalManagedBrokerHandler<T>(
   options: Omit<HandlerOptions<T>, "prepare"> & {
@@ -40,8 +47,16 @@ export function createCanonicalManagedBrokerHandler<T>(
     fetch?: typeof globalThis.fetch;
     toolCallAdmissions?: true;
     runtimeObservations?: true;
+    /**
+     * Serve account-agent publication runs in the consuming account's execution
+     * home. Off by default: a broker without it serves only runs whose agent
+     * comes from their own project, plus non-publication connected runs.
+     */
+    accountAgentPublications?: true;
     prepareExecutor(input: {
       ingress: BrokerRuntimeAgentIngress<T>;
+      /** Broker-held owner of this run; never executor data. */
+      runScope: ManagedBrokerRunScope;
       signal: AbortSignal;
     }): Promise<{
       start: Start;
@@ -64,6 +79,7 @@ export function createCanonicalManagedBrokerHandler<T>(
   const onExecutionError = options.onExecutionError?.bind(options);
   const toolCallAdmissions = options.toolCallAdmissions === true;
   const runtimeObservations = options.runtimeObservations === true;
+  const accountAgentPublications = options.accountAgentPublications === true;
   const resolveIngressOptions = options.resolveIngressOptions;
   return createManagedBrokerHandler({
     broker: options.broker,
@@ -90,6 +106,9 @@ export function createCanonicalManagedBrokerHandler<T>(
         }
       };
       assertLiveDeadline();
+      // Decide the run's owner before any API read, so a refused publication
+      // never consumes its single-use admission.
+      const runScope = resolveManagedBrokerRunScope(ingress, accountAgentPublications);
       const authority = ingress.privateAuthority;
       const negotiated = authority.projectEventPersistence;
       const cursor = negotiated ?? run.eventCursor;
@@ -160,7 +179,7 @@ export function createCanonicalManagedBrokerHandler<T>(
           ? { runtimeConfiguration: ingress.executor.runtimeConfiguration }
           : {}),
       };
-      const prepared = await prepareExecutor({ ingress, signal });
+      const prepared = await prepareExecutor({ ingress, runScope, signal });
       let persistence: ReturnType<typeof createManagedBrokerPersistence> | undefined;
       let cleanupPromise: Promise<void> | undefined;
       const cleanup = () =>

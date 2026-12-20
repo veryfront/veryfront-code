@@ -46,6 +46,10 @@ import {
   type HostedExecutorOwner,
 } from "#veryfront/agent/hosted/executor-session-schema.ts";
 import {
+  type AccountAgentPublicationBinding,
+  getAccountAgentPublicationBindingSchema,
+} from "./account-agent-publication-binding.ts";
+import {
   type HostedRuntimeSourceIdentity,
   verifyHostedRuntimeSourceBinding,
 } from "#veryfront/agent/hosted/runtime-source-binding.ts";
@@ -127,6 +131,11 @@ export interface BrokerRuntimeAgentPrivateAuthority<TAuthorization> {
   readonly rawBody: string;
   /** Signed API negotiation; never part of executor data. */
   readonly projectEventPersistence?: Readonly<ProjectEventPersistence>;
+  /**
+   * Signed account-agent publication binding; never part of executor data.
+   * Only a broker configured for publication runs accepts it.
+   */
+  readonly accountAgentPublication?: Readonly<AccountAgentPublicationBinding>;
 }
 
 /** Signed identity and credentials supplied to the trusted scope verifier. */
@@ -292,6 +301,13 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
     ) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
     projectEventPersistence = Object.freeze(parsed.data);
   }
+  const publicationField = ownDescriptor(bodyValue as object, "accountAgentPublication");
+  let accountAgentPublication: Readonly<AccountAgentPublicationBinding> | undefined;
+  if (publicationField) {
+    const parsed = getAccountAgentPublicationBindingSchema().safeParse(publicationField.value);
+    if (!parsed.success) throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+    accountAgentPublication = Object.freeze(parsed.data);
+  }
 
   if (invocation.run.runId !== expectedRunId) {
     throw new BrokerIngressError(400, "CONTROL_PLANE_RUN_ID_MISMATCH");
@@ -407,6 +423,7 @@ export async function parseBrokerRuntimeAgentIngress<TAuthorization>(
       authorization,
       rawBody,
       ...(projectEventPersistence ? { projectEventPersistence } : {}),
+      ...(accountAgentPublication ? { accountAgentPublication } : {}),
     }),
     executor: executorValue,
   };

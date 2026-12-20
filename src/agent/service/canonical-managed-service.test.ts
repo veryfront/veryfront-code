@@ -7,6 +7,7 @@ import {
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { createCanonicalManagedBrokerService } from "./canonical-managed-service.ts";
 import { managedStart } from "../../../tests/fixtures/managed-executor-start.ts";
+import { publicationBinding } from "../../../tests/fixtures/canonical-managed-broker.ts";
 import {
   invocation,
   options,
@@ -60,6 +61,7 @@ async function fixture(
       inferenceAuthToken: "inference-token",
     },
   });
+  Object.assign(body, { accountAgentPublication: publicationBinding() });
   if (negotiate) {
     Object.assign(body, {
       projectEventPersistence: {
@@ -96,6 +98,7 @@ async function fixture(
   let apiTools: ExecutorToolCapability | undefined;
   let wait: ((toolCallId: string) => Promise<AgUiResumeValue>) | undefined;
   const service = createCanonicalManagedBrokerService({
+    accountAgentPublications: true,
     responseMode: "sse",
     ...(deadline ? { clock: deadline.clock } : {}),
     apiUrl: "https://api.example.test",
