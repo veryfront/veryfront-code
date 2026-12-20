@@ -308,11 +308,13 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   properties: {
     project_reference: {
       type: "string",
-      description: "Project reference accepted for hosted/local parity.",
+      description: "Accepted so calls written for the hosted tool also work here; " +
+        "the local tool ignores it and searches this project's knowledge.",
     },
     query: {
       type: "string",
-      description: "Words to find in knowledge file paths, frontmatter and document text.",
+      description: "Words to find in knowledge file paths, frontmatter and document text. " +
+        "Required unless cursor or lookup_target is set.",
     },
     cursor: {
       type: "string",
@@ -321,20 +323,30 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
     },
     lookup_target: {
       type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            'Project-relative path of one knowledge file, such as "knowledge/support/sso.md".',
+        },
+      },
       additionalProperties: true,
-      description: "Optional target such as { path } for retrieving a specific knowledge document.",
+      description: "Return one knowledge file with its full content by path, as { path }, " +
+        "instead of searching. A path that matches no file returns empty data. Ignored with cursor.",
     },
     limit: {
       type: "integer",
-      description: "Maximum number of manifest entries to return.",
+      description: "Maximum entries to return, from 1 to 12; defaults to 8.",
     },
     shard_count: {
       type: "integer",
-      description: "Optional shard count for splitting large manifests.",
+      description:
+        "Split a large knowledge base into this many shards. Omit it to search everything. " +
+        "Each shard holds only some files, so when you set it, search every shard_index from 0 to shard_count - 1.",
     },
     shard_index: {
       type: "integer",
-      description: "Zero-based shard index.",
+      description: "Zero-based shard to search, below shard_count. Use only with shard_count.",
     },
   },
   additionalProperties: false,
