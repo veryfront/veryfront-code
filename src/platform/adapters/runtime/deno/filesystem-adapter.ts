@@ -37,10 +37,30 @@ interface DenoCreateRuntime {
   ): Promise<DenoCreateFile>;
 }
 
+interface DenoWatchSource extends AsyncIterable<Deno.FsEvent> {
+  close(): void;
+}
+
+interface DenoWatchRuntime {
+  realPathSync(path: string): string;
+  watchFs(paths: string[], options: { recursive: boolean }): DenoWatchSource;
+}
+
 interface DenoFileSystemCapabilityOptions extends NodeFileSystemCapabilityOptions {
   /** Test seam for Deno createNew availability and partial write failures. */
   readonly denoCreateRuntime?: DenoCreateRuntime | null;
+  /**
+   * Test seam for the native filesystem watcher and its real-path resolution.
+   * Supplying it forfeits the native-adapter classification, because an
+   * injected watcher can report paths from a non-native namespace.
+   */
+  readonly denoWatchRuntime?: DenoWatchRuntime;
 }
+
+const nativeDenoWatchRuntime: DenoWatchRuntime = {
+  realPathSync: (path) => Deno.realPathSync(path),
+  watchFs: (paths, options) => Deno.watchFs(paths, options),
+};
 
 function hasOwn(value: DenoFileSystemCapabilityOptions, property: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(value, property);
@@ -141,7 +161,11 @@ function createClosedWatcher(): FileWatcher {
 }
 
 export class DenoFileSystemAdapter implements FileSystemAdapter {
+  readonly #watchRuntime: DenoWatchRuntime | null;
+
   constructor(options: DenoFileSystemCapabilityOptions = {}) {
+    const injectedWatchRuntime = options.denoWatchRuntime;
+    this.#watchRuntime = injectedWatchRuntime ?? null;
     const nodeCompatible = new NodeCompatibleFileSystemAdapter(undefined, {
       ...options,
       windowsSnapshotIdentity: true,
@@ -162,7 +186,7 @@ export class DenoFileSystemAdapter implements FileSystemAdapter {
         enumerable: true,
       });
     }
-    if (isDirectConstruction(this, DenoFileSystemAdapter)) {
+    if (!injectedWatchRuntime && isDirectConstruction(this, DenoFileSystemAdapter)) {
       markNativeFileSystemAdapter(this);
     }
   }
@@ -272,14 +296,15 @@ export class DenoFileSystemAdapter implements FileSystemAdapter {
     const signal = options?.signal;
     if (signal?.aborted) return createClosedWatcher();
 
+    const runtime = this.#watchRuntime ?? nativeDenoWatchRuntime;
     const pathArray = Array.isArray(paths) ? paths : [paths];
     const roots = pathArray
       .map((path): WatchRoot => ({
-        nativePath: Deno.realPathSync(path),
+        nativePath: runtime.realPathSync(path),
         exposedPath: resolve(path),
       }))
       .sort((left, right) => right.nativePath.length - left.nativePath.length);
-    const nativeWatcher = Deno.watchFs(pathArray, {
+    const nativeWatcher = runtime.watchFs(pathArray, {
       recursive: options?.recursive ?? true,
     });
     const nativeIterator = nativeWatcher[Symbol.asyncIterator]();

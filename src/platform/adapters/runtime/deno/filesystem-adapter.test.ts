@@ -13,6 +13,23 @@ import { isNativeFileSystemAdapter } from "../../native-file-system-provenance.t
 import { DenoFileSystemAdapter } from "./filesystem-adapter.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
+interface InjectedDenoWatchSource extends AsyncIterable<Deno.FsEvent> {
+  close(): void;
+}
+
+/** Construction seam for the adapter's injected native-watcher runtime. */
+const TestableWatchAdapter = DenoFileSystemAdapter as unknown as new (
+  options: {
+    denoWatchRuntime: {
+      realPathSync(path: string): string;
+      watchFs(
+        paths: string[],
+        options: { recursive: boolean },
+      ): InjectedDenoWatchSource;
+    };
+  },
+) => DenoFileSystemAdapter;
+
 if (isDeno) {
   describe("Deno filesystem adapter", () => {
     it("constructs exact snapshot and exclusive-create capabilities independently", async () => {
@@ -245,7 +262,20 @@ if (isDeno) {
       }
     });
 
-    it("uses the native watcher and surfaces observed paths", async () => {
+    // Native delivery of a child-file creation to a non-recursive directory
+    // watch is not reliable on every host. On macOS arm64 the FSEvents-backed
+    // watcher intermittently never delivers it, so this observation times out
+    // at its five-second deadline on a loaded machine (upstream report:
+    // https://github.com/denoland/deno/issues/11373). Per the owner decision
+    // of 2026-12-14 the native observation keeps its unchanged deadline and
+    // exact-path assertion, and runs only where delivery is reliable; the
+    // macOS native-to-exposed path mapping is covered deterministically by
+    // the injected-watcher test below.
+    const nativeWatchDeliveryIsReliable = Deno.build.os === "linux";
+
+    it("uses the native watcher and surfaces observed paths", {
+      ignore: !nativeWatchDeliveryIsReliable,
+    }, async () => {
       const root = await makeTempDir({ prefix: "vf-deno-watch-" });
       const path = join(root, "created.txt");
       const watcher = new DenoFileSystemAdapter().watch(root, {
@@ -284,6 +314,123 @@ if (isDeno) {
         await watcher.done;
         await Deno.remove(root, { recursive: true });
       }
+    });
+
+    it("maps native watch paths onto the requested roots", async () => {
+      // macOS resolves a temp root through /private, so the native watcher
+      // reports /private-prefixed paths that the adapter must expose under the
+      // path the caller asked for. An injected watcher delivers those events
+      // deterministically, so the mapping is covered on every platform
+      // regardless of native delivery.
+      const exposedRoot = "/var/folders/vf/deno-watch-mapping";
+      const nativeRoot = "/private/var/folders/vf/deno-watch-mapping";
+      // A second root whose own native path lives inside the first one: the
+      // longest native prefix has to win, or its events leak out under the
+      // parent's exposed path.
+      const exposedAlias = "/var/folders/vf/deno-watch-alias";
+      const nativeAlias = `${nativeRoot}/alias`;
+      const nativePaths = new Map([
+        [exposedRoot, nativeRoot],
+        [exposedAlias, nativeAlias],
+      ]);
+      const events: Deno.FsEvent[] = [
+        { kind: "create", paths: [`${nativeRoot}/created.txt`] },
+        { kind: "modify", paths: [nativeRoot] },
+        { kind: "remove", paths: [`${nativeAlias}/gone.txt`] },
+        { kind: "other", paths: ["/elsewhere/unrelated.txt"] },
+      ];
+      const requests: { paths: string[]; recursive: boolean }[] = [];
+      const pending = [...events];
+      let closeCalls = 0;
+      let sourceClosed = false;
+      let release: (() => void) | undefined;
+      const source = {
+        [Symbol.asyncIterator](): AsyncIterator<Deno.FsEvent> {
+          return {
+            next: async (): Promise<IteratorResult<Deno.FsEvent>> => {
+              while (!sourceClosed) {
+                const event = pending.shift();
+                if (event) return { done: false, value: event };
+                await new Promise<void>((resolve) => {
+                  release = resolve;
+                });
+              }
+              return { done: true, value: undefined };
+            },
+          };
+        },
+        close(): void {
+          closeCalls += 1;
+          sourceClosed = true;
+          release?.();
+          release = undefined;
+        },
+      };
+      const adapter = new TestableWatchAdapter({
+        denoWatchRuntime: {
+          realPathSync: (path: string): string => {
+            const native = nativePaths.get(path);
+            if (native === undefined) throw new Deno.errors.NotFound(path);
+            return native;
+          },
+          watchFs: (paths: string[], options: { recursive: boolean }) => {
+            requests.push({ paths: [...paths], recursive: options.recursive });
+            return source;
+          },
+        },
+      });
+
+      const watcher = adapter.watch([exposedRoot, exposedAlias], {
+        recursive: false,
+      });
+      try {
+        assertExists(watcher.ready);
+        await watcher.ready;
+        assertEquals(requests, [{
+          paths: [exposedRoot, exposedAlias],
+          recursive: false,
+        }]);
+        const iterator = watcher[Symbol.asyncIterator]();
+        assertEquals(await iterator.next(), {
+          done: false,
+          value: { kind: "create", paths: [`${exposedRoot}/created.txt`] },
+        });
+        assertEquals(await iterator.next(), {
+          done: false,
+          value: { kind: "modify", paths: [exposedRoot] },
+        });
+        assertEquals(await iterator.next(), {
+          done: false,
+          value: { kind: "delete", paths: [`${exposedAlias}/gone.txt`] },
+        });
+        assertEquals(await iterator.next(), {
+          done: false,
+          value: { kind: "any", paths: ["/elsewhere/unrelated.txt"] },
+        });
+      } finally {
+        watcher.close();
+        await watcher.done;
+      }
+
+      assertEquals(closeCalls, 1);
+      assertEquals((await watcher[Symbol.asyncIterator]().next()).done, true);
+    });
+
+    it("refuses the native classification for an injected watcher", () => {
+      const adapter = new TestableWatchAdapter({
+        denoWatchRuntime: {
+          realPathSync: (path: string) => path,
+          watchFs: () => ({
+            [Symbol.asyncIterator]: (): AsyncIterator<Deno.FsEvent> => ({
+              next: () => Promise.resolve({ done: true, value: undefined }),
+            }),
+            close: () => {},
+          }),
+        },
+      });
+
+      assertEquals(isNativeFileSystemAdapter(adapter), false);
+      assertEquals(isNativeFileSystemAdapter(new DenoFileSystemAdapter()), true);
     });
 
     it("rejects a second concurrent iterator read", async () => {
