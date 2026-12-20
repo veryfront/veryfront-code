@@ -898,18 +898,20 @@ async function ownsKnowledgePartOutput(
  * Part 1 writes over the parsed source, which carries the same key.
  */
 async function writeKnowledgePartOutput(input: {
-  directory: string;
+  /** The parsed source's own output file, which part 1 replaces. */
+  sourcePath: string;
   slug: string;
   part: KnowledgeSourcePart;
 }): Promise<{ slug: string; path: string }> {
+  const directory = dirname(input.sourcePath);
   const slug = buildPartSlug(input.slug, input.part.part);
-  const path = join(input.directory, `${slug}.md`);
+  const path = input.part.part === 1 ? input.sourcePath : join(directory, `${slug}.md`);
   if (await ownsKnowledgePartOutput(path, input.part.sourceKey)) {
     await Deno.writeTextFile(path, input.part.content);
     return { slug, path };
   }
-  const unique = `${slug}-${(await computeHash(input.part.sourceKey ?? slug)).slice(0, 8)}`;
-  const uniquePath = join(input.directory, `${unique}.md`);
+  const unique = `${slug}-${(await computeHash(input.part.sourceKey)).slice(0, 8)}`;
+  const uniquePath = join(directory, `${unique}.md`);
   await Deno.writeTextFile(uniquePath, input.part.content);
   return { slug: unique, path: uniquePath };
 }
@@ -948,10 +950,13 @@ async function planKnowledgeIngestDocuments(input: {
     maxChunks: MAX_INDEX_CHUNKS,
   });
   if (!parts) return undefined;
-  const directory = dirname(parser.sandbox_output_path);
   const documents: KnowledgeIngestDocument[] = [];
   for (const part of parts) {
-    const written = await writeKnowledgePartOutput({ directory, slug: parser.slug, part });
+    const written = await writeKnowledgePartOutput({
+      sourcePath: parser.sandbox_output_path,
+      slug: parser.slug,
+      part,
+    });
     documents.push({
       part: part.part,
       partCount: part.partCount,
