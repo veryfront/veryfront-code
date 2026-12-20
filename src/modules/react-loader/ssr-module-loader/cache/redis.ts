@@ -94,7 +94,27 @@ async function getDistributedCacheKey(cacheKey: string): Promise<string> {
 
 type CodeCacheGateway = NonNullable<Awaited<ReturnType<typeof getDistributedCodeCache>>>;
 
-/** One request's reads under one cache authority and directory: found entries, and the queue. */
+/**
+ * One request's reads under one cache authority and directory: found entries,
+ * and the queue.
+ *
+ * `getCachedWithBatching()` in `#veryfront/cache/request-cache-batcher.ts` does
+ * the same job for `CacheBackend` reads, and this path cannot call it, for
+ * three reasons:
+ *
+ * - It reads through a {@link CodeCacheGateway} (`getCode`/`getCodeBatch`),
+ *   which detokenizes `__VF_CACHE_DIR__`, not through `CacheBackend.get`.
+ * - Its queue is request-wide and bound to the single backend passed at flush
+ *   time, while a module's gateway differs per cache directory and per
+ *   credential, so one queue would flush keys of several authorities together.
+ * - It keeps a miss in `ctx.cache` for the rest of the request. A module cache
+ *   is written during the request it misses in, so a miss here must not be
+ *   kept.
+ *
+ * Only {@link getRequestCacheContext} is shared, as the request identity these
+ * reads hang off. If the gateway ever reads through a `CacheBackend` with an
+ * authority-scoped queue, the two should become one batcher.
+ */
 interface ScopedReads {
   reads: Map<string, Promise<string | null>>;
   queue: Array<{
