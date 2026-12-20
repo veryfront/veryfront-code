@@ -619,17 +619,15 @@ export async function prepareHostedKnowledgeLookup(
       // An unknown/evicted opaque cursor cannot provide a locally trusted paging tuple.
       // The API resumes an unknown cursor with the query it was issued for; a
       // different query from the caller is checked after the response.
+      const trimmedQuery = privateTextTrim(parsed.data.query ?? "");
+      const pageLimit = ("limit" in parsed.data ? parsed.data.limit : undefined) ?? 8;
+      const searchQuery = cursor ? known?.query : trimmedQuery;
+      const searchLimit = cursor ? known?.limit : pageLimit;
       const expected = {
         query: exactDocument
-          ? privateTextTrim(parsed.data.query ?? "") || normalizeHostedDocumentPath(String(path))
-          : cursor
-          ? known?.query
-          : privateTextTrim(parsed.data.query ?? ""),
-        limit: exactDocument
-          ? undefined
-          : cursor
-          ? known?.limit
-          : ("limit" in parsed.data ? parsed.data.limit : undefined) ?? 8,
+          ? trimmedQuery || normalizeHostedDocumentPath(String(path))
+          : searchQuery,
+        limit: exactDocument ? undefined : searchLimit,
         shard_count: cursor ? known?.shard_count : parsed.data.shard_count ?? 1,
         shard_index: cursor ? known?.shard_index : parsed.data.shard_index ?? 0,
       };
@@ -648,10 +646,14 @@ export async function prepareHostedKnowledgeLookup(
       const output = exactDocument ? documentOutput : searchOutput;
       const timeout = abortTimeout(15_000);
       const abort = signal ? abortAny([signal, timeout]) : timeout;
-      let phase = "serialization";
+      let serialized: string;
       try {
-        const serialized = privateJsonStringify(body);
-        phase = "transport";
+        serialized = privateJsonStringify(body);
+      } catch {
+        throw new Error("Bounded hosted knowledge request failed (serialization)");
+      }
+      let phase = "transport";
+      try {
         const response = await outbound(targetEndpoint, {
           method: "POST",
           redirect: "error",

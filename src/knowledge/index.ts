@@ -1453,6 +1453,29 @@ export function createSearchKnowledgeTool(
     ? snapshotHostedKnowledgeSelector(config.scope)
     : undefined;
 
+  function knowledgeInputSchema() {
+    if (frameworkSearch) return FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA;
+    if (!frameworkOwned) return SEARCH_KNOWLEDGE_INPUT_SCHEMA;
+    return {
+      ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+      properties: {
+        ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA.properties,
+        query: {
+          type: "string",
+          maxLength: 4096,
+          description:
+            "Search query (at most 500 characters), or an exact-document query (at most 4096).",
+        },
+        lookup_target: {
+          type: "object",
+          additionalProperties: true,
+          description:
+            "Optional target such as { path } for retrieving a specific knowledge document.",
+        },
+      },
+    } as const;
+  }
+
   function executeSearchKnowledge(
     input: ProjectKnowledgeLookupInput,
     context: ToolExecutionContext | undefined,
@@ -1463,16 +1486,15 @@ export function createSearchKnowledgeTool(
     if (frameworkOwned && !config.projectDir) {
       const hosted = getHostedKnowledgeLookupScope();
       if (hosted) {
-        const path = lookup.cursor ? null : getLookupTargetPath(lookup.lookup_target, true);
+        let target = lookup.lookup_target;
+        if (lookup.cursor) {
+          target = undefined;
+        } else {
+          const path = getLookupTargetPath(target, true);
+          if (path !== null) target = { path };
+        }
         return hosted(
-          {
-            ...lookup,
-            lookup_target: lookup.cursor
-              ? undefined
-              : path === null
-              ? lookup.lookup_target
-              : { path },
-          },
+          { ...lookup, lookup_target: target },
           hostedScope,
           context?.abortSignal,
         );
@@ -1495,26 +1517,7 @@ export function createSearchKnowledgeTool(
           "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
           "Never write a cursor yourself."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
-    inputSchema: frameworkSearch ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA : frameworkOwned
-      ? {
-        ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA,
-        properties: {
-          ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA.properties,
-          query: {
-            type: "string",
-            maxLength: 4096,
-            description:
-              "Search query (at most 500 characters), or an exact-document query (at most 4096).",
-          },
-          lookup_target: {
-            type: "object",
-            additionalProperties: true,
-            description:
-              "Optional target such as { path } for retrieving a specific knowledge document.",
-          },
-        },
-      }
-      : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+    inputSchema: knowledgeInputSchema(),
     execute: async (input, context) =>
       withoutEmptyNextPage(await executeSearchKnowledge(input, context)),
   });

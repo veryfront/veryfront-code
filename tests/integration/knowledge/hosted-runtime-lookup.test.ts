@@ -109,10 +109,28 @@ async function verified(
     );
   } finally {
     for (const [key, value] of Object.entries(previous)) {
-      value === undefined ? Deno.env.delete(key) : Deno.env.set(key, value);
+      restoreEnv(key, value);
     }
   }
 }
+function restoreEnv(key: string, value: string | undefined) {
+  if (value === undefined) Deno.env.delete(key);
+  else Deno.env.set(key, value);
+}
+
+// Keep comparison independent of the iterator and Buffer hooks under test.
+function countByteExposures(value: Uint8Array, secrets: readonly Uint8Array[]): number {
+  let matches = 0;
+  for (let i = 0; i < secrets.length; i++) {
+    const bytes = secrets[i]!;
+    if (value.length !== bytes.length) continue;
+    let same = true;
+    for (let j = 0; j < bytes.length; j++) if (value[j] !== bytes[j]) same = false;
+    if (same) matches++;
+  }
+  return matches;
+}
+
 function tool() {
   const result = createAgentKnowledgeTool({ id: "agent-1", system: "Test", knowledge: true });
   if (!result) throw new Error("Missing framework tool");
@@ -156,13 +174,7 @@ describe("verified hosted framework knowledge", () => {
             if (nativeApply(indexOf, value, [parts[i]]) >= 0) exposures++;
           }
         } else if (value instanceof Uint8Array) {
-          for (let i = 0; i < byteSecrets.length; i++) {
-            const bytes = byteSecrets[i]!;
-            if (value.length !== bytes.length) continue;
-            let same = true;
-            for (let j = 0; j < bytes.length; j++) if (value[j] !== bytes[j]) same = false;
-            if (same) exposures++;
-          }
+          exposures += countByteExposures(value, byteSecrets);
         }
         if (exposures > before) exposureHook = hook;
       };
@@ -261,7 +273,7 @@ describe("verified hosted framework knowledge", () => {
             Object.defineProperty(Buffer.prototype, hooks[i]!.key, hooks[i]!.descriptor);
           }
           for (const [key, value] of Object.entries(previous)) {
-            value === undefined ? Deno.env.delete(key) : Deno.env.set(key, value);
+            restoreEnv(key, value);
           }
         }
         assertEquals(typeof lookup, "function");
@@ -315,12 +327,8 @@ describe("verified hosted framework knowledge", () => {
         }
       });
     } finally {
-      previousKey === undefined
-        ? Deno.env.delete("OAUTH_PUBLIC_KEY")
-        : Deno.env.set("OAUTH_PUBLIC_KEY", previousKey);
-      previousAccount === undefined
-        ? Deno.env.delete("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID")
-        : Deno.env.set("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID", previousAccount);
+      restoreEnv("OAUTH_PUBLIC_KEY", previousKey);
+      restoreEnv("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID", previousAccount);
     }
   });
   it("publishes a bounded immutable framework-true contract before any native context", () => {
@@ -885,7 +893,7 @@ describe("verified hosted framework knowledge", () => {
         }
       } finally {
         for (const [key, value] of Object.entries(previous)) {
-          value === undefined ? Deno.env.delete(key) : Deno.env.set(key, value);
+          restoreEnv(key, value);
         }
       }
     }
@@ -1354,7 +1362,7 @@ async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
     return await fn();
   } finally {
     for (const [key, value] of Object.entries(before)) {
-      value === undefined ? Deno.env.delete(key) : Deno.env.set(key, value);
+      restoreEnv(key, value);
     }
   }
 }
@@ -1447,9 +1455,7 @@ async function verifyShared(body: ReturnType<typeof sharedBody>) {
       raw,
     );
   } finally {
-    previous === undefined
-      ? Deno.env.delete("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY")
-      : Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", previous);
+    restoreEnv("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", previous);
   }
 }
 
@@ -1888,9 +1894,7 @@ describe("shared exact document and actual stream activation", () => {
           assertEquals(executed, true);
           assertEquals(calls, 1);
         } finally {
-          before === undefined
-            ? Deno.env.delete("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY")
-            : Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", before);
+          restoreEnv("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", before);
         }
       }
     });
