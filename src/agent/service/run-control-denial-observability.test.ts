@@ -3,6 +3,8 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createHostedServiceAuth } from "./auth.ts";
 import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
+// The errors the default `ext-auth-jwt` provider throws, from the version it pins.
+import { errors as joseErrors } from "npm:jose@5.9.6";
 import apiRunCancellationContract from "../../../tests/fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
   type: "json",
 };
@@ -50,10 +52,22 @@ describe("run control denial observability", () => {
   const cases: Array<[string, () => Promise<Record<string, unknown>>, string]> = [
     [
       "a bad signature",
-      () => Promise.reject(new Error("signature verification failed")),
+      () => Promise.reject(new joseErrors.JWSSignatureVerificationFailed()),
       "signature",
     ],
-    ["an expired token", () => Promise.reject(new Error("jwt expired")), "expired"],
+    [
+      "an expired token",
+      () =>
+        Promise.reject(
+          new joseErrors.JWTExpired('"exp" claim timestamp check failed', { exp: 1 }, "exp"),
+        ),
+      "expired",
+    ],
+    [
+      "a malformed token",
+      () => Promise.reject(new joseErrors.JWSInvalid("Invalid Compact JWS")),
+      "malformed",
+    ],
     ["an expired exp claim", () => Promise.resolve({ ...projectClaims, exp: 1 }), "expired"],
     [
       "another run",

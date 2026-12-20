@@ -871,6 +871,25 @@ type RunControlDenialReason =
   | "binding"
   | "scope";
 
+/**
+ * Map a verifier error to a refusal class by its `jose` error code
+ * (`ext-auth-jwt` verifies with `jose`). An expired token's message names the
+ * `"exp"` claim, not the word "expired", so the message is not read.
+ */
+function classifyJwtVerificationError(error: unknown): RunControlDenialReason {
+  let code: unknown;
+  try {
+    code = typeof error === "object" && error !== null
+      ? readOwnDataProperty(error, "code", "JWT verification error", false)
+      : undefined;
+  } catch {
+    return "malformed";
+  }
+  if (code === "ERR_JWT_EXPIRED") return "expired";
+  if (code === "ERR_JWS_INVALID" || code === "ERR_JWT_INVALID") return "malformed";
+  return "signature";
+}
+
 /** `null` when a verified bearer carries the operation's authority, else `"scope"`. */
 function authorityDenial(authorized: boolean): RunControlDenialReason | null {
   return authorized ? null : "scope";
@@ -1049,7 +1068,7 @@ export function createHostedServiceAuth(
         algorithms: ["RS256"],
       });
     } catch (error) {
-      return error instanceof Error && error.message.includes("expired") ? "expired" : "signature";
+      return classifyJwtVerificationError(error);
     }
     if (!isSafeHostedJwtVerificationEnvironment(claims)) return "malformed";
     const read = (key: PropertyKey, required = true) =>
