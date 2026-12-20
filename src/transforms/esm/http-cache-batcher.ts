@@ -488,8 +488,12 @@ async function readChunk(
   backend: CacheBackend,
   keys: string[],
 ): Promise<Map<string, string | null>> {
-  // One key goes as a plain read; coalesced keys share one batch request.
-  if (backend.getBatch && keys.length > 1) return await backend.getBatch(keys);
+  // One key goes as a plain read; coalesced keys share one batch request. A
+  // failed batch (an oversized response, say) must reject so that its keys
+  // are retried one by one rather than all read as misses.
+  if (backend.getBatch && keys.length > 1) {
+    return await backend.getBatch(keys, { rejectOnBatchFailure: true });
+  }
   return await readEach(backend, keys);
 }
 

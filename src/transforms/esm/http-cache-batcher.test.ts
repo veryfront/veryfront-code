@@ -153,7 +153,12 @@ describe("transforms/esm/http-cache-batcher", () => {
       const backend: CacheBackend = {
         type: "memory",
         get: (key) => Promise.resolve(key === "big" ? Promise.reject(new Error("too large")) : key),
-        getBatch: () => Promise.reject(new Error("response too large")),
+        // Like the API backend: a failed batch reads as misses unless the
+        // caller asks for the failure.
+        getBatch: (keys, options) =>
+          options?.rejectOnBatchFailure
+            ? Promise.reject(new Error("response too large"))
+            : Promise.resolve(new Map(keys.map((key) => [key, null]))),
         set: () => Promise.resolve(),
         del: () => Promise.resolve(),
       };

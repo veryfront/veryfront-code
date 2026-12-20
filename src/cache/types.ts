@@ -46,6 +46,13 @@ export interface CacheReadOptions {
    * per-request authority never invoke it.
    */
   onAuthority?: (authority: ResolvedCacheAuthority) => void;
+  /**
+   * For a batch read: reject when a batch request fails (for example when the
+   * response is over the backend's size limit) instead of reporting its keys as
+   * misses, so the caller can retry them individually. Backends whose failures
+   * already reject ignore it.
+   */
+  rejectOnBatchFailure?: boolean;
 }
 
 /**
