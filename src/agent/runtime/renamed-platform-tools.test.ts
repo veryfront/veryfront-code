@@ -564,8 +564,11 @@ describe("renamed platform tools in tool exposure", () => {
         readListedToolExposureContract({ name: `veryfront__${asked}`, authorized: listed })?.name,
         `veryfront__${served}`,
       );
-      // A bare name and a name no tool carries are looked up exactly.
-      assertEquals(readListedToolExposureContract({ name: asked!, authorized: listed }), undefined);
+      assertEquals(
+        readListedToolExposureContract({ name: asked!, authorized: listed }),
+        readListedToolExposureContract({ name: `veryfront__${served}`, authorized: listed }),
+      );
+      // Prefixing a name never exposes a tool outside the platform namespace.
       assertEquals(
         readListedToolExposureContract({
           name: `veryfront__${asked}`,

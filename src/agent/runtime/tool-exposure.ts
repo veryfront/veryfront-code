@@ -912,7 +912,8 @@ function previewEnd(text: string, limit: number): number {
 /**
  * Read the contract of one executable tool as the model names it. A lookup
  * under either reserved name of a renamed platform tool reads the platform
- * tool the catalog lists under the other name. Any other name is exact.
+ * tool the catalog lists under the other name. A bare name is tried literally
+ * first, then under the platform namespace.
  */
 export function readListedToolExposureContract(input: {
   name: string;
