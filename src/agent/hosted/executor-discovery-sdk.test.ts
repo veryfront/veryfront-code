@@ -14,6 +14,20 @@ describe("selected executor SDK imports", () => {
     await verifyExecutorSdkImports(backend, resolveSdk, canonical);
   });
 
+  it("binds a TypeScript executor to its source exports only", async () => {
+    const source = backend.replace(/\.js$/, ".ts");
+    const resolveSource = (name: string) => resolveSdk(name).replace(/\.js$/, ".ts");
+    await verifyExecutorSdkImports(source, resolveSource, canonical);
+    await assertRejects(
+      () => verifyExecutorSdkImports(source, resolveSdk, canonical),
+      ExecutorDiscoveryError,
+    );
+    await assertRejects(
+      () => verifyExecutorSdkImports(backend, resolveSource, canonical),
+      ExecutorDiscoveryError,
+    );
+  });
+
   for (const id of ["veryfront", "veryfront/agent"]) {
     for (
       const substitute of [

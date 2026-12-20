@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { ExecutorDiscoveryError } from "./executor-discovery-schema.ts";
 
 /** Check the installed Node executor before evaluating any project configuration.
- * These paths identify the compiled public exports, not the project's SDK.
+ * Bind each layout to its own public exports before any project fallback.
  * This is a local consistency check, never authority to grant access.
  */
 export async function verifyExecutorSdkImports(
@@ -11,11 +11,12 @@ export async function verifyExecutorSdkImports(
   canonicalize: (path: string) => Promise<string>,
 ) {
   try {
+    const extension = new URL(backend).pathname.endsWith(".ts") ? "ts" : "js";
     const root = new URL("../../", backend);
     for (
       const [name, entry] of [
-        ["veryfront", "index.js"],
-        ["veryfront/agent", "agent/index.js"],
+        ["veryfront", `index.${extension}`],
+        ["veryfront/agent", `agent/index.${extension}`],
       ] as const
     ) {
       const expected = new URL(entry, root);
