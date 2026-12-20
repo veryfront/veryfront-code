@@ -5,6 +5,8 @@ import type { Agent } from "#veryfront/agent";
 import { defineSchema } from "#veryfront/schemas";
 import { tool, toolRegistry } from "#veryfront/tool";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import { AgentRunSessionManager } from "./session-manager.ts";
 import { buildMergedTools, createRuntimeAgentStreamResponse } from "./run-stream.ts";
 
@@ -39,6 +41,19 @@ function runInput(overrides: Partial<RunInput> = {}): RunInput {
     context: [],
     ...overrides,
   } as RunInput;
+}
+
+function remoteSource(toolNames: string[]): RemoteToolSource {
+  return {
+    id: "remote-source",
+    listTools: () =>
+      Promise.resolve(toolNames.map((name) => ({
+        name,
+        description: name,
+        parameters: { type: "object", properties: {} },
+      }))),
+    executeTool: () => Promise.resolve({}),
+  };
 }
 
 /** Run tool assembly under a run allowlist and report the merged and remote tool names. */
@@ -128,6 +143,49 @@ describe("renamed platform tools in run tool assembly", () => {
         }
       });
     }
+
+    // Without a remote tool grant, the allowlist narrows what the declared
+    // sources list.
+    for (const served of [`veryfront__${CURRENT}`, `veryfront__${PREVIOUS}`]) {
+      it(`admits ${served} listed by a declared platform source for an allowlisted ${stored}`, async () => {
+        for (const allowed of [`veryfront__${stored}`, stored!]) {
+          const agent = agentWith({
+            tools: { [allowed]: true },
+            __vfRemoteToolSources: [markTrustedPlatformSource(remoteSource([served]))],
+          });
+          // A bare entry narrows the listed tools by exact name only.
+          assertEquals(
+            (await assembleWithAllowlist(agent, [allowed])).remote,
+            allowed === stored ? [] : [served],
+            allowed,
+          );
+        }
+      });
+
+      it(`admits nothing listed by a declared platform source for an allowlisted ${stored} when ${listed} is switched off`, async () => {
+        for (const off of [listed!, `veryfront__${listed}`]) {
+          const agent = agentWith({
+            tools: { [`veryfront__${stored}`]: true, [off]: false },
+            __vfRemoteToolSources: [markTrustedPlatformSource(remoteSource([served]))],
+          });
+          assertEquals(
+            (await assembleWithAllowlist(agent, [`veryfront__${stored}`])).remote,
+            [],
+            off,
+          );
+        }
+      });
+    }
+
+    it(`does not admit ${listed} listed by another declared source for an allowlisted ${stored}`, async () => {
+      for (const allowed of [`veryfront__${stored}`, stored!]) {
+        const agent = agentWith({
+          tools: { [allowed]: true },
+          __vfRemoteToolSources: [remoteSource([`veryfront__${listed}`, listed!])],
+        });
+        assertEquals((await assembleWithAllowlist(agent, [allowed])).remote, [], allowed);
+      }
+    });
 
     it(`denies the platform tool but not a caller tool named ${listed} for a false ${stored}`, () => {
       for (const denied of [stored!, `veryfront__${stored}`]) {

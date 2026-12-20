@@ -33,6 +33,7 @@ import {
 import { bindHostedAgentPauseLifetime } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { copyToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   invalidateHostedAgentPauseSettlement,
   isHostedAgentPauseAcknowledged,
@@ -305,9 +306,7 @@ export function resolveRuntimeToolAllowlist(
       allowlist.add(reservedName);
     }
   };
-  for (const name of requestedToolAllowlist) {
-    if (isReservedPlatformToolName(name)) admit(reservedRenamedPlatformToolName(name));
-  }
+  admitListedRenamedPlatformTools(allowlist, requestedToolAllowlist, sourceAllowedRemoteToolNames);
   if (!configuredTools || configuredTools === true) return allowlist;
   for (const [name, entry] of Object.entries(configuredTools)) {
     if (entry !== true) continue;
@@ -316,6 +315,22 @@ export function resolveRuntimeToolAllowlist(
     }
   }
   return allowlist;
+}
+
+/**
+ * Admit the reserved platform name that serves an allowlisted reserved name of
+ * a renamed platform tool, when the platform lists it under the other name.
+ */
+function admitListedRenamedPlatformTools(
+  allowlist: Set<string>,
+  requestedToolAllowlist: ReadonlySet<string>,
+  listedPlatformToolNames: readonly string[],
+): void {
+  for (const name of requestedToolAllowlist) {
+    if (!isReservedPlatformToolName(name)) continue;
+    const renamed = reservedRenamedPlatformToolName(name);
+    if (renamed !== undefined && listedPlatformToolNames.includes(renamed)) allowlist.add(renamed);
+  }
 }
 
 /**
@@ -1266,20 +1281,25 @@ async function getDeclaredRemoteSourceToolNames(input: {
   agent: Agent;
   runInput: RuntimeRunAgentInput;
   deps: RuntimeAgentStreamExecutionDeps;
-}): Promise<string[]> {
+}): Promise<{ toolNames: string[]; platformToolNames: string[] }> {
   const sources = getRuntimeRemoteToolSources(input.agent.config);
   await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(sources);
   if (!sources?.length) {
-    return [];
+    return { toolNames: [], platformToolNames: [] };
   }
 
   const context = getRemoteToolDiscoveryContext(input);
   const toolNames = new Set<string>();
+  // Names listed by a source with established platform provenance.
+  const platformToolNames = new Set<string>();
   for (const source of sources) {
+    const listedBy = hasTrustedPlatformSource(source)
+      ? [toolNames, platformToolNames]
+      : [toolNames];
     try {
       for (const definition of await source.listTools(context)) {
         if (typeof definition.name === "string" && definition.name.length > 0) {
-          toolNames.add(definition.name);
+          for (const names of listedBy) names.add(definition.name);
         }
       }
     } catch (error) {
@@ -1291,7 +1311,7 @@ async function getDeclaredRemoteSourceToolNames(input: {
       });
     }
   }
-  return [...toolNames];
+  return { toolNames: [...toolNames], platformToolNames: [...platformToolNames] };
 }
 
 function compactRuntimeMessagesForStream(
@@ -1670,11 +1690,19 @@ export async function createRuntimeAgentStreamResponse(
     // declared remote-source surface and intersect with that. A bare allowlist
     // entry can narrow actual remote sources, but never becomes an implicit
     // project-scoped integration grant (#2768).
-    const remoteFallbackBase = runtimeToolAllowlist !== null &&
+    const declaredRemoteSourceTools = runtimeToolAllowlist !== null &&
         grantedRemoteToolNames === undefined &&
         sourceRemoteFilterBase === undefined
       ? await getDeclaredRemoteSourceToolNames({ agent, runInput: input, deps })
       : undefined;
+    const remoteFallbackBase = declaredRemoteSourceTools?.toolNames;
+    if (runtimeToolAllowlist !== null && requestedToolAllowlist !== null) {
+      admitListedRenamedPlatformTools(
+        runtimeToolAllowlist,
+        requestedToolAllowlist,
+        declaredRemoteSourceTools?.platformToolNames ?? [],
+      );
+    }
     const runtimeAllowedRemoteToolNames = runtimeToolAllowlist === null
       ? grantedRemoteToolNames
       : (grantedRemoteToolNames ?? sourceRemoteFilterBase ?? remoteFallbackBase ?? []).filter(
