@@ -344,6 +344,13 @@ describe("hostedWorkflowRetentionRedisUrl", () => {
     );
   });
 
+  it("returns nothing when the host Redis URL is missing or blank", async () => {
+    await withRedisRuntime(() => {
+      assertEquals(hostedWorkflowRetentionRedisUrl(true, () => undefined), undefined);
+      assertEquals(hostedWorkflowRetentionRedisUrl(true, () => "   "), undefined);
+    });
+  });
+
   it("returns nothing when the Redis runtime is not loaded", () => {
     assertEquals(hostedWorkflowRetentionRedisUrl(true, hostEnv), undefined);
   });

@@ -217,5 +217,6 @@ export function hostedWorkflowRetentionRedisUrl(
   readHostEnv: typeof getHostEnv = getHostEnv,
 ): string | undefined {
   if (!proxyMode || getRegisteredRedisRuntimeProvider() === undefined) return undefined;
-  return readHostEnv("REDIS_URL")?.trim() || undefined;
+  const url = readHostEnv("REDIS_URL")?.trim();
+  return url === "" ? undefined : url;
 }
