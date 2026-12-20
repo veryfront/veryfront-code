@@ -47,8 +47,9 @@ export function parseTimingLogs(
       durations.set(file, Math.max(durations.get(file) ?? 0, seconds));
     }
   }
+  // Default sort compares UTF-16 code units, the planner's file order.
   return Object.fromEntries(
-    [...durations].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+    [...durations.keys()].sort().map((file) => [file, durations.get(file)!]),
   );
 }
 

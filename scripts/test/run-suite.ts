@@ -292,6 +292,13 @@ export function selectOrdinalShard(
   files: readonly string[],
   shard: SuiteShard,
 ): string[] {
+  assertValidShard(shard);
+  return sortedUnique(files).filter(
+    (_, index) => index % shard.total === shard.index - 1,
+  );
+}
+
+function assertValidShard(shard: SuiteShard): void {
   if (
     !Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
     shard.total < 1 || shard.index < 1 || shard.index > shard.total
@@ -301,9 +308,6 @@ export function selectOrdinalShard(
       "Invalid shard: expected 1 <= index <= total",
     );
   }
-  return sortedUnique(files).filter(
-    (_, index) => index % shard.total === shard.index - 1,
-  );
 }
 
 /**
@@ -316,8 +320,9 @@ export function selectDurationShard(
   durations: Readonly<Record<string, number>>,
   fallback = 1,
 ): string[] {
+  assertValidShard(shard);
   return planDurationShards(files, shard.total, durations, fallback)[
-    validShardIndex(shard)
+    shard.index - 1
   ]!.files;
 }
 
@@ -328,8 +333,7 @@ export function planDurationShards(
   durations: Readonly<Record<string, number>>,
   fallback = 1,
 ): { files: string[]; load: number }[] {
-  // Reuse the planner's fail-closed shard validation.
-  selectOrdinalShard([], { index: 1, total });
+  assertValidShard({ index: 1, total });
   const ordered = sortedUnique(files);
   const weight = (path: string) => durations[path] ?? fallback;
   ordered.sort((a, b) => weight(b) - weight(a));
@@ -349,11 +353,6 @@ export function planDurationShards(
     files: sortedUnique(entry.files),
     load: entry.load,
   }));
-}
-
-function validShardIndex(shard: SuiteShard): number {
-  selectOrdinalShard([], shard);
-  return shard.index - 1;
 }
 
 /** Median recorded duration, the estimate for files without a measurement. */

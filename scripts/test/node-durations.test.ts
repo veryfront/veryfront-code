@@ -9,8 +9,7 @@ import {
   selectDurationShard,
 } from "./run-suite.ts";
 
-const sorted = (values: readonly string[]) =>
-  [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+const sorted = (values: readonly string[]) => [...values].sort();
 
 describe("node shard durations", () => {
   it("reads timing lines from CI job logs and keeps the slowest measurement", () => {
