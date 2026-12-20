@@ -44,7 +44,14 @@ export function publicationBinding(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function recordBrokerCredentialPath(paths: string[], url: URL, init?: RequestInit) {
+  if (new Headers(init?.headers).has("X-Veryfront-Managed-Executor-Broker-Credential")) {
+    paths.push(url.pathname);
+  }
+}
+
 export async function fixture(input: {
+  readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
   /** Leave the broker without its publication opt-in. */
   publicationsOff?: boolean;
   /** Replace or omit (`false`) the signed publication binding. */
@@ -167,7 +174,9 @@ export async function fixture(input: {
       }, { status: 201 }),
     );
   };
+  const credentialPaths: string[] = [];
   const handler = createCanonicalManagedBrokerHandler({
+    readBrokerCredential: input.readBrokerCredential,
     clock: { now: () => now },
     apiUrl: "https://api.example.test",
     ...(input.approvalOverride
@@ -187,6 +196,7 @@ export async function fixture(input: {
     }),
     fetch: (value, init) => {
       const url = new URL(String(value));
+      recordBrokerCredentialPath(credentialPaths, url, init);
       if (url.pathname.endsWith("/input-requests")) return approvalReply(value, init);
       calls.push({ url, authorization: new Headers(init?.headers).get("authorization") });
       if (url.pathname.endsWith("/runtime/admission")) {
@@ -394,6 +404,7 @@ export async function fixture(input: {
   return {
     response,
     calls,
+    credentialPaths,
     appends,
     finalizations,
     prepared,

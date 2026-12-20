@@ -116,6 +116,30 @@ Deno.test("installed canonical service rejects writer authority before API admis
     await service.settled;
   }
 });
+Deno.test("installed service confirms a configured broker reader without reading credentials at startup", async () => {
+  for (const enabled of [false, true]) {
+    const f = fixture("unused");
+    let reads = 0;
+    const service = createInstalledCanonicalAgentService({
+      ...f.input,
+      ...(enabled
+        ? {
+          readBrokerCredential: async () => {
+            reads++;
+            return "synthetic";
+          },
+        }
+        : {}),
+    });
+    try {
+      assertEquals(service.brokerCredentialConfigured, enabled);
+      assertEquals(reads, 0);
+    } finally {
+      await service.close();
+    }
+  }
+});
+
 Deno.test("installed admission drain keeps transport readiness for existing controls", async () => {
   const f = fixture("unused");
   const service = createInstalledCanonicalAgentService(f.input);

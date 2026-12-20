@@ -500,6 +500,19 @@ control. A shared agent executes from its source project's selected Production
 release; the consuming project's identity still owns the conversation, billing
 and run records. Consumers do not receive source-project membership or credentials.
 
+To identify the managed executor at admission, mount a short-lived service
+account token only in the broker container. Set `readBrokerCredential` to an
+async function that reads the current token on each claim and honors the
+supplied abort signal. Keep the token and the reader out of project settings,
+executors and logs. The broker sends the token only to the HTTPS admission
+endpoint. A failed read stops preparation. Omit the reader for a deployment
+without broker identity verification.
+
+Configure `MANAGED_EXECUTOR_BROKER_TRUST` on the API for the issuing cluster,
+audience and broker service account. Without trust, the API can admit a run
+without recording its execution mode. Check the recorded service and dispatch
+nonce before relying on broker identity. Identity alone grants no file access.
+
 Supply the same host-owned `installations`, allocator and authenticated transport
 used by the isolated HTTP broker. Each registry entry must bind a source project
 ID, environment ID and immutable release ID to a digest-pinned image. Names and

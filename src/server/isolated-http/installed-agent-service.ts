@@ -79,6 +79,8 @@ export function createInstalledCanonicalAgentService(options: {
   maxActive: number;
   signal?: AbortSignal;
   fetch?: ServiceOptions["fetch"];
+  /** Deployment-only reader for the managed broker's projected service account token. */
+  readBrokerCredential?: ServiceOptions["readBrokerCredential"];
   resolveProvider: ServiceOptions["resolveProvider"];
   createRemoteToolSource?: Parameters<
     typeof prepareCanonicalBrokerTools
@@ -142,8 +144,10 @@ export function createInstalledCanonicalAgentService(options: {
     ownerSignal: signal,
   });
   const broker = createTrustedManagedExecutorBroker({ maxActive: options.maxActive, signal });
+  const readBrokerCredential = options.readBrokerCredential;
   const service = createCanonicalManagedBrokerService({
     auth: options.auth,
+    readBrokerCredential,
     broker,
     apiUrl,
     inferenceApiBaseUrl,
@@ -416,6 +420,8 @@ export function createInstalledCanonicalAgentService(options: {
   let closing: Promise<void> | undefined;
   return {
     capabilities,
+    // Hosts that require broker identity must detect an SDK that ignored their reader.
+    brokerCredentialConfigured: typeof readBrokerCredential === "function",
     get ready() {
       return !capabilitySignal.aborted;
     },
