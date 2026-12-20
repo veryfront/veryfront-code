@@ -3129,7 +3129,8 @@ describe("WorkflowExecutor step that calls a missing agent", () => {
 
     const run = await backend.getRun(handle.runId);
     assertEquals(run?.status, "failed");
-    assertEquals((run?.error as unknown as { code?: string }).code, "AGENT_NOT_FOUND");
+    assertExists(run?.error);
+    assertEquals((run.error as unknown as { code?: string }).code, "AGENT_NOT_FOUND");
     assert(
       run?.error?.message.includes(
         "Step todo calls agent replace-me, which does not exist in this project",
@@ -3150,7 +3151,8 @@ describe("WorkflowExecutor step that calls a missing agent", () => {
 
     const run = await backend.getRun(handle.runId);
     assertEquals(run?.status, "failed");
-    assertEquals((run?.error as unknown as { code?: string }).code, undefined);
+    assertExists(run?.error);
+    assertEquals((run.error as unknown as { code?: string }).code, undefined);
     assert(run?.error?.message.includes("failed (403)"), run?.error?.message);
     assertEquals(admissions(), 1);
   });
