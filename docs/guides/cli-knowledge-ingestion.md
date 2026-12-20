@@ -21,9 +21,22 @@ its complete index commits on the destination branch.
 
 Atomic indexing accepts at most 750 chunks (about 650 pages of prose) and a
 32 MiB request. With the default 3,072-dimension model a document near 750 chunks
-can reach the byte limit first; wider embeddings reach it sooner. Larger indexes fail with a
-useful error; split the source into smaller documents and retry.
+can reach the byte limit first; wider embeddings reach it sooner.
 Content is never truncated to fit the limit.
+
+A source that needs more chunks than one request accepts is ingested as several
+part documents instead of failing. Part 1 keeps the document name the source
+would have taken, and each later part takes a `-part-N` name next to it. Every
+part is an ordinary canonical document: it indexes on its own, keeps the page
+markers of its span, and searches like any other knowledge document. Each part
+is reported in the `ingested` list of `--json` output with its `part` and
+`partCount`, so `ingested_count` counts documents and not requested sources.
+Ingesting the same source again updates the same parts. Parts split at a page
+boundary when the source carries page markers, so no page spans two documents.
+A source that would need more than 100 parts fails with a useful error.
+
+An OKF bundle document and a binary asset keep the exact document they publish,
+so a bundle document over the chunk cap still fails. Split it by hand and retry.
 
 Ingest one uploaded file:
 

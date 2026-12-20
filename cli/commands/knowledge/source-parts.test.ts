@@ -1,0 +1,157 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { inspectOkfDocument } from "veryfront/knowledge";
+import { buildPartSlug, planKnowledgeSourceParts } from "./source-parts.ts";
+import { planKnowledgeDocumentChunks } from "./indexing.ts";
+
+const SOURCE_KEY = JSON.stringify(["local", "books/moby-dick.pdf"]);
+const PATH = "knowledge/moby-dick.md";
+
+function buildFrontmatter(sourceType: string, sourceKey = SOURCE_KEY): string {
+  return [
+    "---",
+    'type: "Document"',
+    'title: "Moby-Dick"',
+    'description: "Parsed from moby-dick.pdf"',
+    'resource: "books/moby-dick.pdf"',
+    `tags: ["${sourceType}"]`,
+    'timestamp: "2026-12-20T00:00:00.000Z"',
+    'source: "moby-dick.pdf"',
+    `source_type: "${sourceType}"`,
+    'added: "2026-12-20T00:00:00.000Z"',
+    "generated:",
+    '  by: "veryfront/0.0.0-test"',
+    `  source_key: ${JSON.stringify(sourceKey)}`,
+    "---",
+    "",
+  ].join("\n");
+}
+
+/** A page of prose long enough to need two chunks at the default chunk size. */
+function buildPage(page: number): string {
+  const paragraph = `Call me Ishmael on page ${page}. `.repeat(40);
+  return [`<!-- page ${page} -->`, "", paragraph.trim(), "", paragraph.trim(), ""].join("\n");
+}
+
+function buildPagedSource(pages: number, sourceType = "pdf"): string {
+  const body = ["# Moby-Dick", ""];
+  for (let page = 1; page <= pages; page++) body.push(buildPage(page));
+  return `${buildFrontmatter(sourceType)}\n${body.join("\n")}`;
+}
+
+function readPageMarkers(text: string): string[] {
+  return text.match(/<!-- page \d+ -->/g) ?? [];
+}
+
+async function readPartChunkCount(content: string): Promise<number> {
+  const inspected = inspectOkfDocument(PATH, content);
+  return (await planKnowledgeDocumentChunks(inspected.body, inspected.metadata.source_type)).length;
+}
+
+describe("knowledge/source-parts", () => {
+  it("leaves a source that indexes within the cap unsplit", async () => {
+    const source = buildPagedSource(4);
+    assert(await readPartChunkCount(source) <= 20);
+    assertEquals(await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 20 }), undefined);
+  });
+
+  it("splits an oversized source into parts that each index within the cap", async () => {
+    const source = buildPagedSource(12);
+    const total = await readPartChunkCount(source);
+    assert(total > 6, `expected more than 6 chunks, got ${total}`);
+
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
+    assert(parts, "expected a split");
+    assert(parts.length >= 2, `expected at least two parts, got ${parts.length}`);
+    for (const part of parts) {
+      const count = await readPartChunkCount(part.content);
+      assert(count <= 6, `part ${part.part} needs ${count} chunks`);
+      assert(count > 0, `part ${part.part} is empty`);
+      assertEquals(part.partCount, parts.length);
+      assertEquals(part.title, `Moby-Dick (part ${part.part} of ${parts.length})`);
+      assertEquals(inspectOkfDocument(PATH, part.content).metadata.part, part.part);
+    }
+    assertEquals(parts.map((part) => part.part), parts.map((_, index) => index + 1));
+  });
+
+  it("keeps every page marker of the source, in order", async () => {
+    const source = buildPagedSource(12);
+    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    assert(parts);
+    assertEquals(
+      parts.flatMap((part) => readPageMarkers(part.content)),
+      readPageMarkers(source),
+    );
+  });
+
+  it("starts every part after the first on a page boundary", async () => {
+    const source = buildPagedSource(12);
+    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    assert(parts);
+    for (const part of parts.slice(1)) {
+      const body = inspectOkfDocument(PATH, part.content).body;
+      assert(
+        /^\s*<!-- page \d+ -->/.test(body),
+        `part ${part.part} does not start on a page: ${body.slice(0, 40)}`,
+      );
+    }
+  });
+
+  it("covers the whole source body across its parts", async () => {
+    const source = buildPagedSource(12);
+    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    assert(parts);
+    const joined = parts
+      .map((part) => inspectOkfDocument(PATH, part.content).body.trim())
+      .join("\n\n");
+    const expected = inspectOkfDocument(PATH, source).body.trim();
+    assertEquals(joined.replace(/\s+/g, " "), expected.replace(/\s+/g, " "));
+  });
+
+  it("gives part 1 the source key and later parts their own", async () => {
+    const source = buildPagedSource(12);
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
+    assert(parts);
+    assertEquals(parts[0]?.sourceKey, SOURCE_KEY);
+    for (const part of parts.slice(1)) {
+      assertEquals(part.sourceKey, JSON.stringify(["knowledge-part", part.part, SOURCE_KEY]));
+    }
+    const keys = new Set(parts.map((part) => part.sourceKey));
+    assertEquals(keys.size, parts.length);
+  });
+
+  it("splits a source without page markers at chunk boundaries", async () => {
+    const source = buildPagedSource(12, "txt");
+    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    assert(parts);
+    assert(parts.length >= 2);
+    for (const part of parts) {
+      assert(await readPartChunkCount(part.content) <= 6);
+    }
+  });
+
+  it("rejects a document whose frontmatter is not generated", async () => {
+    const source = `# Moby-Dick\n\n${buildPage(1)}`;
+    await assertRejects(
+      () => planKnowledgeSourceParts({ path: PATH, source, maxChunks: 1 }),
+      Error,
+      "frontmatter is not delimited",
+    );
+  });
+
+  it("names later parts after the source", () => {
+    assertEquals(buildPartSlug("moby-dick", 1), "moby-dick");
+    assertEquals(buildPartSlug("moby-dick", 3), "moby-dick-part-3");
+  });
+});

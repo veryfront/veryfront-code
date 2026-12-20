@@ -54,6 +54,7 @@ import {
   readProvableLegacyLocalKnowledgeSource,
 } from "./command-helpers.ts";
 import { KnowledgeAllocationSession, type KnowledgeParserInput } from "./parser.ts";
+import { MAX_INDEX_CHUNKS, planKnowledgeDocumentChunks } from "./indexing.ts";
 
 describe("provable legacy local knowledge sources", () => {
   it("uses stored provenance and path spelling without inferring URL or upload origins", () => {
@@ -9290,4 +9291,80 @@ it("refuses incomplete cyclic and over-budget remote path listings", async () =>
     );
     assertEquals(calls, mode === "missing" ? 1 : mode === "cycle" ? 2 : 100);
   }
+});
+
+describe("ingestResolvedSources knowledge source parts", () => {
+  /** Prose long enough to need more chunks than one atomic index request allows. */
+  function buildOversizedMarkdown(): string {
+    const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
+    const sections: string[] = ["# Moby-Dick", ""];
+    for (let page = 1; page <= 400; page++) {
+      sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
+    }
+    return sections.join("\n");
+  }
+
+  it("publishes and indexes a source over the chunk cap as part documents", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-parts-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+      const indexed: Array<{ path: string; chunkCount: number; sourceKey?: string }> = [];
+      const result = await ingestResolvedSources(
+        [createUploadSource("uploads/moby-dick.md", localPath)],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir: join(tempDir, "output"),
+          runParser: runKnowledgeParser,
+          findRemoteKnowledgeSource: async () => undefined,
+          listRemoteKnowledgeSuffixPaths: async () => new Set<string>(),
+          readRemoteKnowledgeFile: async () => undefined,
+          indexKnowledgeDocument: async (input) => {
+            const content = await Deno.readTextFile(input.localPath);
+            const document = inspectOkfDocument(input.published.path, content);
+            indexed.push({
+              path: input.published.path,
+              chunkCount:
+                (await planKnowledgeDocumentChunks(document.body, document.metadata.source_type))
+                  .length,
+              ...(readKnowledgeIngestSourceKey(document.metadata) === undefined
+                ? {}
+                : { sourceKey: readKnowledgeIngestSourceKey(document.metadata) }),
+            });
+            return createIndexReceipt(input.published.path);
+          },
+          uploadKnowledgeFile: async (remotePath) => ({ path: remotePath }),
+        },
+      );
+
+      assertEquals(result.failed, []);
+      assert(
+        result.ingested.length >= 2,
+        `expected a split, got ${result.ingested.length} document(s)`,
+      );
+      assertEquals(
+        result.ingested.map((entry) => entry.part),
+        result.ingested.map((_, index) => index + 1),
+      );
+      for (const entry of result.ingested) {
+        assertEquals(entry.partCount, result.ingested.length);
+        assertEquals(entry.source, "uploads/moby-dick.md");
+        assert(entry.canonicalIndex, `part ${entry.part} was not indexed`);
+      }
+      assertEquals(result.ingested[0]?.remotePath, "knowledge/moby-dick.md");
+      assertEquals(result.ingested[1]?.remotePath, "knowledge/moby-dick-part-2.md");
+      assertEquals(indexed.map((entry) => entry.path), result.ingested.map((e) => e.remotePath));
+      for (const entry of indexed) {
+        assert(
+          entry.chunkCount > 0 && entry.chunkCount <= MAX_INDEX_CHUNKS,
+          `${entry.path} needs ${entry.chunkCount} chunks`,
+        );
+      }
+      assertEquals(new Set(indexed.map((entry) => entry.sourceKey)).size, indexed.length);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
 });

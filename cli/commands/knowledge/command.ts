@@ -27,7 +27,8 @@ import {
   type RemoteFileWriteExpectation,
 } from "../files/command.ts";
 import * as commandHelpers from "./command-helpers.ts";
-import { createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import { isMissingKnowledgeOutput } from "./output-publication.ts";
 import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
 import { reportKnowledgeIngestRunResult } from "./run-report.ts";
@@ -36,7 +37,13 @@ import {
   type CanonicalKnowledgeIndexReceipt,
   indexKnowledgeDocument,
   type IndexKnowledgeDocumentInput,
+  MAX_INDEX_CHUNKS,
 } from "./indexing.ts";
+import {
+  buildPartSlug,
+  type KnowledgeSourcePart,
+  planKnowledgeSourceParts,
+} from "./source-parts.ts";
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import {
   isOkfTextCompanion,
@@ -842,13 +849,126 @@ async function claimRemotePathFor(
   rootPath: string,
   source: KnowledgeSource,
   derivedRemotePath: string,
+  part: number,
 ): Promise<string> {
   if (!createOnly) return derivedRemotePath;
-  return `${rootPath}/${await commandHelpers.buildKnowledgeFileSlug(source)}.md`;
+  // The create-only name comes from the source's own file name, so each part of
+  // one source must carry its position to claim a path of its own.
+  const slug = buildPartSlug(await commandHelpers.buildKnowledgeFileSlug(source), part);
+  return `${rootPath}/${slug}.md`;
 }
 
 function isConflict(error: unknown): boolean {
   return !!error && typeof error === "object" && "status" in error && error.status === 409;
+}
+
+/** One document to publish for a source: the source itself, or one of its parts. */
+interface KnowledgeIngestDocument {
+  parser: KnowledgeParserResult;
+  /** The source key the document carries, which claims its remote path. */
+  sourceKey: string;
+  part: number;
+  partCount: number;
+}
+
+/** Whether the part may write this file: it is free, or the part's own key owns it. */
+async function ownsKnowledgePartOutput(
+  path: string,
+  sourceKey: string | undefined,
+): Promise<boolean> {
+  let existing: string;
+  try {
+    existing = await Deno.readTextFile(path);
+  } catch (error) {
+    if (isMissingKnowledgeOutput(error)) return true;
+    throw error;
+  }
+  const metadata = inspectOkfDocument(path, existing).metadata;
+  return commandHelpers.readKnowledgeIngestSourceKey(metadata) === sourceKey;
+}
+
+/**
+ * Writes one part document next to the parsed source.
+ *
+ * The output directory persists between runs, so a part keeps the name its own
+ * key already owns and takes a key-derived name when another document holds it.
+ * Part 1 writes over the parsed source, which carries the same key.
+ */
+async function writeKnowledgePartOutput(input: {
+  directory: string;
+  slug: string;
+  part: KnowledgeSourcePart;
+}): Promise<{ slug: string; path: string }> {
+  const slug = buildPartSlug(input.slug, input.part.part);
+  const path = join(input.directory, `${slug}.md`);
+  if (await ownsKnowledgePartOutput(path, input.part.sourceKey)) {
+    await Deno.writeTextFile(path, input.part.content);
+    return { slug, path };
+  }
+  const unique = `${slug}-${(await computeHash(input.part.sourceKey ?? slug)).slice(0, 8)}`;
+  const uniquePath = join(input.directory, `${unique}.md`);
+  await Deno.writeTextFile(uniquePath, input.part.content);
+  return { slug: unique, path: uniquePath };
+}
+
+/**
+ * Splits a parsed source that needs more chunks than one atomic index request
+ * allows, and writes one output file per part. Returns `undefined` when the
+ * source indexes as one document.
+ */
+async function planKnowledgeIngestDocuments(input: {
+  parser: KnowledgeParserResult;
+  sourceKey: string;
+  knowledgePath: string;
+  outputDir: string;
+}): Promise<KnowledgeIngestDocument[] | undefined> {
+  const { parser } = input;
+  let source: string;
+  try {
+    source = await Deno.readTextFile(parser.sandbox_output_path);
+  } catch (error) {
+    // Publication reads the same output and reports a missing file itself.
+    if (isMissingKnowledgeOutput(error)) return undefined;
+    throw error;
+  }
+  const parts = await planKnowledgeSourceParts({
+    path: deriveKnowledgeRemotePath(
+      parser.sandbox_output_path,
+      input.outputDir,
+      input.knowledgePath,
+    ),
+    source,
+    sourceKey: input.sourceKey,
+    maxChunks: MAX_INDEX_CHUNKS,
+  });
+  if (!parts) return undefined;
+  const directory = dirname(parser.sandbox_output_path);
+  const documents: KnowledgeIngestDocument[] = [];
+  for (const part of parts) {
+    const written = await writeKnowledgePartOutput({ directory, slug: parser.slug, part });
+    documents.push({
+      part: part.part,
+      partCount: part.partCount,
+      // Part 1 returns the source's own key and later parts derive from it, so a
+      // part of a keyed source always carries a key.
+      sourceKey: part.sourceKey ?? input.sourceKey,
+      parser: {
+        ...parser,
+        slug: written.slug,
+        title: part.title,
+        sandbox_output_path: written.path,
+        suggested_project_path: deriveKnowledgeRemotePath(
+          written.path,
+          input.outputDir,
+          input.knowledgePath,
+        ),
+        ...(parser.preferred_slug === undefined
+          ? {}
+          : { preferred_slug: buildPartSlug(parser.preferred_slug, part.part) }),
+      },
+    });
+  }
+  return documents;
 }
 
 export async function ingestResolvedSources(
@@ -975,28 +1095,26 @@ export async function ingestResolvedSources(
     });
   };
 
-  for (const [index, source] of sources.entries()) {
+  // A source that needs more chunks than one atomic index request allows is
+  // published as several part documents. Each part follows its source in the
+  // queue and publishes and indexes on its own.
+  const queue: Array<
+    { source: KnowledgeSource; index: number; document?: KnowledgeIngestDocument }
+  > = sources.map((source, index) => ({ source, index }));
+  for (let position = 0; position < queue.length; position++) {
+    const { source, index } = queue[position]!;
+    // Set once a source turns out to need parts, so that part 1 reports its own position too.
+    let document = queue[position]!.document;
     deps.signal?.throwIfAborted();
     const parserFields = parserSourceFields(source);
-    const { sourceReference, resource, sourceKey } = parserFields;
+    const { sourceReference, resource } = parserFields;
+    const sourceKey = document ? document.sourceKey : parserFields.sourceKey;
 
     const sourceName = buildKnowledgeSourceName(source);
     const sourceType = classifyKnowledgeSourceType(sourceName);
-    deps.eventLogger?.info("Processing knowledge source", {
-      phase: "file_processing",
-      progress_current: index + 1,
-      progress_total: sources.length,
-      source_ordinal: index + 1,
-      source_count: sources.length,
-      source_type: sourceType,
-      source_name: sourceName,
-    });
-
-    let parser: KnowledgeParserResult;
-    try {
-      deps.eventLogger?.info("Starting knowledge source parser", {
-        phase: "parser_started_pre_call",
-        progress_unit: "file",
+    if (!document) {
+      deps.eventLogger?.info("Processing knowledge source", {
+        phase: "file_processing",
         progress_current: index + 1,
         progress_total: sources.length,
         source_ordinal: index + 1,
@@ -1004,39 +1122,86 @@ export async function ingestResolvedSources(
         source_type: sourceType,
         source_name: sourceName,
       });
-      const eventLogger = deps.eventLogger;
-      const parserDeps = {
-        allocationSession,
-        signal: deps.signal,
-        projectDir: options.projectDir,
-        ...(eventLogger
-          ? {
-            onProgress: (event: DocumentExtractionProgressEvent) => {
-              deps.signal?.throwIfAborted();
-              eventLogger.info(
-                "Knowledge source extraction progress",
-                buildExtractionProgressMetadata(sourceName, event, index + 1, sources.length),
-              );
-            },
+    }
+
+    let parser: KnowledgeParserResult;
+    if (document) parser = document.parser;
+    else {
+      try {
+        deps.eventLogger?.info("Starting knowledge source parser", {
+          phase: "parser_started_pre_call",
+          progress_unit: "file",
+          progress_current: index + 1,
+          progress_total: sources.length,
+          source_ordinal: index + 1,
+          source_count: sources.length,
+          source_type: sourceType,
+          source_name: sourceName,
+        });
+        const eventLogger = deps.eventLogger;
+        const parserDeps = {
+          allocationSession,
+          signal: deps.signal,
+          projectDir: options.projectDir,
+          ...(eventLogger
+            ? {
+              onProgress: (event: DocumentExtractionProgressEvent) => {
+                deps.signal?.throwIfAborted();
+                eventLogger.info(
+                  "Knowledge source extraction progress",
+                  buildExtractionProgressMetadata(sourceName, event, index + 1, sources.length),
+                );
+              },
+            }
+            : {}),
+        };
+        parser = preflightParsers.get(source) ?? await deps.runParser({
+          filePath: source.localPath,
+          outputDir: deps.outputDir,
+          description: options.description,
+          ...parserFields,
+          okfRelativePath: okfRelativePaths.get(source),
+          ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
+            ? { okfRole: "companion" as const }
+            : {}),
+        }, parserDeps);
+        deps.signal?.throwIfAborted();
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        const message = getErrorMessage(error);
+        recordSourceFailure(source, sourceReference, index, message, "parser_error");
+        continue;
+      }
+      // The chunk cap applies to the canonical Markdown this run indexes. An OKF
+      // bundle path and a binary asset keep the exact document they published.
+      if (
+        canonicalRoot && okfRelativePaths.get(source) === undefined &&
+        parser.storage_kind !== "binary"
+      ) {
+        try {
+          const documents = await planKnowledgeIngestDocuments({
+            parser,
+            sourceKey,
+            knowledgePath: options.knowledgePath,
+            outputDir: deps.outputDir,
+          });
+          deps.signal?.throwIfAborted();
+          if (documents) {
+            queue.splice(
+              position + 1,
+              0,
+              ...documents.slice(1).map((part) => ({ source, index, document: part })),
+            );
+            document = documents[0]!;
+            parser = document.parser;
           }
-          : {}),
-      };
-      parser = preflightParsers.get(source) ?? await deps.runParser({
-        filePath: source.localPath,
-        outputDir: deps.outputDir,
-        description: options.description,
-        ...parserFields,
-        okfRelativePath: okfRelativePaths.get(source),
-        ...(okfCompanionPaths.has(okfRelativePaths.get(source) ?? "")
-          ? { okfRole: "companion" as const }
-          : {}),
-      }, parserDeps);
-      deps.signal?.throwIfAborted();
-    } catch (error) {
-      deps.signal?.throwIfAborted();
-      const message = getErrorMessage(error);
-      recordSourceFailure(source, sourceReference, index, message, "parser_error");
-      continue;
+        } catch (error) {
+          deps.signal?.throwIfAborted();
+          const message = getErrorMessage(error);
+          recordSourceFailure(source, sourceReference, index, message, "index_error");
+          continue;
+        }
+      }
     }
 
     let published: PublishedFileReceipt | undefined;
@@ -1082,6 +1247,7 @@ export async function ingestResolvedSources(
         rootPath,
         source,
         derivedRemotePath,
+        document?.part ?? 1,
       );
       if (
         currentSource &&
@@ -1183,6 +1349,7 @@ export async function ingestResolvedSources(
         source_name: sourceName,
         remote_path: uploaded.path,
         warning_count: parser.warnings.length,
+        ...(document ? { part: document.part, part_count: document.partCount } : {}),
       });
 
       if (parser.warnings.length > 0) {
@@ -1205,6 +1372,7 @@ export async function ingestResolvedSources(
             parser,
           }),
           ...(canonicalIndex ? { canonicalIndex } : {}),
+          ...(document ? { part: document.part, partCount: document.partCount } : {}),
         },
       );
     } catch (error) {
