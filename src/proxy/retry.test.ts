@@ -578,9 +578,9 @@ describe("describeUpstreamErrorCause", () => {
 
   it("keeps the reason of a real Deno fetch failure but no URL, host or address", () => {
     const cause = new Error(
-      "error sending request from 10.42.3.17:53122 for " +
-        "http://veryfront-server.veryfront-production.svc/api/control-plane/runs/run_1/execute?token=secret-value " +
-        "(veryfront-server.veryfront-production.svc): client error (SendRequest): connection closed before message completed",
+      "error sending request from 10.0.0.1:53122 for " +
+        "http://upstream.internal.example/api/runs/run_1/execute?token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection closed before message completed",
     );
     const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
     assertEquals(
@@ -592,8 +592,8 @@ describe("describeUpstreamErrorCause", () => {
 
   it("drops the whole URL even when its query values hold parentheses", () => {
     const cause = new Error(
-      "error sending request for http://veryfront-server/api/x?q=(value)&token=secret-value " +
-        "(veryfront-server): client error (SendRequest): connection reset",
+      "error sending request for http://upstream.internal.example/api/x?q=(value)&token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection reset",
     );
     const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
     assertEquals(
@@ -603,14 +603,16 @@ describe("describeUpstreamErrorCause", () => {
   });
 
   it("redacts an IPv6 socket address", () => {
-    const cause = new Error("tcp connect error: [fd00::1]:8080: connection refused");
+    const cause = new Error("tcp connect error: [2001:db8::1]:8080: connection refused");
     const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
     assertEquals(causeMessage, "tcp connect error: <address>: connection refused");
   });
 
   it("keeps the trailing reason when the message overruns the bound", () => {
     const cause = new Error(
-      `${"detail ".repeat(60)}for http://veryfront-server/x?q=secret (veryfront-server): ` +
+      `${
+        "detail ".repeat(60)
+      }for http://upstream.internal.example/x?q=secret (upstream.internal.example): ` +
         "client error (SendRequest): connection closed before message completed",
     );
     const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
@@ -619,7 +621,7 @@ describe("describeUpstreamErrorCause", () => {
       (causeMessage ?? "").endsWith("connection closed before message completed"),
       true,
     );
-    assertEquals((causeMessage ?? "").includes("veryfront-server"), false);
+    assertEquals((causeMessage ?? "").includes("upstream.internal.example"), false);
   });
 
   it("stops at a cyclic cause chain and bounds the message", () => {
