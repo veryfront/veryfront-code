@@ -22,11 +22,8 @@ import { nodeAdapter } from "../../platform/adapters/node.ts";
 import type { ResolvedNodeVeryfrontCloudAgentServiceOptions } from "./cloud-agent-provider-bootstrap.ts";
 import type { SkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-document-parser.ts";
 import { getDefaultSkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-defaults.ts";
-import {
-  createRemoteMCPToolSource,
-  type RemoteMCPToolSourceConfig,
-  type RemoteToolSource,
-} from "#veryfront/tool";
+import { type RemoteMCPToolSourceConfig, type RemoteToolSource } from "#veryfront/tool";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
   resolveBaseDir,
   resolveDefaultProcessTarget,
@@ -55,7 +52,7 @@ export type NodeVeryfrontCloudAgentServiceContext = ReturnType<
 export function getRemoteToolSourceFactory(
   context: Pick<NodeVeryfrontCloudAgentServiceContext, "options">,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
-  return context.options.createRemoteToolSource ?? createRemoteMCPToolSource;
+  return context.options.createRemoteToolSource ?? createHostRemoteMCPToolSource;
 }
 
 /** Snapshot the deployment-owned replay gate before any request-scoped environment is installed. */

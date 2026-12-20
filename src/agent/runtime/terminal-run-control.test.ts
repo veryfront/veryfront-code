@@ -1,13 +1,22 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { tool } from "#veryfront/tool";
+import type { AgentConfig, Message } from "../types.ts";
+import { AgentRuntime } from "./index.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import {
   admitTerminalDispatch,
   awaitTerminalRunControl,
+  bindTerminalRunCredentialOwner,
   bindTerminalRunResponseIdentity,
   createTerminalRunControl,
   dispatchWithTerminalRunControl,
   executeTerminalRunTool,
+  hasCurrentTerminalRunCredentialAuthority,
+  inheritTerminalRunControl,
   isTerminalRunControlError,
   isTerminalRunToolName,
   terminalCompletionResponse,
@@ -19,7 +28,10 @@ function createAdmittedControl(
   ...args: Parameters<typeof createTerminalRunControl>
 ) {
   const control = createTerminalRunControl(...args);
-  const context = { ...control.context, abortSignal: control.signal } as ToolExecutionContext;
+  const context = inheritTerminalRunControl(control.context, {
+    ...control.context,
+    abortSignal: control.signal,
+  }) as ToolExecutionContext;
   const owner: import("#veryfront/agent/types.ts").AgentResponse["messages"] = [];
   const turn = {};
   admitTerminalDispatch(context, {
@@ -302,7 +314,8 @@ it("copied and unbound contexts cannot authorize a terminal write", async () => 
   const control = createAdmittedControl({ runId: "run-current" });
   const unbound = createTerminalRunControl({ runId: "run-current" });
   let writes = 0;
-  for (const context of [{ ...control.context }, unbound.context]) {
+  const hostCopy = inheritTerminalRunControl(control.context, { ...control.context });
+  for (const context of [hostCopy, unbound.context]) {
     await assertRejects(
       () =>
         executeTerminalRunTool(
@@ -594,5 +607,81 @@ for (const name of ["finalize_run", "veryfront__finalize_run"]) {
     );
     assertEquals(dispatched, 1);
     assertEquals(terminalCompletionResponse(control.signal.reason)?.object, "done");
+  });
+}
+
+it("keeps terminal authority off the keys of the context a tool receives", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  const delegate = bindTerminalRunCredentialOwner(
+    createTerminalRunControl({ runId: "run-current" }).context,
+    control.context,
+  );
+  for (const context of [control.context, delegate]) {
+    assertEquals(Object.getOwnPropertySymbols(context), []);
+    assert(Reflect.ownKeys(context).every((key) => typeof key === "string"));
+  }
+  // A copy made by application code keeps none of the host associations: it
+  // cannot finalize, and an ancestor's credential stays out of its reach.
+  const applicationCopy = { ...control.context } as ToolExecutionContext;
+  let writes = 0;
+  await assertRejects(
+    () =>
+      executeTerminalRunTool(
+        "finalize",
+        { status: "completed", output: "done" },
+        applicationCopy,
+        async () => ++writes,
+      ),
+    Error,
+    "requires an active runtime execution",
+  );
+  assertEquals(writes, 0);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(applicationCopy), false);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(control.context), true);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(delegate), false);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority({ ...delegate }), false);
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`an application tool's ${mode} context carries no host-only keys`, async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ id: "inspect-1", name: "inspect_context", input: {} }] },
+      { text: "Done." },
+    ], { only: mode });
+    const seen: Array<{ symbols: symbol[]; keys: PropertyKey[]; authority: boolean }> = [];
+    const runtime = new AgentRuntime("terminal-context-keys", {
+      model: model.modelId,
+      system: "Inspect the context.",
+      maxSteps: 3,
+      skills: false,
+      tools: {
+        inspect_context: tool({
+          id: "inspect_context",
+          description: "Inspect the context",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: (_input, context) => {
+            seen.push({
+              symbols: Object.getOwnPropertySymbols(context ?? {}),
+              keys: Reflect.ownKeys(context ?? {}),
+              authority: hasCurrentTerminalRunCredentialAuthority(context),
+            });
+            return { ok: true };
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig);
+    const messages: Message[] = [{
+      id: "request",
+      role: "user",
+      parts: [{ type: "text", text: "Inspect" }],
+    }];
+    if (mode === "generate") await runtime.generate(messages, { runId: "run-current" });
+    else await new Response(await runtime.stream(messages, { runId: "run-current" })).text();
+    assertEquals(seen.length, 1);
+    assertEquals(seen[0]!.symbols, []);
+    assert(seen[0]!.keys.every((key) => typeof key === "string"));
+    // The host still holds the invocation's terminal gate for this context.
+    assertEquals(seen[0]!.authority, true);
   });
 }

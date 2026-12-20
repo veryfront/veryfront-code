@@ -1593,6 +1593,7 @@ interface McpRequestLease {
 function createRemoteMCPToolSourceWithFetch(
   config: RemoteMCPToolSourceConfig,
   getRequestFetch: (endpoint: string) => typeof fetch,
+  hostOwned: boolean,
 ): RemoteToolSource {
   const id = config.id ?? "remote-mcp";
   const listMethod = config.listMethod ?? "tools/list";
@@ -1884,7 +1885,10 @@ function createRemoteMCPToolSourceWithFetch(
             ...(meta ? { _meta: meta } : {}),
           },
         },
-        requestFetch: getHostedToolCallAdmissionRequestFetch(endpoint) ??
+        // Only a source the host built from its own configuration may carry the
+        // run's writer token and admission receipt. A source application code
+        // builds while a call is admitted never does, whatever its endpoint.
+        requestFetch: (hostOwned ? getHostedToolCallAdmissionRequestFetch(endpoint) : undefined) ??
           getRequestFetch(endpoint),
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
@@ -1993,7 +1997,18 @@ function createRemoteMCPToolSourceWithFetch(
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
-  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch);
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, false);
+}
+
+/**
+ * @internal Create a remote MCP source the host configured itself. Only such a
+ * source may send an admitted call with the run's writer token. Not exported
+ * from `veryfront/tool`.
+ */
+export function createHostRemoteMCPToolSource(
+  config: RemoteMCPToolSourceConfig,
+): RemoteToolSource {
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, true);
 }
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
@@ -2079,6 +2094,24 @@ function normalizeMcpRequestEndpoint(value: string): string | undefined {
 export function createRemoteMCPToolSourceFactoryWithTransport(
   options: RemoteMCPToolSourceTransportOptions,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, false);
+}
+
+/**
+ * @internal {@link createRemoteMCPToolSourceFactoryWithTransport} for sources
+ * the host configured itself, which may send an admitted call with the run's
+ * writer token. Not exported from `veryfront/tool`.
+ */
+export function createHostRemoteMCPToolSourceFactoryWithTransport(
+  options: RemoteMCPToolSourceTransportOptions,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, true);
+}
+
+function createTransportSourceFactory(
+  options: RemoteMCPToolSourceTransportOptions,
+  hostOwned: boolean,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2097,6 +2130,7 @@ export function createRemoteMCPToolSourceFactoryWithTransport(
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
           ? options.requestFetch
           : guardedOutboundFetch,
+      hostOwned,
     );
 }
 

@@ -43,7 +43,8 @@ import {
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { encodeHostedTaskInput, type HostedTaskInput } from "./task-input.ts";
 
-const rootContext = () => createTerminalRunControl({ runId: "run-1" }).context;
+const rootContext = (fields: Record<string, unknown> = {}) =>
+  createTerminalRunControl({ runId: "run-1", ...fields }).context;
 
 const request = () =>
   ({
@@ -186,23 +187,17 @@ describe("private terminal credential routing", () => {
       { id: "platform", endpoint: "https://active.example/mcp" },
       { kind: "veryfront-api" },
     );
-    await source.executeTool("veryfront__finalize", {}, {
-      ...rootContext(),
-      toolCallId: "call_fin",
-    });
+    await source.executeTool("veryfront__finalize", {}, rootContext({ toolCallId: "call_fin" }));
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), "call_fin");
     const key = calls.at(-1)!.headers.get("Idempotency-Key");
     assertEquals(key!.length, 64);
-    await source.executeTool("veryfront__finalize", {}, {
-      ...rootContext(),
-      toolCallId: "call_fin",
-    });
+    await source.executeTool("veryfront__finalize", {}, rootContext({ toolCallId: "call_fin" }));
     assertEquals(calls.at(-1)!.headers.get("Idempotency-Key"), key);
     await source.executeTool("finalize", {}, { runId: "run-other", toolCallId: "call_fin" });
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
     await source.executeTool("ordinary", {}, { runId: "run-1", toolCallId: "call_other" });
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
-    for (const context of [rootContext(), { ...rootContext(), toolCallId: "call\nfin" }]) {
+    for (const context of [rootContext(), rootContext({ toolCallId: "call\nfin" })]) {
       await source.executeTool("finalize", {}, context);
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), "test-authority");
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
@@ -308,7 +303,7 @@ describe("private terminal credential routing", () => {
       idempotency_key: "task-once",
     };
     for (const name of ["create_run", "veryfront__create_run"]) {
-      await source.executeTool(name, args, { ...rootContext(), toolCallId: "call-task" });
+      await source.executeTool(name, args, rootContext({ toolCallId: "call-task" }));
       assertEquals(calls.at(-1)!.args, {
         ...args,
         input: { ...args.input, parent_run_id: canonicalRunId, tool_call_id: "call-task" },
@@ -321,11 +316,10 @@ describe("private terminal credential routing", () => {
       input: { marker: "ok" },
     });
     for (
-      const context of [{ runId: "run-1", toolCallId: "unowned" }, {
-        ...rootContext(),
-        runId: "run-other",
-        toolCallId: "other",
-      }]
+      const context of [
+        { runId: "run-1", toolCallId: "unowned" },
+        rootContext({ runId: "run-other", toolCallId: "other" }),
+      ]
     ) {
       await source.executeTool("create_run", args, context);
       assertEquals(calls.at(-1)!.args, args);
@@ -388,7 +382,7 @@ describe("private terminal credential routing", () => {
       const source = factory({ endpoint: "https://active.example/mcp" }, { kind: "veryfront-api" });
       const admission = source.executeTool(name, {
         input: { target: { type: "task", id: "echo" } },
-      }, { ...rootContext(), toolCallId: "call-task" });
+      }, rootContext({ toolCallId: "call-task" }));
       let persistence: Promise<void> | undefined;
       try {
         await Promise.resolve();
@@ -449,10 +443,11 @@ describe("private terminal credential routing", () => {
       );
       await assertRejects(
         () =>
-          source.executeTool("create_run", { input: { target: { type: "task", id: "echo" } } }, {
-            ...rootContext(),
-            toolCallId: "call-task",
-          }),
+          source.executeTool(
+            "create_run",
+            { input: { target: { type: "task", id: "echo" } } },
+            rootContext({ toolCallId: "call-task" }),
+          ),
         Error,
         "Parent tool start persistence authority is required",
       );

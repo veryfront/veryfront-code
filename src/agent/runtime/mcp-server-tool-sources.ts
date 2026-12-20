@@ -3,7 +3,10 @@ import {
   resolveCalledPlatformToolName,
   withRenamedPlatformToolNames,
 } from "#veryfront/tool/platform-tool-renames.ts";
-import { bindTerminalRunCredentialOwner } from "./terminal-run-control.ts";
+import {
+  bindTerminalRunCredentialOwner,
+  inheritTerminalRunControl,
+} from "./terminal-run-control.ts";
 import {
   createLivePlatformMcpSource,
   platformMcpLegacyName,
@@ -28,12 +31,12 @@ import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
   createProjectScopedRemoteToolCatalog,
-  createRemoteMCPToolSource,
   isToolVisibleTo,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   toolRegistry,
 } from "#veryfront/tool";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type {
   AgentConfig,
@@ -279,7 +282,7 @@ function isHttpMcpServerConfig(server: AgentMcpServerConfig): server is AgentHtt
 }
 
 function createMcpServerToolSource(server: AgentHttpMcpServerConfig): RemoteToolSource {
-  const source = createRemoteMCPToolSource({
+  const source = createHostRemoteMCPToolSource({
     id: server.id,
     endpoint: (context) => resolveValue(server.transport.url, context),
     headers: (context) => resolveHeaders(server.auth, context),
@@ -512,7 +515,7 @@ function withBoundRemoteToolContext(
   boundContext: ToolExecutionContext,
   keys: readonly (typeof REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS)[number][],
 ): ToolExecutionContext {
-  const mergedContext = { ...(context ?? {}) };
+  const mergedContext = inheritTerminalRunControl(context, { ...(context ?? {}) });
   for (const key of keys) {
     if (key === "runIdBindsToolAuthorization") {
       if (boundContext.runId === undefined) continue;
@@ -583,7 +586,7 @@ function withServerProject(
   context: ToolExecutionContext | undefined,
   projectId: string,
 ): ToolExecutionContext {
-  return { ...(context ?? {}), projectId };
+  return inheritTerminalRunControl(context, { ...(context ?? {}), projectId });
 }
 
 function withoutProjectReference(args: unknown): Record<string, unknown> {
@@ -676,7 +679,7 @@ function createVeryfrontApiMcpServerToolSource(
     });
   }
   const configuredHeaders = remoteConfig.headers;
-  const createSource = dependencies.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const createSource = dependencies.createRemoteToolSource ?? createHostRemoteMCPToolSource;
   const source = createSource({
     ...remoteConfig,
     // Direct application routes use the server bootstrap identity. Request

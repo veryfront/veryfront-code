@@ -1,13 +1,13 @@
 import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
 import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
-  createRemoteMCPToolSource,
   type HostToolSet,
   loadRemoteToolsFromSource,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   type ToolExecutionContext,
 } from "#veryfront/tool";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { clientAllowsStudioMcp, type RuntimeClientProfile } from "../runtime/client-profile.ts";
 import {
   bindToolExecutionIdentityContext,
@@ -148,7 +148,7 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
   // Every source created for an identity is retained until close, so the
   // sessions its discovery or calls negotiated are terminated.
   const sourceOwner = createRemoteToolSourceOwner();
-  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const createSource = input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
   const createRemoteToolSource = (config: RemoteMCPToolSourceConfig) =>
     sourceOwner.own(createSource(config));
   const loadRemoteTools = input.loadRemoteTools ?? loadRemoteToolsFromSource;

@@ -98,6 +98,7 @@ import {
   isAgentKnowledgeTool,
   isKnowledgeEnabled,
 } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { inheritTerminalRunControl } from "./runtime/terminal-run-control.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicStringTrim = String.prototype.trim;
@@ -173,7 +174,7 @@ function withAllowedSkillIdsContext(
   if (!shouldAttachAllowedSkillIds) {
     return context;
   }
-  return { ...context, allowedSkillIds: [...allowedSkillIds] };
+  return inheritTerminalRunControl(context, { ...context, allowedSkillIds: [...allowedSkillIds] });
 }
 
 function createAgentStreamResult(stream: ReadableStream<Uint8Array>): AgentStreamResult {

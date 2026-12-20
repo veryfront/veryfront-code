@@ -31,7 +31,10 @@ import {
   RUNTIME_MODE_HEADER,
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
-import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import {
+  inheritTerminalRunControl,
+  isTerminalRunToolName,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -57,11 +60,8 @@ import { clearProjectDiscoveryCacheForScope } from "./api/project-discovery.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent } from "#veryfront/agent";
 import type { AgentMcpServerConfig } from "#veryfront/agent/types.ts";
-import {
-  createRemoteMCPToolSource,
-  type RemoteToolSource,
-  type ToolDefinition,
-} from "#veryfront/tool";
+import { type RemoteToolSource, type ToolDefinition } from "#veryfront/tool";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
   renamedPlatformToolNameCounterpart,
   resolveRenamedPlatformToolName,
@@ -939,14 +939,18 @@ export async function withVeryfrontPlatformRemoteTools(input: {
             detail: "Terminal tool context does not match the source run",
           });
         }
-        return await source.executeTool(name, args, {
-          ...context,
-          projectId,
-          runId,
-          authToken,
-          agentId,
-          runIdBindsToolAuthorization: true,
-        });
+        return await source.executeTool(
+          name,
+          args,
+          inheritTerminalRunControl(context, {
+            ...context,
+            projectId,
+            runId,
+            authToken,
+            agentId,
+            runIdBindsToolAuthorization: true,
+          }),
+        );
       },
     }));
   }
@@ -1140,7 +1144,7 @@ async function withExplicitVeryfrontStudioRemoteTools(input: {
       policy: createMcpToolPolicyGate(withPlatformMcpPolicyAliases(server.toolPolicy)),
       remoteConfig,
       source: createLivePlatformMcpSource(
-        ownStudioSource(createRemoteMCPToolSource(remoteConfig)),
+        ownStudioSource(createHostRemoteMCPToolSource(remoteConfig)),
         {
           runId: input.currentRunId,
           runIdBindsToolAuthorization: true,

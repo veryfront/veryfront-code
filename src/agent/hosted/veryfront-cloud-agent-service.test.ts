@@ -20,13 +20,13 @@ import {
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { SandboxShellToolsProviderName } from "#veryfront/extensions/sandbox/index.ts";
 import {
-  createRemoteMCPToolSource,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   tool,
   toolRegistry,
 } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { __resetLogRecordEmitterForTests } from "#veryfront/utils/logger/logger.ts";
@@ -315,7 +315,7 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
 
   assertStrictEquals(
     getRemoteToolSourceFactory({ options: {} } as never),
-    createRemoteMCPToolSource,
+    createHostRemoteMCPToolSource,
   );
 });
 

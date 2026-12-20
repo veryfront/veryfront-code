@@ -31,10 +31,8 @@ import {
 import { hostedTerminalToolSourceFactory } from "../hosted/terminal-credential.ts";
 import { createConnectedLocalWriterVerifier } from "../service/auth.ts";
 import { createLivePlatformMcpSource } from "../platform-mcp-tool-source.ts";
-import {
-  createRemoteMCPToolSourceFactoryWithTransport,
-  type RemoteToolSource,
-} from "#veryfront/tool";
+import { type RemoteToolSource } from "#veryfront/tool";
+import { createHostRemoteMCPToolSourceFactoryWithTransport } from "#veryfront/tool/remote-mcp.ts";
 import { runWithExactRuntimeRemoteToolSources } from "../runtime/remote-tool-source-context.ts";
 import { runWithRecoveryToolExecutionPolicy } from "#veryfront/runtime/execution-ownership-guard.ts";
 import {
@@ -72,7 +70,7 @@ export function createConnectedLocalPlatformTools(
 ) {
   const verify = createConnectedLocalWriterVerifier(apiUrl);
   const endpoint = `${apply(replace, apiUrl, [/\/$/, ""])}/mcp`;
-  const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+  const createSource = createHostRemoteMCPToolSourceFactoryWithTransport({
     trustedEndpoints: [endpoint],
     requestFetch: transport,
   });

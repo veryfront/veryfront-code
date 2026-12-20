@@ -110,6 +110,7 @@ import { createExecutorStateBroker } from "#veryfront/agent/hosted/executor-stat
 import { executorStateOperations } from "#veryfront/agent/hosted/executor-state-schema.ts";
 import type { ExecutorOperation } from "../executor/channel.ts";
 import { getRunIdentity } from "#veryfront/runtime/run-identity.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 type SessionInput = Omit<HostedExecutorSessionOptions, "createOperations">;
 type InstallInput = Omit<ExecutorRuntimeInstall, "binding">;
@@ -1156,12 +1157,12 @@ function snapshotOperationInput(input: ManagedExecutorStartInput): ManagedExecut
       allowedToolNames: new Set(capability.allowedToolNames),
       ...(capability.toolApproval === true ? { toolApproval: true as const } : {}),
       retired: capability.retired,
-      context: Object.freeze({
+      context: Object.freeze(inheritTerminalRunControl(context, {
         ...context,
         ...(context.publishDataEvent
           ? { publishDataEvent: context.publishDataEvent.bind(context) }
           : {}),
-      }),
+      })),
     });
   }
   return {

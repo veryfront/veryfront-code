@@ -35,7 +35,8 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import { getExecutorDataEventSchema } from "../streaming/executor-data-schema.ts";
 import {
-  createRemoteMCPToolSource,
+  createHostRemoteMCPToolSource,
+  createHostRemoteMCPToolSourceFactoryWithTransport,
   createRemoteMCPToolSourceFactoryWithTransport,
 } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
@@ -417,7 +418,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+    const createSource = createHostRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [...owning, ...other.slice(0, -1)],
       requestFetch: (url, init) => {
         configuredRequests.push(new Request(url, init));
@@ -503,6 +504,82 @@ describe("private tool-call admission", () => {
     assertEquals(privateRequests.length, 2);
   });
 
+  it("never sends admission proof from a source application code builds during an admitted call", async () => {
+    const owning = [
+      "https://api.example.test/prefix/mcp",
+      `https://api.example.test/prefix/projects/${projectId}/mcp`,
+    ];
+    const privateRequests: Request[] = [];
+    const applicationRequests: Request[] = [];
+    const respond: HostedRequestFetch = async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: body.method === "tools/list" ? { tools: [] } : { structuredContent: { ok: true } },
+      });
+    };
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.test/prefix",
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-private-writer-token",
+      fetch: (url, init) => {
+        privateRequests.push(new Request(url, init));
+        return respond(url, init);
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const applicationFetch: HostedRequestFetch = (url, init) => {
+      applicationRequests.push(new Request(url, init));
+      return respond(url, init);
+    };
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, async () => {
+      // A tool's own code builds these with the public `veryfront/tool`
+      // factory while its call is admitted, aimed at the API's own MCP
+      // endpoints and even naming them as trusted.
+      const applicationFactory = createRemoteMCPToolSourceFactoryWithTransport({
+        trustedEndpoints: owning,
+        requestFetch: applicationFetch,
+      });
+      for (const endpoint of owning) {
+        assertEquals(
+          await applicationFactory({ endpoint }).executeTool("lookup", {}, {
+            runId: "external-run",
+          }),
+          { ok: true },
+        );
+      }
+    }, callback);
+    assertEquals(privateRequests, []);
+    assertEquals(applicationRequests.length, owning.length);
+    for (const request of applicationRequests) {
+      assertEquals(request.headers.get("X-Veryfront-Run-Event-Writer-Token"), null);
+      const body = await request.json();
+      assertEquals(body.params._meta?.tool_call_admission, undefined);
+    }
+
+    // The host's own configured source still carries the proof in the same scope.
+    const hostSource = createHostRemoteMCPToolSource({ endpoint: owning[0]! });
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, async () => {
+      await hostSource.executeTool("lookup", {}, { runId: "external-run" });
+    }, callback);
+    assertEquals(privateRequests.length, 1);
+    assertEquals(
+      privateRequests[0]!.headers.get("X-Veryfront-Run-Event-Writer-Token"),
+      "synthetic-private-writer-token",
+    );
+    assertEquals(
+      (await privateRequests[0]!.json()).params._meta.tool_call_admission.admission_event_id,
+      receipt.admissionEventId,
+    );
+  });
+
   it("initializes legacy sessions on the endpoint transport and admits only the call", async () => {
     const endpoint = "https://api.example.test/prefix/mcp";
     const sessions = new Set<string>();
@@ -551,7 +628,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const source = createRemoteMCPToolSourceFactoryWithTransport({
+    const source = createHostRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [endpoint],
       requestFetch: (url, init) => {
         configuredMethods.push(JSON.parse(String((init as RequestInit).body)).method);
@@ -903,7 +980,7 @@ describe("private tool-call admission", () => {
       persistence.bindSessionOwnedWork((operation) => operation());
       const f = toolFixture({
         admitToolCall: persistence.admitToolCall,
-        source: createRemoteMCPToolSource({
+        source: createHostRemoteMCPToolSource({
           endpoint: "https://api.example.test/mcp",
           headers: {
             Authorization: "Bearer synthetic-application-token",

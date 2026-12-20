@@ -26,7 +26,6 @@ import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
-  createRemoteMCPToolSource,
   createToolsFromHostDefinitions,
   type HostToolSet,
   type HostToolTraceAttributes,
@@ -39,6 +38,7 @@ import {
   traceHostTools,
   type TraceHostToolsOptions,
 } from "#veryfront/tool";
+import { createHostRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
   type DefaultResearchArtifactContext,
   fetchLatestConversationUserText,
@@ -92,6 +92,7 @@ import {
   FORM_INPUT_TOOL_ID,
   LOAD_SKILL_TOOL_ID,
 } from "../platform-tool-names.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const arrayIncludes = Array.prototype.includes;
@@ -837,7 +838,7 @@ function withHostedKnowledgeExecutionContext(
   const releaseId = knowledgeContextValue(taskContext, "releaseId");
   const environmentName = knowledgeContextValue(taskContext, "environmentName");
   const apiUrl = knowledgeContextValue(taskContext, "apiUrl");
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     authToken: typeof authToken === "string" && authToken ? authToken : undefined,
     apiUrl: typeof apiUrl === "string" && apiUrl ? apiUrl : undefined,
@@ -849,7 +850,7 @@ function withHostedKnowledgeExecutionContext(
       ? environmentName
       : undefined,
     branch: branch ?? null,
-  };
+  });
 }
 
 function createHostedKnowledgeSource(
@@ -1134,7 +1135,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     : sortedLocalTools;
   const createRemoteToolSource = "remoteToolSources" in input
     ? undefined
-    : input.createRemoteToolSource ?? createRemoteMCPToolSource;
+    : input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
 
   const configuredRemoteToolSources = "remoteToolSources" in input
     ? mapValues(input.remoteToolSources, (source) => {
@@ -1552,7 +1553,7 @@ async function prepareOwnedHostedChatRuntimeToolAssembly<
   configDerivedSelector: boolean,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
   const owner = createRemoteToolSourceOwner();
-  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const createSource = input.createRemoteToolSource ?? createHostRemoteMCPToolSource;
   try {
     const result = await prepareHostedChatRuntimeToolAssemblyInternal({
       ...input,
