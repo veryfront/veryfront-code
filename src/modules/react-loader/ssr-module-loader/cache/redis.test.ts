@@ -5,6 +5,9 @@ import { denoAdapter } from "#veryfront/platform/adapters/runtime/deno/index.ts"
 import { type CacheBackend, CacheBackends } from "#veryfront/cache/backend.ts";
 import { SSRCacheManager } from "../ssr-cache-manager.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
+import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 
 const API_CACHE_KEY_MAX_LENGTH = 512;
 const SSR_MODULE_CACHE_PREFIX = "ssr-module";
@@ -76,6 +79,114 @@ describe("SSR distributed cache keys", () => {
       );
     } finally {
       CacheBackends.ssrModule = originalSSRModuleBackend;
+    }
+  });
+});
+
+describe("SSR distributed cache batched reads", () => {
+  function inProject<T>(projectId: string, token: string, fn: () => Promise<T>): Promise<T> {
+    return runWithRuntimeRequestContext(
+      { projectSlug: projectId, projectId, token, productionMode: true },
+      fn,
+    );
+  }
+
+  function scopedBackend(options: { failBatch?: boolean } = {}) {
+    const calls: Array<{ project: string | null; keys: string[] }> = [];
+    const backend: CacheBackend = {
+      type: "api",
+      get(key) {
+        const { projectRef } = resolveCacheRequestAuthority();
+        calls.push({ project: projectRef, keys: [key] });
+        return Promise.resolve(`code of ${key} for ${projectRef}`);
+      },
+      getBatch(keys) {
+        const { projectRef } = resolveCacheRequestAuthority();
+        calls.push({ project: projectRef, keys: [...keys] });
+        if (options.failBatch) return Promise.reject(new Error("batch endpoint down"));
+        return Promise.resolve(
+          new Map(keys.map((key) => [key, `code of ${key} for ${projectRef}`])),
+        );
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    return { backend, calls };
+  }
+
+  it("batches and shares reads within one request and project", async () => {
+    const { backend, calls } = scopedBackend();
+    const original = CacheBackends.ssrModule;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?batched-read-test");
+      const codes = await inProject("project-a", "token-a", () =>
+        runWithCacheBatching(async () => {
+          const first = await Promise.all(["k1", "k2", "k1"].map(redis.getFromRedis));
+          return [...first, await redis.getFromRedis("k2")];
+        }));
+
+      assertEquals(codes, [
+        "code of k1 for project-a",
+        "code of k2 for project-a",
+        "code of k1 for project-a",
+        "code of k2 for project-a",
+      ]);
+      assertEquals(calls, [{ project: "project-a", keys: ["k1", "k2"] }]);
+    } finally {
+      CacheBackends.ssrModule = original;
+    }
+  });
+
+  it("never serves one project's or credential's read to another", async () => {
+    const { backend, calls } = scopedBackend();
+    const original = CacheBackends.ssrModule;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?scoped-read-test");
+      const [a, b, otherToken] = await runWithCacheBatching(() =>
+        Promise.all([
+          inProject("project-a", "token-a", () => redis.getFromRedis("shared-key")),
+          inProject("project-b", "token-b", () => redis.getFromRedis("shared-key")),
+          inProject("project-a", "token-c", () => redis.getFromRedis("shared-key")),
+        ])
+      );
+
+      assertEquals(a, "code of shared-key for project-a");
+      assertEquals(b, "code of shared-key for project-b");
+      assertEquals(otherToken, "code of shared-key for project-a");
+      assertEquals(calls.length, 3, "each authority must make its own read");
+      assertEquals(calls.map((call) => call.project).sort(), [
+        "project-a",
+        "project-a",
+        "project-b",
+      ]);
+    } finally {
+      CacheBackends.ssrModule = original;
+    }
+  });
+
+  it("treats a failed batch as misses and lets a later read try again", async () => {
+    const { backend, calls } = scopedBackend({ failBatch: true });
+    const original = CacheBackends.ssrModule;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?failed-batch-test");
+      const [failed, retried] = await inProject(
+        "project-a",
+        "token-a",
+        () =>
+          runWithCacheBatching(async () => [
+            await Promise.all([redis.getFromRedis("k1"), redis.getFromRedis("k2")]),
+            await redis.getFromRedis("k1"),
+          ]),
+      );
+
+      assertEquals(failed, [null, null]);
+      assertEquals(retried, "code of k1 for project-a");
+      assertEquals(calls.map((call) => call.keys), [["k1", "k2"], ["k1"]]);
+    } finally {
+      CacheBackends.ssrModule = original;
     }
   });
 });

@@ -6,6 +6,9 @@ import { CacheBackends, createDistributedCodeCacheAccessor } from "#veryfront/ca
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { isDevelopment } from "#veryfront/platform/environment.ts";
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
 const SSR_MODULE_CACHE_PREFIX = "ssr-module";
@@ -88,6 +91,69 @@ async function getDistributedCacheKey(cacheKey: string): Promise<string> {
   return `${SHA256_KEY_PREFIX}${await computeHash(fullyPrefixedKey)}`;
 }
 
+type CodeCacheGateway = NonNullable<Awaited<ReturnType<typeof getDistributedCodeCache>>>;
+
+/** Reads one request made under one cache authority: what it asked for, and what is queued. */
+interface ScopedReads {
+  reads: Map<string, Promise<string | null>>;
+  queue: Array<{ key: string; resolve: (code: string | null) => void }>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const BATCH_DELAY_MS = 1;
+const readsByRequest = new WeakMap<object, Map<string, ScopedReads>>();
+
+/**
+ * The reads of the current request under the authority the backend would use.
+ *
+ * A render reaches the same module through many import paths and many loads,
+ * and its siblings ask for their modules at about the same time. Sharing reads
+ * per request and authority turns that into one batched request per wave, and
+ * never serves one project's or credential's entry to another. Outside a
+ * request scope, or without a project, reads go one by one as before.
+ */
+function scopedReads(gateway: CodeCacheGateway): ScopedReads | null {
+  const request = getRequestCacheContext();
+  if (!request) return null;
+  const authority = resolveCacheRequestAuthority();
+  const scope = buildImmutableL1Scope(gateway.type, authority);
+  if (scope === null) return null;
+  const scopeKey = `${authority.tokenSource}\u0000${scope}`;
+
+  let byScope = readsByRequest.get(request);
+  if (!byScope) {
+    byScope = new Map();
+    readsByRequest.set(request, byScope);
+  }
+  let reads = byScope.get(scopeKey);
+  if (!reads) {
+    reads = { reads: new Map(), queue: [], timer: null };
+    byScope.set(scopeKey, reads);
+  }
+  return reads;
+}
+
+async function flushReads(gateway: CodeCacheGateway, reads: ScopedReads): Promise<void> {
+  reads.timer = null;
+  const queue = reads.queue;
+  reads.queue = [];
+  const keys = queue.map((read) => read.key);
+
+  let results: Map<string, string | null>;
+  try {
+    results = keys.length === 1
+      ? new Map([[keys[0]!, await gateway.getCode(keys[0]!)]])
+      : await gateway.getCodeBatch(keys);
+  } catch (error) {
+    // A failed read is a miss, so the module is rebuilt. Forget it, so a later
+    // read in this request may try the cache again.
+    logger.debug("Distributed cache batch get failed", { keys: keys.length, error });
+    for (const key of keys) reads.reads.delete(key);
+    results = new Map();
+  }
+  for (const read of queue) read.resolve(results.get(read.key) ?? null);
+}
+
 /**
  * Get code from distributed cache with automatic detokenization.
  * The TokenizingCacheGateway handles replacing __VF_CACHE_DIR__ tokens with local paths.
@@ -97,8 +163,19 @@ export async function getFromRedis(cacheKey: string): Promise<string | null> {
   if (!gateway) return null;
 
   try {
+    const key = await getDistributedCacheKey(cacheKey);
+    const reads = scopedReads(gateway);
     // Use getCode() for automatic detokenization
-    return await gateway.getCode(await getDistributedCacheKey(cacheKey));
+    if (!reads) return await gateway.getCode(key);
+
+    const existing = reads.reads.get(key);
+    if (existing) return await existing;
+    const read = new Promise<string | null>((resolve) => {
+      reads.queue.push({ key, resolve });
+      reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
+    });
+    reads.reads.set(key, read);
+    return await read;
   } catch (error) {
     logger.debug("Distributed cache get failed", { key: cacheKey, error });
     return null;
@@ -127,7 +204,10 @@ export async function setInRedis(
 
   try {
     // Use setCode() for automatic tokenization
-    await gateway.setCode(await getDistributedCacheKey(cacheKey), code, ttl);
+    const key = await getDistributedCacheKey(cacheKey);
+    await gateway.setCode(key, code, ttl);
+    // Later reads in this request see what it wrote, not what it read before.
+    scopedReads(gateway)?.reads.set(key, Promise.resolve(code));
   } catch (error) {
     logger.debug("Distributed cache set failed", { key: cacheKey, error });
   }
