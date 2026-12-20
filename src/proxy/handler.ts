@@ -184,6 +184,13 @@ export interface ProxyContext {
   requestAuthority?: string;
   parsedDomain: ParsedDomain;
   isLocalProject: boolean;
+  /**
+   * The request passed a protected Preview environment's access gate as a
+   * verified principal, so its response may name the source snapshot it was
+   * rendered from (`x-veryfront-source-snapshot`). Every other response has
+   * that header stripped.
+   */
+  discloseSourceSnapshot?: boolean;
   error?: {
     status: number;
     message: string;
@@ -207,6 +214,8 @@ type ResolvedProjectMetadata =
     environmentId?: string;
     environmentName?: string;
     signedInternalControlPlaneRequest?: boolean;
+    /** A protected environment's gate verified the caller's principal. */
+    passedAccessGate?: boolean;
   }
   | {
     error: {
@@ -879,6 +888,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       environmentId: matchingEnv?.id,
       environmentName: matchingEnv?.name,
       signedInternalControlPlaneRequest,
+      passedAccessGate: matchingEnv.protected === true && !signedInternalControlPlaneRequest,
     };
   }
 
@@ -1009,6 +1019,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           environmentId: routingEnv?.id,
           environmentName: routingEnv?.name,
           signedInternalControlPlaneRequest,
+          passedAccessGate: accessEnv.protected === true && !signedInternalControlPlaneRequest,
         };
       },
     );
@@ -1070,6 +1081,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       );
     }
     let signedInternalControlPlaneRequest = false;
+    let passedPreviewAccessGate = false;
 
     const verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding = async (
       resolvedProjectSlug,
@@ -1493,6 +1505,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
+        passedPreviewAccessGate = resolved.passedAccessGate === true;
 
         if (projectId) {
           logger?.info("Resolved preview project", {
@@ -1607,6 +1620,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       requestAuthority,
       parsedDomain,
       isLocalProject,
+      ...(passedPreviewAccessGate && { discloseSourceSnapshot: true }),
     };
   }
 

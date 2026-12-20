@@ -644,6 +644,8 @@ export async function upCommand(
         // "gated" means only the access gate answered: the app itself was
         // never observed serving, which automation must be able to see.
         urlVerification: result.urlVerification,
+        // Only "confirmed" means Preview served the source just pushed.
+        sourceMatch: result.sourceMatch,
         warnings: warnings.map(({ code, message }) => ({ code, message })),
         nextCommand: "veryfront deploy",
       },
@@ -651,13 +653,22 @@ export async function upCommand(
     return;
   }
 
-  // The probe cannot yet tell the pushed source from the previous one, so the
-  // output never claims the new code is live.
+  // Only a confirmed source match may claim the new code is live.
   logSuccess(`Pushed ${result.projectSlug} to Preview`);
   console.log();
   console.log(`  Studio:  ${brand(studioUrl)}`);
   console.log(`  Preview: ${brand(result.url)}`);
-  if (result.urlVerification === "responded") {
+  if (result.sourceMatch === "confirmed") {
+    console.log(`  ${dim("Preview serves the pushed source.")}`);
+  } else if (result.sourceMatch === "unconfirmed") {
+    console.log(
+      `  ${
+        dim(
+          "Preview URL responds, but the pushed source is not confirmed yet; it may take a moment to appear.",
+        )
+      }`,
+    );
+  } else if (result.urlVerification === "responded") {
     console.log(`  ${dim("Preview URL responds; new source may take a moment to appear.")}`);
   }
   console.log();

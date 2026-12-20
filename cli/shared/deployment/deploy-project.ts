@@ -7,7 +7,7 @@ import {
   getEnvironmentConfig,
 } from "veryfront/config";
 import { runtime } from "#cli/runtime-adapter";
-import { createFileSystem, isNotFoundError } from "veryfront/platform";
+import { createFileSystem, isNotFoundError, SOURCE_SNAPSHOT_HEADER } from "veryfront/platform";
 import { join, relative, resolve } from "veryfront/platform/path";
 import { isWithinDirectory, normalizePath } from "veryfront/utils";
 import {
@@ -82,10 +82,11 @@ import {
   type DeployDeployment,
   type DeployEnvironment,
   type DeploymentRoutingConvergence,
+  type DeployProjectRecord,
   type DeployRelease,
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
-import type { DeployResult, LiveSourceResult } from "./result.ts";
+import type { DeployResult, LiveSourceResult, SourceMatch } from "./result.ts";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
 export interface DeployProjectRequest {
@@ -175,6 +176,8 @@ export interface DeployPollingPolicy {
   assetManifestTimeoutMs?: number;
   environmentPollIntervalMs?: number;
   environmentTimeoutMs?: number;
+  /** How long `up` waits for Preview to serve the pushed source. */
+  sourceMatchTimeoutMs?: number;
 }
 
 export type DeployStepName =
@@ -1755,6 +1758,126 @@ export type EnvironmentReadiness =
   | Readonly<{ kind: "unprobed" }>
   | Readonly<{ kind: "gated"; url: string; status: number }>;
 
+const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Whether Preview serves the source just pushed.
+ *
+ * The expected value is the renderer's own fingerprint of the branch as the API
+ * lists it now; the served value is the `x-veryfront-source-snapshot` header,
+ * which the proxy only sends past a protected Preview's access gate. A branch
+ * that no longer holds the pushed source (someone pushed since) cannot confirm
+ * this push. A failure to read either side reports `unavailable`: by now the
+ * push has landed, and this check only decides how the result is worded.
+ */
+async function confirmLiveSource(input: {
+  controlPlane: DeployControlPlane;
+  project: DeployProjectRecord;
+  branch: string;
+  sourceDigest: string;
+  readiness: EnvironmentReadiness;
+  target: EnvironmentReadinessTarget;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}): Promise<SourceMatch> {
+  if (
+    input.readiness.kind !== "served" || !input.controlPlane.getBranchSourceSnapshot ||
+    !findSourceProbe(input.target)
+  ) {
+    return "unavailable";
+  }
+  // One budget covers reading the branch and polling Preview.
+  const timeoutMs = finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
+  const deadline = Date.now() + timeoutMs;
+  let branchSource: Awaited<ReturnType<NonNullable<DeployControlPlane["getBranchSourceSnapshot"]>>>;
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Race the read as well as aborting it: a client that ignores the signal
+  // still cannot hold `up` past the budget.
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new Error("Branch source read timed out"));
+    }, timeoutMs);
+  });
+  try {
+    branchSource = await Promise.race([
+      input.controlPlane.getBranchSourceSnapshot(input.project, input.branch, abort.signal),
+      timedOut,
+    ]);
+  } catch {
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
+  }
+  if (branchSource.sourceDigest !== input.sourceDigest) return "unconfirmed";
+  const expected = branchSource.snapshot;
+  if (expected === undefined) return "unavailable";
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) return "unconfirmed";
+  return await waitForServedSource(input.target, expected, {
+    pollIntervalMs: input.pollIntervalMs,
+    timeoutMs: remainingMs,
+  });
+}
+
+function finitePositiveMs(value: number | undefined, fallback: number): number {
+  return value === undefined || !Number.isFinite(value) ? fallback : Math.max(1, Math.trunc(value));
+}
+
+/** The probe that passes the access gate; only its responses can name a snapshot. */
+function findSourceProbe(
+  target: EnvironmentReadinessTarget,
+): EnvironmentReadinessProbe | undefined {
+  return buildEnvironmentReadinessProbes(target).find((candidate) => candidate.authenticate);
+}
+
+/**
+ * Poll the authenticated probe until Preview names `expected` as the source
+ * snapshot it served, or the timeout passes. A served or redirected response
+ * that names no snapshot means this Preview does not expose one there, so
+ * waiting cannot help.
+ */
+export async function waitForServedSource(
+  target: EnvironmentReadinessTarget,
+  expected: string,
+  options: { pollIntervalMs?: number; timeoutMs?: number } = {},
+): Promise<SourceMatch> {
+  const probe = findSourceProbe(target);
+  if (!probe) return "unavailable";
+  const pollIntervalMs = finitePositiveMs(
+    options.pollIntervalMs,
+    DEFAULT_ENVIRONMENT_POLL_INTERVAL_MS,
+  );
+  const timeoutMs = finitePositiveMs(options.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
+  const deadline = Date.now() + timeoutMs;
+  const headers = new Headers({
+    "Cache-Control": "no-cache",
+    Cookie: `authToken=${target.environmentAccessToken ?? target.apiToken}`,
+  });
+
+  for (;;) {
+    try {
+      const response = await fetch(probe.url, {
+        method: "GET",
+        redirect: "manual",
+        headers,
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      });
+      const served = response.headers.get(SOURCE_SNAPSHOT_HEADER);
+      const answered = response.status >= 200 && response.status < 400;
+      await cancelResponseBody(response);
+      if (answered && served === null) return "unavailable";
+      if (answered && served === expected) return "confirmed";
+    } catch {
+      // A dropped poll is retried until the deadline like a stale answer.
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return "unconfirmed";
+    await wait(Math.min(pollIntervalMs, remainingMs));
+  }
+}
+
 export async function waitForEnvironmentReady(
   target: EnvironmentReadinessTarget,
   options: { pollIntervalMs?: number; timeoutMs?: number } = {},
@@ -2301,14 +2424,34 @@ export function createDeployProject(options: {
             message: urlWarning,
           });
         }
-        return { environmentUrl, readiness };
+        // `access` is assigned inside the step callback, which narrowing cannot see.
+        return { environmentUrl, readiness, access: access as EnvironmentAccess };
       };
 
       if (liveSource) {
-        const { environmentUrl, readiness } = await waitForEnvironmentUrl(
+        const { environmentUrl, readiness, access } = await waitForEnvironmentUrl(
           project!.slug,
           "up",
         );
+        const sourceMatch = await confirmLiveSource({
+          controlPlane,
+          project: project!,
+          branch,
+          sourceDigest: source.sourceDigest,
+          readiness,
+          target: {
+            projectSlug: project!.slug,
+            environmentName: environment.name,
+            url: environmentUrl,
+            route: readinessRoute,
+            protected: environment.protected,
+            apiToken: config.apiToken,
+            retry: "up",
+            ...(access.kind === "exchanged" ? { environmentAccessToken: access.token } : {}),
+          },
+          pollIntervalMs: polling.environmentPollIntervalMs,
+          timeoutMs: polling.sourceMatchTimeoutMs,
+        });
 
         return {
           kind: "live-source",
@@ -2318,11 +2461,10 @@ export function createDeployProject(options: {
             environment: environment.name,
             environmentId: environment.id,
             url: environmentUrl,
-            // A 2xx proves the Preview answers, not that it serves this push:
-            // nothing yet ties the response to source.sourceDigest.
-            // Once Preview responses expose the served revision, compare it
-            // against source.sourceDigest here.
+            // A 2xx proves the Preview answers, not that it serves this push;
+            // sourceMatch is what ties the response to the pushed source.
             urlVerification: readiness.kind === "served" ? "responded" : readiness.kind,
+            sourceMatch,
             protected: environment.protected,
             commitSha: source.commitSha,
             sourceDigest: source.sourceDigest,
