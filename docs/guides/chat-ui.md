@@ -5,10 +5,10 @@ order: 270
 ---
 
 Use this guide to add a chat interface to an AG-UI route. Use the `Chat`
-component and the `useChat` hook, both from `veryfront/chat`: `useChat()` talks
-to `/api/ag-ui` by default, and `<Chat chat={chat} />` renders it. Start with
-the preset `Chat` component. Move to composition only when you need layout
-control.
+component and the `useChat` hook, both from `veryfront/chat`: `useChat()` holds
+the chat's state and talks to `/api/ag-ui` by default, and
+`<Chat chat={chat} />` renders it. Start with the preset `Chat` component. Move
+to composition only when you need layout control.
 
 For headless state, see [Chat hooks](./chat-hooks.md).
 
@@ -41,8 +41,11 @@ export default function ChatPage() {
 }
 ```
 
-`useChat()` connects to `/api/ag-ui` by default. `Chat` renders the composer,
-message list, loading state, and scroll behavior.
+`useChat()` holds the chat's state: the messages, the composer input, and
+whether a reply is streaming. It connects to `/api/ag-ui` by default. `Chat`
+renders that state as the composer, message list, loading state, and scroll
+behavior. A custom layout reads the same state from the `useChat()` result (see
+[Compose a custom layout](#compose-a-custom-layout)).
 
 The `MarkdownRendererProvider` wrapper is required for readable answers.
 Assistants reply in Markdown, and `veryfront/markdown` presents plain escaped
