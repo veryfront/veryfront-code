@@ -53,6 +53,8 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
   ["list_project_webhook_runs", "list_webhook_runs"],
   ["finalize", "finalize_run"],
   ["heartbeat_sandbox", "create_sandbox_heartbeat"],
+  ["list_trash", "list_trash_items"],
+  ["restore_from_trash", "restore_trash_item"],
   ["get_sandbox_readiness", "check_sandbox_readiness"],
   ["get_sandbox_health", "check_sandbox_health"],
   ["get_sandbox_environment", "list_sandbox_environment_variables"],
