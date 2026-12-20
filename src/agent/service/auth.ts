@@ -858,6 +858,24 @@ function recordVerifiedWriterGrants(
   }
 }
 
+/**
+ * Class of a refused run control (cancel or resume) bearer. Logged, never
+ * returned to the caller, and never paired with the token or a claim value.
+ */
+type RunControlDenialReason =
+  | "malformed"
+  | "config"
+  | "signature"
+  | "expired"
+  | "run_mismatch"
+  | "binding"
+  | "scope";
+
+/** `null` when a verified bearer carries the operation's authority, else `"scope"`. */
+function authorityDenial(authorized: boolean): RunControlDenialReason | null {
+  return authorized ? null : "scope";
+}
+
 /** Create hosted service auth. */
 export function createHostedServiceAuth(
   options: HostedServiceAuthOptions,
@@ -986,14 +1004,15 @@ export function createHostedServiceAuth(
    * Cancel and resume share every step up to the per-operation claim rules:
    * the same thenable-inheritance guards, the same configured public key, the
    * same RS256-pinned verification, and the same exact-run binding that closes
-   * the gap between verifying a token and acting on it. Returns `null` for any
-   * failure so a caller cannot distinguish a missing key from a bad signature.
+   * the gap between verifying a token and acting on it. Returns the class of
+   * refusal for any failure. The class is only logged; the caller still sees a
+   * plain `false`, so it cannot distinguish a missing key from a bad signature.
    */
   async function readRunControlClaims(
     input: { token: string; runId: string },
     operationLabel: string,
   ): Promise<
-    | null
+    | RunControlDenialReason
     | {
       binding: { audience: unknown; type: unknown };
       serverId: unknown;
@@ -1006,16 +1025,16 @@ export function createHostedServiceAuth(
       read: (key: PropertyKey, required?: boolean) => unknown;
     }
   > {
-    if (!isSafeHostedJwtVerificationEnvironment(input)) return null;
+    if (!isSafeHostedJwtVerificationEnvironment(input)) return "malformed";
     const config = options.getConfig();
-    if (!isSafeHostedJwtVerificationEnvironment(config)) return null;
+    if (!isSafeHostedJwtVerificationEnvironment(config)) return "config";
     const token = readOwnDataProperty(input, "token", `${operationLabel} request`);
     const runId = readOwnDataProperty(input, "runId", `${operationLabel} request`);
     const publicKey = readOwnDataProperty(config, "OAUTH_PUBLIC_KEY", "Service config", false);
-    if (
-      typeof publicKey !== "string" || !publicKey ||
-      typeof token !== "string" || !token || typeof runId !== "string" || !runId
-    ) return null;
+    if (typeof publicKey !== "string" || !publicKey) return "config";
+    if (typeof token !== "string" || !token || typeof runId !== "string" || !runId) {
+      return "malformed";
+    }
     const serverId = readOwnDataProperty(
       config,
       "SERVICE_ACCOUNT_VERYFRONT_SERVER_ID",
@@ -1023,11 +1042,16 @@ export function createHostedServiceAuth(
       false,
     );
     const authProvider = await getAuthProvider(options);
-    if (!authProvider || !isSafeHostedJwtVerificationEnvironment(authProvider)) return null;
-    const claims = await authProvider.verifyWithPublicKey(token, publicKey, {
-      algorithms: ["RS256"],
-    });
-    if (!isSafeHostedJwtVerificationEnvironment(claims)) return null;
+    if (!authProvider || !isSafeHostedJwtVerificationEnvironment(authProvider)) return "config";
+    let claims: unknown;
+    try {
+      claims = await authProvider.verifyWithPublicKey(token, publicKey, {
+        algorithms: ["RS256"],
+      });
+    } catch (error) {
+      return error instanceof Error && error.message.includes("expired") ? "expired" : "signature";
+    }
+    if (!isSafeHostedJwtVerificationEnvironment(claims)) return "malformed";
     const read = (key: PropertyKey, required = true) =>
       readOwnDataProperty(claims, key, `${operationLabel} claims`, required);
     // Exact-run binding, then the claims and guards both operations share.
@@ -1036,11 +1060,12 @@ export function createHostedServiceAuth(
     // writer's V2 shape, which is not run control authority).
     const userId = read("userId");
     const exp = read("exp");
-    if (
-      read("runId") !== runId || typeof userId !== "string" || !userId ||
-      typeof exp !== "number" || !NumberIsFinite(exp) || exp * 1000 <= DateNow() ||
-      read("scopes", false) !== undefined
-    ) return null;
+    if (read("runId") !== runId) return "run_mismatch";
+    if (typeof userId !== "string" || !userId) return "malformed";
+    if (typeof exp !== "number" || !NumberIsFinite(exp) || exp * 1000 <= DateNow()) {
+      return "expired";
+    }
+    if (read("scopes", false) !== undefined) return "scope";
     const binding = { audience: read("aud", false), type: readTokenType(token, decodeBase64Url) };
     return {
       binding,
@@ -1055,86 +1080,133 @@ export function createHostedServiceAuth(
     };
   }
 
+  /**
+   * Trace one run control check and log the class of any refusal.
+   *
+   * The log names the operation and the refusal class only, never the token or
+   * a claim value, so a denied Stop or resume is visible without leaking the
+   * bearer (veryfront-issue-inbox#1340).
+   */
+  async function verifyRunControl(
+    operation: "cancel" | "resume",
+    spanName: string,
+    authorize: () => Promise<RunControlDenialReason | null>,
+  ): Promise<boolean> {
+    return await trace(spanName, async () => {
+      let reason: RunControlDenialReason | null;
+      try {
+        reason = await authorize();
+      } catch {
+        // A claim behind an accessor, or another hostile shape, throws from
+        // the own-data reads.
+        reason = "malformed";
+      }
+      if (reason === null) return true;
+      options.logger?.debug?.("Run control token refused", { operation, reason });
+      return false;
+    });
+  }
+
   async function verifyRunCancellationToken(
     input: { token: string; runId: string },
   ): Promise<boolean> {
-    try {
-      const verified = await readRunControlClaims(input, "Cancellation");
-      if (!verified) return false;
-      const { binding, serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
-        verified;
-      if (!matchesTokenBinding(binding, [RUN_CONTROL_BINDING])) return false;
-      // Match the mintRuntimeCancellationAuthToken contracts. The
-      // API authorizes the actor before minting this exact-run server authority.
-      if (actorType === "service_account") {
-        // The project-bound bearer always carries the project service-account
-        // use; every other use (writer, inference) is a different authority and
-        // must not cancel.
-        return tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
+    return await verifyRunControl(
+      "cancel",
+      "auth.verifyRunCancellationToken",
+      () => readRunCancellationDenial(input),
+    );
+  }
+
+  async function readRunCancellationDenial(
+    input: { token: string; runId: string },
+  ): Promise<RunControlDenialReason | null> {
+    const verified = await readRunControlClaims(input, "Cancellation");
+    if (typeof verified === "string") return verified;
+    const { binding, serverId, userId, scope, tokenUse, actorType, serviceAccountId, projectId } =
+      verified;
+    if (!matchesTokenBinding(binding, [RUN_CONTROL_BINDING])) return "binding";
+    // Match the mintRuntimeCancellationAuthToken contracts. The
+    // API authorizes the actor before minting this exact-run server authority.
+    if (actorType === "service_account") {
+      // The project-bound bearer always carries the project service-account
+      // use; every other use (writer, inference) is a different authority and
+      // must not cancel.
+      return authorityDenial(
+        tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
           typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
           userId === serviceAccountId && typeof projectId === "string" && projectId.length > 0 &&
-          hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES);
-      }
-      // A projectless bearer never names a service account or a project.
-      if (
-        actorType !== undefined || serviceAccountId !== undefined || projectId !== undefined
-      ) return false;
-      // The cancellation-only bearer: its own use and an empty scope. Session
-      // scopes under this use, or this use's empty scope without it, are not
-      // a shape the API mints.
-      if (tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE) {
-        return hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES);
-      }
-      // The legacy projectless bearer is a plain user session, which carries
-      // no `tokenUse` at all.
-      return tokenUse === undefined &&
-        hasExactCancellationScopes(scope, AUTHENTICATED_USER_CANCELLATION_SCOPES);
-    } catch {
-      return false;
+          hasExactCancellationScopes(scope, PROJECT_CANCELLATION_SCOPES),
+      );
     }
+    // A projectless bearer never names a service account or a project.
+    if (
+      actorType !== undefined || serviceAccountId !== undefined || projectId !== undefined
+    ) return "scope";
+    // The cancellation-only bearer: its own use and an empty scope. Session
+    // scopes under this use, or this use's empty scope without it, are not
+    // a shape the API mints.
+    if (tokenUse === PROJECTLESS_RUN_CANCELLATION_TOKEN_USE) {
+      return authorityDenial(
+        hasExactCancellationScopes(scope, PROJECTLESS_RUN_CANCELLATION_SCOPES),
+      );
+    }
+    // The legacy projectless bearer is a plain user session, which carries
+    // no `tokenUse` at all.
+    return authorityDenial(
+      tokenUse === undefined &&
+        hasExactCancellationScopes(scope, AUTHENTICATED_USER_CANCELLATION_SCOPES),
+    );
   }
 
   async function verifyRunResumeToken(
     input: { token: string; runId: string },
   ): Promise<boolean> {
-    try {
-      const verified = await readRunControlClaims(input, "Resume");
-      if (!verified) return false;
-      const {
-        binding,
-        serverId,
-        userId,
-        scope,
-        tokenUse,
-        actorType,
-        serviceAccountId,
-        projectId,
-        read,
-      } = verified;
-      if (!matchesTokenBinding(binding, [RUN_BINDING])) return false;
-      const grantId = read("grantId", false);
-      if (
-        actorType !== "service_account" || userId !== serviceAccountId ||
-        typeof projectId !== "string" || !projectId ||
-        !hasExactCancellationScopes(scope, RUN_RESUME_SCOPES, "Resume scopes")
-      ) return false;
-      // The run-scoped shape is the actor's own credential for this run, minted
-      // only against a live agent access grant. The API authorizes the actor
-      // before minting it, so the grant is recorded here, not re-derived: no
-      // relation value is required, which keeps the collaborator policy the
-      // API's decision rather than a creator-only rule invented here.
-      if (tokenUse === RUN_SCOPED_SERVICE_ACCOUNT_TOKEN_USE) {
-        return typeof grantId === "string" && grantId.length > 0;
-      }
-      // The project-scoped shape is the `veryfront-server` credential, which
-      // carries no grant. Every other use (the writer, the inference uses) is a
-      // different authority and must not resume.
-      return tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
-        typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
-        grantId === undefined;
-    } catch {
-      return false;
+    return await verifyRunControl(
+      "resume",
+      "auth.verifyRunResumeToken",
+      () => readRunResumeDenial(input),
+    );
+  }
+
+  async function readRunResumeDenial(
+    input: { token: string; runId: string },
+  ): Promise<RunControlDenialReason | null> {
+    const verified = await readRunControlClaims(input, "Resume");
+    if (typeof verified === "string") return verified;
+    const {
+      binding,
+      serverId,
+      userId,
+      scope,
+      tokenUse,
+      actorType,
+      serviceAccountId,
+      projectId,
+      read,
+    } = verified;
+    if (!matchesTokenBinding(binding, [RUN_BINDING])) return "binding";
+    const grantId = read("grantId", false);
+    if (
+      actorType !== "service_account" || userId !== serviceAccountId ||
+      typeof projectId !== "string" || !projectId ||
+      !hasExactCancellationScopes(scope, RUN_RESUME_SCOPES, "Resume scopes")
+    ) return "scope";
+    // The run-scoped shape is the actor's own credential for this run, minted
+    // only against a live agent access grant. The API authorizes the actor
+    // before minting it, so the grant is recorded here, not re-derived: no
+    // relation value is required, which keeps the collaborator policy the
+    // API's decision rather than a creator-only rule invented here.
+    if (tokenUse === RUN_SCOPED_SERVICE_ACCOUNT_TOKEN_USE) {
+      return authorityDenial(typeof grantId === "string" && grantId.length > 0);
     }
+    // The project-scoped shape is the `veryfront-server` credential, which
+    // carries no grant. Every other use (the writer, the inference uses) is a
+    // different authority and must not resume.
+    return authorityDenial(
+      tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
+        typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
+        grantId === undefined,
+    );
   }
 
   async function verifyRunTerminalToken(

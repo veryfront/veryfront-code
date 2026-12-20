@@ -1,0 +1,105 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { createHostedServiceAuth } from "./auth.ts";
+import type { TokenPayload } from "#veryfront/extensions/auth/index.ts";
+import apiRunCancellationContract from "../../../tests/fixtures/contracts/api-run-cancellation-jwt-payload.json" with {
+  type: "json",
+};
+
+// veryfront-issue-inbox#1340 item 4: a refused cancel or resume must leave a
+// span and a log line naming the class of refusal, and never the token.
+const TOKEN = "header.payload.signature-that-must-not-be-logged";
+const FUTURE_EXP = 4_000_000_000;
+const runId = apiRunCancellationContract.projectScoped.payload.runId;
+const serverId = apiRunCancellationContract.projectScoped.payload.serviceAccountId;
+const projectClaims = { ...apiRunCancellationContract.projectScoped.payload, exp: FUTURE_EXP };
+
+type Logged = { message: string; metadata?: Record<string, unknown> };
+
+function observedAuth(verify: () => Promise<Record<string, unknown>>) {
+  const spans: string[] = [];
+  const logs: Logged[] = [];
+  const record = (message: string, metadata?: Record<string, unknown>) =>
+    logs.push({ message, metadata });
+  const auth = createHostedServiceAuth({
+    getConfig: () => ({
+      VERYFRONT_API_URL: "https://api.example.test",
+      OAUTH_PUBLIC_KEY: "test-public-key",
+      SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: serverId,
+    }),
+    authProvider: { verifyWithPublicKey: async () => await verify() as TokenPayload },
+    logger: { debug: record, error: record },
+    trace: async (name, operation) => {
+      spans.push(name);
+      return await operation();
+    },
+  });
+  return { auth, spans, logs };
+}
+
+function deniedReasons(logs: Logged[]): unknown[] {
+  return logs.map((entry) => entry.metadata?.reason);
+}
+
+function assertTokenNotLogged(logs: Logged[]) {
+  assertEquals(JSON.stringify(logs).includes(TOKEN), false, "the token reached a log line");
+}
+
+describe("run control denial observability", () => {
+  const cases: Array<[string, () => Promise<Record<string, unknown>>, string]> = [
+    [
+      "a bad signature",
+      () => Promise.reject(new Error("signature verification failed")),
+      "signature",
+    ],
+    ["an expired token", () => Promise.reject(new Error("jwt expired")), "expired"],
+    ["an expired exp claim", () => Promise.resolve({ ...projectClaims, exp: 1 }), "expired"],
+    [
+      "another run",
+      () => Promise.resolve({ ...projectClaims, runId: "other-run" }),
+      "run_mismatch",
+    ],
+    [
+      "a wrong audience",
+      () => Promise.resolve({ ...projectClaims, aud: "someone-else" }),
+      "binding",
+    ],
+    ["the wrong scope", () => Promise.resolve({ ...projectClaims, scope: ["write"] }), "scope"],
+  ];
+
+  for (const [label, verify, reason] of cases) {
+    it(`traces and logs a cancellation refused for ${label}`, async () => {
+      const { auth, spans, logs } = observedAuth(verify);
+
+      assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), false);
+
+      assertEquals(spans, ["auth.verifyRunCancellationToken"]);
+      assertEquals(deniedReasons(logs), [reason]);
+      assertEquals(logs[0]?.metadata?.operation, "cancel");
+      assertTokenNotLogged(logs);
+    });
+  }
+
+  it("traces and logs a refused resume", async () => {
+    const { auth, spans, logs } = observedAuth(() =>
+      Promise.resolve({ ...projectClaims, runId: "other-run" })
+    );
+
+    assertEquals(await auth.verifyRunResumeToken({ token: TOKEN, runId }), false);
+
+    assertEquals(spans, ["auth.verifyRunResumeToken"]);
+    assertEquals(deniedReasons(logs), ["run_mismatch"]);
+    assertEquals(logs[0]?.metadata?.operation, "resume");
+    assertTokenNotLogged(logs);
+  });
+
+  it("traces an accepted cancellation without a denial log", async () => {
+    const { auth, spans, logs } = observedAuth(() => Promise.resolve(projectClaims));
+
+    assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), true);
+
+    assertEquals(spans, ["auth.verifyRunCancellationToken"]);
+    assertEquals(logs, []);
+  });
+});
