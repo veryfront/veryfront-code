@@ -133,7 +133,9 @@ export interface BrokerRuntimeAgentPrivateAuthority<TAuthorization> {
   readonly projectEventPersistence?: Readonly<ProjectEventPersistence>;
   /**
    * Signed account-agent publication binding; never part of executor data.
-   * Only a broker configured for publication runs accepts it.
+   * Every ingress parses it, but only the canonical broker enforces it: there a
+   * run carrying it is refused unless the deployment opted in to publication
+   * runs and the binding matches the signed run.
    */
   readonly accountAgentPublication?: Readonly<AccountAgentPublicationBinding>;
 }

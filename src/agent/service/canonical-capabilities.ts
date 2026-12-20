@@ -36,9 +36,12 @@ export function createCanonicalCapabilitiesHandler(
     & {
       signal: AbortSignal;
       /**
-       * Run-only compositions must not advertise an agent service.
-       * `"bound-publications"` advertises a broker that serves publication runs
-       * only with the API's signed publication binding.
+       * Account-agent publication protocol to advertise. Omitted or `false`
+       * advertises none, so run-only and single-project compositions never
+       * claim an agent service. `"bound-publications"` advertises version 3:
+       * version 2's single-use admission plus the API's signed publication
+       * binding on every publication dispatch. An API that only speaks version 2
+       * then does not select this broker instead of failing each chat.
        */
       accountAgentExecution?: false | "bound-publications";
       /** Registered captured task/workflow path only; absent profiles advertise no run capability. */
@@ -56,7 +59,6 @@ export function createCanonicalCapabilitiesHandler(
   const { publicKeyPem, audience, projectId, expectedSurface, signal } = input;
   const confirmConfiguration = input.confirmProjectExecutionConfiguration;
   const confirmRun = input.confirmProjectRunExecution;
-  const advertiseAgents = input.accountAgentExecution !== false;
   const boundPublications = input.accountAgentExecution === "bound-publications";
   const configured = input.projectExecutionConfigurationVersion;
   if (
@@ -165,8 +167,7 @@ export function createCanonicalCapabilitiesHandler(
         return Response.json({
           project_id: projectId,
           capabilities: {
-            ...(advertiseAgents ? { account_agent_publications: { version: 2 } } : {}),
-            ...(boundPublications ? { account_agent_publication_binding: { version: 1 } } : {}),
+            ...(boundPublications ? { account_agent_publications: { version: 3 } } : {}),
             ...(runReference && payload.projectRunConfiguration
               ? {
                 project_run_execution: {

@@ -33,10 +33,8 @@ type HandlerOptions<T> = Parameters<typeof createManagedBrokerHandler<T>>[0];
  * Signed canonical admission with API-owned lifecycle, append cursors and persistence.
  * The API consumes the live dispatch once before deployment preparation or allocation.
  * The deployment supplies executor/image/model/tool policy, never application callbacks.
- * This does not advertise a protocol. Account-agent publication runs are refused
- * unless the deployment sets `accountAgentPublications`; then each one must carry
- * the API's signed publication binding for its exact execution home, source,
- * release, agent and person.
+ * This does not advertise a protocol. Publication runs need `accountAgentPublications`
+ * and the API's signed binding to their execution home, release, agent and person.
  */
 export function createCanonicalManagedBrokerHandler<T>(
   options: Omit<HandlerOptions<T>, "prepare"> & {

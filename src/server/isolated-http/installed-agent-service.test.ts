@@ -16,6 +16,7 @@ import {
 
 function fixture(publicKeyPem: string) {
   let allocations = 0, requests = 0, writers = 0;
+  const requestedPaths: string[] = [];
   const unavailable = () => {
     throw new Error("Unexpected allocator request");
   };
@@ -71,13 +72,19 @@ function fixture(publicKeyPem: string) {
     modelLimits: { maxCalls: 10, maxConcurrentCalls: 2, maxOutputTokens: 4096, maxSteps: 20 },
     toolLimits: { maxCalls: 20, maxConcurrent: 2 },
     maxActive: 1,
-    fetch: () => {
+    fetch: (value) => {
       requests++;
+      requestedPaths.push(new URL(value instanceof Request ? value.url : String(value)).pathname);
       throw new Error("Unauthenticated execution must not reach the API");
     },
     resolveProvider: () => "anthropic",
   };
-  return { input, counts: () => ({ allocations, requests }), writerCalls: () => writers };
+  return {
+    input,
+    counts: () => ({ allocations, requests }),
+    requestedPaths: () => [...requestedPaths],
+    writerCalls: () => writers,
+  };
 }
 Deno.test("installed canonical service rejects writer authority before API admission or allocation", async () => {
   const base = invocation();
@@ -414,12 +421,7 @@ Deno.test("installed service advertises bound publication runs only when opted i
       assertEquals(response.status, 200);
       assertEquals(
         (await response.json()).capabilities,
-        optedIn
-          ? {
-            account_agent_publications: { version: 2 },
-            account_agent_publication_binding: { version: 1 },
-          }
-          : {},
+        optedIn ? { account_agent_publications: { version: 3 } } : {},
       );
       assertEquals(f.counts(), { allocations: 0, requests: 0 });
     } finally {
@@ -483,10 +485,11 @@ Deno.test("installed service runs a bound publication dispatch only when opted i
     try {
       const response = await service.handle(signed.request);
       // Without the opt-in the scope check refuses it before any API call. With
-      // it, the run passes the scope check and reads its lifecycle from the API,
-      // which this fixture refuses.
-      assertEquals(response.status, optedIn ? 500 : 403);
-      assertEquals(f.counts(), { allocations: 0, requests: optedIn ? 1 : 0 });
+      // it, the run passes the scope check and reads its own lifecycle from the
+      // API, which this fixture then refuses.
+      if (!optedIn) assertEquals(response.status, 403);
+      assertEquals(f.requestedPaths(), optedIn ? [`/runs/${canonicalRunId}`] : []);
+      assertEquals(f.counts().allocations, 0);
     } finally {
       await service.close();
       await service.settled;

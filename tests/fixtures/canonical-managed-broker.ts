@@ -402,7 +402,6 @@ export async function fixture(input: {
     },
     started,
     runScope,
-    rawBody: JSON.stringify(body),
     close: () => handler.close(),
   };
 }

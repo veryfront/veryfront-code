@@ -21,9 +21,6 @@ export type ManagedBrokerRunScope =
     requestedByUserId: string;
   }>;
 
-const lower = (value: string) => value.toLowerCase();
-const sameId = (left: string, right: string) => lower(left) === lower(right);
-
 /**
  * Decide which owner a signed canonical run belongs to before any API call,
  * admission claim or executor preparation.
@@ -43,7 +40,8 @@ export function resolveManagedBrokerRunScope(
   const run = executor.run;
   const binding = privateAuthority.accountAgentPublication;
   const source = executor.sourceProject ?? run.project;
-  const crossProject = !sameId(source.projectId, run.project.projectId);
+  // Exact comparison, like the broker's other source/execution checks.
+  const crossProject = source.projectId !== run.project.projectId;
   const publicationShaped = crossProject && executor.agentEntrypoint !== undefined;
   if (!publicationShaped && binding === undefined) {
     return Object.freeze({ scopeKind: "project", projectId: run.project.projectId });
@@ -55,9 +53,9 @@ export function resolveManagedBrokerRunScope(
     agentSource.type !== "release" ||
     binding.releaseId !== agentSource.releaseId ||
     binding.agentId !== run.agentId ||
-    !sameId(binding.requestedByUserId, run.requestedByUserId) ||
-    !sameId(binding.executionProjectId, run.project.projectId) ||
-    !sameId(binding.sourceProjectId, source.projectId)
+    binding.requestedByUserId !== run.requestedByUserId ||
+    binding.executionProjectId !== run.project.projectId ||
+    binding.sourceProjectId !== source.projectId
   ) throw denied();
   return Object.freeze({
     scopeKind: "account-agent-publication",

@@ -838,6 +838,10 @@ lifetime. The adapter checks source owner, selected entrypoint, agent, run,
 conversation, message, project and actor bindings before allocation. It preserves
 the signed resume decision and owns persistence cleanup. This adapter alone does
 not register a serving process or advertise the publication protocol.
+SSE output is persisted before forwarding each chunk, and its terminal event
+waits for canonical finalization. Persistence failures cannot acknowledge success.
+Terminal ownership is reserved before request acceptance and retained through
+cancellation or executor expiry, so retirement cannot skip finalization.
 
 Account-agent publication chats are off by default. A run whose agent comes
 from its own project keeps the project scope, as before. A publication dispatch
@@ -853,15 +857,16 @@ executor data. Source and release reads use only the source credential. The run,
 writer and terminal credentials stay in the broker, and the executor appends
 events through the broker's opaque persistence handle.
 
+The scope is enforced at admission only. It is not yet recorded in run events
+or passed to the executor; the deployment's `prepareExecutor` may use it.
+
 `createInstalledCanonicalAgentService` takes the same `accountAgentPublications`
 option. Without it, its capabilities report omits `account_agent_publications`,
 so the API never selects it for a publication chat. With it, the report
-advertises `account_agent_publications` version 2 and
-`account_agent_publication_binding` version 1.
-SSE output is persisted before forwarding each chunk, and its terminal event
-waits for canonical finalization. Persistence failures cannot acknowledge success.
-Terminal ownership is reserved before request acceptance and retained through
-cancellation or executor expiry, so retirement cannot skip finalization.
+advertises `account_agent_publications` version 3: version 2's single-use
+admission plus the signed binding. An API that only speaks version 2 does not
+select the broker. Enable the option only once the API signs the binding into
+publication dispatches.
 
 Configure each direct
 adapter's owner in trusted service configuration; project owners reject requests
