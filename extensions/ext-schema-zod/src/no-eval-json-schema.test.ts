@@ -166,6 +166,46 @@ describe("raw schemas without string code generation", () => {
     assertEquals(validate(12), false);
   });
 
+  it("preserves missing-property diagnostics inside compositions", () => {
+    for (const keyword of ["allOf", "anyOf", "oneOf"]) {
+      const validate = compileNoEvalJsonSchema({
+        [keyword]: [{ type: "object", required: ["ticketText"] }],
+      });
+      assertEquals(validate({}), false);
+      assert(
+        validate.errors?.some((error) =>
+          error.keyword === "required" && error.params.missingProperty === "ticketText"
+        ),
+      );
+      assertEquals(validate({ ticketText: "text" }), true);
+    }
+  });
+
+  it("reports exclusive-union ambiguity without unrelated branch errors", () => {
+    const validate = compileNoEvalJsonSchema({
+      oneOf: [{ type: "string" }, { minLength: 1 }, { type: "boolean" }],
+    });
+    assertEquals(validate("text"), false);
+    assertEquals(validate.errors?.map((error) => error.keyword), ["oneOf"]);
+  });
+
+  it("matches Ajv reference decoding for encoded pointer segments", async () => {
+    const compile = createZodAdapter().compileJsonSchema;
+    assert(compile);
+    const references: [string, string][] = [["a/b", "a%2Fb"], ["a/b", "a~1b"], ["a%b", "a%25b"], [
+      "a~b",
+      "a~0b",
+    ]];
+    for (const [key, reference] of references) {
+      const schema = { $defs: { [key]: { type: "string" } }, $ref: `#/$defs/${reference}` };
+      const standard = compile(schema);
+      const interpreted = compileNoEvalJsonSchema(schema);
+      for (const value of ["text", 12]) {
+        assertEquals(interpreted(value), (await standard(value)).success);
+      }
+    }
+  });
+
   it("rejects unsupported assertions during materialization", () => {
     assertThrows(
       () => compileNoEvalJsonSchema({ type: "string", format: "email" }),

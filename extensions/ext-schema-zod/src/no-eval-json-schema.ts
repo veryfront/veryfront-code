@@ -306,6 +306,22 @@ function groupMatches(keyword: string, matches: number, total: number): boolean 
   return matches > 0;
 }
 
+function evaluateBranches(
+  checks: Check[],
+  value: unknown,
+  path: string,
+): { matches: number; errors: ErrorObject[] } {
+  let matches = 0;
+  const errors: ErrorObject[] = [];
+  for (const check of checks) {
+    const local: ErrorObject[] = [];
+    check(value, path, local);
+    if (!local.length) matches++;
+    local.forEach((error) => errors.push(error));
+  }
+  return { matches, errors };
+}
+
 function groupCheck(schema: RawSchema, location: string, compile: Compile): Check {
   const groups: [string, Check[]][] = [];
   for (const key of ["anyOf", "oneOf", "allOf"]) {
@@ -321,13 +337,12 @@ function groupCheck(schema: RawSchema, location: string, compile: Compile): Chec
   }
   return (value, path, errors) => {
     for (const [keyword, checks] of groups) {
-      let matches = 0;
-      for (const check of checks) {
-        const local: ErrorObject[] = [];
-        check(value, path, local);
-        if (!local.length) matches++;
+      const result = evaluateBranches(checks, value, path);
+      if (groupMatches(keyword, result.matches, checks.length)) continue;
+      if (keyword === "allOf" || result.matches === 0) {
+        result.errors.forEach((error) => errors.push(error));
       }
-      if (!groupMatches(keyword, matches, checks.length)) fail(errors, path, location, keyword);
+      if (keyword !== "allOf") fail(errors, path, location, keyword);
     }
   };
 }
@@ -344,8 +359,9 @@ export function compileNoEvalJsonSchema(root: JsonSchema): ValidateFunction<unkn
       );
     }
     let target: unknown = root;
-    for (const segment of decodeURIComponent(reference.slice(2)).split("/")) {
-      const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    // Match Ajv's fragment handling: decode each path segment independently.
+    for (const segment of reference.slice(2).split("/")) {
+      const key = decodeURIComponent(segment).replaceAll("~1", "/").replaceAll("~0", "~");
       if ((!isRecord(target) && !Array.isArray(target)) || !own(target, key)) {
         throw new Error("Unresolved JSON Schema reference");
       }
