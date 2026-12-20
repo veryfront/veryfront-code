@@ -1,9 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { agent as createAgent } from "#veryfront/agent";
 import type { AgentConfig } from "#veryfront/agent/types.ts";
-import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
+import { applyAgUiRuntimeRestrictions } from "#veryfront/agent/ag-ui/runtime-restrictions.ts";
+import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
   buildMergedTools,
@@ -234,6 +235,57 @@ describe("renamed platform tools in request tool assembly", () => {
         }
       });
     }
+  }
+
+  for (const [label, listed] of LISTINGS) {
+    it(`does not offer or run a switched-off tool behind a narrowed bare reference when the API lists ${label}`, async () => {
+      for (
+        const [selected, off] of [
+          [PREVIOUS, `veryfront__${CURRENT}`],
+          [PREVIOUS, CURRENT],
+          [CURRENT, `veryfront__${PREVIOUS}`],
+          [CURRENT, PREVIOUS],
+        ]
+      ) {
+        const restricted = applyAgUiRuntimeRestrictions(
+          {
+            id: "reader",
+            model: "hosted/renamed-tools-model",
+            system: "Read files.",
+            skills: false,
+            tools: { [selected!]: true, [off!]: false, [OTHER]: true },
+            // An explicit platform server is what lets a narrowed bare
+            // reference still reach the platform catalog.
+            mcpServers: [{ kind: "veryfront-api" }],
+          },
+          { allowedTools: [selected!] },
+        );
+        const run = await assemble(
+          { tools: restricted.tools, mcpServers: restricted.mcpServers },
+          listed,
+        );
+        const scenario = `${selected} without ${off}`;
+        assertEquals(run.allowed, [], scenario);
+        assertEquals(run.visible, [], scenario);
+        for (const called of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+          await assertRejects(
+            async () =>
+              await executeConfiguredTool(
+                called,
+                {},
+                restricted.tools,
+                { projectId: "project-1" },
+                run.allowed,
+                run.source ? [run.source] : [],
+              ),
+            Error,
+            undefined,
+            scenario,
+          );
+        }
+        assertEquals(run.calls, [], scenario);
+      }
+    });
   }
 
   it("keeps a stored selection for an external MCP server and resolves the platform one", () => {

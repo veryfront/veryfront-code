@@ -5,6 +5,7 @@ import {
   isRenamedPlatformToolSwitchedOff,
   RENAMED_PLATFORM_TOOL_NAMES,
   renamedPlatformToolNameCounterpart,
+  renamedPlatformToolSpellings,
   reservedRenamedPlatformToolNames,
   resolveCalledPlatformToolName,
   resolveListedPlatformToolName,
@@ -178,6 +179,20 @@ describe("renamed platform tool names", () => {
     }
     assertEquals(reservedRenamedPlatformToolNames("get_file"), []);
     assertEquals(reservedRenamedPlatformToolNames("veryfront__get_file"), []);
+  });
+
+  it("lists every spelling of a pair for any one of them", () => {
+    const all = [
+      "get_sandbox_file",
+      "read_sandbox_file",
+      "veryfront__get_sandbox_file",
+      "veryfront__read_sandbox_file",
+    ];
+    for (const name of all) {
+      assertEquals(renamedPlatformToolSpellings(name).sort(), all, name);
+    }
+    assertEquals(renamedPlatformToolSpellings("get_file"), []);
+    assertEquals(renamedPlatformToolSpellings("veryfront__get_file"), []);
   });
 
   it("resolves a dispatched name to the name a trusted catalog lists", async () => {

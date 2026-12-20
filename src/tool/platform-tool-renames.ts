@@ -118,6 +118,24 @@ export function reservedRenamedPlatformToolNames(name: string): string[] {
 }
 
 /**
+ * Every spelling of the renamed platform tool that a name belongs to: both
+ * names of the pair, bare and in the reserved `veryfront__` namespace. An
+ * empty list for any other name.
+ */
+export function renamedPlatformToolSpellings(name: string): string[] {
+  const counterpart = renamedPlatformToolNameCounterpart(name);
+  if (counterpart === undefined) return [];
+  const bareName = bareNameOf(name);
+  const bareCounterpart = bareNameOf(counterpart);
+  return [
+    bareName,
+    `${PLATFORM_TOOL_PREFIX}${bareName}`,
+    bareCounterpart,
+    `${PLATFORM_TOOL_PREFIX}${bareCounterpart}`,
+  ];
+}
+
+/**
  * Resolve a selector for a renamed platform tool to the one name a host
  * compares it under. A selector whose own name a local tool carries keeps that
  * name. Otherwise it becomes the other name of its pair when a trusted local

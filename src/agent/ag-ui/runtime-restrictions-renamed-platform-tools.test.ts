@@ -201,12 +201,53 @@ describe("renamed platform tools under an allowed tools restriction", () => {
           config({ tools: { [served!]: true, [off!]: false } }),
           { allowedTools: [served!] },
         ).tools,
-        { [served!]: true },
+        { [served!]: true, [off!]: false },
         `${served} with ${off} switched off`,
       );
     }
     toolRegistry.clear();
   });
+
+  const BARE_SELECTIONS = [
+    ["read_sandbox_file", CURRENT],
+    ["read_sandbox_file", "get_sandbox_file"],
+    ["get_sandbox_file", PREVIOUS],
+    ["get_sandbox_file", "read_sandbox_file"],
+  ];
+
+  it("keeps a bare reference another server may serve and the server that serves it", () => {
+    for (const [selected, off] of BARE_SELECTIONS) {
+      const external = { id: "external", transport: { type: "http", url: "https://mcp.example" } };
+      const restricted = applyAgUiRuntimeRestrictions(
+        config({
+          tools: { [selected!]: true, [off!]: false, [OTHER]: true },
+          mcpServers: [external] as AgentConfig["mcpServers"],
+        }),
+        { allowedTools: [selected!] },
+      );
+      // The entry that switches the platform tool off is carried through as written.
+      assertEquals(restricted.tools, { [selected!]: true, [off!]: false }, `${selected}: ${off}`);
+      assertEquals(restricted.mcpServers?.map((server) => server.id), ["external"]);
+    }
+  });
+
+  for (const [label, listed] of LISTINGS) {
+    it(`does not offer a platform tool behind a bare reference that is switched off when the API lists ${label}`, async () => {
+      for (const [selected, off] of BARE_SELECTIONS) {
+        const restricted = applyAgUiRuntimeRestrictions(
+          config({ tools: { [selected!]: true, [off!]: false, [OTHER]: true } }),
+          { allowedTools: [selected!] },
+        );
+        // A bare reference that nothing serves is reported as unknown, which
+        // also offers nothing.
+        const visible = await visiblePlatformTools(restricted, listed).catch((error) => {
+          assertEquals(String(error).includes("Unknown tool reference"), true, String(error));
+          return [];
+        });
+        assertEquals(visible, [], `${selected}: ${off}`);
+      }
+    });
+  }
 
   for (const [label, listed] of LISTINGS) {
     for (const off of [CURRENT, "get_sandbox_file", "read_sandbox_file"]) {
