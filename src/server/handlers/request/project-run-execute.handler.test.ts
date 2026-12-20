@@ -9855,6 +9855,57 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, null);
   });
 
+  // veryfront-issue-inbox#5671: the approver's Approval card reads the step's message and payload.
+  it("reports each pending approval's message and payload, withholding a payload past its bound", async () => {
+    const listing = { title: "Senior Engineer", flags: ["remote"] };
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createWorkflowClient: () => ({
+        statePersistence: "durable",
+        register: () => {},
+        cancel: () => Promise.resolve(),
+        start: (_id, _input, options) =>
+          Promise.resolve({ runId: options!.runId!, settled: () => Promise.resolve() }),
+        getRun: () =>
+          Promise.resolve({
+            status: "waiting",
+            pendingApprovals: [
+              {
+                id: "a1",
+                nodeId: "review",
+                message: "Publish this job listing?",
+                payload: listing,
+              },
+              { id: "a2", nodeId: "huge", message: "Big", payload: { blob: "x".repeat(70_000) } },
+              { id: "a3", nodeId: "__proto__", message: "Proto", payload: 1 },
+              { id: "a4", nodeId: "silent" },
+            ],
+          }),
+        getPendingEventWaits: () => Promise.resolve([]),
+        getApprovalManager: () => ({
+          checkExpiredApprovals: () => Promise.resolve(),
+          getResponseSchema: () => Promise.resolve(undefined),
+        }),
+        destroy: () => Promise.resolve(),
+      }),
+    }));
+    const runId = "run_approval_requests";
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    const payload = await result.response.json();
+    const reported = payload.waiting.approval_requests;
+    assertEquals(reported.review, { message: "Publish this job listing?", payload: listing });
+    assertEquals(reported.huge, { message: "Big" });
+    assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, {
+      message: "Proto",
+      payload: 1,
+    });
+    assertEquals(Object.hasOwn(reported, "silent"), false);
+  });
+
   it("reports an empty map when no pending approval declares a responseSchema", async () => {
     const handler = new ProjectRunExecuteHandler(createDeps({
       createWorkflowClient: () => ({
