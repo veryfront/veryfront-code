@@ -379,12 +379,14 @@ describe("Outlook draft comments", () => {
   const toRecipients = [{ emailAddress: { address: "review@example.test" } }];
   for (
     const [tool, action, body] of [
+      ["create_reply_draft", "createReply", {}],
+      ["create_reply_all_draft", "createReplyAll", {}],
       ["create_reply_draft", "createReply", { comment }],
       ["create_reply_all_draft", "createReplyAll", { comment }],
       ["create_forward_draft", "createForward", { comment, toRecipients }],
     ] as const
   ) {
-    it(`passes the note to ${action} without replacing the quoted body`, async () => {
+    it(`posts to ${action} ${"comment" in body ? "with" : "without"} a comment`, async () => {
       await executeLocalIntegrationEndpoint({
         connectorName: "outlook",
         toolId: `outlook__${tool}`,
@@ -401,4 +403,26 @@ describe("Outlook draft comments", () => {
       });
     });
   }
+
+  it("rejects a forward draft without recipients before contacting Graph", async () => {
+    let called = false;
+    await assertRejects(
+      () =>
+        executeLocalIntegrationEndpoint({
+          connectorName: "outlook",
+          toolId: "outlook__create_forward_draft",
+          endpoint: outlookEndpoint("create_forward_draft"),
+          args: { messageId: "original" },
+          authHeaders: { Authorization: `Bearer ${SECRET}` },
+          allowedOrigin: "https://graph.microsoft.com",
+          transport: () => {
+            called = true;
+            return Promise.resolve(Response.json({}));
+          },
+        }),
+      VeryfrontError,
+      'Local integration argument "toRecipients" is required',
+    );
+    assertEquals(called, false);
+  });
 });
