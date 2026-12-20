@@ -952,8 +952,16 @@ export function createHostedServiceAuth(
         };
       }
 
+      let authProvider: HostedServiceJwtVerifier | undefined;
       try {
-        const authProvider = await getAuthProvider(options);
+        authProvider = await getAuthProvider(options);
+      } catch {
+        // A provider that fails to load is a configuration failure, not a bad
+        // token. The caller still gets the same refusal as before.
+        logRefusal("JWT refused", { reason: "config" });
+        return { success: false, error: makeUnauthenticatedError("Invalid token") };
+      }
+      try {
         if (!authProvider) {
           logRefusal("JWT refused", { reason: "config" });
           return {
@@ -1186,6 +1194,7 @@ export function createHostedServiceAuth(
       // The project-bound bearer always carries the project service-account
       // use; every other use (writer, inference) is a different authority and
       // must not cancel.
+      if (typeof serverId !== "string" || !serverId) return "config";
       return authorityDenial(
         tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
           typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&
@@ -1257,6 +1266,7 @@ export function createHostedServiceAuth(
     // The project-scoped shape is the `veryfront-server` credential, which
     // carries no grant. Every other use (the writer, the inference uses) is a
     // different authority and must not resume.
+    if (typeof serverId !== "string" || !serverId) return "config";
     return authorityDenial(
       tokenUse === PROJECT_SCOPED_SERVICE_ACCOUNT_TOKEN_USE &&
         typeof serverId === "string" && !!serverId && serviceAccountId === serverId &&

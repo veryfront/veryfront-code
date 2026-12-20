@@ -150,6 +150,85 @@ describe("run control denial observability", () => {
     assertEquals(deniedReasons(logs), ["config"]);
   });
 
+  it("logs a missing server identity as config on both operations", async () => {
+    const resumeClaims = {
+      ...projectClaims,
+      scope: [
+        "projects:read",
+        "files:read",
+        "pages:read",
+        "components:read",
+        "cache:read",
+        "cache:write",
+        "conversations:read",
+        "conversations:write",
+        "runs:read",
+      ],
+    };
+    const refusedReasons = async (
+      verify: "verifyRunCancellationToken" | "verifyRunResumeToken",
+      claims: Record<string, unknown>,
+      withServerId: boolean,
+    ) => {
+      const logs: Logged[] = [];
+      const auth = createHostedServiceAuth({
+        getConfig: () => ({
+          VERYFRONT_API_URL: "https://api.example.test",
+          OAUTH_PUBLIC_KEY: "test-public-key",
+          ...(withServerId ? { SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: serverId } : {}),
+        }),
+        authProvider: { verifyWithPublicKey: async () => await claims as TokenPayload },
+        logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
+      });
+      const accepted = await auth[verify]({ token: TOKEN, runId });
+      return { accepted, reasons: deniedReasons(logs) };
+    };
+
+    // The same claims pass once the server identity is configured.
+    assertEquals(await refusedReasons("verifyRunCancellationToken", projectClaims, true), {
+      accepted: true,
+      reasons: [],
+    });
+    assertEquals(await refusedReasons("verifyRunResumeToken", resumeClaims, true), {
+      accepted: true,
+      reasons: [],
+    });
+    assertEquals(await refusedReasons("verifyRunCancellationToken", projectClaims, false), {
+      accepted: false,
+      reasons: ["config"],
+    });
+    assertEquals(await refusedReasons("verifyRunResumeToken", resumeClaims, false), {
+      accepted: false,
+      reasons: ["config"],
+    });
+  });
+
+  it("logs a provider that fails to load as config at request authentication", async () => {
+    const logs: Logged[] = [];
+    const auth = createHostedServiceAuth({
+      getConfig: () => ({
+        VERYFRONT_API_URL: "https://api.example.test",
+        OAUTH_PUBLIC_KEY: "test-public-key",
+      }),
+      // A provider whose resolution rejects, like a default extension that fails to import.
+      authProvider: {
+        then: (_resolve: unknown, reject: (error: Error) => void) =>
+          reject(new Error("provider failed to load")),
+      } as never,
+      logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
+    });
+
+    const refused = await auth.authenticateRequest(
+      new Request(`https://agent.example.test/api/runs/${runId}`, {
+        headers: { cookie: `authToken=${TOKEN}` },
+      }),
+    );
+
+    assertEquals(refused instanceof Response ? refused.status : "authenticated", 401);
+    assertEquals(deniedReasons(logs), ["config"]);
+    assertTokenNotLogged(logs);
+  });
+
   it("logs a throwing config read as config", async () => {
     const logs: Logged[] = [];
     const auth = createHostedServiceAuth({
