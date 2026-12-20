@@ -30,7 +30,6 @@ import {
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
-import { isOptionalSchema, schemaToInputJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import type {
   StepExecutorConfig,
@@ -222,7 +221,12 @@ import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
-import { approvalDataMismatchReason } from "#veryfront/workflow/runtime/approval-manager.ts";
+import {
+  type ApprovalAnswerError,
+  approvalDataMismatchErrors,
+  approvalDataMismatchReason,
+  publishedApprovalResponseSchema,
+} from "#veryfront/workflow/runtime/approval-manager.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
@@ -1910,13 +1914,6 @@ function describeApprovalRequests(
 }
 
 /**
- * The control plane stores at most this much JSON per schema; a larger one is
- * reported as withheld. The control plane withholds one past its own bound too,
- * so the two bounds drifting never refuses the pause.
- */
-const MAX_APPROVAL_RESPONSE_SCHEMA_BYTES = 16_384;
-
-/**
  * The `responseSchema` of each pending approval, keyed by node id, or undefined
  * when there is no approval or no way to read the schemas. A schema that cannot
  * be reported is withheld as `null` rather than left out: no entry tells the
@@ -1943,22 +1940,16 @@ async function describeApprovalResponseSchemas(
       const schema = await manager.getResponseSchema(runId, approval.id);
       if (!schema) continue;
       report(approval.nodeId, null);
-      // The runtime accepts a decision without data for an optional schema;
-      // a JSON Schema cannot say so, so the runtime alone checks it.
-      if (isOptionalSchema(schema)) continue;
-      // What the runtime accepts, not what it returns: the control plane must not refuse
-      // an answer the runtime would coerce, such as "12" for a coerced number.
-      const jsonSchema = schemaToInputJsonSchema(schema);
+      const jsonSchema = publishedApprovalResponseSchema(
+        schema,
+        (bytes) =>
+          serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
+            runId,
+            nodeId: approval.nodeId,
+            bytes,
+          }),
+      );
       if (!jsonSchema) continue;
-      const bytes = new TextEncoder().encode(privateJsonStringify(jsonSchema)).length;
-      if (bytes > MAX_APPROVAL_RESPONSE_SCHEMA_BYTES) {
-        serverLogger.warn("[project-run-execute] Approval responseSchema too large to report", {
-          runId,
-          nodeId: approval.nodeId,
-          bytes,
-        });
-        continue;
-      }
       report(approval.nodeId, jsonSchema);
     } catch (error) {
       report(approval.nodeId, null);
@@ -2114,20 +2105,28 @@ async function applyResumeSignal(
     if (reason === undefined) throw error;
     // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
     // approval stays open and the run reports the same wait for the approver to answer again.
-    await recordRefusedApprovalAnswer(runId, resume.node_id, reason);
+    await recordRefusedApprovalAnswer(
+      runId,
+      resume.node_id,
+      reason,
+      approvalDataMismatchErrors(error),
+    );
     return { released: false };
   }
   return { released: true };
 }
 
 /**
- * Put a refused approval answer on the run. `reason` holds validation issue codes only, so
- * neither the event nor the log repeats the answer. Evidence, not control: a lost write is logged.
+ * Put a refused approval answer on the run. `reason` holds validation issue codes only, and
+ * `errors` names each refused field by its declared path with a fixed message
+ * (veryfront-issue-inbox#5601), so neither the event nor the log repeats the answer. Evidence, not
+ * control: a lost write is logged.
  */
 async function recordRefusedApprovalAnswer(
   runId: string,
   nodeId: string,
   reason: string,
+  errors: ApprovalAnswerError[],
 ): Promise<void> {
   serverLogger.warn("[project-run-execute] Approval answer refused; the approval stays open", {
     runId,
@@ -2142,7 +2141,7 @@ async function recordRefusedApprovalAnswer(
       type: "RUNTIME_EVENT_RECORDED",
       runtime: "veryfront",
       kind: "workflow_approval_answer_refused",
-      value: { node_id: nodeId, reason },
+      value: { node_id: nodeId, reason, ...(errors.length > 0 ? { errors } : {}) },
     });
   } catch (error) {
     serverLogger.warn("[project-run-execute] Refused approval answer was not recorded", {
