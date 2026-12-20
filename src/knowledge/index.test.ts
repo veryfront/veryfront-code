@@ -1216,6 +1216,39 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("describes every search_knowledge input field, including the lookup_target path", () => {
+    const schema = createSearchKnowledgeTool({ projectDir: "." }).inputSchemaJson;
+    const undescribed: string[] = [];
+    const visit = (node: unknown, path: string): void => {
+      if (!node || typeof node !== "object") return;
+      const properties = (node as { properties?: Record<string, unknown> }).properties ?? {};
+      for (const [key, child] of Object.entries(properties)) {
+        const fieldPath = path ? `${path}.${key}` : key;
+        const description = (child as { description?: unknown }).description;
+        if (typeof description !== "string" || description.trim().length < 20) {
+          undescribed.push(fieldPath);
+        }
+        visit(child, fieldPath);
+      }
+    };
+    visit(schema, "");
+
+    assertEquals(undescribed, []);
+    assertEquals(
+      Object.keys(schema?.properties ?? {}).sort(),
+      [
+        "cursor",
+        "limit",
+        "lookup_target",
+        "project_reference",
+        "query",
+        "shard_count",
+        "shard_index",
+      ],
+    );
+    assertEquals(schema?.properties?.lookup_target?.properties?.path?.type, "string");
+  });
+
   it("looks up hosted OKF knowledge from the request-scoped project context", async () => {
     const requestedUrls: string[] = [];
     const result = await withMockFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
