@@ -1,3 +1,4 @@
+import type { AgentConfig } from "../types.ts";
 import {
   reservedRenamedPlatformToolNames,
   resolveRenamedPlatformSelector,
@@ -1061,6 +1062,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         ...(definition.knowledge !== undefined ? { knowledge: definition.knowledge } : {}),
         ...(definition.knowledgeSearchFirst !== undefined
           ? { knowledgeSearchFirst: definition.knowledgeSearchFirst }
+          : {}),
+        ...(definition.toolApproval !== undefined
+          ? { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }
           : {}),
       });
       const canonicalPersistenceOptions = () => ({

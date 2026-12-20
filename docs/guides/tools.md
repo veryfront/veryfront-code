@@ -431,7 +431,69 @@ export default tool({
 - When nobody named may approve (for example nobody holds the role), the platform opens no request and the model gets a refusal with the reason.
 - Only the platform's approval channel enforces the named approvers. A host that supplies its own `requestToolApproval` gets them in `request.policy.approvers` and must check them itself.
 
-When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
+#### Require several approvers
+
+Set `quorum` to require that many different named approvers, from 2 to 10, before the call runs. A single denial refuses the call at once, whatever was approved before. Each person approves at most once, and someone who leaves the account no longer counts.
+
+```ts
+approval: { approvers: [role("admin")], quorum: 2 }
+```
+
+`quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
+
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
+
+### Decide per call
+
+Pass a function instead of a policy to decide for each call whether it needs approval, and whom to ask. It gets a copy of the call's arguments, the tool name, and, when the runtime knows them, `userId`, `agentId`, `environmentName` and the run's `abortSignal`. It may be async.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { list, tool } from "veryfront/tool";
+
+export default tool({
+  description: "Transfer funds",
+  approval: ({ input }) =>
+    Number(input.amount) < 10_000
+      ? "not-required"
+      : { approvers: [list("finance")], summary: "Transfer {amount} EUR" },
+  inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+  execute: async ({ amount }) => ({ sent: amount }),
+});
+```
+
+- Return `"not-required"` to run the call without asking, `"required"` to ask the project's approvers, a policy object to ask under it, or `{ denied: true, reason }` to refuse the call without asking. The model reads the reason.
+- A returned policy is checked like a static one. When the function throws, rejects or returns anything else, the call is refused and nobody is asked.
+- The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
+
+### Approval rules for a whole agent
+
+`toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
+tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
+calls by tool name, where `*` matches any run of characters, or by `destructive: true`, and can name approvers,
+`stepUpSeconds`, `quorum` and `expiresInSeconds`:
+
+```ts
+import { agent } from "veryfront/agent";
+import { list } from "veryfront/tool";
+
+export default agent({
+  id: "treasury",
+  toolApproval: [
+    { tools: ["transfer_*", "payments__*"], approvers: [list("finance")] },
+    { destructive: true },
+  ],
+});
+```
+
+`destructive: true` matches every tool except one annotated `readOnlyHint: true` or `destructiveHint: false`; as
+in MCP, a tool without annotations counts as destructive.
+
+Rules only tighten. When several rules match a call, and when the tool has its own `approval`, they combine:
+the shortest step-up and wait apply, and only approvers every one of them names may approve. A call matched by
+two rules that share no approver is refused. The call still asks once. Rules are plain data, so they apply the
+same way when the agent runs on Veryfront. To decide per call from the input, give the tool its own approval
+function.
 
 ### Gate MCP server tools
 

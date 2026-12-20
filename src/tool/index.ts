@@ -94,11 +94,15 @@ export { list, requireToolApproval, role, user } from "./approval.ts";
 export type {
   ApproverAccountRole,
   ApproverTarget,
+  ToolApproval,
+  ToolApprovalContext,
   ToolApprovalDecision,
+  ToolApprovalFunction,
   ToolApprovalGate,
   ToolApprovalPolicy,
   ToolApprovalRefusal,
   ToolApprovalRequest,
+  ToolApprovalStatus,
 } from "./approval.ts";
 export { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 export type { InputRequestApprovalGateOptions } from "./approval-input-request-gate.ts";

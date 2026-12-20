@@ -2,7 +2,7 @@
  * Tool type definitions
  */
 
-import type { ToolApprovalGate, ToolApprovalPolicy } from "./approval.ts";
+import type { ToolApproval, ToolApprovalGate, ToolApprovalPolicy } from "./approval.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/annotations.ts";
@@ -33,9 +33,10 @@ export interface ToolConfig<TInput = any, TOutput = any> {
 
   /**
    * Require a person other than the run's initiator to approve each call before it runs
-   * (maker-checker). The host supplies the approval channel; without one the call fails.
+   * (maker-checker). The host supplies the approval channel; without one the call fails. A function
+   * decides per call whether to ask, and whom (`ToolApprovalFunction`).
    */
-  approval?: ToolApprovalPolicy;
+  approval?: ToolApproval;
 
   /**
    * Input schema produced via `defineSchema((v) => …)` (or any

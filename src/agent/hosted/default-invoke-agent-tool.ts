@@ -89,6 +89,7 @@ import {
   type HostedChildForkToolInput,
   type HostedChildInvocationContext,
   withHostedChildInvocationContext,
+  withResolvedHostedChildForkDescription,
 } from "./child-tool-input.ts";
 import type {
   DefaultHostedChildForkToolAssemblyResult,
@@ -317,10 +318,17 @@ export const defaultHostedInvokeAgentInputSchema = lazySchema(
 type ParsedDefaultHostedInvokeAgentInput = InferSchema<
   ReturnType<typeof getDefaultHostedInvokeAgentInputSchema>
 >;
-export type DefaultHostedInvokeAgentInput =
+/** Default hosted invoke agent input as the model sends it: `description` may be absent. */
+export type DefaultHostedInvokeAgentToolCallInput =
   & Omit<ParsedDefaultHostedInvokeAgentInput, "context">
   & {
     context?: ParsedDefaultHostedInvokeAgentInput["context"];
+  };
+/** Default hosted invoke agent input with the task description resolved. */
+export type DefaultHostedInvokeAgentInput =
+  & Omit<DefaultHostedInvokeAgentToolCallInput, "description">
+  & {
+    description: string;
   };
 
 const DEFAULT_USER_AGENT_MODEL = "opus";
@@ -1223,7 +1231,7 @@ export function createDefaultHostedInvokeAgentTool<
   const runEventWriterCapability = options.runEventWriterCapability ??
     getActiveHostedRunEventWriterCapability();
   return createHostedChildInvokeTool<
-    DefaultHostedInvokeAgentInput,
+    DefaultHostedInvokeAgentToolCallInput,
     DefaultHostedInvokeAgentToolResult
   >({
     inputSchema: defaultHostedInvokeAgentInputSchema,
@@ -1233,13 +1241,15 @@ export function createDefaultHostedInvokeAgentTool<
     ],
     buildFailureResult: buildHostedDurableChildInvokeFailureResult,
     decorateResult: withRootOwnedChildResultHint,
-    execute: (input, executionOptions) =>
-      executeDefaultHostedInvokeAgentToolWithCapability(
+    execute: (callInput, executionOptions) => {
+      const input = withResolvedHostedChildForkDescription(callInput);
+      return executeDefaultHostedInvokeAgentToolWithCapability(
         options,
         input,
         resolveChildAgentId(options, input),
         executionOptions,
         runEventWriterCapability,
-      ),
+      );
+    },
   });
 }

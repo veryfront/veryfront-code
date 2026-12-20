@@ -1,0 +1,450 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { tool } from "#veryfront/tool";
+import type { RemoteToolSource, ToolApprovalRequest, ToolExecutionContext } from "#veryfront/tool";
+import { list, requireToolApproval, role } from "#veryfront/tool/approval.ts";
+import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { executeConfiguredTool } from "./runtime/tool-helpers.ts";
+import { getRuntimeAgentMarkdownDefinitionSchema } from "./runtime/agent-definition.ts";
+import {
+  agentToolApprovalPolicy,
+  describeAgentToolApprovalRules,
+  snapshotAgentToolApprovalRules,
+  toolNameMatches,
+} from "./tool-approval-rules.ts";
+
+function approvingGate(asked: ToolApprovalRequest[], approved = true) {
+  return (request: ToolApprovalRequest) => {
+    asked.push(request);
+    return Promise.resolve(
+      approved
+        ? { approved: true, outcome: "approved" as const }
+        : { approved: false, outcome: "denied" as const },
+    );
+  };
+}
+
+describe("agent tool approval rules", () => {
+  it("rejects rules that would silently drop a guardrail", () => {
+    const bad: unknown[] = [
+      {},
+      [],
+      [{}],
+      [{ approvers: [list("finance")] }],
+      [{ tools: [] }],
+      [{ tools: ["a b"] }],
+      [{ tools: ["x"], summary: "no" }],
+      [{ tools: ["x"], destructive: false }],
+      [{ tools: ["x"], approvers: [{ kind: "list" }] }],
+      [{ tools: ["x"], stepUpSeconds: -1 }],
+    ];
+    for (const value of bad) {
+      assertThrows(() => snapshotAgentToolApprovalRules(value, "agent"));
+    }
+    assertEquals(snapshotAgentToolApprovalRules(undefined, "agent"), undefined);
+  });
+
+  it("matches tool names and * patterns", () => {
+    assertEquals(toolNameMatches("transfer", "transfer"), true);
+    assertEquals(toolNameMatches("transfer", "transfer_money"), false);
+    assertEquals(toolNameMatches("transfer_*", "transfer_money"), true);
+    assertEquals(toolNameMatches("*__delete_*", "github__delete_repo"), true);
+    assertEquals(toolNameMatches("*__delete_*", "github__list_repos"), false);
+    assertEquals(toolNameMatches("a*a", "a"), false);
+    assertEquals(toolNameMatches("*", "anything"), true);
+  });
+
+  it("treats a tool as destructive unless it is marked read-only or not destructive", () => {
+    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    assertEquals(agentToolApprovalPolicy(rules, { name: "t" }) !== undefined, true);
+    assertEquals(
+      agentToolApprovalPolicy(rules, { name: "t", annotations: { destructiveHint: true } }) !==
+        undefined,
+      true,
+    );
+    assertEquals(
+      agentToolApprovalPolicy(rules, { name: "t", annotations: { readOnlyHint: true } }),
+      undefined,
+    );
+    assertEquals(
+      agentToolApprovalPolicy(rules, { name: "t", annotations: { destructiveHint: false } }),
+      undefined,
+    );
+  });
+
+  it("combines every matching rule so each strictness wins", () => {
+    const rules = snapshotAgentToolApprovalRules([
+      { tools: ["transfer_*"], approvers: [list("finance"), role("admin")], stepUpSeconds: 600 },
+      { tools: ["*"], approvers: [list("finance")], stepUpSeconds: 300, expiresInSeconds: 60 },
+      { tools: ["other"], approvers: [role("owner")] },
+    ], "agent");
+    const policy = agentToolApprovalPolicy(rules, { name: "transfer_money" })!;
+    assertEquals(policy.approvers?.map((target) => ({ ...target })), [{
+      kind: "list",
+      name: "finance",
+    }]);
+    assertEquals(policy.stepUpSeconds, 300);
+    assertEquals(policy.expiresInSeconds, 60);
+    // Two rules that share no approver leave nobody who may approve: the call is refused, never loosened.
+    assertEquals(agentToolApprovalPolicy(rules, { name: "other" })?.approvers?.length, 0);
+  });
+
+  it("describes the rules as plain data the agent definition accepts and the runtime reads back", () => {
+    const described = describeAgentToolApprovalRules([
+      { tools: ["transfer_*"], approvers: [list("finance")], stepUpSeconds: 300 },
+      { destructive: true },
+    ], "agent");
+    assertEquals(described, [
+      { tools: ["transfer_*"], approvers: [{ kind: "list", name: "finance" }], stepUpSeconds: 300 },
+      { destructive: true },
+    ]);
+    const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
+      id: "agent",
+      name: "agent",
+      description: "",
+      instructions: "",
+      toolApproval: JSON.parse(JSON.stringify(described)),
+    });
+    const rules = snapshotAgentToolApprovalRules(parsed.toolApproval, "agent");
+    assertEquals(
+      agentToolApprovalPolicy(rules, { name: "transfer_money" })?.stepUpSeconds,
+      300,
+    );
+  });
+});
+
+describe("agent tool approval rules at the tool call", () => {
+  const inputSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+
+  it("asks before a tool with no approval of its own runs, and refuses when denied", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const plain = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: ["transfer_*"], approvers: [list("finance")] }],
+      "agent",
+    );
+    const asked: ToolApprovalRequest[] = [];
+    const refused = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 1 },
+      { transfer_money: plain },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked, false) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals((refused as { status: string }).status, "not_approved");
+    assertEquals(ran, 0);
+    assertEquals(asked.length, 1);
+    assertEquals(asked[0]!.policy.approvers?.map((target) => ({ ...target })), [
+      { kind: "list", name: "finance" },
+    ]);
+
+    const result = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 1 },
+      { transfer_money: plain },
+      { toolCallId: "call-2", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(ran, 1);
+  });
+
+  it("asks nobody to approve input the tool's schema rejects", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const plain = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    await assertRejects(() =>
+      executeConfiguredTool(
+        "transfer_money",
+        { amount: "not a number" },
+        { transfer_money: plain },
+        { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+        undefined,
+        undefined,
+        undefined,
+        { toolApprovalRules: rules },
+      )
+    );
+    assertEquals(asked.length, 0);
+    assertEquals(ran, 0);
+  });
+
+  it("parses the input once, so a stateful transform runs once under a rule", async () => {
+    toolRegistryInternal.clearAll();
+    const executed: unknown[] = [];
+    let parses = 0;
+    const counted = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema: defineSchema((v) =>
+        v.object({ amount: v.number().transform((amount) => amount + parses++) })
+      )(),
+      execute: (input) => {
+        executed.push(input.amount);
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    await executeConfiguredTool(
+      "transfer_money",
+      { amount: 10 },
+      { transfer_money: counted },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(asked.length, 1);
+    assertEquals(executed, [10]);
+  });
+
+  it("asks once, of the approvers a tool's approval function chose, when a rule also matches", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    let decided = 0;
+    const transfer = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      approval: () => {
+        decided++;
+        return { approvers: [list("finance")] };
+      },
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["*"] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 1 },
+      { transfer_money: transfer },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(
+      asked.map((request) => request.policy.approvers?.map((target) => ({ ...target }))),
+      [
+        [{ kind: "list", name: "finance" }],
+      ],
+    );
+    assertEquals(decided, 1);
+    assertEquals(ran, 1);
+  });
+
+  it("fails closed when a rule matches and the run has no approval channel", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const plain = tool({
+      id: "transfer_money",
+      description: "Move money",
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    await assertRejects(() =>
+      executeConfiguredTool(
+        "transfer_money",
+        { amount: 1 },
+        { transfer_money: plain },
+        { toolCallId: "call-1" },
+        undefined,
+        undefined,
+        undefined,
+        { toolApprovalRules: snapshotAgentToolApprovalRules([{ tools: ["*"] }], "agent") },
+      )
+    );
+    assertEquals(ran, 0);
+  });
+
+  it("does not ask for a call no rule matches", async () => {
+    toolRegistryInternal.clearAll();
+    const plain = tool({
+      id: "lookup",
+      description: "Read only",
+      inputSchema,
+      mcp: { annotations: { readOnlyHint: true } },
+      execute: () => ({ ok: true }),
+    });
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      "lookup",
+      { amount: 1 },
+      { lookup: plain },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      {
+        toolApprovalRules: snapshotAgentToolApprovalRules(
+          [{ tools: ["transfer_*"] }, { destructive: true }],
+          "agent",
+        ),
+      },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(asked.length, 0);
+  });
+
+  it("asks once, under the rule and the tool's own policy combined", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const gated = tool({
+      id: "transfer_money",
+      description: "Move money",
+      approval: { approvers: [list("finance"), role("admin")], stepUpSeconds: 900 },
+      inputSchema,
+      execute: () => {
+        ran++;
+        return { ok: true };
+      },
+    });
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      "transfer_money",
+      { amount: 1 },
+      { transfer_money: gated },
+      { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+      undefined,
+      undefined,
+      undefined,
+      {
+        toolApprovalRules: snapshotAgentToolApprovalRules(
+          [{ tools: ["transfer_*"], approvers: [list("finance")], stepUpSeconds: 300 }],
+          "agent",
+        ),
+      },
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(ran, 1);
+    assertEquals(asked.length, 1);
+    assertEquals(asked[0]!.policy.approvers?.map((target) => ({ ...target })), [
+      { kind: "list", name: "finance" },
+    ]);
+    assertEquals(asked[0]!.policy.stepUpSeconds, 300);
+  });
+
+  function remoteSource(
+    annotations: Record<string, unknown> | undefined,
+    onExecute: (args: Record<string, unknown>, context?: ToolExecutionContext) => Promise<unknown>,
+  ): RemoteToolSource {
+    return {
+      id: "remote",
+      listTools: () =>
+        Promise.resolve([{
+          name: "github__delete_repo",
+          description: "Delete a repository",
+          inputSchema: { type: "object" },
+          ...(annotations === undefined ? {} : { annotations }),
+        }]),
+      executeTool: (_name: string, args: Record<string, unknown>, context?: ToolExecutionContext) =>
+        onExecute(args, context),
+    } as unknown as RemoteToolSource;
+  }
+
+  it("asks before a remote tool runs, reading its annotations", async () => {
+    toolRegistryInternal.clearAll();
+    let ran = 0;
+    const asked: ToolApprovalRequest[] = [];
+    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    const run = (annotations: Record<string, unknown> | undefined) =>
+      executeConfiguredTool(
+        "github__delete_repo",
+        { repo: "x" },
+        undefined,
+        { toolCallId: "call-1", requestToolApproval: approvingGate(asked) },
+        undefined,
+        [remoteSource(annotations, () => {
+          ran++;
+          return Promise.resolve({ ok: true });
+        })],
+        undefined,
+        { toolApprovalRules: rules },
+      );
+    assertEquals(await run({ destructiveHint: true }), { ok: true });
+    assertEquals(asked.length, 1);
+    assertEquals(await run({ readOnlyHint: true }), { ok: true });
+    assertEquals(asked.length, 1);
+    assertEquals(ran, 2);
+  });
+
+  it("covers the ask of a tool that runs elsewhere when the rule is at least as strict", async () => {
+    toolRegistryInternal.clearAll();
+    const asked: ToolApprovalRequest[] = [];
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: ["github__*"], approvers: [list("finance")], stepUpSeconds: 300 }],
+      "agent",
+    );
+    // Stands in for a project tool in a sandbox: it asks under its own policy through the run's gate.
+    const sandboxed = (policy: Parameters<typeof requireToolApproval>[1]) =>
+      remoteSource(undefined, async (args, context) => {
+        const refusal = await requireToolApproval("github__delete_repo", policy, args, context);
+        return refusal ?? { ok: true };
+      });
+    const context = { toolCallId: "call-1", requestToolApproval: approvingGate(asked) };
+    const covered = await executeConfiguredTool(
+      "github__delete_repo",
+      { repo: "x" },
+      undefined,
+      context,
+      undefined,
+      [sandboxed({ approvers: [list("finance"), role("admin")], stepUpSeconds: 600 })],
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(covered, { ok: true });
+    assertEquals(asked.length, 1);
+    assertEquals(typeof context.requestToolApproval, "function");
+
+    // The tool's own policy is stricter than the rule: it still asks.
+    const stricter = await executeConfiguredTool(
+      "github__delete_repo",
+      { repo: "x" },
+      undefined,
+      context,
+      undefined,
+      [sandboxed({ approvers: [role("owner")] })],
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(stricter, { ok: true });
+    assertEquals(asked.length, 3);
+  });
+});

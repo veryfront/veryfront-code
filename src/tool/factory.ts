@@ -1,7 +1,9 @@
 import {
   askToolCallApproval,
+  type ResolvedToolApproval,
+  resolveToolApproval,
+  snapshotToolApproval,
   snapshotToolApprovalArguments,
-  snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
   type ToolApprovalRefusal,
@@ -42,6 +44,55 @@ export interface SelfParsingExecuteContract {
   readonly inputSchema: unknown;
   /** The approval the execute asks for before it runs, if it is gated. */
   readonly approval: ToolApprovalPolicy | undefined;
+  /**
+   * Parses input as the execute does, failing as it does. A caller that must validate before the execute runs parses
+   * with it and hands the result over with {@link provideParsedToolInput}, so the schema runs once.
+   */
+  readonly parse?: (input: unknown) => unknown;
+  /**
+   * Runs the tool's approval function for one call, when it has one, as the execute would. A caller that must ask
+   * before the execute runs decides with it and hands the decision over with {@link provideParsedToolInput}, so the
+   * function runs once and its approvers are the ones asked.
+   */
+  readonly resolveApproval?: (
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) => Promise<ResolvedToolApproval>;
+}
+
+/** What a caller already worked out for one call: the parsed input, and the approval function's decision. */
+interface HandedToolCall {
+  readonly input: unknown;
+  readonly parsed: unknown;
+  readonly resolved?: ResolvedToolApproval;
+  used: boolean;
+}
+
+/** Calls a caller already parsed and decided, for the next call on one receiver; used once. */
+const handedCalls = createPrivateWeakStore<Tool, HandedToolCall>();
+
+/**
+ * @internal Hand a self-parsing `tool()` execute what a caller worked out for its next call on `receiver` with this
+ * same `input` object: the result of its own parser, and its approval function's decision when it has one. The
+ * execute uses them instead of parsing and deciding again, so a stateful transform or function runs once.
+ */
+export function provideParsedToolInput(
+  receiver: Tool,
+  input: unknown,
+  parsed: unknown,
+  resolved?: ResolvedToolApproval,
+): void {
+  handedCalls.set(receiver, { input, parsed, ...(resolved ? { resolved } : {}), used: false });
+}
+
+/** What a caller handed over for exactly this call, consumed; undefined when there is none. */
+function takeHandedToolCall(receiver: unknown, input: unknown): HandedToolCall | undefined {
+  if (typeof receiver !== "object" || receiver === null) return undefined;
+  const handed = handedCalls.get(receiver as Tool);
+  if (!handed || handed.used || handed.input !== input) return undefined;
+  handed.used = true;
+  return handed;
 }
 
 /** Executes that parse their own input; module-private, so project code cannot mark one. */
@@ -306,13 +357,27 @@ export function tool<TInput = unknown, TOutput = unknown>(
     : undefined;
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
-  const approval = snapshotToolApprovalPolicy(config.approval, id, inputSchemaJson);
+  const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
   const output = approval
     ? withToolApprovalRefusalOutput(outputSchema as Schema<TOutput> | undefined, outputSchemaJson)
     : {
       outputSchema: outputSchema as Schema<TOutput | ToolApprovalRefusal> | undefined,
       outputSchemaJson,
     };
+
+  const parseToolInput = (value: unknown): TInput => {
+    if (!parseInput) return value as TInput;
+    try {
+      return parseInput(value) as TInput;
+    } catch (error) {
+      throw toError(
+        createError({
+          type: "agent",
+          message: `Tool "${id}" input validation failed: ${getErrorMessage(error)}`,
+        }),
+      );
+    }
+  };
 
   const createdTool: Tool<TInput, TOutput | ToolApprovalRefusal> = {
     id,
@@ -333,37 +398,52 @@ export function tool<TInput = unknown, TOutput = unknown>(
       input: TInput,
       context?: ToolExecutionContext,
     ) {
-      const parse = (value: unknown): TInput => {
-        if (!parseInput) return value as TInput;
-        try {
-          return parseInput(value) as TInput;
-        } catch (error) {
-          throw toError(
-            createError({
-              type: "agent",
-              message: `Tool "${id}" input validation failed: ${getErrorMessage(error)}`,
-            }),
-          );
-        }
-      };
-      if (!approval) return await execute(parse(input), context);
+      const parse = parseToolInput;
+      // A caller that validated this exact input with this parser (agent rules ask before the call) hands the result
+      // over, so the schema runs once.
+      const handed = takeHandedToolCall(this, input);
+      if (!approval) return await execute(handed ? handed.parsed as TInput : parse(input), context);
 
       // One JSON snapshot of the arguments as called is what the checker approves, so a caller still
       // holding them cannot change them while the approval is pending. It is parsed once, before
       // asking, and that parse is what runs: a stateful transform cannot change the approved call.
-      const args = snapshotToolApprovalArguments(id, input);
-      const validated = parse(args);
+      // A handed-over parse was made on such a snapshot already.
+      const args = handed
+        ? input as Record<string, unknown>
+        : snapshotToolApprovalArguments(id, input);
+      const validated = handed ? handed.parsed as TInput : parse(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so the
-      // call is not asked twice.
-      const refusal = await askToolCallApproval(this, toolName, approval, args, context);
-      if (refusal) return refusal;
+      // A tool with an approval function decides per call whether to ask, and whom.
+      const resolved = handed?.resolved ??
+        (decide
+          ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
+          : { kind: "ask" as const, policy: approval });
+      if (resolved.kind === "refuse") return resolved.refusal;
+      if (resolved.kind === "ask") {
+        // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so
+        // the call is not asked twice.
+        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context);
+        if (refusal) return refusal;
+      }
       throwIfRunCancelled(context);
       return await execute(validated, context);
     },
     mcp,
   };
-  markSelfParsingExecute(createdTool.execute, { inputSchema, approval });
+  markSelfParsingExecute(createdTool.execute, {
+    inputSchema,
+    approval,
+    parse: parseToolInput,
+    ...(decide
+      ? {
+        resolveApproval: (
+          toolName: string,
+          args: Record<string, unknown>,
+          context?: ToolExecutionContext,
+        ) => resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson),
+      }
+      : {}),
+  });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }

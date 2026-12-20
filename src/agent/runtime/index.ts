@@ -1,3 +1,7 @@
+import {
+  type SnapshotAgentToolApprovalRule,
+  snapshotAgentToolApprovalRules,
+} from "../tool-approval-rules.ts";
 import { MAX_RUNTIME_PROVIDER_STREAM_RETRIES } from "./provider-stream-retry-policy.ts";
 import {
   MAX_STEPS_REACHED_METADATA_KEY,
@@ -3243,6 +3247,8 @@ async function traceConfiguredToolExecution(input: {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest | undefined;
   strictConfiguredToolsOnly?: boolean;
   frameworkLocalTools?: Record<string, Tool>;
+  /** The agent's tool approval rules, applied to this call. */
+  toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
 }): Promise<unknown> {
   admitTerminalDispatch(input.context, {
     callId: input.toolCallId,
@@ -3293,6 +3299,7 @@ async function traceConfiguredToolExecution(input: {
               {
                 strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
                 frameworkLocalTools: input.frameworkLocalTools,
+                toolApprovalRules: input.toolApprovalRules,
               },
             ),
         );
@@ -3618,6 +3625,7 @@ export class AgentRuntime {
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
   #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
   readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
+  readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
   readonly #finalAnswerStep: boolean;
   private id: string;
   private config: AgentConfig;
@@ -3654,6 +3662,7 @@ export class AgentRuntime {
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
     this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#permanentToolFailures = internalOptions.permanentToolFailures;
+    this.#toolApprovalRules = snapshotAgentToolApprovalRules(config.toolApproval, id);
     this.#finalAnswerStep = internalOptions.finalAnswerStep === true;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
@@ -5033,6 +5042,7 @@ export class AgentRuntime {
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: runtimeToolsConfig,
+                toolApprovalRules: this.#toolApprovalRules,
                 context,
                 allowedRemoteToolNames,
                 remoteToolSources,
@@ -5769,6 +5779,7 @@ export class AgentRuntime {
                   failures: this.#permanentToolFailuresFor(currentMessages),
                   prepareTerminalDispatch,
                   toolsConfig: runtimeToolsConfig,
+                  toolApprovalRules: this.#toolApprovalRules,
                   context: executionContext,
                   allowedRemoteToolNames,
                   remoteToolSources,
@@ -6314,6 +6325,7 @@ export class AgentRuntime {
               failures: this.#permanentToolFailuresFor(currentMessages),
               prepareTerminalDispatch,
               toolsConfig: this.config.tools,
+              toolApprovalRules: this.#toolApprovalRules,
               context,
               allowedRemoteToolNames,
               remoteToolSources,
@@ -6503,6 +6515,7 @@ export class AgentRuntime {
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
+                toolApprovalRules: this.#toolApprovalRules,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
@@ -7786,6 +7799,7 @@ export class AgentRuntime {
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
+                toolApprovalRules: this.#toolApprovalRules,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,

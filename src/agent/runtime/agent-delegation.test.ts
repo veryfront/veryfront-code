@@ -294,6 +294,32 @@ describe("invoke_agent", () => {
     });
   });
 
+  it("runs a model call that omits description", async () => {
+    let streamedInput: string | undefined;
+    const writer = {
+      id: "writer",
+      config: {},
+      stream: (input: { input?: string; onFinish?: (response: unknown) => void }) => {
+        streamedInput = input.input;
+        input.onFinish?.({ text: "done", toolCalls: [], status: "completed" });
+        return Promise.resolve({ toDataStreamResponse: () => new Response("") });
+      },
+    } as unknown as Agent;
+    const invokeAgent = createInvokeAgentTool({ resolveAgent: () => writer });
+
+    const result = await invokeAgent.execute({
+      agent_id: "writer",
+      prompt: "Draft it.",
+      context: { source: "notes" },
+    });
+
+    assertEquals(
+      streamedInput,
+      'Draft it.\n\n<structured_context>\n{"source":"notes"}\n</structured_context>',
+    );
+    assertEquals(result, { text: "done", toolCalls: 0, status: "completed" });
+  });
+
   it("accepts omitted optional context", async () => {
     let streamedInput: string | undefined;
     const writer = {

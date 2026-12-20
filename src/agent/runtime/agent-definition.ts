@@ -161,6 +161,23 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       ),
     ]).optional(),
     knowledgeSearchFirst: v.boolean().optional(),
+    /** Agent-wide tool approval rules; the runtime checks each rule in full when the agent runs. */
+    toolApproval: v.array(
+      v.object({
+        tools: v.array(v.string().min(1).max(128)).min(1).max(100).optional(),
+        destructive: v.literal(true).optional(),
+        approvers: v.array(
+          v.union([
+            v.object({ kind: v.literal("user"), userId: v.string().min(1).max(256) }).strict(),
+            v.object({ kind: v.literal("role"), role: v.string().min(1).max(64) }).strict(),
+            v.object({ kind: v.literal("list"), name: v.string().min(1).max(64) }).strict(),
+          ]),
+        ).max(100).optional(),
+        stepUpSeconds: v.number().int().positive().optional(),
+        quorum: v.number().int().min(1).max(10).optional(),
+        expiresInSeconds: v.number().int().positive().optional(),
+      }).strict(),
+    ).min(1).max(50).optional(),
     /**
      * Tool names an agent author explicitly switched off with `false`. The
      * positive `tools` selector cannot express a denial, so hosted preparation
@@ -331,6 +348,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     "knowledgeSearchFirst",
   );
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
+  const toolApproval = readOptionalAlias(attrs, "tool-approval", "toolApproval");
   // The serialized definition keeps the startup field names; `eager-*` keys
   // resolve to them here, and a key set under both names must agree.
   const { bootstrapTools, optionalBootstrapTools, bootstrapSkill } = normalizeEagerLoadingConfig({
@@ -400,6 +418,7 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(skills === undefined ? {} : { skills }),
     ...(knowledge === undefined ? {} : { knowledge }),
     ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+    ...(toolApproval === undefined ? {} : { toolApproval }),
     ...(toolLoading === undefined ? {} : { toolLoading }),
     ...(bootstrapTools === undefined ? {} : { bootstrapTools }),
     ...(optionalBootstrapTools === undefined ? {} : { optionalBootstrapTools }),
