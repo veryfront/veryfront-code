@@ -222,6 +222,7 @@ import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
+import { approvalDataMismatchReason } from "#veryfront/workflow/runtime/approval-manager.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import {
   createProjectRunInferenceEmbeddingModel,
@@ -523,6 +524,14 @@ export interface WorkflowWaitingDetails {
    * - no entry: the node declares none, so the control plane refuses `data`.
    */
   approval_response_schemas?: Record<string, JsonSchema | null>;
+  /**
+   * What each pending approval step asks its approver, keyed by node id
+   * (veryfront-issue-inbox#5671): its `message` and the `payload` it decides
+   * on. The control plane shows them on the step's Approval card. A payload
+   * past {@link MAX_APPROVAL_PAYLOAD_BYTES} is left out; a step with neither
+   * has no entry.
+   */
+  approval_requests?: Record<string, { message?: string; payload?: unknown }>;
 }
 
 export interface ProjectRunExecuteResponse {
@@ -586,7 +595,14 @@ interface WorkflowRunView {
   >;
   error?: { message?: string; code?: string; detail?: unknown } | null;
   pendingApprovals?: ReadonlyArray<
-    { id: string; nodeId: string; status?: string; expiresAt?: Date | string }
+    {
+      id: string;
+      nodeId: string;
+      status?: string;
+      expiresAt?: Date | string;
+      message?: string;
+      payload?: unknown;
+    }
   >;
 }
 
@@ -1855,8 +1871,42 @@ async function describeWorkflowWait(
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
     ...(responseSchemas ? { approval_response_schemas: responseSchemas } : {}),
+    ...describeApprovalRequests(approvals),
     wait_id: await waitBoundaryId(parked),
   };
+}
+
+/** The control plane withholds a larger payload too; this bound keeps the pause report small. */
+const MAX_APPROVAL_PAYLOAD_BYTES = 65_536;
+
+/** Each pending approval's message and payload, keyed by node id, for its Approval card (#5671). */
+function describeApprovalRequests(
+  approvals: PendingWorkflowWaits["approvals"],
+): Pick<WorkflowWaitingDetails, "approval_requests"> {
+  const entries = approvals.flatMap((approval) => {
+    const message = typeof approval.message === "string" && approval.message.trim()
+      ? approval.message
+      : undefined;
+    let payload = approval.payload;
+    try {
+      const encoded = payload === undefined ? undefined : JSON.stringify(payload);
+      if (
+        encoded === undefined ||
+        new TextEncoder().encode(encoded).byteLength > MAX_APPROVAL_PAYLOAD_BYTES
+      ) payload = undefined;
+    } catch {
+      payload = undefined;
+    }
+    if (message === undefined && payload === undefined) return [];
+    return [
+      [approval.nodeId, {
+        ...(message !== undefined ? { message } : {}),
+        ...(payload !== undefined ? { payload } : {}),
+      }] as const,
+    ];
+  });
+  // Own properties even for a node id such as `__proto__`.
+  return entries.length ? { approval_requests: Object.fromEntries(entries) } : {};
 }
 
 /**
@@ -2057,8 +2107,49 @@ async function applyResumeSignal(
   if (!approval) return { released: false };
   const decide = resume.approved ? client.approve : client.reject;
   if (!decide) return { failure: "Workflow client cannot decide approvals" };
-  await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
+  try {
+    await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
+  } catch (error) {
+    const reason = approvalDataMismatchReason(error);
+    if (reason === undefined) throw error;
+    // A bad answer does not end the run (veryfront-issue-inbox#5586): nothing was applied, so the
+    // approval stays open and the run reports the same wait for the approver to answer again.
+    await recordRefusedApprovalAnswer(runId, resume.node_id, reason);
+    return { released: false };
+  }
   return { released: true };
+}
+
+/**
+ * Put a refused approval answer on the run. `reason` holds validation issue codes only, so
+ * neither the event nor the log repeats the answer. Evidence, not control: a lost write is logged.
+ */
+async function recordRefusedApprovalAnswer(
+  runId: string,
+  nodeId: string,
+  reason: string,
+): Promise<void> {
+  serverLogger.warn("[project-run-execute] Approval answer refused; the approval stays open", {
+    runId,
+    nodeId,
+    reason,
+  });
+  const mandatory = getActiveRunEventSinks().mandatory;
+  const write = mandatory ? projectRunStepEventWriters.get(mandatory) : undefined;
+  if (!write) return;
+  try {
+    await write({
+      type: "RUNTIME_EVENT_RECORDED",
+      runtime: "veryfront",
+      kind: "workflow_approval_answer_refused",
+      value: { node_id: nodeId, reason },
+    });
+  } catch (error) {
+    serverLogger.warn("[project-run-execute] Refused approval answer was not recorded", {
+      runId,
+      error: telemetryErrorType(error),
+    });
+  }
 }
 
 /**

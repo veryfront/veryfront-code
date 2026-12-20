@@ -30,6 +30,9 @@ export interface DeployResult {
   branch: string;
 }
 
+/** Whether Preview serves the pushed source; see {@link LiveSourceResult.sourceMatch}. */
+export type SourceMatch = "confirmed" | "unconfirmed" | "unavailable";
+
 /**
  * Source published to an environment that renders a branch live.
  *
@@ -49,12 +52,21 @@ export interface LiveSourceResult {
    * `responded` means the Preview URL answered with the app, not that it
    * answered with the source just pushed: a replica can still serve the
    * previous source for a moment. `gated` and `unprobed` mean the same as in
-   * {@link DeployResult.urlVerification}.
-   *
-   * Once Preview exposes the revision it serves, confirm it matches
-   * `sourceDigest` and report that instead of a bare response.
+   * {@link DeployResult.urlVerification}. {@link LiveSourceResult.sourceMatch}
+   * says whether the response came from the pushed source.
    */
   urlVerification: "responded" | "gated" | "unprobed";
+  /**
+   * Whether Preview serves the source just pushed, read from the source
+   * snapshot a response past the access gate names.
+   *
+   * `confirmed`: Preview named the snapshot of the pushed branch. `unconfirmed`:
+   * it still named another snapshot, or stopped answering, when the wait ran
+   * out. `unavailable`: there was nothing to compare, because the URL was not
+   * served, the environment is not protected, the CLI could not pass its gate,
+   * or Preview named no snapshot.
+   */
+  sourceMatch: SourceMatch;
   protected: boolean;
   commitSha: string | null;
   sourceDigest: string;

@@ -208,6 +208,7 @@ import {
 } from "./project-run-execute.handler.ts";
 import { createControlPlaneSignature, createCtx } from "./internal-agent-run.test-helpers.ts";
 import { MemoryBackend } from "#veryfront/workflow/backends/memory.ts";
+import { createApprovalDataMismatch } from "#veryfront/workflow/runtime/approval-manager.ts";
 import { dependsOn } from "#veryfront/workflow/dsl/workflow.ts";
 import { waitForApproval, waitForEvent, waitForRuns } from "#veryfront/workflow/dsl/wait.ts";
 import type { WorkflowNode, WorkflowRun } from "#veryfront/workflow/types.ts";
@@ -9843,6 +9844,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(reported["manager-approval"].type, "object");
     assertEquals(reported["manager-approval"].properties.amount.type, "number");
     assertEquals(reported["manager-approval"].required, ["amount"]);
+    // The runtime would strip an unknown key unseen, so the control plane refuses one.
+    assertEquals(reported["manager-approval"].additionalProperties, false);
     // The input the runtime accepts: any value, marked with the type it coerces to.
     assertEquals(reported["coerced-approval"].properties.units, { "x-veryfront-coerce": "number" });
     // A coercion may accept a missing value, so the report leaves the key to the runtime.
@@ -9853,6 +9856,57 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     // A failing resolver withholds that node's schema instead of failing the pause.
     assertEquals(reported["failing-approval"], null);
     assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, null);
+  });
+
+  // veryfront-issue-inbox#5671: the approver's Approval card reads the step's message and payload.
+  it("reports each pending approval's message and payload, withholding a payload past its bound", async () => {
+    const listing = { title: "Senior Engineer", flags: ["remote"] };
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createWorkflowClient: () => ({
+        statePersistence: "durable",
+        register: () => {},
+        cancel: () => Promise.resolve(),
+        start: (_id, _input, options) =>
+          Promise.resolve({ runId: options!.runId!, settled: () => Promise.resolve() }),
+        getRun: () =>
+          Promise.resolve({
+            status: "waiting",
+            pendingApprovals: [
+              {
+                id: "a1",
+                nodeId: "review",
+                message: "Publish this job listing?",
+                payload: listing,
+              },
+              { id: "a2", nodeId: "huge", message: "Big", payload: { blob: "x".repeat(70_000) } },
+              { id: "a3", nodeId: "__proto__", message: "Proto", payload: 1 },
+              { id: "a4", nodeId: "silent" },
+            ],
+          }),
+        getPendingEventWaits: () => Promise.resolve([]),
+        getApprovalManager: () => ({
+          checkExpiredApprovals: () => Promise.resolve(),
+          getResponseSchema: () => Promise.resolve(undefined),
+        }),
+        destroy: () => Promise.resolve(),
+      }),
+    }));
+    const runId = "run_approval_requests";
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    const payload = await result.response.json();
+    const reported = payload.waiting.approval_requests;
+    assertEquals(reported.review, { message: "Publish this job listing?", payload: listing });
+    assertEquals(reported.huge, { message: "Big" });
+    assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, {
+      message: "Proto",
+      payload: 1,
+    });
+    assertEquals(Object.hasOwn(reported, "silent"), false);
   });
 
   it("reports an empty map when no pending approval declares a responseSchema", async () => {
@@ -10149,6 +10203,118 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     assertEquals(calls, [["approve", runId, "apr_1", "user:u1", undefined, { amount: 120 }]]);
+  });
+
+  // veryfront-issue-inbox#5586: an answer that does not match the responseSchema must not end the run.
+  it("keeps the run waiting on an approval whose answer does not match its responseSchema", async () => {
+    const { client, calls } = resumableClient(waitingOnReview);
+    const approve = client.approve;
+    client.approve = (runId, approvalId, approver, comment, data) => {
+      if ((data as { amount?: unknown } | undefined)?.amount === "lots") {
+        calls.push(["approve-refused"]);
+        return Promise.reject(
+          createApprovalDataMismatch(
+            approvalId,
+            'amount: Expected number, received "lots"',
+            "invalid_type",
+          ),
+        );
+      }
+      return approve(runId, approvalId, approver, comment, data);
+    };
+    const warnings: Array<{ message: string; context?: Record<string, unknown> }> = [];
+    const events: Record<string, unknown>[] = [];
+    const runId = "run_27714e62-7b05-466e-809e-0d8f1cdf1e62";
+    const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const handler = new ProjectRunExecuteHandler(
+      createDeps({ createWorkflowClient: () => client }),
+    );
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      {
+        runId,
+        canonicalRunId,
+        kind: "workflow",
+        target: "workflow:publish",
+        projectId,
+        resume: {
+          type: "approval",
+          node_id: "manager-review",
+          approved: true,
+          approver: "user:u1",
+          data: { amount: "lots" },
+        },
+      },
+      {
+        "X-Veryfront-Inference-Token": "inference-token",
+        "x-veryfront-run-event-token": createProjectRunEventToken({
+          runId,
+          projectId,
+          canonicalRunId,
+        }),
+      },
+    );
+    const ctx = createCtx(publicKeyPem);
+    ctx.projectId = projectId;
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => warnings.push(entry));
+    try {
+      const result = await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch((_url, init) => {
+            const batch = requestJsonBody(init);
+            assert(Array.isArray(batch?.events));
+            events.push(...(batch.events as Record<string, unknown>[]));
+            return Promise.resolve(Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: events.length + 1,
+              appended_count: batch.events.length,
+            }));
+          }, () => handler.handle(request, ctx)),
+      );
+      assertExists(result.response);
+      const refused = await result.response.json();
+      assertEquals(refused.success, true, JSON.stringify(refused));
+      assertEquals(refused.status, "waiting");
+      assertEquals(refused.waiting_reason, "approval");
+      assertEquals(refused.waiting.pending_approvals, ["manager-review"]);
+      // The refusal is on the run, so the approver can see why the run still waits.
+      assertEquals(
+        events.filter((event) => event.kind === "workflow_approval_answer_refused"),
+        [{
+          type: "RUNTIME_EVENT_RECORDED",
+          runtime: "veryfront",
+          kind: "workflow_approval_answer_refused",
+          value: {
+            node_id: "manager-review",
+            // The validator's own message can quote the answer, so only the issue code reaches the run.
+            reason: "invalid_type",
+          },
+        }],
+      );
+      const logged = warnings.find((entry) =>
+        entry.message === "[project-run-execute] Approval answer refused; the approval stays open"
+      );
+      assertExists(logged);
+      assertEquals(logged.context?.nodeId, "manager-review");
+      assertEquals(logged.context?.reason, "invalid_type");
+      assertEquals(JSON.stringify([events, warnings]).includes("lots"), false);
+    } finally {
+      unsubscribe();
+    }
+
+    // The approver answers again, and the run moves on.
+    const { payload } = await executeResume(client, {
+      type: "approval",
+      node_id: "manager-review",
+      approved: true,
+      approver: "user:u1",
+      data: { amount: 120 },
+    });
+    assertEquals(calls.map(([name]) => name), ["approve-refused", "approve"]);
+    assertEquals(payload.success, true);
+    assertEquals(payload.result, { stage: "paid" });
   });
 
   it("applies a rejection and reports the run as failed", async () => {

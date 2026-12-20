@@ -20,6 +20,11 @@ For turning PDFs, Office documents, and uploads into Markdown first, see
 
 Select knowledge in the TypeScript agent definition. The framework supplies
 `veryfront__search_knowledge`; no separate `tools` binding is required.
+Use `knowledge`, not `tools: { "veryfront__search_knowledge": true }`: a
+`veryfront__` tool name loads only where a Veryfront platform tool source
+exists (Veryfront Studio, or a server-side Veryfront API token). A deployed or
+local app without one fails the run with an error that names each tool it
+cannot load.
 
 ```ts
 import { agent } from "veryfront/agent";

@@ -166,6 +166,7 @@ const VERIFIED_RESULT: LiveSourceResult = {
   environmentId: "environment-1",
   url: "https://verified.example.test/dashboard",
   urlVerification: "responded",
+  sourceMatch: "unavailable",
   protected: false,
   commitSha: "a".repeat(40),
   sourceDigest: "sha256:verified",
@@ -298,6 +299,16 @@ describe("Up Command", () => {
       const result = parseUpArgs(createArgs({ "dry-run": true }));
       assertSuccess(result);
       assertEquals(result.data.dryRun, true);
+    });
+
+    it("should parse --adopt-new-deps and leave it off by default", () => {
+      const optedIn = parseUpArgs(createArgs({ "adopt-new-deps": true }));
+      assertSuccess(optedIn);
+      assertEquals(optedIn.data.adoptNewDeps, true);
+
+      const byDefault = parseUpArgs(createArgs());
+      assertSuccess(byDefault);
+      assertEquals(byDefault.data.adoptNewDeps, false, "refusing stays the default");
     });
 
     it("should parse --name as the name of the project up creates", () => {
@@ -454,6 +465,35 @@ describe("Up Command", () => {
       }
     });
 
+    it("hands --adopt-new-deps to the refresh push through Deploy Execution", async () => {
+      // up refreshes with a quiet push that cannot ask, so the opt-in is the
+      // only way a dependency the resolver added or moved gets accepted here.
+      const projectDir = await createLinkedProjectDir();
+      const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
+
+      try {
+        setNonInteractive(true);
+        await captureLog(() =>
+          withMockFetch(
+            authCheckOnlyFetch(),
+            () =>
+              upCommand({ projectDir, adoptNewDeps: true }, authenticatedEnv(projectDir), {
+                deployProject,
+              }),
+          )
+        );
+
+        assertEquals(requests.map((request) => request.source), [{
+          kind: "ensure-pushed",
+          refreshStaleSource: true,
+          adoptNewDeps: true,
+        }]);
+      } finally {
+        setNonInteractive(false);
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+
     it("asks Deploy Execution to publish main live on Preview, never to deploy it", async () => {
       const projectDir = await createLinkedProjectDir();
       const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
@@ -527,6 +567,7 @@ describe("Up Command", () => {
             studioUrl: "https://veryfront.com/projects/verified-slug?branch=main",
             previewUrl: VERIFIED_RESULT.url,
             urlVerification: "responded",
+            sourceMatch: "unavailable",
             warnings: [],
             nextCommand: "veryfront deploy",
           },
@@ -535,6 +576,43 @@ describe("Up Command", () => {
         setJsonMode(false);
         resetInteractiveMode();
         await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("says the Preview serves the pushed source only once that is confirmed", async () => {
+      for (
+        const [sourceMatch, expected] of [
+          ["confirmed", "  Preview serves the pushed source."],
+          [
+            "unconfirmed",
+            "  Preview URL responds, but the pushed source is not confirmed yet; it may take a moment to appear.",
+          ],
+        ] as const
+      ) {
+        const projectDir = await createLinkedProjectDir();
+        const { deployProject } = recordingDeployProject({
+          kind: "live-source",
+          result: { ...VERIFIED_RESULT, protected: true, sourceMatch },
+        });
+        try {
+          setNonInteractive(true);
+          const { output } = await captureLog(() =>
+            withMockFetch(
+              authCheckOnlyFetch(),
+              () => upCommand({ projectDir }, authenticatedEnv(projectDir), { deployProject }),
+            )
+          );
+
+          const lines = output.map(stripAnsi);
+          assertEquals(lines.includes(expected), true, sourceMatch);
+          assertEquals(
+            lines.includes("  Preview URL responds; new source may take a moment to appear."),
+            false,
+          );
+        } finally {
+          resetInteractiveMode();
+          await Deno.remove(projectDir, { recursive: true });
+        }
       }
     });
 

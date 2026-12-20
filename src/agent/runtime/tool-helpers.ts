@@ -519,6 +519,29 @@ function classifyRegisteredMcpServerToolCatalog(
   return integrationCatalogDiscovered ? "discovered" : "no_credentials";
 }
 
+/**
+ * Platform tools (`veryfront__*`) reach a run only through a trusted Veryfront
+ * platform tool source, which Veryfront Studio injects and a server-side
+ * Veryfront API token provides. Without one, a deployed or local app cannot
+ * load them, so an agent that names them fails here instead of running with
+ * no tools and answering from model memory.
+ */
+function throwUnloadablePlatformToolsError(toolNames: string[]): never {
+  const one = toolNames.length === 1;
+  const list = toolNames.toSorted(compareStrings).join(", ");
+  throw toError(
+    createError({
+      type: "agent",
+      message:
+        `Agent tools name ${one ? "a Veryfront platform tool" : "Veryfront platform tools"} ` +
+        `this runtime cannot load: ${list}. Platform tools load only in Veryfront Studio or with ` +
+        "a server-side Veryfront API token (VERYFRONT_API_KEY, VERYFRONT_API_TOKEN, " +
+        "VERYFRONT_API_TOKEN_FILE or veryfront login) and VERYFRONT_PROJECT_SLUG. For project knowledge search, " +
+        `remove ${one ? "this entry" : "these entries"} and set knowledge: true on the agent.`,
+    }),
+  );
+}
+
 function throwUnknownConfiguredToolsError(
   unknownToolNames: string[],
   availableLocalToolNames: Iterable<string>,
@@ -1421,6 +1444,19 @@ export async function getAvailableTools(
   });
   const explicitlyRequestedRemoteToolNames = createPrivateSet<string>();
   const unresolvedConfiguredToolNames: string[] = [];
+  const unloadablePlatformToolNames: string[] = [];
+  // A run with no trusted platform source (a deployed or local app without a
+  // platform credential) cannot load any `veryfront__*` reference. A run that has
+  // one keeps narrowing the selection to what that source authorizes.
+  let hasPlatformToolSource = false;
+  const runRemoteToolSources = options?.remoteToolSources ?? [];
+  for (let index = 0; index < runRemoteToolSources.length; index++) {
+    if (!intrinsicHasOwn(runRemoteToolSources, index)) continue;
+    if (hasTrustedPlatformSource(runRemoteToolSources[index]!)) {
+      hasPlatformToolSource = true;
+      break;
+    }
+  }
   const configuredAuthorizationToolNames = createPrivateMap<string, string>();
 
   // A reference stored under either name of a renamed platform tool selects the
@@ -1536,6 +1572,18 @@ export async function getAvailableTools(
         strictConfiguredToolsOnly,
       )
     ) {
+      if (
+        entry === true && !strictConfiguredToolsOnly && !hasPlatformToolSource &&
+        isReservedPlatformToolName(name) && !isSwitchedOffRenamedTool(name) &&
+        !resolveVisibleRegistryTool(name, options?.callerAgentId) &&
+        !isUnavailableOptionalRemoteTool(
+          name,
+          options?.unavailableOptionalRemoteToolNames,
+          options?.unavailableOptionalRemoteToolPrefixes,
+        )
+      ) {
+        intrinsicReflectApply(intrinsicArrayPush, unloadablePlatformToolNames, [name]);
+      }
       return false;
     }
 
@@ -1625,6 +1673,10 @@ export async function getAvailableTools(
       logToolDefinition(definition.name, definition);
       intrinsicReflectApply(intrinsicArrayPush, tools, [definition]);
     }
+  }
+
+  if (unloadablePlatformToolNames.length > 0) {
+    throwUnloadablePlatformToolsError(unloadablePlatformToolNames);
   }
 
   if (unresolvedConfiguredToolNames.length > 0) {

@@ -32,6 +32,8 @@ import {
 import { ErrorPages } from "../../../utils/error-html.ts";
 import { isSSRBuildFailure } from "#veryfront/rendering/ssr-outcome.ts";
 import { buildSSRResponse } from "./ssr-response-builder.ts";
+import { readServedSourceSnapshot } from "./served-source-snapshot.ts";
+import { SOURCE_SNAPSHOT_HEADER } from "#veryfront/platform/adapters/fs/veryfront/source-snapshot-header.ts";
 import {
   type DependencyPinningSnapshot,
   type DependencyPinningSource,
@@ -414,6 +416,12 @@ export class SSRHandler extends BaseHandler {
           rendered,
         );
 
+        // Read while the render's generation marker is still held: the check
+        // below then proves the snapshot this names is the one the page used.
+        const servedSourceSnapshot = failureResponse
+          ? undefined
+          : await readServedSourceSnapshot(ctx);
+
         // Custom not-found and error fallbacks read and render project files
         // too, so keep the pre-render generation marker until that work has
         // finished. Releasing it before fallback handling could combine a
@@ -427,7 +435,8 @@ export class SSRHandler extends BaseHandler {
         endRequest(requestId);
 
         return withWorkerPoolRetryHint(
-          failureResponse ?? await this.buildResponse(req, ctx, rendered, nonce),
+          failureResponse ??
+            await this.buildResponse(req, ctx, rendered, nonce, servedSourceSnapshot),
           rendered,
         );
       },
@@ -741,6 +750,7 @@ export class SSRHandler extends BaseHandler {
     ctx: HandlerContext,
     result: SSRRenderResult,
     nonce: string,
+    servedSourceSnapshot?: string,
   ): Promise<HandlerResult> {
     const builder = this.createSnapshotResponseBuilder(
       ctx,
@@ -748,6 +758,7 @@ export class SSRHandler extends BaseHandler {
       result.dependencyPinningCacheKey,
     );
     const response = await buildSSRResponse(req, ctx, result, builder);
+    if (servedSourceSnapshot) response.headers.set(SOURCE_SNAPSHOT_HEADER, servedSourceSnapshot);
     return this.respond(response);
   }
 

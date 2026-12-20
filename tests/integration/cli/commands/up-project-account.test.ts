@@ -48,6 +48,7 @@ const LIVE_OUTCOME: DeployProjectOutcome = {
     environmentId: "environment-1",
     url: "https://preview.example.test",
     urlVerification: "responded",
+    sourceMatch: "unavailable",
     protected: false,
     commitSha: null,
     sourceDigest: "sha256:x",

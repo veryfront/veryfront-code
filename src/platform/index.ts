@@ -130,6 +130,16 @@ export { isDeno } from "./compat/runtime.ts";
 
 // Adapters: filesystem
 export { createFSAdapter, VeryfrontFSAdapter } from "./adapters/fs/index.ts";
+// The served-revision contract `veryfront up` checks against Preview.
+export {
+  computeSourceSnapshotHeaderValue,
+  type SourceSnapshotFile,
+} from "./adapters/fs/veryfront/adapter.ts";
+export {
+  formatSourceSnapshotHeaderValue,
+  SOURCE_SNAPSHOT_ALGORITHM,
+  SOURCE_SNAPSHOT_HEADER,
+} from "./adapters/fs/veryfront/source-snapshot-header.ts";
 export { enhanceAdapterWithFS, isExtendedFSAdapter } from "./adapters/fs/index.ts";
 
 // Adapters: API client
