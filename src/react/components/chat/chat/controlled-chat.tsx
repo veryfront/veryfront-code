@@ -25,7 +25,8 @@ interface ControlledChatProps extends Omit<ChatProps, "chat"> {
   submit?: (e?: React.FormEvent) => void | Promise<void>;
   /**
    * App mode sets this when the chat cannot answer (its agent does not exist):
-   * the line is shown above the composer and the composer is disabled.
+   * the line is shown above the composer, and the composer, attachments and
+   * the edit and regenerate actions are turned off.
    */
   unavailable?: string;
 }
@@ -157,6 +158,9 @@ export function ControlledChat(
   ]);
 
   const unavailableNotice = React.useMemo(() => new Error(unavailable), [unavailable]);
+  // Editing or regenerating a message would send to the same absent agent.
+  const editMessageAction = unavailable ? undefined : editMessage;
+  const reloadAction = unavailable ? undefined : reload;
 
   const isEmpty = messages.length === 0;
   // The message list renders unless an empty thread shows the skeleton or the idle hero.
@@ -201,7 +205,7 @@ export function ControlledChat(
       setInput={setInput}
       onSubmit={handleSubmit}
       onStop={stop}
-      onReload={reload}
+      onReload={reloadAction}
       model={model}
       models={models}
       onModelChange={onModelChange}
@@ -209,7 +213,7 @@ export function ControlledChat(
       attachments={effectiveAttachments}
       onAttach={effectiveOnAttach}
       onRemoveAttachment={effectiveOnRemove}
-      editMessage={editMessage}
+      editMessage={editMessageAction}
       getBranches={getBranches}
       switchBranch={switchBranch}
       onFeedback={onFeedback}
@@ -237,7 +241,7 @@ export function ControlledChat(
             messages={messages}
             isLoading={isLoading}
             error={error}
-            onRetry={reload}
+            onRetry={reloadAction}
             theme={theme}
             renderMessage={renderMessage}
             model={activeModel || model}
@@ -246,7 +250,7 @@ export function ControlledChat(
             )}
             onSourceClick={onSourceClick}
             inferenceMode={inferenceMode}
-            editMessage={editMessage}
+            editMessage={editMessageAction}
             getBranches={getBranches}
             switchBranch={switchBranch}
             onFeedback={onFeedback}
@@ -254,7 +258,7 @@ export function ControlledChat(
         )}
 
       {/* With no transcript to end, the notice sits above the composer instead. */}
-      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
+      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reloadAction} />}
 
       {unavailable && <ErrorBanner error={unavailableNotice} />}
 

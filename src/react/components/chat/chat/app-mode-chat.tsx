@@ -21,10 +21,71 @@ import { attachmentsToFileParts, hasPendingAttachments } from "./chat-attachment
 // ---------------------------------------------------------------------------
 
 const CHAT_UNAVAILABLE_MESSAGE = "This chat isn't available right now.";
+const AGENT_NOT_FOUND_BODY = "Agent not found";
 
 /** `useAgentMetadata` failed because the project has no agent with that id. */
 function isAgentNotFound(error: Error | null): boolean {
   return isVeryfrontErrorInstance(error) && error.slug === AGENT_NOT_FOUND.slug;
+}
+
+/**
+ * Ask the chat route itself whether it has an agent. Agent metadata alone is
+ * no proof: a route built from an inline `agent()` answers without a
+ * registered id. The request carries no message, so a route with an agent
+ * refuses it as invalid and starts nothing; a route without one answers
+ * `404 { error: "Agent not found" }`.
+ */
+async function chatRouteHasNoAgent(api: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const response = await fetch(api, {
+      method: "POST",
+      headers: { accept: "application/json", "content-type": "application/json" },
+      body: JSON.stringify({ messages: [] }),
+      signal,
+    });
+    if (response.status !== 404) return false;
+    const body: unknown = await response.json();
+    return typeof body === "object" && body !== null && "error" in body &&
+      body.error === AGENT_NOT_FOUND_BODY;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the chat has no agent to answer it: `"checking"` while the chat
+ * route is asked, then `true` only when both agent metadata and the chat route
+ * said the agent does not exist.
+ */
+function useAgentMissing(
+  api: string,
+  agentId: string | undefined,
+  agentError: Error | null,
+): boolean | "checking" {
+  const suspected = Boolean(agentId) && isAgentNotFound(agentError);
+  const [confirmed, setConfirmed] = React.useState<{ key: string; missing: boolean } | null>(null);
+  const key = `${api}\n${agentId ?? ""}`;
+
+  React.useEffect(() => {
+    if (!suspected) return;
+    const abortController = new AbortController();
+    void chatRouteHasNoAgent(api, abortController.signal).then((missing) => {
+      if (abortController.signal.aborted) return;
+      if (missing) {
+        // Name the cause for whoever can fix it; the page copy stays general.
+        console.warn(
+          `[Veryfront] <Chat agentId="${agentId}"> has no agent to answer it: ` +
+            `GET /api/agents/${agentId} and POST ${api} both answered 404 "Agent not found". ` +
+            "Use the id of an agent the project defines, in the page and in the AG-UI route.",
+        );
+      }
+      setConfirmed({ key, missing });
+    });
+    return () => abortController.abort();
+  }, [suspected, api, agentId, key]);
+
+  if (!suspected) return false;
+  return confirmed?.key === key ? confirmed.missing : "checking";
 }
 
 function UncontrolledChat(
@@ -63,17 +124,20 @@ function UncontrolledChat(
   });
   const { agent, error: agentError } = useAgentMetadata(resolvedAgentId);
 
+  // No agent can answer, so say so and lock the chat instead of leaving a blank
+  // page that accepts input. Any other metadata failure only costs the avatar
+  // and name, so the chat stays usable. The skeleton stays up while the chat
+  // route is asked, so a composer that is about to lock never flashes.
+  const agentMissing = useAgentMissing(api, resolvedAgentId, agentError);
+  const unavailable = agentMissing === true ? CHAT_UNAVAILABLE_MESSAGE : undefined;
+
   // App mode owns the loading signal: from the very first paint until the
   // agent resolves (or errors) we render the skeleton — never flash an idle
   // placeholder first. Keyed off "agent not yet here" rather than the hook's
   // `isLoading` flag so there's no one-frame gap on mount. Works out of the
   // box — no `isLoading` wiring from the consumer.
-  const agentInitializing = Boolean(resolvedAgentId) && !agent && !agentError;
-
-  // The project has no such agent, so no message can be answered: say so and
-  // lock the composer instead of leaving a blank page that accepts input. Any
-  // other metadata failure only costs the avatar and name, so the chat stays usable.
-  const unavailable = isAgentNotFound(agentError) ? CHAT_UNAVAILABLE_MESSAGE : undefined;
+  const agentInitializing = Boolean(resolvedAgentId) && !agent &&
+    (!agentError || agentMissing === "checking");
 
   // Agent-driven empty state: avatar + name, shown once the
   // agent resolves (the skeleton covers the load, so the generic
