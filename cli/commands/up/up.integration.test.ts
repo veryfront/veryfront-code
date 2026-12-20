@@ -404,6 +404,7 @@ describe("up end to end", () => {
         studioUrl: `https://veryfront.com/projects/${PROJECT_SLUG}?branch=main`,
         previewUrl: PREVIEW_DOMAIN,
         urlVerification: "responded",
+        sourceMatch: "unavailable",
         warnings: [],
         nextCommand: "veryfront deploy",
       },

@@ -231,6 +231,44 @@ describe("deploy command adapters", () => {
     assertEquals(failingOutput, []);
   });
 
+  it("hands --adopt-new-deps to the source push only when deploy may push", async () => {
+    const sourceFor = async (extra: { adoptNewDeps?: boolean; skipSourcePush?: boolean }) => {
+      const requests: DeployProjectRequest[] = [];
+      await assertRejects(
+        () =>
+          deployCommand({
+            projectDir: UNRELATED_PROJECT_DIR,
+            branch: "main",
+            env: "production",
+            dryRun: false,
+            force: false,
+            quiet: true,
+            ...extra,
+            deployProject: {
+              execute(request) {
+                requests.push(request);
+                return Promise.reject(new Error("sentinel deploy stop"));
+              },
+            },
+          }),
+        Error,
+        "sentinel deploy stop",
+      );
+      return requests[0]?.source;
+    };
+
+    assertEquals(await sourceFor({ adoptNewDeps: true }), {
+      kind: "ensure-pushed",
+      adoptNewDeps: true,
+    });
+    assertEquals(await sourceFor({}), { kind: "ensure-pushed" }, "refusing stays the default");
+    // A promote-only deploy never pushes, so there is no push to opt in.
+    assertEquals(await sourceFor({ adoptNewDeps: true, skipSourcePush: true }), {
+      kind: "already-pushed",
+      verifyLocalSource: true,
+    });
+  });
+
   it("suppresses nested JSON output for dry-run outcomes without dropping the plan", async () => {
     const dryRunDeployment: DeployProject = {
       execute(request) {
@@ -329,6 +367,18 @@ describe("parseDeployArgs", () => {
 
     assertEquals(result.data.branch, undefined);
     assertEquals(result.data.env, "production");
+  });
+
+  it("should parse --adopt-new-deps and leave it off by default", () => {
+    const optedIn = parseDeployArgs({ _: ["deploy"], "adopt-new-deps": true } as ParsedArgs);
+    assertEquals(optedIn.success, true);
+    if (!optedIn.success) return;
+    assertEquals(optedIn.data.adoptNewDeps, true);
+
+    const byDefault = parseDeployArgs({ _: ["deploy"] } as ParsedArgs);
+    assertEquals(byDefault.success, true);
+    if (!byDefault.success) return;
+    assertEquals(byDefault.data.adoptNewDeps, false, "refusing stays the default");
   });
 
   it("should parse --branch flag", () => {

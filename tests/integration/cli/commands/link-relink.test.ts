@@ -54,6 +54,7 @@ const LIVE_RESULT: LiveSourceResult = {
   environmentId: "environment-1",
   url: "https://live-app.preview.example.test",
   urlVerification: "responded",
+  sourceMatch: "unavailable",
   protected: false,
   commitSha: null,
   sourceDigest: "sha256:live",

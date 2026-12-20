@@ -115,7 +115,10 @@ import {
   profileProxyServerTimingPhase,
   withProxyServerTimingHeader,
 } from "./server-timing.ts";
-import { removeStickyCookieFromPublicCacheableResponse } from "./response-headers.ts";
+import {
+  removeStickyCookieFromPublicCacheableResponse,
+  withSourceSnapshotDisclosure,
+} from "./response-headers.ts";
 import {
   closeProxyServerWithin,
   createProxyDrainingResponse,
@@ -593,7 +596,12 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                 ),
             );
             if (route.kind === "response") {
-              return withProxyTiming(removeStickyCookieFromPublicCacheableResponse(route.response));
+              return withProxyTiming(
+                withSourceSnapshotDisclosure(
+                  removeStickyCookieFromPublicCacheableResponse(route.response),
+                  ctx.discloseSourceSnapshot === true,
+                ),
+              );
             }
             if (route.kind === "assigned") pinnedDedicatedUrl = route.origin;
           }
@@ -687,12 +695,15 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
               }
 
               return withProxyTiming(
-                removeStickyCookieFromPublicCacheableResponse(
-                  new Response(response.body, {
-                    status: response.status,
-                    statusText: response.statusText,
-                    headers: response.headers,
-                  }),
+                withSourceSnapshotDisclosure(
+                  removeStickyCookieFromPublicCacheableResponse(
+                    new Response(response.body, {
+                      status: response.status,
+                      statusText: response.statusText,
+                      headers: response.headers,
+                    }),
+                  ),
+                  ctx.discloseSourceSnapshot === true,
                 ),
               );
             } catch (error) {

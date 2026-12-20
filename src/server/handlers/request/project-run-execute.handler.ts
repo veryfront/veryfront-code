@@ -523,6 +523,14 @@ export interface WorkflowWaitingDetails {
    * - no entry: the node declares none, so the control plane refuses `data`.
    */
   approval_response_schemas?: Record<string, JsonSchema | null>;
+  /**
+   * What each pending approval step asks its approver, keyed by node id
+   * (veryfront-issue-inbox#5671): its `message` and the `payload` it decides
+   * on. The control plane shows them on the step's Approval card. A payload
+   * past {@link MAX_APPROVAL_PAYLOAD_BYTES} is left out; a step with neither
+   * has no entry.
+   */
+  approval_requests?: Record<string, { message?: string; payload?: unknown }>;
 }
 
 export interface ProjectRunExecuteResponse {
@@ -586,7 +594,14 @@ interface WorkflowRunView {
   >;
   error?: { message?: string; code?: string; detail?: unknown } | null;
   pendingApprovals?: ReadonlyArray<
-    { id: string; nodeId: string; status?: string; expiresAt?: Date | string }
+    {
+      id: string;
+      nodeId: string;
+      status?: string;
+      expiresAt?: Date | string;
+      message?: string;
+      payload?: unknown;
+    }
   >;
 }
 
@@ -1855,8 +1870,42 @@ async function describeWorkflowWait(
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
     ...(responseSchemas ? { approval_response_schemas: responseSchemas } : {}),
+    ...describeApprovalRequests(approvals),
     wait_id: await waitBoundaryId(parked),
   };
+}
+
+/** The control plane withholds a larger payload too; this bound keeps the pause report small. */
+const MAX_APPROVAL_PAYLOAD_BYTES = 65_536;
+
+/** Each pending approval's message and payload, keyed by node id, for its Approval card (#5671). */
+function describeApprovalRequests(
+  approvals: PendingWorkflowWaits["approvals"],
+): Pick<WorkflowWaitingDetails, "approval_requests"> {
+  const entries = approvals.flatMap((approval) => {
+    const message = typeof approval.message === "string" && approval.message.trim()
+      ? approval.message
+      : undefined;
+    let payload = approval.payload;
+    try {
+      const encoded = payload === undefined ? undefined : JSON.stringify(payload);
+      if (
+        encoded === undefined ||
+        new TextEncoder().encode(encoded).byteLength > MAX_APPROVAL_PAYLOAD_BYTES
+      ) payload = undefined;
+    } catch {
+      payload = undefined;
+    }
+    if (message === undefined && payload === undefined) return [];
+    return [
+      [approval.nodeId, {
+        ...(message !== undefined ? { message } : {}),
+        ...(payload !== undefined ? { payload } : {}),
+      }] as const,
+    ];
+  });
+  // Own properties even for a node id such as `__proto__`.
+  return entries.length ? { approval_requests: Object.fromEntries(entries) } : {};
 }
 
 /**
