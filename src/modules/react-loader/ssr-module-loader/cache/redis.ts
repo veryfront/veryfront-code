@@ -9,6 +9,7 @@ import { isDevelopment } from "#veryfront/platform/environment.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
 import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
+import { MAX_BATCH_SIZE } from "#veryfront/utils/constants/limits.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
 const SSR_MODULE_CACHE_PREFIX = "ssr-module";
@@ -139,6 +140,7 @@ function scopedReads(gateway: CodeCacheGateway): ScopedReads | null {
 }
 
 async function flushReads(gateway: CodeCacheGateway, reads: ScopedReads): Promise<void> {
+  if (reads.timer) clearTimeout(reads.timer);
   reads.timer = null;
   const queue = reads.queue;
   reads.queue = [];
@@ -185,7 +187,9 @@ export async function getFromRedis(cacheKey: string): Promise<string | null> {
     });
     reads.reads.set(key, read);
     reads.queue.push({ key, read, resolve });
-    reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
+    // Backends accept at most MAX_BATCH_SIZE keys per batch.
+    if (reads.queue.length >= MAX_BATCH_SIZE) void flushReads(gateway, reads);
+    else reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
     return await read;
   } catch (error) {
     logger.debug("Distributed cache get failed", { key: cacheKey, error });

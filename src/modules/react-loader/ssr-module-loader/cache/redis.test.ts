@@ -6,6 +6,7 @@ import { type CacheBackend, CacheBackends } from "#veryfront/cache/backend.ts";
 import { SSRCacheManager } from "../ssr-cache-manager.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
+import { MAX_BATCH_SIZE } from "#veryfront/utils/constants/limits.ts";
 import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
 import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 
@@ -167,6 +168,37 @@ describe("SSR distributed cache batched reads", () => {
         "project-a",
         "project-b",
       ]);
+    } finally {
+      CacheBackends.ssrModule = original;
+    }
+  });
+
+  it("splits a wide wave of reads at the backend batch limit", async () => {
+    const batchSizes: number[] = [];
+    const backend: CacheBackend = {
+      type: "api",
+      get: (key) => Promise.resolve(`code of ${key}`),
+      getBatch(keys) {
+        batchSizes.push(keys.length);
+        if (keys.length > MAX_BATCH_SIZE) return Promise.reject(new Error("batch too large"));
+        return Promise.resolve(new Map(keys.map((key) => [key, `code of ${key}`])));
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    const original = CacheBackends.ssrModule;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?wide-wave-test");
+      const keys = Array.from({ length: MAX_BATCH_SIZE + 50 }, (_, index) => `k${index}`);
+      const codes = await inProject(
+        "project-a",
+        "token-a",
+        () => runWithCacheBatching(() => Promise.all(keys.map(redis.getFromRedis))),
+      );
+
+      assertEquals(codes, keys.map((key) => `code of ${key}`));
+      assertEquals(batchSizes, [MAX_BATCH_SIZE, 50]);
     } finally {
       CacheBackends.ssrModule = original;
     }
