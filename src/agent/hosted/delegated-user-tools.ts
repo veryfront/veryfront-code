@@ -58,6 +58,7 @@ import {
   readAppliedBody,
   refusalSummary,
   sendWrite,
+  toolCallIdempotencyKey,
   writeFailure,
 } from "./delegated-user-http.ts";
 import {
@@ -262,16 +263,20 @@ async function readJson(
   return result.body;
 }
 
-/** Send one JSON change as the person and return the JSON body of a 2xx answer. */
+/**
+ * Send one JSON change as the person and return the JSON body of a 2xx answer.
+ * The change carries the tool call's `Idempotency-Key`, kept across the 401
+ * retry and sent again when the same tool call runs again.
+ */
 async function writeJson(
   api: HostedDelegatedUserApi,
   path: string,
   method: "POST" | "PATCH",
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
-  idempotencyKey?: string,
 ): Promise<unknown> {
   const abortSignal = context?.abortSignal;
+  const idempotencyKey = await toolCallIdempotencyKey(api.runId, context, `${method} ${path}`);
   const response = await sendWrite(api, path, method, body, context, idempotencyKey);
   const status = delegatedResponseStatus(response);
   if (status < 200 || status > 299) {
@@ -1843,14 +1848,13 @@ function createCapabilityTools(
         requireStillGranted("input_requests.answer");
         const requestId = requirePathSegment(input.input_request_id, "input_request_id");
         // Exactly { values }: the input_requests.answer guard admits nothing else.
-        // The route requires an Idempotency-Key: one per answer, kept across the 401 retry.
+        // The route requires an Idempotency-Key: writeJson sends the tool call's own.
         const response = await writeJson(
           api,
           `/input-requests/${requestId}/responses`,
           "POST",
           { values: input.values },
           context,
-          crypto.randomUUID(),
         );
         return {
           changed: `Answered the input request ${input.input_request_id}.`,

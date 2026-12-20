@@ -11,6 +11,7 @@
 
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 
 import {
@@ -298,6 +299,28 @@ export function statusWriteFailure(status: number, problem?: unknown): Error {
   return new Error(
     `The Veryfront API request failed (${status}).${said} The change may or may not have been applied: read it back before you try again.`,
   );
+}
+
+/**
+ * The `Idempotency-Key` of one change a tool call makes. It is derived from the
+ * grant's run, the tool call and the change's method and path, so a tool call
+ * that runs again (a retry after a lost answer, or a resumed durable run) sends
+ * the key it sent before and the API replays the change instead of making it
+ * twice; another tool call gets another key. Without a tool call id there is no
+ * call to replay, so the key is random: the 401 retry still reuses it.
+ */
+export async function toolCallIdempotencyKey(
+  runId: string,
+  context: ToolExecutionContext | undefined,
+  operation: string,
+): Promise<string> {
+  const toolCallId = context?.toolCallId;
+  if (typeof toolCallId !== "string" || toolCallId.length === 0 || runId.length === 0) {
+    return crypto.randomUUID();
+  }
+  // Length-prefixed, so no two different triples encode alike.
+  const parts = [runId, toolCallId, operation].map((part) => `${part.length}:${part}`);
+  return `vf-tool-call-${await computeHash(parts.join("|"))}`;
 }
 
 /**

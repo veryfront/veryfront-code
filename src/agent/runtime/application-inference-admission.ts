@@ -2,6 +2,7 @@ import { resolveRuntimeModel, routesDirectWithoutCatalog } from "./model-resolut
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import { createVeryfrontCloudInferenceModel } from "#veryfront/provider/veryfront-cloud/provider.ts";
 import {
   requireSecureInferenceApiBaseUrl,
@@ -295,14 +296,14 @@ export async function runWithApplicationInferenceAdmission<T>(
   signal: AbortSignal = unboundedScopeSignal,
 ): Promise<T> {
   const scope = createApplicationInferenceScope({ admit, signal });
-  try {
-    return await (IntrinsicReflectApply(AsyncLocalStorageRun, scopes, [
-      scope,
-      fn,
-    ]) as Promise<T>);
-  } finally {
-    scope.active = false;
-  }
+  // The scope stays active while a response body that `fn` returned streams:
+  // the work producing it may still ask for admission.
+  return await withResponseBodyScope(
+    () => IntrinsicReflectApply(AsyncLocalStorageRun, scopes, [scope, fn]) as Promise<T>,
+    () => {
+      scope.active = false;
+    },
+  );
 }
 
 function createInactiveApplicationInferenceScope(): ApplicationInferenceScope {
