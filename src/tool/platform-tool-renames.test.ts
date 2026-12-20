@@ -58,6 +58,9 @@ const EXPECTED_PAIRS = [
   ["list_project_webhook_runs", "list_webhook_runs"],
   ["finalize", "finalize_run"],
   ["heartbeat_sandbox", "create_sandbox_heartbeat"],
+  ["get_sandbox_readiness", "check_sandbox_readiness"],
+  ["get_sandbox_health", "check_sandbox_health"],
+  ["get_sandbox_environment", "list_sandbox_environment_variables"],
   ["upsert_child_agent_run", "upsert_child_run"],
   ["list_conversation_child_agent_run_summaries", "list_conversation_child_run_summaries"],
   [
