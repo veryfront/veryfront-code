@@ -21,6 +21,7 @@ import { getBooleanArg, getStringArg } from "../../shared/parsed-args.ts";
 import { downloadUploadToFile, listAllUploads, type UploadItem } from "../uploads/command.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
 import {
+  deleteRemoteFile,
   type PublishedFileReceipt,
   putRemoteFileFromLocal,
   readRemoteFileIfExists,
@@ -45,6 +46,7 @@ import {
   type KnowledgeSourcePart,
   planKnowledgeSourceParts,
 } from "./source-parts.ts";
+import { type ObsoleteKnowledgePart, retireObsoleteKnowledgeParts } from "./retire-parts.ts";
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import {
   isOkfTextCompanion,
@@ -1035,6 +1037,12 @@ export async function ingestResolvedSources(
     readRemoteKnowledgeFile?: (
       remotePath: string,
     ) => Promise<{ content: string; versionId?: string } | undefined>;
+    /**
+     * Deletes a published knowledge document, to retire a part document a
+     * source no longer needs. Writes and deletes travel the same project file
+     * API under the same credential, so retiring widens no scope.
+     */
+    deleteRemoteKnowledgeFile?: (remotePath: string) => Promise<void>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
     ) => Promise<CanonicalKnowledgeIndexReceipt>;
@@ -1131,6 +1139,59 @@ export async function ingestResolvedSources(
     });
   };
 
+  /** Whether this run publishes the source as the canonical document it may split. */
+  const splitsIntoParts = (
+    source: KnowledgeSource,
+    storageKind: KnowledgeParserResult["storage_kind"],
+  ): boolean =>
+    canonicalRoot && okfRelativePaths.get(source) === undefined && storageKind !== "binary";
+
+  /**
+   * Retires the part documents an earlier ingest of this source published beyond
+   * the parts it needs now, and reports each one.
+   *
+   * A run whose deps cannot resolve, read or delete remote documents retires
+   * nothing: it has no remote scope to find a previous split in.
+   */
+  const retireKnowledgeParts = async (input: {
+    rootPath: string;
+    /** The source's own identity. A part's fragment names a part, not the source. */
+    parserFields: ReturnType<typeof parserSourceFields>;
+    partCount: number;
+    sourceName: string;
+    sourceType: string;
+    index: number;
+  }): Promise<ObsoleteKnowledgePart[]> => {
+    const findSource = deps.findRemoteKnowledgeSource;
+    const readRemoteFile = deps.readRemoteKnowledgeFile;
+    const deleteDocument = deps.deleteRemoteKnowledgeFile;
+    if (!findSource || !readRemoteFile || !deleteDocument) return [];
+    return await retireObsoleteKnowledgeParts({
+      rootPath: input.rootPath,
+      resource: input.parserFields.resource,
+      legacySource: input.parserFields.sourceReference,
+      sourceKey: input.parserFields.sourceKey,
+      partCount: input.partCount,
+      findSource,
+      readRemoteFile,
+      deleteRemoteFile: deleteDocument,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+      onRetired: (part) =>
+        deps.eventLogger?.info("Knowledge part retired", {
+          phase: "part_retired",
+          progress_current: input.index + 1,
+          progress_total: sources.length,
+          source_ordinal: input.index + 1,
+          source_count: sources.length,
+          source_type: input.sourceType,
+          source_name: input.sourceName,
+          remote_path: part.remotePath,
+          part: part.part,
+          part_count: input.partCount,
+        }),
+    });
+  };
+
   // A source that needs more chunks than one atomic index request allows is
   // published as several part documents. Each part follows its source in the
   // queue and publishes and indexes on its own.
@@ -1214,10 +1275,7 @@ export async function ingestResolvedSources(
       }
       // The chunk cap applies to the canonical Markdown this run indexes. An OKF
       // bundle path and a binary asset keep the exact document they published.
-      if (
-        canonicalRoot && okfRelativePaths.get(source) === undefined &&
-        parser.storage_kind !== "binary"
-      ) {
+      if (splitsIntoParts(source, parser.storage_kind)) {
         try {
           const documents = await planKnowledgeIngestDocuments({
             parser,
@@ -1409,6 +1467,23 @@ export async function ingestResolvedSources(
         });
       }
 
+      // This run settled how many parts the source needs once its last document
+      // published, so any part beyond that is left over from a longer previous
+      // version and keeps answering from content the source no longer holds.
+      let retired: ObsoleteKnowledgePart[] = [];
+      const partCount = document?.partCount ?? 1;
+      if (splitsIntoParts(source, parser.storage_kind) && (document?.part ?? 1) === partCount) {
+        failureReason = "retire_error";
+        retired = await retireKnowledgeParts({
+          rootPath,
+          parserFields,
+          partCount,
+          sourceName,
+          sourceType,
+          index,
+        });
+      }
+
       ingested.push(
         {
           ...createKnowledgeIngestResult({
@@ -1420,6 +1495,7 @@ export async function ingestResolvedSources(
           }),
           ...(canonicalIndex ? { canonicalIndex } : {}),
           ...(document ? { part: document.part, partCount: document.partCount } : {}),
+          ...(retired.length > 0 ? { retired } : {}),
         },
       );
     } catch (error) {
@@ -1531,6 +1607,12 @@ export async function knowledgeCommand(
               }),
             readRemoteKnowledgeFile: (remotePath) =>
               readRemoteFileIfExists(client, config.projectSlug, remotePath, {
+                branch: options.branch,
+              }),
+            // Retiring a part writes through the same project file API, branch
+            // and credential the run published it with.
+            deleteRemoteKnowledgeFile: (remotePath) =>
+              deleteRemoteFile(client, config.projectSlug, remotePath, {
                 branch: options.branch,
               }),
             eventLogger,

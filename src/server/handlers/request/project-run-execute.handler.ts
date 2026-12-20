@@ -5568,7 +5568,7 @@ async function executeKnowledgeIngestRun(input: {
       runKnowledgeParser,
     } = await import("#cli/commands/knowledge/command");
     const { downloadUploadToFile } = await import("#cli/commands/uploads/command");
-    const { putRemoteFileFromLocal, readRemoteFileIfExists } = await import(
+    const { deleteRemoteFile, putRemoteFileFromLocal, readRemoteFileIfExists } = await import(
       "#cli/commands/files/command"
     );
     const { putBinaryKnowledgeAsset } = await import(
@@ -5771,6 +5771,10 @@ async function executeKnowledgeIngestRun(input: {
               outputDestination,
               input.signal,
             ),
+          // Retiring a part a shrunk source no longer needs writes through the
+          // same runtime client and output destination the run published it to.
+          deleteRemoteKnowledgeFile: (remotePath) =>
+            deleteRemoteFile(client, projectReference, remotePath, outputDestination),
           indexKnowledgeDocument: indexSource,
           uploadKnowledgeFile: (remotePath, localPath, metadata, storageKind, expected) =>
             storageKind === "binary"

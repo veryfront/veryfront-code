@@ -1,0 +1,169 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { planObsoleteKnowledgeParts, retireObsoleteKnowledgeParts } from "./retire-parts.ts";
+import { buildPartResource, buildPartSourceKey } from "./source-parts.ts";
+
+const ROOT_PATH = "knowledge";
+const RESOURCE = "uploads/moby-dick.md";
+const SOURCE_KEY = JSON.stringify(["upload", RESOURCE]);
+
+/** A canonical part document carrying the identity ingest published it with. */
+function buildPartDocument(part: number, resource = buildPartResource(RESOURCE, part)): string {
+  return [
+    "---",
+    'type: "Document"',
+    `title: "Moby-Dick (part ${part})"`,
+    `resource: ${JSON.stringify(resource)}`,
+    'source_type: "md"',
+    "generated:",
+    '  by: "veryfront/0.0.0-test"',
+    `  source_key: ${JSON.stringify(buildPartSourceKey(SOURCE_KEY, resource, part))}`,
+    "---",
+    "",
+    `The span of part ${part}.`,
+    "",
+  ].join("\n");
+}
+
+function partPath(part: number): string {
+  return part === 1 ? "knowledge/moby-dick.md" : `knowledge/moby-dick-part-${part}.md`;
+}
+
+/**
+ * A project scope holding the named parts, resolving each by its own identity.
+ *
+ * The real lookup matches a document by `[kind, resource]`, so the fake answers
+ * from the part's resource and not from the path it happens to live at.
+ */
+function createScope(documents: Map<number, string>) {
+  const deleted: string[] = [];
+  const byPath = new Map<string, string>();
+  for (const [part, content] of documents) byPath.set(partPath(part), content);
+  const partOfResource = (resource: string): number | undefined => {
+    for (const part of documents.keys()) {
+      if (buildPartResource(RESOURCE, part) === resource) return part;
+    }
+    return undefined;
+  };
+  return {
+    deleted,
+    input: {
+      rootPath: ROOT_PATH,
+      resource: RESOURCE,
+      legacySource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      findSource: (lookup: { resource: string }) => {
+        const part = partOfResource(lookup.resource);
+        return Promise.resolve(
+          part === undefined ? undefined : { path: partPath(part), versionId: `v${part}` },
+        );
+      },
+      readRemoteFile: (remotePath: string) => {
+        const content = byPath.get(remotePath);
+        return Promise.resolve(content === undefined ? undefined : { content });
+      },
+      deleteRemoteFile: (remotePath: string) => {
+        if (!byPath.delete(remotePath)) return Promise.reject(new Error("not found"));
+        deleted.push(remotePath);
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+function createParts(parts: number[]): Map<number, string> {
+  return new Map(parts.map((part) => [part, buildPartDocument(part)]));
+}
+
+describe("planObsoleteKnowledgeParts", () => {
+  it("finds every part beyond the ones the source needs now", async () => {
+    const scope = createScope(createParts([1, 2, 3]));
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), [
+      { part: 3, remotePath: "knowledge/moby-dick-part-3.md" },
+    ]);
+    // A source back within the chunk cap publishes one document again, so every
+    // later part of the previous split is obsolete.
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), [
+      { part: 2, remotePath: "knowledge/moby-dick-part-2.md" },
+      { part: 3, remotePath: "knowledge/moby-dick-part-3.md" },
+    ]);
+  });
+
+  it("finds nothing when the source still needs every published part", async () => {
+    const scope = createScope(createParts([1, 2, 3]));
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 3 }), []);
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 4 }), []);
+  });
+
+  it("stops at the first position the source has no document for", async () => {
+    // Parts are numbered without gaps. A part behind a gap was not published by
+    // this split, so the search does not reach past the gap to claim it.
+    const scope = createScope(createParts([1, 2, 4]));
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), []);
+  });
+
+  it("leaves a document that does not carry the part's own identity", async () => {
+    // A file named like a part, found at the part's path, but keyed to a
+    // resource of its own: a hand-written document ingest never published.
+    const scope = createScope(new Map([[1, buildPartDocument(1)], [
+      3,
+      buildPartDocument(3, "notes/by-hand.md"),
+    ]]));
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), []);
+  });
+
+  it("leaves a matched document that does not parse as canonical knowledge", async () => {
+    const scope = createScope(new Map([[1, buildPartDocument(1)], [2, "no frontmatter here\n"]]));
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), []);
+  });
+});
+
+describe("retireObsoleteKnowledgeParts", () => {
+  it("deletes the obsolete parts from the last position down and reports them in order", async () => {
+    const scope = createScope(createParts([1, 2, 3, 4]));
+    const reported: number[] = [];
+    const retired = await retireObsoleteKnowledgeParts({
+      ...scope.input,
+      partCount: 1,
+      onRetired: (part) => reported.push(part.part),
+    });
+
+    // Deleting downward keeps the surviving parts contiguous, so a delete that
+    // fails leaves a run the next ingest still finds.
+    assertEquals(scope.deleted, [
+      "knowledge/moby-dick-part-4.md",
+      "knowledge/moby-dick-part-3.md",
+      "knowledge/moby-dick-part-2.md",
+    ]);
+    assertEquals(reported, [4, 3, 2]);
+    assertEquals(retired.map((part) => part.part), [2, 3, 4]);
+    assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), []);
+  });
+
+  it("reports the failed path and keeps the parts it could not reach", async () => {
+    const scope = createScope(createParts([1, 2, 3]));
+    const error = await assertRejects(
+      () =>
+        retireObsoleteKnowledgeParts({
+          ...scope.input,
+          partCount: 1,
+          deleteRemoteFile: (remotePath: string) =>
+            remotePath.endsWith("-part-3.md")
+              ? Promise.reject(new Error("403 Forbidden"))
+              : scope.input.deleteRemoteFile(remotePath),
+        }),
+      Error,
+      "knowledge/moby-dick-part-3.md",
+    );
+    assertEquals(error.message.includes("403 Forbidden"), true);
+    // Part 3 failed first, so part 2 is never deleted and the run stays contiguous.
+    assertEquals(scope.deleted, []);
+  });
+
+  it("retires nothing for a source whose split is unchanged", async () => {
+    const scope = createScope(createParts([1, 2]));
+    assertEquals(await retireObsoleteKnowledgeParts({ ...scope.input, partCount: 2 }), []);
+    assertEquals(scope.deleted, []);
+  });
+});

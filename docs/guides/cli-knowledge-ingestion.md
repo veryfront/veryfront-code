@@ -40,10 +40,16 @@ a resource of its own: the source's resource with a `#part-N` fragment. Part 1
 keeps the source's resource unchanged. Ingesting the same source again finds
 each part by its own identity and updates it in place.
 
-Ingest does not retire a part the source no longer needs. A shorter version of a
-split source updates the parts it still fills and leaves every later part in
-place, so that part keeps answering from the content of the previous version.
-Delete the obsolete `-part-N` documents after ingesting a source that shrank.
+Ingesting a shorter version of a split source retires the parts it no longer
+needs. Once the last part publishes, ingest looks up the next position by its
+`#part-N` identity and deletes every part beyond the ones the new version fills,
+including all of them when the source fits in one document again. Each retired
+document is reported as `Retired knowledge/<name>-part-3.md (source now needs 2
+parts)`, and in `--json` output under `retired` on the source's last entry. A
+document is retired only when it carries the part's own resource and source key,
+so a file you wrote by hand that happens to be named `<name>-part-3.md` is left
+alone. A delete that fails fails that source's ingest and leaves the parts the
+run published in place; ingest the source again to retry.
 
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.

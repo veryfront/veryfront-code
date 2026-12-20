@@ -1,0 +1,152 @@
+import { inspectOkfDocument } from "veryfront/knowledge";
+import { getErrorMessage } from "veryfront/errors";
+import { readKnowledgeIngestSourceKey } from "./command-helpers.ts";
+import { buildPartResource, buildPartSourceKey, MAX_SOURCE_PARTS } from "./source-parts.ts";
+
+/** A part document a previous ingest published that this source no longer needs. */
+export interface ObsoleteKnowledgePart {
+  /** Its position in the previous split, counted from 1. */
+  part: number;
+  remotePath: string;
+}
+
+/** Resolves the current document of one ingest identity in the writable scope. */
+export type FindKnowledgeIngestSource = (input: {
+  rootPath: string;
+  resource: string;
+  legacySource: string;
+  sourceKey: string;
+}) => Promise<{ path: string; versionId: string } | undefined>;
+
+export interface ObsoleteKnowledgePartsInput {
+  rootPath: string;
+  /** The source's own identity, without a part fragment. Part 1 carries it. */
+  resource: string;
+  legacySource: string;
+  sourceKey: string;
+  /** How many parts the source needs now; 1 when it indexes as one document. */
+  partCount: number;
+  findSource: FindKnowledgeIngestSource;
+  /** Reads a published document back, to confirm the identity it carries. */
+  readRemoteFile: (
+    remotePath: string,
+  ) => Promise<{ content: string; versionId?: string } | undefined>;
+  signal?: AbortSignal;
+}
+
+/**
+ * The identity one part of this source carries, or `undefined` when the source
+ * has no canonical key to derive one from.
+ *
+ * Splitting requires a canonical key, so a source without one has never
+ * published a part document and has nothing to retire. Reporting that as a
+ * failure would fail the ingest of a source that only ever published once.
+ */
+function buildPartIdentity(
+  resource: string,
+  sourceKey: string,
+  part: number,
+): { resource: string; sourceKey: string } | undefined {
+  const partResource = buildPartResource(resource, part);
+  try {
+    return { resource: partResource, sourceKey: buildPartSourceKey(sourceKey, partResource, part) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a document carries exactly the identity of the part being retired. */
+function carriesPartIdentity(
+  remotePath: string,
+  content: string,
+  resource: string,
+  sourceKey: string,
+): boolean {
+  let metadata: Record<string, unknown>;
+  try {
+    metadata = inspectOkfDocument(remotePath, content).metadata;
+  } catch {
+    // A document that does not parse as canonical knowledge cannot prove it
+    // belongs to this source, so it is not a candidate.
+    return false;
+  }
+  return metadata.resource === resource &&
+    readKnowledgeIngestSourceKey(metadata) === sourceKey;
+}
+
+/**
+ * Finds the part documents a previous ingest of this source published beyond the
+ * `partCount` parts it needs now.
+ *
+ * A split numbers its parts without gaps, so the search stops at the first
+ * position this source has no document for. Each candidate is found by its own
+ * ingest identity — the source's resource with a `#part-K` fragment — and then
+ * read back to confirm the document carries that identity, so a hand-written
+ * file that merely holds a part's name is never a candidate.
+ */
+export async function planObsoleteKnowledgeParts(
+  input: ObsoleteKnowledgePartsInput,
+): Promise<ObsoleteKnowledgePart[]> {
+  const obsolete: ObsoleteKnowledgePart[] = [];
+  for (let part = input.partCount + 1; part <= MAX_SOURCE_PARTS; part++) {
+    input.signal?.throwIfAborted();
+    const resource = buildPartResource(input.resource, part);
+    const sourceKey = buildPartSourceKey(input.sourceKey, resource, part);
+    const found = await input.findSource({
+      rootPath: input.rootPath,
+      resource,
+      legacySource: buildPartResource(input.legacySource, part),
+      sourceKey,
+    });
+    if (!found) return obsolete;
+    input.signal?.throwIfAborted();
+    const document = await input.readRemoteFile(found.path);
+    if (!document || !carriesPartIdentity(found.path, document.content, resource, sourceKey)) {
+      // The document at the matched path does not carry this part's identity,
+      // so retiring it would delete something this source never published.
+      return obsolete;
+    }
+    obsolete.push({ part, remotePath: found.path });
+  }
+  return obsolete;
+}
+
+/**
+ * Retires the part documents this source no longer needs, last position first.
+ *
+ * Deleting from the last position down keeps the remaining parts contiguous, so
+ * a delete that fails leaves a run the next ingest of this source finds and
+ * retries from. The forward order would strand every later part behind the gap
+ * it opens, because the search stops at the first absent position.
+ *
+ * A failed delete throws, so the caller fails this source's ingest. The parts
+ * the run published stay published: the source answers from its current content
+ * and one obsolete part, which is the state the run started from.
+ */
+export async function retireObsoleteKnowledgeParts(
+  input: ObsoleteKnowledgePartsInput & {
+    deleteRemoteFile: (remotePath: string) => Promise<void>;
+    onRetired?: (retired: ObsoleteKnowledgePart) => void;
+  },
+): Promise<ObsoleteKnowledgePart[]> {
+  const obsolete = await planObsoleteKnowledgeParts(input);
+  const retired: ObsoleteKnowledgePart[] = [];
+  for (let index = obsolete.length - 1; index >= 0; index--) {
+    const part = obsolete[index]!;
+    input.signal?.throwIfAborted();
+    try {
+      await input.deleteRemoteFile(part.remotePath);
+    } catch (error) {
+      throw new Error(
+        `Failed to retire ${part.remotePath}, which this source no longer needs: ${
+          getErrorMessage(error)
+        }`,
+        { cause: error },
+      );
+    }
+    input.onRetired?.(part);
+    retired.push(part);
+  }
+  // Report the retired parts in the order they were published.
+  return retired.reverse();
+}

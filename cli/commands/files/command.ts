@@ -275,8 +275,9 @@ export async function deleteRemoteFile(
   client: ApiClient,
   projectSlug: string,
   remotePath: string,
+  destination?: RemoteFileWriteDestination,
 ): Promise<void> {
-  await client.delete(buildRemoteFileUrl(projectSlug, remotePath));
+  await client.delete(buildRemoteFileUrl(projectSlug, remotePath, destination));
 }
 
 export async function filesCommand(args: ParsedArgs): Promise<void> {
