@@ -85,6 +85,19 @@ export function readDiscoveredSelector(
     : undefined;
 }
 
+/**
+ * Reject stale descriptions for exact TypeScript discoveries. Markdown and
+ * general discovery have no such record. This check can only refuse a read.
+ * @internal
+ */
+export function hasDiscoverySelectorDrift(result: DiscoveryResult, id: string): boolean {
+  const entries = observations.get(result);
+  if (!entries) return false;
+  const agent = result.agents.get(id);
+  if (!agent) return entries.has(id);
+  return readDiscoveredSelector(result, id, agent) === undefined;
+}
+
 function exactAgentHandler(result: DiscoveryResult, path: string): DiscoveryHandler<Agent> {
   const entries = new Map<string, { agent: Agent; observation: SelectorObservation }>();
   observations.set(result, entries);

@@ -385,6 +385,8 @@ export async function createRuntimeAgentDefinitionFromAgent(
   };
 }
 
+export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";
+
 /** Return project agent runtime agent ID candidates. */
 export function getProjectAgentRuntimeAgentIdCandidates(
   discoveryResult: Pick<DiscoveryResult, "agents"> | null | undefined,

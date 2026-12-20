@@ -223,6 +223,13 @@ export function createExecutorDiscovery(input: ExecutorDiscoveryOptions): Execut
     if (agentEntrypoint && agentId !== defaultId) {
       throw new ExecutorDiscoveryError("AGENT_NOT_FOUND");
     }
+    const module = await observePrivatePromise(helpers());
+    const checkSelector = () => {
+      if (agentEntrypoint && module.hasDiscoverySelectorDrift(discovery, agentId)) {
+        throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
+      }
+    };
+    checkSelector();
     const cached = apply(mapGet, definitions, [agentId]) as
       | RuntimeAgentMarkdownDefinition
       | undefined;
@@ -230,7 +237,6 @@ export function createExecutorDiscovery(input: ExecutorDiscoveryOptions): Execut
     if ((apply(mapSize, definitions, []) as number) >= EXECUTOR_DISCOVERY_MAX_AGENTS) {
       throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_BUSY");
     }
-    const module = await observePrivatePromise(helpers());
     const found = apply(mapGet, discovery.agents, [agentId]) as ReturnType<
       ProjectAgentRuntimeDiscovery["agents"]["get"]
     >;
@@ -281,6 +287,8 @@ export function createExecutorDiscovery(input: ExecutorDiscoveryOptions): Execut
       return parsed;
     };
     const parsed = parseDefinition();
+    // Project callbacks may have changed the selector during projection.
+    checkSelector();
     apply(mapSet, definitions, [agentId, parsed]);
     return parsed;
   }
