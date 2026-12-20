@@ -373,3 +373,23 @@ describe("proxy main refused run dispatch", () => {
     );
   });
 });
+
+describe("proxy main upstream failure logging", () => {
+  it("logs the cause of every upstream fetch failure it answers or retries", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
+    const generic502 = source.indexOf(
+      "`${UPSTREAM_FAILURE_STATUS} ${req.method} ${url.pathname}`,",
+      exhausted,
+    );
+    assertEquals(exhausted > 0 && generic502 > exhausted, true);
+    assertEquals(
+      source.slice(generic502, generic502 + 200).includes(
+        "...describeUpstreamErrorCause(lastError)",
+      ),
+      true,
+    );
+    // The not-started 503 and both retry warnings carry the cause too.
+    assertEquals(source.split("...describeUpstreamErrorCause(").length - 1, 4);
+  });
+});

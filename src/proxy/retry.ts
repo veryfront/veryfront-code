@@ -70,6 +70,43 @@ function errorChainMatches(
   return false;
 }
 
+const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
+
+/**
+ * Name what a failed upstream fetch failed on. A fetch failure surfaces as
+ * `TypeError: fetch failed`; the socket-level reason (a refused connection, a
+ * reset, a connection closed before the response) sits in its cause chain,
+ * which the logger does not serialize.
+ */
+export function describeUpstreamErrorCause(
+  error: unknown,
+): { causeCode?: string; causeMessage?: string } {
+  if (!isError(error)) return {};
+  const seen = new Set<object>();
+  let current: unknown = readOwnErrorDetails(error)?.cause;
+  let causeCode: string | undefined;
+  let causeMessage: string | undefined;
+
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH; depth++) {
+    if (typeof current !== "object" || current === null || seen.has(current)) break;
+    seen.add(current);
+    const details = readOwnErrorDetails(current);
+    if (!details) break;
+    if (causeCode === undefined && typeof details.code === "string" && details.code !== "") {
+      causeCode = details.code;
+    }
+    if (typeof details.message === "string" && details.message !== "") {
+      causeMessage = details.message.slice(0, MAX_LOGGED_CAUSE_MESSAGE_LENGTH);
+    }
+    current = details.cause;
+  }
+
+  return {
+    ...(causeCode === undefined ? {} : { causeCode }),
+    ...(causeMessage === undefined ? {} : { causeMessage }),
+  };
+}
+
 /**
  * Check if a fetch error is a transient connection error worth retrying.
  * These occur when renderer pods are being recycled or temporarily unavailable.
