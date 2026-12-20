@@ -4,6 +4,8 @@ import {
   useAgentMetadata,
 } from "#veryfront/agent/react/use-agent-metadata.ts";
 import type { PromptSuggestion } from "#veryfront/agent/react/use-agent-metadata.ts";
+import { AGENT_NOT_FOUND } from "#veryfront/errors/error-registry/agent.ts";
+import { isVeryfrontErrorInstance } from "#veryfront/errors/types.ts";
 import { AgentAvatar } from "./composition/agent-avatar.tsx";
 import { ChatMessagesSkeleton } from "./components/chat-messages-skeleton.tsx";
 import { useUpload } from "./hooks/use-upload.ts";
@@ -17,6 +19,13 @@ import { attachmentsToFileParts, hasPendingAttachments } from "./chat-attachment
 // UncontrolledChat — "app mode": self-drives useChat + useAgentMetadata so the
 // consumer writes only `<Chat agentId="…" api="…" />`.
 // ---------------------------------------------------------------------------
+
+const CHAT_UNAVAILABLE_MESSAGE = "This chat isn't available right now.";
+
+/** `useAgentMetadata` failed because the project has no agent with that id. */
+function isAgentNotFound(error: Error | null): boolean {
+  return isVeryfrontErrorInstance(error) && error.slug === AGENT_NOT_FOUND.slug;
+}
 
 function UncontrolledChat(
   {
@@ -60,6 +69,11 @@ function UncontrolledChat(
   // `isLoading` flag so there's no one-frame gap on mount. Works out of the
   // box — no `isLoading` wiring from the consumer.
   const agentInitializing = Boolean(resolvedAgentId) && !agent && !agentError;
+
+  // The project has no such agent, so no message can be answered: say so and
+  // lock the composer instead of leaving a blank page that accepts input. Any
+  // other metadata failure only costs the avatar and name, so the chat stays usable.
+  const unavailable = isAgentNotFound(agentError) ? CHAT_UNAVAILABLE_MESSAGE : undefined;
 
   // Agent-driven empty state: avatar + name, shown once the
   // agent resolves (the skeleton covers the load, so the generic
@@ -140,6 +154,7 @@ function UncontrolledChat(
       emptyState={derivedEmptyState}
       agent={resolvedAgent}
       initializing={agentInitializing}
+      unavailable={unavailable}
       suggestions={derivedSuggestions}
       onSuggestionSelect={handleSuggestionSelect}
       onAttach={manageAttachments ? upload.upload : userOnAttach}

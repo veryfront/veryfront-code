@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AGENT_NOT_FOUND } from "#veryfront/errors/error-registry/agent.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors/error-registry/general.ts";
 import { NETWORK_ERROR } from "#veryfront/errors/error-registry/server.ts";
 import { ensureError } from "#veryfront/errors/veryfront-error.ts";
@@ -243,6 +244,10 @@ export function useAgentMetadata(agentId: string | null | undefined): UseAgentMe
         });
 
         if (!response.ok) {
+          // A 404 is the runtime saying the project has no such agent.
+          if (response.status === 404) {
+            throw AGENT_NOT_FOUND.create({ detail: `Agent not found: ${resolvedAgentId}` });
+          }
           throw NETWORK_ERROR.create({
             detail: `Agent metadata request failed: ${response.status}`,
           });

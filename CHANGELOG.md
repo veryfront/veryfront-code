@@ -20,6 +20,16 @@ attachments are still sent inline. If you match on
 `RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
 separately.
 
+### Fixed: a chat whose agent does not exist says so
+
+`<Chat agentId="…">` rendered an empty thread with a working composer when the
+project had no agent with that id, so a visitor could type into a chat that
+could not answer. It now shows "This chat isn't available right now." above
+the composer and disables the composer. `useAgentMetadata` reports that case as
+the `agent-not-found` error (status 404) instead of the generic
+`network-error`; other metadata failures are unchanged and leave the chat
+usable.
+
 ### Fixed: remote MCP tools whose annotations carry a title
 
 A remote MCP server may send a `title` inside a tool's `annotations`, as the

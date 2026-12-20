@@ -28,6 +28,8 @@ import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
 function installDom(): () => void {
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+  // jsdom has no layout: the message list's stick-to-bottom scroll is a no-op here.
+  dom.window.HTMLElement.prototype.scrollTo = () => {};
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
@@ -124,5 +126,66 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
       globalThis.fetch = previousFetch;
       restoreDom();
     }
+  });
+
+  /** Mount `<Chat agentId>` against one `/api/agents/:id` answer and read the page. */
+  async function renderWithAgentResponse(
+    response: () => Response,
+    read: (rootElement: HTMLElement) => void,
+  ): Promise<void> {
+    const restoreDom = installDom();
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = (() => Promise.resolve(response())) as typeof fetch;
+    let root: ReturnType<typeof createRoot> | undefined;
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "root element exists");
+      const createdRoot = createRoot(rootElement);
+      root = createdRoot;
+      flushSync(() => createdRoot.render(<ConversationBoundChat agentId="assistant" />));
+      await settle();
+      read(rootElement);
+    } finally {
+      if (root) await unmountReactRoot(root);
+      globalThis.fetch = previousFetch;
+      restoreDom();
+    }
+  }
+
+  it("says the chat is unavailable and disables the composer when the agent does not exist", async () => {
+    await renderWithAgentResponse(
+      () => new Response(JSON.stringify({ error: "Agent not found" }), { status: 404 }),
+      (rootElement) => {
+        assertStringIncludes(
+          rootElement.textContent ?? "",
+          "This chat isn't available right now.",
+        );
+        const field = rootElement.querySelector("textarea");
+        assert(field, "the composer field still renders");
+        assert(field.matches(":disabled"), "the composer field is disabled");
+        for (const button of rootElement.querySelectorAll("button")) {
+          assert(button.matches(":disabled"), "every composer control is disabled");
+        }
+        assert(
+          !rootElement.querySelector('[aria-busy="true"]'),
+          "the loading skeleton is gone",
+        );
+      },
+    );
+  });
+
+  it("keeps the composer usable when agent metadata fails for another reason", async () => {
+    await renderWithAgentResponse(
+      () => new Response("unavailable", { status: 503 }),
+      (rootElement) => {
+        assert(
+          !rootElement.textContent?.includes("This chat isn't available right now."),
+          "a transient metadata failure is not reported as a missing agent",
+        );
+        const field = rootElement.querySelector("textarea");
+        assert(field, "the composer field renders");
+        assert(!field.matches(":disabled"), "the composer field stays enabled");
+      },
+    );
   });
 });
