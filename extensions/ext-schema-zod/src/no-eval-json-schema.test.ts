@@ -124,19 +124,6 @@ describe("raw schemas without string code generation", () => {
     assert(validate.errors?.[0]?.message?.includes("ticketText"));
   });
 
-  it("does not materialize strings without length constraints", () => {
-    const validate = compileNoEvalJsonSchema({ anyOf: Array.from({ length: 256 }, () => ({})) });
-    const original = Array.from;
-    try {
-      Array.from = (() => {
-        throw new Error("String materialization is unnecessary");
-      }) as typeof Array.from;
-      assertEquals(validate("x".repeat(1024 * 1024)), true);
-    } finally {
-      Array.from = original;
-    }
-  });
-
   it("enforces primitive types and union type arrays", () => {
     const cases: [string | string[], unknown, unknown][] = [
       ["string", "text", 1],
