@@ -1,4 +1,5 @@
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -1425,6 +1426,7 @@ description: Excluded skill
   });
 
   it("resolves an omitted model from hosted context attached after construction", async () => {
+    using _catalog = useServedCatalogForTests();
     let resolvedModel = "";
     const model: ModelRuntime<ModelRuntimeCallOptions> = {
       provider: "mistral",
