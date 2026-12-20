@@ -286,10 +286,8 @@ export default tool({ id: "project_probe", description: "Inspect approved data",
         tools: [],
         context: [],
         agentSource: source,
-        credentials: {
-          authToken: secrets.api,
-          inferenceAuthToken: secrets.inference,
-        },
+        // The inference credential travels only as its ingress header.
+        credentials: { authToken: secrets.api },
       },
   );
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
