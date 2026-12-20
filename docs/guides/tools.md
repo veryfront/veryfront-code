@@ -433,6 +433,17 @@ export default tool({
 
 When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
 
+### Gate MCP server tools
+
+Tools from an agent's `mcpServers` use the same approval flow. Set
+`toolPolicy.approval` on the server to `"always"` or `{ tools: [...] }`, and
+optionally `toolPolicy.approvalPolicy` with `approvers`, `stepUpSeconds`, and
+`expiresInSeconds`. The checker sees `Approve <tool> on <server>`, and the
+approval request carries the server id in `request.mcpServerId`. A denied call
+never reaches the MCP server, and a host without `requestToolApproval` refuses
+every gated call. See
+[Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls).
+
 ## Writing good descriptions
 
 The `description` field is what the model reads to decide when to call your tool. Be specific, and use `.describe()` on schema fields to help the model understand what to pass:

@@ -455,6 +455,40 @@ export default agent({
 });
 ```
 
+### Require approval for MCP tools
+
+Set `toolPolicy.approval` to make a server's tool calls wait for a person to
+approve them: `"always"` gates every tool of the server, and
+`{ tools: ["delete_contact"] }` gates only the named tools. The default,
+`"never"`, gates nothing. `deny` and `allow` still decide first, and listing is
+unchanged.
+
+```ts
+// agents/crm.ts
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "crm",
+  system: "Help with customer records.",
+  tools: { search_contacts: true, delete_contact: true },
+  mcpServers: [{
+    id: "crm",
+    transport: { type: "http", url: "https://crm.example.com/mcp" },
+    toolPolicy: {
+      allow: ["search_contacts", "delete_contact"],
+      approval: { tools: ["delete_contact"] },
+    },
+  }],
+});
+```
+
+Markdown agents accept the same `toolPolicy` on `veryfront-api` and
+`veryfront-studio` entries in `mcp-servers`. A gated call runs only after a
+checker approves it. A host without an approval channel refuses the call, and
+the call never reaches the MCP server. See
+[Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls)
+for `approvalPolicy` and standalone behavior.
+
 ### MCP servers on a private network
 
 Veryfront blocks requests to hosts that resolve to loopback or private

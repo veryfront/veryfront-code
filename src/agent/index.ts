@@ -128,6 +128,8 @@ export type {
   AgentMcpHttpTransport,
   AgentMcpServerAuth,
   AgentMcpServerConfig,
+  AgentMcpToolApproval,
+  AgentMcpToolApprovalPolicy,
   AgentMcpToolPolicy,
   AgentOutputSchema,
   AgentResponse,

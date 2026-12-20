@@ -115,6 +115,16 @@ describe("renamed platform tools in the platform catalog", () => {
       }
       assertEquals(deny.allows(`veryfront__${OTHER}`), true);
     });
+
+    it(`asks for approval under both names of the pair when ${stored} needs approval`, () => {
+      const gate = createMcpToolPolicyGate(
+        withPlatformMcpPolicyAliases({ approval: { tools: [stored] } }),
+      );
+      for (const name of [PREVIOUS, CURRENT, `veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+        assertEquals(gate.requiresApproval(name), true, name);
+      }
+      assertEquals(gate.requiresApproval(`veryfront__${OTHER}`), false);
+    });
   }
 });
 

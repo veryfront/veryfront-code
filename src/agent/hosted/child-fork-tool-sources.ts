@@ -194,6 +194,7 @@ export async function prepareDefaultHostedChildForkToolSources(
           withPlatformMcpPolicyAliases(server.toolPolicy),
           {
             deniedDetail: (toolName) => `Tool "${toolName}" is not allowed for this MCP server`,
+            serverId: server.id ?? "studio-mcp",
           },
         );
         studioMcpTools = {

@@ -3,7 +3,7 @@
  **************************/
 
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
-import type { Tool, ToolExecutionContext } from "#veryfront/tool";
+import type { Tool, ToolApprovalPolicy, ToolExecutionContext } from "#veryfront/tool";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { getTextFromMemoryParts, type Memory } from "#veryfront/agent/memory/memory-interface.ts";
@@ -111,11 +111,37 @@ export type SuggestionConfig =
 /** Source configuration accepted for an agent's suggestions. */
 export type SuggestionsConfig = Suggestions | SuggestionConfig[];
 
+/**
+ * Which calls to one MCP server's tools wait for human approval before they run.
+ *
+ * - `"never"` (the default when omitted): no call waits.
+ * - `"always"`: every call to the server's tools waits.
+ * - `{ tools }`: calls to the named tools wait; other tools run without approval.
+ *
+ * A gated call runs only after a checker approves it through the host's approval channel. A host
+ * without one refuses the call, and the call never reaches the MCP server.
+ */
+export type AgentMcpToolApproval = "never" | "always" | { tools: string[] };
+
+/**
+ * Who may approve a gated MCP tool call, and how long it waits. The same fields as a local tool's
+ * `approval` policy, without `summary`: the checker sees `Approve <tool> on <server>`.
+ */
+export type AgentMcpToolApprovalPolicy = Pick<
+  ToolApprovalPolicy,
+  "approvers" | "stepUpSeconds" | "expiresInSeconds"
+>;
+
 /** Policy for tools exposed by one MCP server. */
 export interface AgentMcpToolPolicy {
+  /** Expose only these tools. */
   allow?: string[];
+  /** Never expose these tools; wins over `allow`. */
   deny?: string[];
-  approval?: "never";
+  /** Calls that wait for human approval. Defaults to `"never"`. */
+  approval?: AgentMcpToolApproval;
+  /** Approver settings for calls `approval` gates. Requires `approval` other than `"never"`. */
+  approvalPolicy?: AgentMcpToolApprovalPolicy;
 }
 
 /** HTTP transport configuration for one MCP server. */
