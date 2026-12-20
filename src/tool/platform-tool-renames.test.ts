@@ -58,6 +58,7 @@ const EXPECTED_PAIRS = [
   ["list_project_webhook_runs", "list_webhook_runs"],
   ["finalize", "finalize_run"],
   ["heartbeat_sandbox", "create_sandbox_heartbeat"],
+  ["run_eval", "create_eval_run"],
   ["create_credit_checkout", "create_credit_checkout_session"],
   ["get_connection_status", "check_connection_status"],
   ["create_connect_session", "create_connection_session"],
