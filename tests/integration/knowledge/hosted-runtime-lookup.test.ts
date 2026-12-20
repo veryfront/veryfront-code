@@ -255,11 +255,16 @@ describe("verified hosted framework knowledge", () => {
               },
             });
           }
-          lookup = await prepareHostedKnowledgeLookup(rawBody, {
-            projectId: shared ? sharedIds.source : "proj-1",
-            projectReference: shared ? "source-project" : "demo-project",
-            runId: "run-1",
-          }, nativeToken);
+          lookup = await prepareHostedKnowledgeLookup(
+            rawBody,
+            {
+              projectId: shared ? sharedIds.source : "proj-1",
+              projectReference: shared ? "source-project" : "demo-project",
+              runId: "run-1",
+            },
+            nativeToken,
+            sourceToken ?? null,
+          );
           if (!lookup) throw new Error("Missing private lookup");
           assertEquals(await lookup({ query: "returns" }, true), response);
         } finally {
@@ -737,7 +742,6 @@ describe("verified hosted framework knowledge", () => {
         },
         credentials: {
           authToken: "legacy-body-user-token",
-          ...(shared ? { sourceAuthToken: "source-read-token" } : {}),
         },
         ...(shared
           ? {
@@ -759,7 +763,10 @@ describe("verified hosted framework knowledge", () => {
           tools: [],
         },
       });
-      parseRuntimeAgentRunInvocationValue(JSON.parse(body));
+      parseRuntimeAgentRunInvocationValue(JSON.parse(body), {
+        inferenceAuthToken: null,
+        sourceAuthToken: shared ? "source-read-token" : null,
+      });
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, { projectId });
       const env = {
         CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: publicKeyPem,
@@ -874,6 +881,7 @@ describe("verified hosted framework knowledge", () => {
                 headers: {
                   "content-type": "application/json",
                   ...(credential === undefined ? {} : { "x-token": credential }),
+                  ...(shared ? { "x-veryfront-source-token": "source-read-token" } : {}),
                   "x-veryfront-control-plane-jws": jws,
                 },
                 body,
@@ -1336,6 +1344,12 @@ function sharedExecutionToken(overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+/**
+ * The source credential a shared body travels with. It is sent as the
+ * `x-veryfront-source-token` ingress header, never in the body
+ * (veryfront-issue-inbox#4594); a symbol key keeps it out of `JSON.stringify`.
+ */
+const SHARED_SOURCE = Symbol("shared source token");
 function sharedBody(
   execution = sharedExecutionToken(),
   source = sharedSourceToken(),
@@ -1347,8 +1361,12 @@ function sharedBody(
     executionProject: { projectId: sharedIds.execution, projectSlug: "execution-project" },
     agentSource: { type: "release", releaseId: sharedIds.release },
     agentConfig: { knowledge },
-    credentials: { authToken: execution, sourceAuthToken: source },
+    credentials: { authToken: execution },
+    [SHARED_SOURCE]: source,
   };
+}
+function sharedSourceOf(body: { [SHARED_SOURCE]?: string }): string | null {
+  return body[SHARED_SOURCE] ?? null;
 }
 async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
   const env = {
@@ -1398,11 +1416,16 @@ describe("dual-authority shared framework knowledge", () => {
           };
           return Response.json(response);
         }, async () => {
-          const lookup = await prepareHostedKnowledgeLookup(JSON.stringify(body), {
-            projectId: sharedIds.source,
-            projectReference: "source-project",
-            runId: "run-1",
-          }, null);
+          const lookup = await prepareHostedKnowledgeLookup(
+            JSON.stringify(body),
+            {
+              projectId: sharedIds.source,
+              projectReference: "source-project",
+              runId: "run-1",
+            },
+            null,
+            sharedSourceOf(body),
+          );
           if (!lookup) throw new Error("Missing genuine shared lookup");
           assertEquals(await lookup({ query: "returns" }, true), response);
         });
@@ -1433,7 +1456,7 @@ async function prepareShared(
       runId: "run-1",
     },
     execution,
-    source,
+    source ?? sharedSourceOf(body),
   );
 }
 async function verifyShared(body: ReturnType<typeof sharedBody>) {
@@ -1449,7 +1472,12 @@ async function verifyShared(body: ReturnType<typeof sharedBody>) {
     return await verifyControlPlaneRequest(
       new Request(`https://example.test/api/control-plane/runs/${body.run.runId}/stream`, {
         method: "POST",
-        headers: { "x-veryfront-control-plane-jws": jws },
+        headers: {
+          "x-veryfront-control-plane-jws": jws,
+          ...(sharedSourceOf(body) === null
+            ? {}
+            : { "x-veryfront-source-token": sharedSourceOf(body)! }),
+        },
       }),
       { ...createCtx(publicKeyPem), projectId: sharedIds.source, projectSlug: "source-project" },
       raw,
@@ -1505,8 +1533,17 @@ describe("shared credential and source boundaries", () => {
         );
         assertEquals(await prepareShared(sharedBody(source, sharedExecutionToken())), null);
         assertEquals(await prepareShared(sharedBody(undefined, "")), null);
+        // veryfront-issue-inbox#4594: a body source credential is refused, even
+        // one equal to the header.
+        const withBodySource = sharedBody();
         assertEquals(
-          await prepareShared(sharedBody(), null, sharedSourceToken({ exp: now + 55 })),
+          await prepareShared({
+            ...withBodySource,
+            credentials: {
+              ...withBodySource.credentials,
+              sourceAuthToken: sharedSourceOf(withBodySource)!,
+            },
+          } as ReturnType<typeof sharedBody>),
           null,
         );
       });
@@ -1788,9 +1825,12 @@ describe("shared exact document and actual stream activation", () => {
             knowledge: selector,
             tools: [],
           },
-          credentials: { authToken: execution, sourceAuthToken: source },
+          credentials: { authToken: execution },
         });
-        parseRuntimeAgentRunInvocationValue(JSON.parse(body));
+        parseRuntimeAgentRunInvocationValue(JSON.parse(body), {
+          inferenceAuthToken: null,
+          sourceAuthToken: source,
+        });
         const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
           projectId: sharedIds.source,
           audience: "source-project",

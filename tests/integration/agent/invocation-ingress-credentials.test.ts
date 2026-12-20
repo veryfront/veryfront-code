@@ -80,14 +80,6 @@ describe("invocation credentials from ingress headers", () => {
       const header = (value: string | null) =>
         field === "inferenceAuthToken" ? ingress(value) : ingress(null, value);
 
-      it(`keeps the body ${field} when no header is sent`, () => {
-        const parsed = parseRuntimeAgentRunInvocationValue(
-          invocation({ [field]: "body-token" }),
-          header(null),
-        );
-        assertEquals(parsed.credentials?.[field], "body-token");
-      });
-
       it(`takes ${field} from its header when the body leaves it out`, () => {
         const parsed = parseRuntimeAgentRunInvocationValue(
           invocation(),
@@ -96,35 +88,37 @@ describe("invocation credentials from ingress headers", () => {
         assertEquals(parsed.credentials?.[field], "header-token");
       });
 
-      it(`accepts a body ${field} equal to its header`, () => {
-        const parsed = parseRuntimeAgentRunInvocationValue(
-          invocation({ [field]: "same-token" }),
-          header("same-token"),
-        );
-        assertEquals(parsed.credentials?.[field], "same-token");
-      });
-
-      it(`rejects a body ${field} that differs from its header`, () => {
-        const error = assertThrows(
-          () =>
-            parseRuntimeAgentRunInvocationValue(
-              invocation({ [field]: "body-secret-value" }),
-              header("header-secret-value"),
-            ),
-          RuntimeAgentIngressCredentialConflictError,
-        );
-        assertEquals(
-          (error as Error).message,
-          `credentials.${field} does not match its ingress header`,
-        );
-        const result = safeParseRuntimeAgentRunInvocationValue(
-          invocation({ [field]: "body-secret-value" }),
-          header("header-secret-value"),
-        );
-        assertEquals(result.success, false);
-        const message = String((result as { error: Error }).error.message);
-        assertEquals(message.includes("secret-value"), false);
-      });
+      // veryfront-issue-inbox#4594: a credential in the body is refused,
+      // never used or dropped.
+      for (
+        const [name, headerValue] of [
+          ["no header", null],
+          ["an equal header", "body-secret-value"],
+          ["a different header", "header-secret-value"],
+        ] as const
+      ) {
+        it(`rejects a body ${field} sent with ${name}`, () => {
+          const error = assertThrows(
+            () =>
+              parseRuntimeAgentRunInvocationValue(
+                invocation({ [field]: "body-secret-value" }),
+                header(headerValue),
+              ),
+            RuntimeAgentIngressCredentialConflictError,
+          );
+          assertEquals(
+            (error as Error).message,
+            `credentials.${field} must arrive as its ingress header, not in the body`,
+          );
+          const result = safeParseRuntimeAgentRunInvocationValue(
+            invocation({ [field]: "body-secret-value" }),
+            header(headerValue),
+          );
+          assertEquals(result.success, false);
+          const message = String((result as { error: Error }).error.message);
+          assertEquals(message.includes("secret-value"), false);
+        });
+      }
 
       for (
         const malformed of [
@@ -297,13 +291,6 @@ describe("invocation credentials from ingress headers", () => {
       return { response, authorizations, prepared, detachedBody };
     }
 
-    it("binds the body credential when no header is sent", async () => {
-      const result = await invoke({ body: "body-inference-token" });
-      assertEquals(result.response.status, 202);
-      assertEquals(result.authorizations, ["Bearer body-inference-token"]);
-      assertEquals(result.detachedBody.includes("body-inference-token"), false);
-    });
-
     it("binds the header credential when the body leaves it out", async () => {
       const result = await invoke({ header: "header-inference-token" });
       assertEquals(result.response.status, 202);
@@ -314,32 +301,179 @@ describe("invocation credentials from ingress headers", () => {
       );
     });
 
-    it("binds the credential when header and body agree", async () => {
-      const result = await invoke({
-        header: "same-inference-token",
-        body: "same-inference-token",
+    // veryfront-issue-inbox#4594: a body credential is refused before any
+    // execution, with or without a header.
+    for (
+      const [name, header] of [
+        ["no header", undefined],
+        ["an equal header", "body-inference-token"],
+        ["a different header", "header-inference-token"],
+      ] as const
+    ) {
+      it(`rejects a body credential sent with ${name} before execution`, async () => {
+        const result = await invoke({ header, body: "body-inference-token" });
+        assertEquals(result.response.status, 400);
+        const text = await result.response.text();
+        assertEquals(text.includes("inference-token"), false);
+        assertEquals(result.prepared, 0);
+        assertEquals(result.authorizations, []);
       });
-      assertEquals(result.response.status, 202);
-      assertEquals(result.authorizations, ["Bearer same-inference-token"]);
-    });
-
-    it("rejects a header and body that differ before execution", async () => {
-      const result = await invoke({
-        header: "header-inference-token",
-        body: "body-token",
-      });
-      assertEquals(result.response.status, 400);
-      const text = await result.response.text();
-      assertEquals(text.includes("header-inference-token"), false);
-      assertEquals(text.includes("body-token"), false);
-      assertEquals(result.prepared, 0);
-      assertEquals(result.authorizations, []);
-    });
+    }
 
     it("rejects a malformed header before execution", async () => {
       const result = await invoke({ header: "contains space" });
       assertEquals(result.response.status, 400);
       assertEquals(result.prepared, 0);
     });
+  });
+  it("keeps header credentials out of an inherited then getter installed during the body read", async () => {
+    const inferenceToken = "synthetic-header-inference-canary";
+    const sourceToken = "synthetic-header-source-canary";
+    const thenDescriptor = Object.getOwnPropertyDescriptor(
+      Object.prototype,
+      "then",
+    );
+    const stringIncludes = String.prototype.includes;
+    const objectValues = Object.values;
+    const apply = Reflect.apply;
+    let hookCalls = 0;
+    let observations = 0;
+    let installed = false;
+    const containsCanary = (value: unknown, depth = 0): boolean => {
+      if (typeof value === "string") {
+        return (apply(stringIncludes, value, [inferenceToken]) as boolean) ||
+          (apply(stringIncludes, value, [sourceToken]) as boolean);
+      }
+      if (value instanceof Uint8Array) {
+        return containsCanary(new TextDecoder().decode(value), depth);
+      }
+      if (depth > 6 || typeof value !== "object" || value === null) {
+        return false;
+      }
+      const values = apply(objectValues, Object, [value]) as unknown[];
+      for (let index = 0; index < values.length; index++) {
+        if (containsCanary(values[index], depth + 1)) return true;
+      }
+      return false;
+    };
+    const remove = () => {
+      if (thenDescriptor) {
+        Object.defineProperty(Object.prototype, "then", thenDescriptor);
+      } else Reflect.deleteProperty(Object.prototype, "then");
+    };
+    // Observes the first value whose `then` is looked up, then removes itself.
+    const install = () => {
+      installed = true;
+      Object.defineProperty(Object.prototype, "then", {
+        configurable: true,
+        get(this: unknown) {
+          remove();
+          hookCalls++;
+          if (containsCanary(this)) observations++;
+          return undefined;
+        },
+      });
+    };
+    const encoder = new TextEncoder();
+    const body = JSON.stringify(invocation({}, { sourceProject }));
+    const chunks = [" ", body];
+    let pulls = 0;
+    // Bun cannot copy a request whose body is a script-created stream with a
+    // pending pull, so there the route reads the headers off the request itself.
+    const isBun = "Bun" in globalThis;
+    const seal = isBun ? (raw: Request) => raw : sealIngressCredentials;
+    const request = seal(
+      new Request(
+        RUN_URL,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "X-Veryfront-Run-Event-Token": "verified-event-token",
+            [INGRESS_INFERENCE_TOKEN_HEADER]: inferenceToken,
+            [INGRESS_SOURCE_TOKEN_HEADER]: sourceToken,
+          },
+          body: new ReadableStream<Uint8Array>({
+            pull(controller) {
+              const pull = pulls++;
+              if (pull >= chunks.length) {
+                controller.close();
+                return;
+              }
+              if (pull !== 1) {
+                controller.enqueue(encoder.encode(chunks[pull]));
+                return;
+              }
+              // The body chunk arrives from a timer, after the body read awaits it.
+              return new Promise<void>((resolve) => {
+                setTimeout(() => {
+                  install();
+                  controller.enqueue(encoder.encode(chunks[pull]));
+                  resolve();
+                }, 0);
+              });
+            },
+          }),
+          duplex: "half",
+        } as RequestInit & { duplex: "half" },
+      ),
+    );
+    let prepared = false;
+    let detachedBody = "";
+    const routeSet = createHostedAgentServiceRouteSet({
+      runtimeSource,
+      tracker: createDetachedRunTracker<AgUiResumeValue>(),
+      authenticateRequest: async (): Promise<
+        HostedServiceAuthenticatedRequest
+      > => ({
+        authToken: "authenticated-user-token",
+        userId: "user-1",
+      }),
+      verifyProjectAccess: async () => ({ success: true }),
+      verifyRunEventAppendToken: async () => true,
+      prepareExecution: async (parsed) => {
+        prepared = createHostedInferenceModelResolver(parsed) !== undefined;
+        return { executionId: "exec-1" };
+      },
+      streamExecutionToAgUiResponse: () => new Response("streamed"),
+      startDetachedExecution: async ({ rawRequest }) => {
+        detachedBody = await rawRequest.text();
+      },
+    });
+
+    let response: Response | undefined;
+    let failure: unknown;
+    try {
+      response = await routeSet.handleRuntimeAgentRunInvocationExecuteRequest({
+        request,
+        runId: "run-1",
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      remove();
+    }
+
+    assertEquals(
+      installed,
+      true,
+      "the getter was installed during the body read",
+    );
+    assertEquals(
+      observations,
+      0,
+      "the getter never observes either credential",
+    );
+    if (hookCalls === 0) {
+      // A runtime that reads the body natively never runs the getter; it stays
+      // installed, and the check after the body read rejects the request.
+      assertEquals(failure instanceof TypeError, true);
+      assertEquals(response, undefined);
+      return;
+    }
+    assertEquals(failure, undefined);
+    assertEquals(response?.status, 202);
+    assertEquals(prepared, true, "the header inference credential was bound");
+    assertEquals(containsCanary(detachedBody), false);
   });
 });
