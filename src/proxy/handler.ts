@@ -193,6 +193,12 @@ export interface ProxyContext {
   };
 }
 
+/** Why the API passthrough refused a request the page gate would refuse. */
+export interface ApiProxyDenial {
+  status: number;
+  message: string;
+}
+
 type ResolvedProjectMetadata =
   | {
     projectId?: string;
@@ -1608,11 +1614,21 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
    * The token for the API passthrough. `serviceTokenUnavailable` is set when
    * the proxy's own service token could not be obtained for the routed
    * project: a proxy-side failure, not a missing client credential.
+   *
+   * The passthrough acts for the visitor of the page it serves, so it admits
+   * only a visitor the page itself would admit: `denied` carries the page's
+   * refusal (a protected environment without a verified member, an unknown
+   * project) and no token is resolved. An authentication redirect becomes 401.
    */
   async function resolveTokenForApi(
     req: Request,
     options: ProxyRequestOptions = {},
-  ): Promise<{ token?: string; serviceTokenUnavailable?: true }> {
+  ): Promise<{ token?: string; serviceTokenUnavailable?: true; denied?: ApiProxyDenial }> {
+    const access = await processRequest(req, options);
+    if (access.error) {
+      const { status, message } = access.error;
+      return { denied: { status: status === 302 ? 401 : status, message } };
+    }
     const url = options.url ?? new URL(req.url);
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
