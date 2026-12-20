@@ -47,6 +47,45 @@ function alphaComposite(foreground: RgbColor, background: RgbColor, alpha: numbe
   };
 }
 
+function hexToRgb(hex: string): RgbColor {
+  const digits = hex.replace("#", "");
+  return {
+    red: parseInt(digits.slice(0, 2), 16),
+    green: parseInt(digits.slice(2, 4), 16),
+    blue: parseInt(digits.slice(4, 6), 16),
+  };
+}
+
+/**
+ * Read a token's declared value out of one colour-mode slice of the sheet,
+ * following a single `var(--other)` indirection so dark-mode aliases resolve to
+ * the hex they point at. Asserting against the generated CSS (rather than a
+ * second copy of the palette) keeps the contrast checks honest when a value
+ * moves.
+ */
+function tokenValue(css: string, token: string): string {
+  const declaration = css.match(new RegExp(`${token}:([^;}]+)`));
+  assert(declaration, `${token} is declared in this colour mode`);
+  const value = declaration[1].trim();
+  const alias = value.match(/^var\((--[\w-]+)\)$/);
+  return alias ? tokenValue(css, alias[1]) : value;
+}
+
+/** The surfaces a status graphic can sit on, read from the sheet it belongs to. */
+function surfaces(css: string): Record<string, RgbColor> {
+  return Object.fromEntries(
+    ["--muted", "--background", "--secondary", "--accent"].map((
+      token,
+    ) => [token, hexToRgb(tokenValue(css, token))]),
+  );
+}
+
+/** The status families that have a graphic-only companion token. */
+const STATUS_FAMILIES = ["neutral", "info", "success", "warning", "error"] as const;
+
+/** WCAG 1.4.11: graphical objects need 3:1 against every adjacent colour. */
+const NON_TEXT_CONTRAST = 3;
+
 const TEMPLATE_LIGHT_INPUT = { red: 255, green: 255, blue: 255 };
 const TEMPLATE_LIGHT_FOREGROUND = { red: 40, green: 40, blue: 40 };
 const TEMPLATE_DARK_INPUT = { red: 24, green: 24, blue: 24 };
@@ -261,5 +300,80 @@ describe("design-tokens dual scope", () => {
         `the ${variant} alert border keeps Studio's colour in the dark rules`,
       );
     }
+  });
+
+  // WCAG 1.4.11 asks 3:1 of graphical objects. Studio's pastel `--status-*`
+  // hues are authored to sit *behind text* (alert fills, badge pills), where
+  // the text carries the contrast - as graphics they measure 1.5-2.9:1 in
+  // light mode. The `-graphic` companions are the same hue darkened past 3:1,
+  // and meter fills / status dots / success checks resolve those instead.
+  describe("status graphics", () => {
+    it("clears 3:1 on every light surface a graphic can sit on", () => {
+      const { light } = splitByColorMode();
+      const lightSurfaces = surfaces(light);
+
+      for (const family of STATUS_FAMILIES) {
+        const graphic = hexToRgb(tokenValue(light, `--status-${family}-graphic`));
+        for (const [surface, background] of Object.entries(lightSurfaces)) {
+          const ratio = contrastRatio(graphic, background);
+          assert(
+            ratio >= NON_TEXT_CONTRAST,
+            `light --status-${family}-graphic on ${surface} is ${
+              ratio.toFixed(2)
+            }:1, below the ${NON_TEXT_CONTRAST}:1 WCAG 1.4.11 asks of graphics`,
+          );
+        }
+      }
+    });
+
+    it("keeps the pastel base tokens, which is why the graphic tokens exist", () => {
+      const { light } = splitByColorMode();
+      const muted = surfaces(light)["--muted"];
+
+      // The regression this guards: #5869 gave the framework Studio's pastels,
+      // which is right for text-bearing fills and wrong for bare graphics. If a
+      // base token ever clears 3:1 on its own, the split has been undone by
+      // darkening the pastel - re-check the alert fills and badge pills before
+      // relaxing this.
+      for (const family of ["success", "warning", "error"] as const) {
+        const base = hexToRgb(tokenValue(light, `--status-${family}`));
+        assert(
+          contrastRatio(base, muted) < NON_TEXT_CONTRAST,
+          `light --status-${family} is a text-backing pastel, not a graphic colour`,
+        );
+      }
+    });
+
+    it("reuses the base hues in dark mode, where the pastels already pass", () => {
+      const { dark } = splitByColorMode();
+      const darkSurfaces = surfaces(dark);
+
+      for (const family of STATUS_FAMILIES) {
+        assertStringIncludes(
+          dark,
+          `--status-${family}-graphic:var(--status-${family})`,
+          `the dark ${family} graphic aliases its base token`,
+        );
+        const graphic = hexToRgb(tokenValue(dark, `--status-${family}-graphic`));
+        for (const [surface, background] of Object.entries(darkSurfaces)) {
+          const ratio = contrastRatio(graphic, background);
+          assert(
+            ratio >= NON_TEXT_CONTRAST,
+            `dark --status-${family}-graphic on ${surface} is ${
+              ratio.toFixed(2)
+            }:1, below ${NON_TEXT_CONTRAST}:1`,
+          );
+        }
+      }
+    });
+
+    it("points --success at the graphic token the checks render", () => {
+      const { light, dark } = splitByColorMode();
+
+      // `StepIndicator` and `SkillBadge` draw their completed check with
+      // `text-[var(--success)]` - a bare glyph, so it needs the graphic hue.
+      assertStringIncludes(light, "--success:var(--status-success-graphic)");
+      assertStringIncludes(dark, "--success:var(--status-success-graphic)");
+    });
   });
 });

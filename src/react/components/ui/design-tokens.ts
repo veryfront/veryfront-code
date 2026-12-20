@@ -67,6 +67,21 @@ const TOKENS_LIGHT = {
   "--status-success": "#6FB57C",
   "--status-warning": "#F5BA67",
   "--status-error": "#E06E7B",
+  // Graphic-only companions to the `--status-*` pastels above. Those hues are
+  // authored to sit BEHIND TEXT (alert fills, badge pills), where the label
+  // carries the contrast; as bare graphics they measure 1.5-2.9:1 on the light
+  // surfaces, under the 3:1 WCAG 1.4.11 asks of graphical objects. These are the
+  // same hues darkened until they clear 3:1 on every light surface a status
+  // graphic lands on - `--muted` (meter tracks), `--background`, `--secondary`
+  // and the tan `--accent`, the darkest of them. Meter fills, status dots and
+  // completed checks resolve these; text and text-backing fills keep the pastel.
+  // Dark mode re-points them at the base tokens (see `TOKENS_DARK`), which
+  // already clear 3:1 against the dark surfaces.
+  "--status-neutral-graphic": "#7B7B77",
+  "--status-info-graphic": "#0C80C4",
+  "--status-success-graphic": "#43874F",
+  "--status-warning-graphic": "#AE7018",
+  "--status-error-graphic": "#C4566A",
   "--alert-warning-bg": "#F1E3CD",
   "--alert-warning-border": "#F5BA67",
   "--alert-error-bg": "#ECD3D1",
@@ -101,7 +116,9 @@ const TOKENS_LIGHT = {
   "--input-border": "var(--edge-medium)",
   "--input-placeholder": "var(--soft)",
   "--ring": "var(--edge-medium)",
-  "--success": "var(--status-success)",
+  // The completed-step / completed-skill check glyph (`text-[var(--success)]`)
+  // is a bare graphic, so it takes the graphic hue, not the pastel.
+  "--success": "var(--status-success-graphic)",
   "--chat-bubble": "var(--primary)",
   "--chat-bubble-foreground": "var(--secondary)",
   "--tab-background": "var(--secondary)",
@@ -135,6 +152,14 @@ const TOKENS_DARK = {
   "--outline-border": "#434343",
   "--status-error": "#FF8A92",
   "--destructive": "var(--status-error)",
+  // On the dark surfaces (#0D1315 - #333333) the pastels are the LIGHT side of
+  // the pair and already measure 4.0-10.8:1, so the graphics ride the base
+  // tokens there and dark keeps one red (`--status-error` lifts to #FF8A92).
+  "--status-neutral-graphic": "var(--status-neutral)",
+  "--status-info-graphic": "var(--status-info)",
+  "--status-success-graphic": "var(--status-success)",
+  "--status-warning-graphic": "var(--status-warning)",
+  "--status-error-graphic": "var(--status-error)",
   "--edge": "oklch(from var(--foreground) l c h / 0.08)",
   "--alert-info-bg": "#333333",
   "--alert-warning-bg": "color-mix(in srgb,var(--alert-warning-border) 16%,var(--secondary))",

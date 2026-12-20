@@ -137,4 +137,30 @@ describe("Meter - semantics (role=meter · clamped aria-valuenow)", () => {
       zeroRange.unmount();
     }
   });
+
+  it("fills from the 3:1 graphic palette, not the text-backing pastels", () => {
+    // The fill is a bare graphic on the `--muted` track, so it owes WCAG
+    // 1.4.11's 3:1 on its own. `--status-success` and friends are pastels
+    // authored to sit behind text (2.3:1 on the track); the `-graphic`
+    // companions are the darkened hues. `design-tokens.test.ts` proves the
+    // ratios; this proves the Meter resolves them.
+    for (
+      const [variant, token] of Object.entries({
+        success: "--status-success-graphic",
+        warning: "--status-warning-graphic",
+        danger: "--status-error-graphic",
+      }) as [("success" | "warning" | "danger"), string][]
+    ) {
+      const { host, unmount } = render(<Meter value={50} variant={variant} />);
+      try {
+        const fill = host.querySelector('[role="meter"]')!.firstElementChild as HTMLElement;
+        assert(
+          fill.className.includes(`bg-[var(${token})]`),
+          `the ${variant} fill resolves ${token}, got "${fill.className}"`,
+        );
+      } finally {
+        unmount();
+      }
+    }
+  });
 });
