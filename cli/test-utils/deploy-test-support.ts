@@ -293,7 +293,11 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     if (this.branchSourceSnapshotHangs) {
       // A control plane that never answers: only the caller's signal ends the read.
       await new Promise((_, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal?.addEventListener(
+          "abort",
+          () => reject(new Error("Branch source read aborted", { cause: signal.reason })),
+          { once: true },
+        );
       });
     }
     return {
