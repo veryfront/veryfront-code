@@ -9310,6 +9310,7 @@ describe("ingestResolvedSources knowledge source parts", () => {
       const localPath = join(tempDir, "moby-dick.md");
       await Deno.writeTextFile(localPath, buildOversizedMarkdown());
       const indexed: Array<{ path: string; chunkCount: number; sourceKey?: string }> = [];
+      const lookups: Array<{ resource: string; legacySource: string; sourceKey: string }> = [];
       const result = await ingestResolvedSources(
         [createUploadSource("uploads/moby-dick.md", localPath)],
         createKnowledgeCommandArgs(),
@@ -9318,7 +9319,14 @@ describe("ingestResolvedSources knowledge source parts", () => {
           projectSlug: "my-project",
           outputDir: join(tempDir, "output"),
           runParser: runKnowledgeParser,
-          findRemoteKnowledgeSource: async () => undefined,
+          findRemoteKnowledgeSource: async (lookup) => {
+            lookups.push({
+              resource: lookup.resource,
+              legacySource: lookup.legacySource,
+              sourceKey: lookup.sourceKey,
+            });
+            return undefined;
+          },
           listRemoteKnowledgeSuffixPaths: async () => new Set<string>(),
           readRemoteKnowledgeFile: async () => undefined,
           indexKnowledgeDocument: async (input) => {
@@ -9363,6 +9371,33 @@ describe("ingestResolvedSources knowledge source parts", () => {
         );
       }
       assertEquals(new Set(indexed.map((entry) => entry.sourceKey)).size, indexed.length);
+      // A canonical document is owned by one [kind, resource] pair, and the API
+      // requires the key to name the document's own resource. Parts that shared
+      // one resource would each find the others as candidates on a later ingest.
+      assertEquals(lookups.length, result.ingested.length);
+      assertEquals(lookups[0], {
+        resource: "uploads/moby-dick.md",
+        legacySource: "uploads/moby-dick.md",
+        sourceKey: JSON.stringify(["upload", "uploads/moby-dick.md"]),
+      });
+      assertEquals(lookups[1], {
+        resource: "uploads/moby-dick.md#part-2",
+        legacySource: "uploads/moby-dick.md#part-2",
+        sourceKey: JSON.stringify(["upload", "uploads/moby-dick.md#part-2"]),
+      });
+      for (const lookup of lookups) {
+        assertEquals(
+          readKnowledgeIngestSourceKey({
+            generated: { source_key: lookup.sourceKey },
+          }),
+          lookup.sourceKey,
+        );
+        assertEquals(JSON.parse(lookup.sourceKey)[1], lookup.resource);
+      }
+      assertEquals(
+        indexed.map((entry) => entry.sourceKey),
+        lookups.map((lookup) => lookup.sourceKey),
+      );
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }

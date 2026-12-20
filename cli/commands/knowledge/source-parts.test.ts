@@ -2,10 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { inspectOkfDocument } from "veryfront/knowledge";
-import { buildPartSlug, planKnowledgeSourceParts } from "./source-parts.ts";
+import { buildPartResource, buildPartSlug, planKnowledgeSourceParts } from "./source-parts.ts";
 import { planKnowledgeDocumentChunks } from "./indexing.ts";
 
-const SOURCE_KEY = JSON.stringify(["local", "books/moby-dick.pdf"]);
+const RESOURCE = "books/moby-dick.pdf";
+const SOURCE_KEY = JSON.stringify(["local", RESOURCE]);
 const PATH = "knowledge/moby-dick.md";
 
 function buildFrontmatter(sourceType: string, sourceKey = SOURCE_KEY): string {
@@ -14,7 +15,7 @@ function buildFrontmatter(sourceType: string, sourceKey = SOURCE_KEY): string {
     'type: "Document"',
     'title: "Moby-Dick"',
     'description: "Parsed from moby-dick.pdf"',
-    'resource: "books/moby-dick.pdf"',
+    `resource: ${JSON.stringify(RESOURCE)}`,
     `tags: ["${sourceType}"]`,
     'timestamp: "2026-12-20T00:00:00.000Z"',
     'source: "moby-dick.pdf"',
@@ -53,7 +54,16 @@ describe("knowledge/source-parts", () => {
   it("leaves a source that indexes within the cap unsplit", async () => {
     const source = buildPagedSource(4);
     assert(await readPartChunkCount(source) <= 20);
-    assertEquals(await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 20 }), undefined);
+    assertEquals(
+      await planKnowledgeSourceParts({
+        path: PATH,
+        source,
+        resource: RESOURCE,
+        sourceKey: SOURCE_KEY,
+        maxChunks: 20,
+      }),
+      undefined,
+    );
   });
 
   it("splits an oversized source into parts that each index within the cap", async () => {
@@ -64,6 +74,7 @@ describe("knowledge/source-parts", () => {
     const parts = await planKnowledgeSourceParts({
       path: PATH,
       source,
+      resource: RESOURCE,
       sourceKey: SOURCE_KEY,
       maxChunks: 6,
     });
@@ -82,7 +93,13 @@ describe("knowledge/source-parts", () => {
 
   it("keeps every page marker of the source, in order", async () => {
     const source = buildPagedSource(12);
-    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
     assert(parts);
     assertEquals(
       parts.flatMap((part) => readPageMarkers(part.content)),
@@ -92,7 +109,13 @@ describe("knowledge/source-parts", () => {
 
   it("starts every part after the first on a page boundary", async () => {
     const source = buildPagedSource(12);
-    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
     assert(parts);
     for (const part of parts.slice(1)) {
       const body = inspectOkfDocument(PATH, part.content).body;
@@ -105,7 +128,13 @@ describe("knowledge/source-parts", () => {
 
   it("covers the whole source body across its parts", async () => {
     const source = buildPagedSource(12);
-    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
     assert(parts);
     const joined = parts
       .map((part) => inspectOkfDocument(PATH, part.content).body.trim())
@@ -119,21 +148,37 @@ describe("knowledge/source-parts", () => {
     const parts = await planKnowledgeSourceParts({
       path: PATH,
       source,
+      resource: RESOURCE,
       sourceKey: SOURCE_KEY,
       maxChunks: 6,
     });
     assert(parts);
+    assertEquals(parts[0]?.resource, RESOURCE);
     assertEquals(parts[0]?.sourceKey, SOURCE_KEY);
     for (const part of parts.slice(1)) {
-      assertEquals(part.sourceKey, JSON.stringify(["knowledge-part", part.part, SOURCE_KEY]));
+      const resource = `${RESOURCE}#part-${part.part}`;
+      assertEquals(part.resource, resource);
+      assertEquals(part.sourceKey, JSON.stringify(["local", resource]));
+      // The API owns a canonical document by one [kind, resource] pair and
+      // requires the key's resource to be the document's own.
+      assertEquals(
+        inspectOkfDocument(PATH, part.content).metadata.resource,
+        resource,
+      );
     }
-    const keys = new Set(parts.map((part) => part.sourceKey));
-    assertEquals(keys.size, parts.length);
+    assertEquals(new Set(parts.map((part) => part.sourceKey)).size, parts.length);
+    assertEquals(new Set(parts.map((part) => part.resource)).size, parts.length);
   });
 
   it("splits a source without page markers at chunk boundaries", async () => {
     const source = buildPagedSource(12, "txt");
-    const parts = await planKnowledgeSourceParts({ path: PATH, source, maxChunks: 6 });
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 6,
+    });
     assert(parts);
     assert(parts.length >= 2);
     for (const part of parts) {
@@ -144,7 +189,14 @@ describe("knowledge/source-parts", () => {
   it("rejects a document whose frontmatter is not generated", async () => {
     const source = `# Moby-Dick\n\n${buildPage(1)}`;
     await assertRejects(
-      () => planKnowledgeSourceParts({ path: PATH, source, maxChunks: 1 }),
+      () =>
+        planKnowledgeSourceParts({
+          path: PATH,
+          source,
+          resource: RESOURCE,
+          sourceKey: SOURCE_KEY,
+          maxChunks: 1,
+        }),
       Error,
       "frontmatter is not delimited",
     );
@@ -153,5 +205,23 @@ describe("knowledge/source-parts", () => {
   it("names later parts after the source", () => {
     assertEquals(buildPartSlug("moby-dick", 1), "moby-dick");
     assertEquals(buildPartSlug("moby-dick", 3), "moby-dick-part-3");
+    assertEquals(buildPartResource(RESOURCE, 1), RESOURCE);
+    assertEquals(buildPartResource(RESOURCE, 3), `${RESOURCE}#part-3`);
+  });
+
+  it("rejects a source key that is not a canonical [kind, resource] pair", async () => {
+    const source = buildPagedSource(12);
+    await assertRejects(
+      () =>
+        planKnowledgeSourceParts({
+          path: PATH,
+          source,
+          resource: RESOURCE,
+          sourceKey: "not-a-key",
+          maxChunks: 6,
+        }),
+      Error,
+      "canonical source key",
+    );
   });
 });

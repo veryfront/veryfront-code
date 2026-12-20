@@ -40,6 +40,7 @@ import {
   MAX_INDEX_CHUNKS,
 } from "./indexing.ts";
 import {
+  buildPartResource,
   buildPartSlug,
   type KnowledgeSourcePart,
   planKnowledgeSourceParts,
@@ -865,7 +866,9 @@ function isConflict(error: unknown): boolean {
 /** One document to publish for a source: the source itself, or one of its parts. */
 interface KnowledgeIngestDocument {
   parser: KnowledgeParserResult;
-  /** The source key the document carries, which claims its remote path. */
+  /** The identity the document carries, which claims its remote path. */
+  resource: string;
+  legacySource: string;
   sourceKey: string;
   part: number;
   partCount: number;
@@ -918,6 +921,8 @@ async function writeKnowledgePartOutput(input: {
  */
 async function planKnowledgeIngestDocuments(input: {
   parser: KnowledgeParserResult;
+  resource: string;
+  legacySource: string;
   sourceKey: string;
   knowledgePath: string;
   outputDir: string;
@@ -938,6 +943,7 @@ async function planKnowledgeIngestDocuments(input: {
       input.knowledgePath,
     ),
     source,
+    resource: input.resource,
     sourceKey: input.sourceKey,
     maxChunks: MAX_INDEX_CHUNKS,
   });
@@ -949,9 +955,9 @@ async function planKnowledgeIngestDocuments(input: {
     documents.push({
       part: part.part,
       partCount: part.partCount,
-      // Part 1 returns the source's own key and later parts derive from it, so a
-      // part of a keyed source always carries a key.
-      sourceKey: part.sourceKey ?? input.sourceKey,
+      resource: part.resource,
+      legacySource: buildPartResource(input.legacySource, part.part),
+      sourceKey: part.sourceKey,
       parser: {
         ...parser,
         slug: written.slug,
@@ -1107,8 +1113,12 @@ export async function ingestResolvedSources(
     let document = queue[position]!.document;
     deps.signal?.throwIfAborted();
     const parserFields = parserSourceFields(source);
-    const { sourceReference, resource } = parserFields;
+    const { sourceReference } = parserFields;
+    // A part document is looked up and claimed by its own identity, never the
+    // source's: a canonical document is owned by one resource and key.
+    const resource = document ? document.resource : parserFields.resource;
     const sourceKey = document ? document.sourceKey : parserFields.sourceKey;
+    const legacySource = document ? document.legacySource : sourceReference;
 
     const sourceName = buildKnowledgeSourceName(source);
     const sourceType = classifyKnowledgeSourceType(sourceName);
@@ -1181,6 +1191,8 @@ export async function ingestResolvedSources(
         try {
           const documents = await planKnowledgeIngestDocuments({
             parser,
+            resource,
+            legacySource,
             sourceKey,
             knowledgePath: options.knowledgePath,
             outputDir: deps.outputDir,
@@ -1236,7 +1248,6 @@ export async function ingestResolvedSources(
       const uploadMetadata = options.okfBundle
         ? buildOkfBundleUploadMetadata(options.knowledgePath)
         : undefined;
-      const legacySource = sourceReference;
       const findSource = claimsPath && canonicalRoot ? deps.findRemoteKnowledgeSource : undefined;
       const currentSource = await findSource?.({ rootPath, resource, legacySource, sourceKey });
       // A new canonical source's ownership is the source key in its metadata, not

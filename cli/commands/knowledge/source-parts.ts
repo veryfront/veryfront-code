@@ -9,8 +9,10 @@ export interface KnowledgeSourcePart {
   part: number;
   partCount: number;
   title: string;
+  /** The OKF resource the part document carries and is looked up by. */
+  resource: string;
   /** The source key the part document carries and claims its path with. */
-  sourceKey?: string;
+  sourceKey: string;
   /** The complete part document, frontmatter included. */
   content: string;
 }
@@ -21,12 +23,33 @@ export interface KnowledgeSourcePart {
  */
 const MAX_SOURCE_PARTS = 100;
 
-/** Marks a part document's source key, so each part owns its own path. */
-function buildPartSourceKey(sourceKey: string | undefined, part: number): string | undefined {
-  // Part 1 keeps the source's own key, so a source that grew past the cap
+/**
+ * Names the resource one part covers, as a fragment of the source's resource.
+ *
+ * A canonical document is owned by one `[kind, resource]` identity, so each part
+ * needs a resource of its own: without one, a later ingest of the same source
+ * finds every part as a candidate for each part's own document.
+ */
+export function buildPartResource(resource: string, part: number): string {
+  // Part 1 keeps the source's own resource, so a source that grew past the cap
   // updates its existing document instead of leaving it behind.
-  if (sourceKey === undefined || part === 1) return sourceKey;
-  return JSON.stringify(["knowledge-part", part, sourceKey]);
+  return part === 1 ? resource : `${resource}#part-${part}`;
+}
+
+/** Keys a part document by its own resource, in the one canonical key shape. */
+function buildPartSourceKey(sourceKey: string, partResource: string, part: number): string {
+  if (part === 1) return sourceKey;
+  let kind: unknown;
+  try {
+    const decoded: unknown = JSON.parse(sourceKey);
+    kind = Array.isArray(decoded) && decoded.length === 2 ? decoded[0] : undefined;
+  } catch {
+    kind = undefined;
+  }
+  if (typeof kind !== "string" || !kind) {
+    throw new Error("Splitting a knowledge source requires a canonical source key.");
+  }
+  return JSON.stringify([kind, partResource]);
 }
 
 /** Names a part document after its source, as `<slug>-part-2`. */
@@ -94,7 +117,8 @@ async function splitBody(
 function buildPartFrontmatter(input: {
   frontmatter: string;
   title: string;
-  sourceKey?: string;
+  resource: string;
+  sourceKey: string;
   part: number;
   partCount: number;
 }): string {
@@ -102,13 +126,19 @@ function buildPartFrontmatter(input: {
   const closing = lines.lastIndexOf("---");
   if (closing < 1) throw new Error("Knowledge document frontmatter is not delimited.");
   const titleLine = `title: ${JSON.stringify(input.title)}`;
+  const resourceLine = `resource: ${JSON.stringify(input.resource)}`;
   let titled = false;
+  let resourced = false;
   const rewritten = lines.slice(0, closing).map((line) => {
     if (line.startsWith("title:")) {
       titled = true;
       return titleLine;
     }
-    if (line.startsWith("  source_key:") && input.sourceKey !== undefined) {
+    if (line.startsWith("resource:")) {
+      resourced = true;
+      return resourceLine;
+    }
+    if (line.startsWith("  source_key:")) {
       return `  source_key: ${JSON.stringify(input.sourceKey)}`;
     }
     return line;
@@ -116,6 +146,7 @@ function buildPartFrontmatter(input: {
   return [
     ...rewritten,
     ...(titled ? [] : [titleLine]),
+    ...(resourced ? [] : [resourceLine]),
     `part: ${input.part}`,
     `part_count: ${input.partCount}`,
     ...lines.slice(closing),
@@ -129,13 +160,15 @@ function buildPartFrontmatter(input: {
  * Each part is an ordinary canonical document that holds one span of the
  * source's body and carries the generated page markers of that span unchanged,
  * so answers keep citing the page the text came from. Part 1 keeps the source's
- * own slug and key; later parts take a `-part-N` slug and their own key, so a
- * second ingest of the same source updates the same part documents.
+ * own slug, resource and key; later parts take a `-part-N` slug and an identity
+ * of their own, so a second ingest of the same source updates the same part
+ * documents instead of finding several candidates for each one.
  */
 export async function planKnowledgeSourceParts(input: {
   path: string;
   source: string;
-  sourceKey?: string;
+  resource: string;
+  sourceKey: string;
   maxChunks: number;
 }): Promise<KnowledgeSourcePart[] | undefined> {
   const inspected = inspectOkfDocument(input.path, input.source);
@@ -147,26 +180,24 @@ export async function planKnowledgeSourceParts(input: {
   const title = typeof inspected.metadata.title === "string"
     ? inspected.metadata.title
     : input.path;
-  // A caller that knows the source's key passes it; otherwise the document's own
-  // stored key keeps the parts' identities derived from one base.
-  const baseKey = input.sourceKey ?? readKnowledgeIngestSourceKey(inspected.metadata);
   const spans = await splitBody(inspected.body, sourceType, input.maxChunks);
   const partCount = spans.length;
   return spans.map((span, index) => {
     const part = index + 1;
     const partTitle = buildPartTitle(title, part, partCount);
-    const sourceKey = buildPartSourceKey(baseKey, part);
+    const resource = buildPartResource(input.resource, part);
+    const sourceKey = buildPartSourceKey(input.sourceKey, resource, part);
     const content = `${
-      buildPartFrontmatter({ frontmatter, title: partTitle, sourceKey, part, partCount })
+      buildPartFrontmatter({ frontmatter, title: partTitle, resource, sourceKey, part, partCount })
     }\n${span.replace(/^\n+/, "")}`;
     const metadata = inspectOkfDocument(input.path, content).metadata;
     if (
-      metadata.title !== partTitle || metadata.part !== part ||
-      metadata.part_count !== partCount ||
+      metadata.title !== partTitle || metadata.resource !== resource ||
+      metadata.part !== part || metadata.part_count !== partCount ||
       readKnowledgeIngestSourceKey(metadata) !== sourceKey
     ) {
       throw new Error("Splitting a knowledge source requires generated frontmatter.");
     }
-    return { part, partCount, title: partTitle, sourceKey, content };
+    return { part, partCount, title: partTitle, resource, sourceKey, content };
   });
 }

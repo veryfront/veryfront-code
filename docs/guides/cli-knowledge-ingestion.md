@@ -31,9 +31,14 @@ part is an ordinary canonical document: it indexes on its own, keeps the page
 markers of its span, and searches like any other knowledge document. Each part
 is reported in the `ingested` list of `--json` output with its `part` and
 `partCount`, so `ingested_count` counts documents and not requested sources.
-Ingesting the same source again updates the same parts. Parts split at a page
-boundary when the source carries page markers, so no page spans two documents.
-A source that would need more than 100 parts fails with a useful error.
+Parts split at a page boundary when the source carries page markers, so no page
+spans two documents. A source that would need more than 100 parts fails with a
+useful error.
+
+One canonical document belongs to one source identity, so each later part takes
+a resource of its own: the source's resource with a `#part-N` fragment. Part 1
+keeps the source's resource unchanged. Ingesting the same source again finds
+each part by its own identity and updates it in place.
 
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.
