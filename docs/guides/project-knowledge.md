@@ -222,6 +222,11 @@ the query, offset, page size, and shard selection. An invalid cursor, or a
 cursor combined with a different query, fails with a validation error instead
 of returning unrelated results.
 
+For local lookups, start a new search when you change the project, folder,
+branch, or knowledge selection. A child run starts its own search. A shared
+agent must also restart pagination when its source release or signed selection
+changes. After upgrading, restart searches that used an older cursor format.
+
 The `search_knowledge` tool leaves `page_info.next` out when there are no more
 results, so a model has no cursor to copy or imitate. A cursor it writes itself
 fails with an error that says there are no further pages.

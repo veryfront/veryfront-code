@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { AgentConfig } from "#veryfront/agent/types.ts";
@@ -62,6 +62,24 @@ describe("hosted knowledge source binding", () => {
       "knowledge/returns-policy.md",
     ]);
     assertEquals(calls.length, 1);
+  });
+
+  it("rejects a continuation from another release or signed selection", async () => {
+    const { scope, calls } = sourceScope(true);
+    const tool = frameworkTool(true);
+    const first = await runWithHostedKnowledgeSource(
+      scope,
+      () => tool.execute({ query: "returns", limit: 1 }),
+    );
+    const cursor = (first as { page_info: { next: string } }).page_info.next;
+    assertEquals(typeof cursor, "string");
+    await runWithHostedKnowledgeSource(scope, () => tool.execute({ cursor }));
+    for (const other of [{ ...scope, releaseId: "release-2" }, sourceScope("knowledge/**").scope]) {
+      await assertRejects(() =>
+        runWithHostedKnowledgeSource(other, () => tool.execute({ cursor }))
+      );
+    }
+    assertEquals(calls.length, 2);
   });
 
   it("caps a broader tool at the signed agent's selection", async () => {
