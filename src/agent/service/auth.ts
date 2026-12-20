@@ -1058,7 +1058,12 @@ export function createHostedServiceAuth(
     }
   > {
     if (!isSafeHostedJwtVerificationEnvironment(input)) return "malformed";
-    const config = options.getConfig();
+    let config: HostedServiceAuthConfig;
+    try {
+      config = options.getConfig();
+    } catch {
+      return "config";
+    }
     if (!isSafeHostedJwtVerificationEnvironment(config)) return "config";
     const token = readOwnDataProperty(input, "token", `${operationLabel} request`);
     const runId = readOwnDataProperty(input, "runId", `${operationLabel} request`);
@@ -1073,7 +1078,12 @@ export function createHostedServiceAuth(
       "Service config",
       false,
     );
-    const authProvider = await getAuthProvider(options);
+    let authProvider: HostedServiceJwtVerifier | undefined;
+    try {
+      authProvider = await getAuthProvider(options);
+    } catch {
+      return "config";
+    }
     if (!authProvider || !isSafeHostedJwtVerificationEnvironment(authProvider)) return "config";
     let claims: unknown;
     try {
@@ -1094,9 +1104,8 @@ export function createHostedServiceAuth(
     const exp = read("exp");
     if (read("runId") !== runId) return "run_mismatch";
     if (typeof userId !== "string" || !userId) return "malformed";
-    if (typeof exp !== "number" || !NumberIsFinite(exp) || exp * 1000 <= DateNow()) {
-      return "expired";
-    }
+    if (typeof exp !== "number" || !NumberIsFinite(exp)) return "malformed";
+    if (exp * 1000 <= DateNow()) return "expired";
     if (read("scopes", false) !== undefined) return "scope";
     const binding = { audience: read("aud", false), type: readTokenType(token, decodeBase64Url) };
     return {
@@ -1124,19 +1133,24 @@ export function createHostedServiceAuth(
     spanName: string,
     authorize: () => Promise<RunControlDenialReason | null>,
   ): Promise<boolean> {
-    return await trace(spanName, async () => {
-      let reason: RunControlDenialReason | null;
-      try {
-        reason = await authorize();
-      } catch {
-        // A claim behind an accessor, or another hostile shape, throws from
-        // the own-data reads.
-        reason = "malformed";
-      }
-      if (reason === null) return true;
-      options.logger?.debug?.("Run control token refused", { operation, reason });
+    try {
+      return await trace(spanName, async () => {
+        let reason: RunControlDenialReason | null;
+        try {
+          reason = await authorize();
+        } catch {
+          // A claim behind an accessor, or another hostile shape, throws from
+          // the own-data reads.
+          reason = "malformed";
+        }
+        if (reason === null) return true;
+        options.logger?.debug?.("Run control token refused", { operation, reason });
+        return false;
+      });
+    } catch {
+      // A throwing tracer or logger still denies, and the verifier never throws.
       return false;
-    });
+    }
   }
 
   async function verifyRunCancellationToken(

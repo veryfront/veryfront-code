@@ -98,6 +98,15 @@ describe("run control denial observability", () => {
       "binding",
     ],
     ["the wrong scope", () => Promise.resolve({ ...projectClaims, scope: ["write"] }), "scope"],
+    ["a non-numeric exp", () => Promise.resolve({ ...projectClaims, exp: "soon" }), "malformed"],
+    [
+      "a claim behind an accessor",
+      () =>
+        Promise.resolve(
+          Object.defineProperty({ ...projectClaims }, "scope", { get: () => ["projects:read"] }),
+        ),
+      "malformed",
+    ],
   ];
 
   for (const [label, verify, reason] of cases) {
@@ -113,17 +122,70 @@ describe("run control denial observability", () => {
     });
   }
 
-  it("traces and logs a refused resume", async () => {
-    const { auth, spans, logs } = observedAuth(() =>
-      Promise.resolve({ ...projectClaims, runId: "other-run" })
-    );
+  const resumeCases: Array<[string, Record<string, unknown>, string]> = [
+    ["another run", { ...projectClaims, runId: "other-run" }, "run_mismatch"],
+    ["a wrong audience", { ...projectClaims, aud: "someone-else" }, "binding"],
+    // The cancellation scope is not the resume scope.
+    ["the cancellation scope", projectClaims, "scope"],
+  ];
 
-    assertEquals(await auth.verifyRunResumeToken({ token: TOKEN, runId }), false);
+  for (const [label, claims, reason] of resumeCases) {
+    it(`traces and logs a resume refused for ${label}`, async () => {
+      const { auth, spans, logs } = observedAuth(() => Promise.resolve(claims));
 
-    assertEquals(spans, ["auth.verifyRunResumeToken"]);
-    assertEquals(deniedReasons(logs), ["run_mismatch"]);
-    assertEquals(logs[0]?.metadata?.operation, "resume");
-    assertTokenNotLogged(logs);
+      assertEquals(await auth.verifyRunResumeToken({ token: TOKEN, runId }), false);
+
+      assertEquals(spans, ["auth.verifyRunResumeToken"]);
+      assertEquals(deniedReasons(logs), [reason]);
+      assertEquals(logs[0]?.metadata?.operation, "resume");
+      assertTokenNotLogged(logs);
+    });
+  }
+
+  it("logs a missing public key on the run check as config", async () => {
+    const { auth, logs } = observedAuth(() => Promise.resolve(projectClaims), "");
+
+    assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), false);
+
+    assertEquals(deniedReasons(logs), ["config"]);
+  });
+
+  it("logs a throwing config read as config", async () => {
+    const logs: Logged[] = [];
+    const auth = createHostedServiceAuth({
+      getConfig: () => {
+        throw new Error("config unavailable");
+      },
+      authProvider: { verifyWithPublicKey: () => Promise.reject(new Error("Unexpected verify")) },
+      logger: { debug: (message, metadata) => logs.push({ message, metadata }) },
+    });
+
+    assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), false);
+
+    assertEquals(deniedReasons(logs), ["config"]);
+  });
+
+  it("still denies, without throwing, when the logger throws", async () => {
+    const auth = createHostedServiceAuth({
+      getConfig: () => ({
+        VERYFRONT_API_URL: "https://api.example.test",
+        OAUTH_PUBLIC_KEY: "test-public-key",
+        SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: serverId,
+      }),
+      authProvider: {
+        verifyWithPublicKey: () =>
+          Promise.resolve(
+            { ...projectClaims, runId: "other-run" } as Record<string, unknown> as TokenPayload,
+          ),
+      },
+      logger: {
+        debug: () => {
+          throw new Error("logger down");
+        },
+      },
+    });
+
+    assertEquals(await auth.verifyRunCancellationToken({ token: TOKEN, runId }), false);
   });
 
   // A hosted Stop request is authenticated before the run check, so an
