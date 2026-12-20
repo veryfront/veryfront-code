@@ -6,7 +6,17 @@ type SafeParseResult<T> = { success: true; data: T } | {
   error: Error & { issues: unknown[] };
 };
 import { createFileSystem, getEnv } from "veryfront/platform";
-import { basename, dirname, extname, join, normalize } from "veryfront/platform/path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  normalize,
+  relative,
+  resolve,
+  sep,
+} from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
 import { getErrorMessage } from "veryfront/errors";
 import { exitProcessAfterOutput } from "#cli/utils";
@@ -18,7 +28,12 @@ import {
 } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 import { getBooleanArg, getStringArg } from "../../shared/parsed-args.ts";
-import { downloadUploadToFile, listAllUploads, type UploadItem } from "../uploads/command.ts";
+import {
+  downloadUploadToFile,
+  listAllUploads,
+  type UploadItem,
+  uploadLocalFileToUploads,
+} from "../uploads/command.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
 import {
   type PublishedFileReceipt,
@@ -81,6 +96,7 @@ const getKnowledgeIngestArgsSchema = defineSchema((v) =>
     json: v.boolean().default(false),
     quiet: v.boolean().default(false),
     okfBundle: v.boolean().default(false),
+    uploadOriginal: v.boolean().default(true),
   }).superRefine((value, ctx) => {
     const hasExplicitSources = value.sources.length > 0;
     const hasPath = typeof value.path === "string" && value.path.length > 0;
@@ -134,9 +150,20 @@ const KnowledgeIngestArgsSchema = lazySchema(getKnowledgeIngestArgsSchema);
 
 export type KnowledgeIngestOptions = InferSchema<ReturnType<typeof getKnowledgeIngestArgsSchema>>;
 
-export type KnowledgeIngestExecutionOptions = Omit<KnowledgeIngestOptions, "okfBundle"> & {
-  okfBundle?: boolean;
-};
+export type KnowledgeIngestExecutionOptions =
+  & Omit<KnowledgeIngestOptions, "okfBundle" | "uploadOriginal">
+  & {
+    okfBundle?: boolean;
+    /** Upload each local original to project uploads and record that path as `resource`. Default true. */
+    uploadOriginal?: boolean;
+  };
+
+/** Where a local original is stored in project uploads: its path under the input root, else its name. */
+export function buildOriginalUploadPath(source: { input: string; localPath: string }): string {
+  const rel = relative(resolve(source.input), resolve(source.localPath));
+  const inside = rel !== "" && rel !== "." && !rel.startsWith("..") && !isAbsolute(rel);
+  return `uploads/${(inside ? rel : basename(source.localPath)).split(sep).join("/")}`;
+}
 
 function createKnowledgeIngestEventLogger(): Logger | null {
   const projectId = getEnv("TENANT_PROJECT_ID");
@@ -265,6 +292,7 @@ export function parseKnowledgeIngestArgs(
     json: getBooleanArg(args, "json", "j"),
     quiet: getBooleanArg(args, "quiet", "q"),
     okfBundle: getBooleanArg(args, "okf-bundle"),
+    uploadOriginal: !getBooleanArg(args, "no-upload-original"),
   }) as SafeParseResult<KnowledgeIngestOptions>;
 }
 
@@ -866,6 +894,8 @@ export async function ingestResolvedSources(
       storageKind?: "binary",
       expected?: RemoteFileWriteExpectation,
     ) => Promise<PublishedFileReceipt>;
+    /** Stores a local original in project uploads so project readers can open it. */
+    uploadOriginalFile?: (uploadPath: string, localPath: string) => Promise<void>;
     destinationBranch?: string;
     /** Resolves a source's current canonical document in the selected writable scope. */
     findRemoteKnowledgeSource?: (input: {
@@ -912,12 +942,15 @@ export async function ingestResolvedSources(
       } else hasBinaryCompanion = true;
     }
   }
+  // Local originals stored in project uploads; only `resource` changes, the source key stays.
+  const originalResources = new Map<KnowledgeSource, string>();
   const parserSourceFields = (source: KnowledgeSource) => {
     const identity = commandHelpers.buildKnowledgeIngestIdentity(source);
     return {
       slug: options.slug,
       sourceName: commandHelpers.buildKnowledgeSourceFileName(source),
-      resource: canonicalRoot ? identity.resource : commandHelpers.buildKnowledgeResource(source),
+      resource: originalResources.get(source) ??
+        (canonicalRoot ? identity.resource : commandHelpers.buildKnowledgeResource(source)),
       sourceKey: identity.sourceKey,
       sourceKind: source.kind,
       sourceReference: buildSourceReference(source),
@@ -977,6 +1010,26 @@ export async function ingestResolvedSources(
 
   for (const [index, source] of sources.entries()) {
     deps.signal?.throwIfAborted();
+    if (
+      source.kind === "local" && deps.uploadOriginalFile && options.uploadOriginal !== false &&
+      !options.okfBundle
+    ) {
+      const uploadPath = buildOriginalUploadPath(source);
+      try {
+        await deps.uploadOriginalFile(uploadPath, source.localPath);
+        originalResources.set(source, uploadPath);
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        recordSourceFailure(
+          source,
+          buildSourceReference(source),
+          index,
+          `Could not upload the original to ${uploadPath}: ${getErrorMessage(error)}`,
+          "upload_error",
+        );
+        continue;
+      }
+    }
     const parserFields = parserSourceFields(source);
     const { sourceReference, resource, sourceKey } = parserFields;
 
@@ -1319,6 +1372,9 @@ export async function knowledgeCommand(
                 branch: options.branch,
               }),
             eventLogger,
+            uploadOriginalFile: async (uploadPath, localPath) => {
+              await uploadLocalFileToUploads(client, config.projectSlug, uploadPath, localPath);
+            },
             indexKnowledgeDocument: (indexInput) =>
               runWithVeryfrontCloudContextAsync({
                 apiBaseUrl: config.apiUrl,
