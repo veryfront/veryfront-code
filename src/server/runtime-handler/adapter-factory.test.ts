@@ -866,6 +866,169 @@ describe("adapter-factory", () => {
       ]);
     });
 
+    describe("immutable release config reuse", () => {
+      /**
+       * Counts how many times a hosted config load entered the project source
+       * context. Every hosted read and declarative evaluation happens inside
+       * that call, so the counter is the observable for "did this request
+       * resolve the config again".
+       */
+      function createCountingAdapter() {
+        const { adapter } = createExtendedMockAdapter();
+        const counted = { loads: 0 };
+        const fs = adapter.fs as unknown as {
+          runWithContext: (...args: never[]) => unknown;
+        };
+        const inner = fs.runWithContext;
+        fs.runWithContext = (...args: never[]) => {
+          counted.loads++;
+          return inner(...args);
+        };
+        return { adapter, counted };
+      }
+
+      async function resolveRelease(
+        adapter: RuntimeAdapter,
+        options: {
+          cache: ProjectDiscoveryCache;
+          releaseId: string;
+          environmentName?: string;
+          environment?: Record<string, string>;
+        },
+      ): Promise<Awaited<ReturnType<typeof resolveAdapter>>> {
+        const environmentName = options.environmentName ?? "staging";
+        return await resolveAdapter({
+          projectDir: "/base/project",
+          adapter,
+          config: undefined,
+          projectSlug: "release-config-project",
+          projectId: "proj_release_config",
+          proxyToken: "tok-123",
+          releaseId: options.releaseId,
+          proxyEnv: "production",
+          branch: "main",
+          environmentName,
+          parsedDomain: {
+            slug: null,
+            branch: null,
+            environment: null,
+            isVeryfrontDomain: false,
+            isDraft: false,
+            allowIframeEmbed: false,
+          },
+          req: await makeReq(),
+          isProxyMode: true,
+          cache: options.cache,
+          prepareHostedConfigContext: async () => ({
+            sourceContext: {
+              productionMode: true,
+              releaseId: options.releaseId,
+              environmentName,
+            } as const,
+            preparedContext: await prepareDeclarativeConfigContext({
+              environmentName,
+              environment: options.environment ?? {},
+            }),
+          }),
+        });
+      }
+
+      it("resolves an immutable release config once across requests", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        const first = await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        const second = await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+
+        assertEquals(counted.loads, 1);
+        assertEquals(second.configOutcome, "hosted");
+        assertEquals(second.config, first.config);
+      });
+
+      it("re-resolves the config when the release changes", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        await resolveRelease(adapter, { cache, releaseId: "rel-2" });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("re-resolves the config for another environment of the same release", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environmentName: "production",
+        });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("re-resolves the config when the tenant environment changes", async () => {
+        // A declarative config may read environment variables, so an edited
+        // variable must not keep serving a config evaluated from the old
+        // values even though the release is unchanged.
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environment: { FEATURE: "off" },
+        });
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environment: { FEATURE: "on" },
+        });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("keeps reading mutable preview sources on every request", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        for (let i = 0; i < 2; i++) {
+          await resolveAdapter({
+            projectDir: "/base/project",
+            adapter,
+            config: undefined,
+            projectSlug: "preview-config-project",
+            projectId: "proj_preview_config",
+            proxyToken: "tok-123",
+            releaseId: undefined,
+            proxyEnv: "preview",
+            branch: "main",
+            environmentName: undefined,
+            parsedDomain: {
+              slug: null,
+              branch: null,
+              environment: null,
+              isVeryfrontDomain: false,
+              isDraft: false,
+              allowIframeEmbed: false,
+            },
+            req: await makeReq(),
+            pathname: "/",
+            isProxyMode: true,
+            // The shared-runtime denial keeps this on the normal lease, so the
+            // load does not need snapshot markers from the mock adapter.
+            allowHostProjectCodeExecution: false,
+            cache,
+            prepareHostedConfigContext: preparePreviewHostedConfigContext,
+          });
+        }
+
+        assertEquals(counted.loads, 2);
+      });
+    });
+
     it("loads preview config under the request environment name", async () => {
       // The proxy adapter cache key is environment-qualified in preview mode, and every
       // later request phase re-enters through runInProjectFilesystemContext with
