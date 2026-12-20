@@ -274,6 +274,39 @@ function claimDependencyWalk(graph: DependencyHashCache, moduleKey: string): boo
   return true;
 }
 
+const distributedLookupsByGraph = new WeakMap<
+  DependencyHashCache,
+  Map<string, Promise<ModuleCacheEntry | null>>
+>();
+
+/**
+ * Run one module's distributed-cache lookup once per load.
+ *
+ * On a fresh pod the process cache is empty, so every importer that reaches a
+ * module before its lookup finishes would read the shared cache and walk the
+ * module's dependencies again: once per import path, as the memory path did
+ * before {@link claimDependencyWalk}. Importers in the same load share the
+ * first lookup instead. A miss (`null`) falls through to the transform, where
+ * in-progress transforms are already shared.
+ */
+function lookupDistributedOnce(
+  graph: DependencyHashCache,
+  moduleKey: string,
+  lookup: () => Promise<ModuleCacheEntry | null>,
+): Promise<ModuleCacheEntry | null> {
+  let lookups = distributedLookupsByGraph.get(graph);
+  if (!lookups) {
+    lookups = new Map();
+    distributedLookupsByGraph.set(graph, lookups);
+  }
+  let pending = lookups.get(moduleKey);
+  if (!pending) {
+    pending = lookup();
+    lookups.set(moduleKey, pending);
+  }
+  return pending;
+}
+
 function getGraphReactRuntimeIdentity(
   graph: DependencyHashCache,
 ): ReturnType<typeof captureSSRReactRuntimeIdentity> {
@@ -921,55 +954,65 @@ export class SSRModuleLoader {
     }
 
     if (!options?.skipDistributedCache && isSSRDistributedCacheEnabled()) {
-      const redisCode = await getFromRedis(contentCacheKey);
-      if (redisCode) {
-        const isValidRedisCode = await this.cache.validateCachedCode(
-          redisCode,
-          filePath,
-          "redis-cache",
-          {
-            checkLocalPaths: true,
-            checkInvalidEsmShPath: true,
-          },
-        );
-        if (isValidRedisCode) {
-          const resolvedDependencies = await this.depValidator.ensureDependenciesExist(
-            code,
+      const distributedEntry = await lookupDistributedOnce(
+        dependencyHashCache,
+        contentCacheKey,
+        async (): Promise<ModuleCacheEntry | null> => {
+          const redisCode = await getFromRedis(contentCacheKey);
+          if (!redisCode) return null;
+
+          const isValidRedisCode = await this.cache.validateCachedCode(
+            redisCode,
             filePath,
-            depth,
-            observerSignal,
-            importChain,
-            importNode,
-            dependencyHashCache,
+            "redis-cache",
+            {
+              checkLocalPaths: true,
+              checkInvalidEsmShPath: true,
+            },
           );
-          if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
-            logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
-              file: logPath(filePath),
-            });
-          } else {
-            const transformedHash = await this.cache.hashContentAsync(redisCode);
-            const tempPath = await this.cache.getTempPath(filePath, transformedHash);
-            const written = await writeCacheFile(
-              this.cache.getFs(),
-              tempPath,
-              redisCode,
-              "SSR-MODULE-LOADER",
+          if (isValidRedisCode) {
+            // The memory path need not walk this module again in this load.
+            claimDependencyWalk(dependencyHashCache, contentCacheKey);
+            const resolvedDependencies = await this.depValidator.ensureDependenciesExist(
+              code,
+              filePath,
+              depth,
+              observerSignal,
+              importChain,
+              importNode,
+              dependencyHashCache,
             );
-            if (written) {
-              verifiedHttpBundlePaths.set(`${tempPath}:${transformedHash}`, true);
+            if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
+              logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
+                file: logPath(filePath),
+              });
+            } else {
+              const transformedHash = await this.cache.hashContentAsync(redisCode);
+              const tempPath = await this.cache.getTempPath(filePath, transformedHash);
+              const written = await writeCacheFile(
+                this.cache.getFs(),
+                tempPath,
+                redisCode,
+                "SSR-MODULE-LOADER",
+              );
+              if (written) {
+                verifiedHttpBundlePaths.set(`${tempPath}:${transformedHash}`, true);
 
-              const entry: ModuleCacheEntry = { tempPath, contentHash: transformedHash };
-              globalModuleCache.set(contentCacheKey, entry);
-              globalModuleCache.set(filePathCacheKey, entry);
+                const entry: ModuleCacheEntry = { tempPath, contentHash: transformedHash };
+                globalModuleCache.set(contentCacheKey, entry);
+                globalModuleCache.set(filePathCacheKey, entry);
 
-              logger.debug("Redis cache hit", { file: logPath(filePath) });
+                logger.debug("Redis cache hit", { file: logPath(filePath) });
 
-              return entry;
+                return entry;
+              }
+              // writeCacheFile returned false — fall through to fresh transform
             }
-            // writeCacheFile returned false — fall through to fresh transform
           }
-        }
-      }
+          return null;
+        },
+      );
+      if (distributedEntry) return distributedEntry;
     }
 
     if (!options?.skipMdxPathCache && this.options.projectId && this.options.contentSourceId) {
