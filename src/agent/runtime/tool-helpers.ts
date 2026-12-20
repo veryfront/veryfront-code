@@ -873,9 +873,20 @@ async function executeConfiguredToolImplementation(
 
   // The agent's tool approval rules, applied once on whichever path runs the call.
   const rules = options?.toolApprovalRules;
+  const otherToolName = rules === undefined
+    ? undefined
+    : renamedPlatformToolNameCounterpart(toolName);
   const rulePolicyFor = (
     annotations: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined,
-  ) => agentToolApprovalPolicy(rules, { name: toolName, annotations });
+  ) => {
+    const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
+    // A rule that names either name of a renamed platform tool pair covers the call under both names.
+    const otherPolicy = otherToolName === undefined
+      ? undefined
+      : agentToolApprovalPolicy(rules, { name: otherToolName, annotations });
+    if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
+    return combineToolApprovalPolicies(policy, otherPolicy);
+  };
   const localRulePolicy = (tool: Tool) => rulePolicyFor(tool.mcp?.annotations);
   const askRemoteRules = rules === undefined ? undefined : async (
     source: RemoteToolSource | undefined,
@@ -884,7 +895,11 @@ async function executeConfiguredToolImplementation(
     if (source && agentToolApprovalReadsDestructive(rules)) {
       const definitions = await source.listTools(context);
       for (let index = 0; index < definitions.length; index++) {
-        if (definitions[index]?.name === toolName) {
+        const listedName = definitions[index]?.name;
+        // The catalog may list a renamed platform tool under the other name of its pair.
+        if (
+          listedName === toolName || (otherToolName !== undefined && listedName === otherToolName)
+        ) {
           annotations = definitions[index]!.annotations;
           break;
         }

@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type RemoteToolSource,
   type Tool,
+  type ToolApprovalRequest,
   type ToolDefinition,
   toolRegistry,
 } from "#veryfront/tool";
@@ -13,6 +14,7 @@ import {
   createPlatformMcpCatalogSource,
   withPlatformMcpPolicyAliases,
 } from "../platform-mcp-tool-source.ts";
+import { snapshotAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import type { AgentConfig } from "../types.ts";
 import { prepareAgentRuntimeStep } from "./agent-runtime-step.ts";
 import {
@@ -129,6 +131,50 @@ describe("renamed platform tools in the platform catalog", () => {
 });
 
 describe("renamed platform tools in agent tool selection", () => {
+  for (const stored of [PREVIOUS, CURRENT]) {
+    it(`asks under an approval rule that names ${stored}, whichever name of the pair is called`, async () => {
+      const calls: string[] = [];
+      const source = createLivePlatformMcpSource(platformApi([CURRENT, OTHER], calls));
+      const rules = snapshotAgentToolApprovalRules([{ tools: [`veryfront__${stored}`] }], "agent");
+      const asked: ToolApprovalRequest[] = [];
+      const deny = (request: ToolApprovalRequest) => {
+        asked.push(request);
+        return Promise.resolve({ approved: false, outcome: "denied" as const });
+      };
+      const tools = { [`veryfront__${PREVIOUS}`]: true, [`veryfront__${OTHER}`]: true };
+      for (const called of [`veryfront__${PREVIOUS}`, `veryfront__${CURRENT}`]) {
+        const refused = await executeConfiguredTool(
+          called,
+          {},
+          tools,
+          { toolCallId: called, requestToolApproval: deny },
+          undefined,
+          [source],
+          undefined,
+          { toolApprovalRules: rules },
+        );
+        assertEquals((refused as { status: string }).status, "not_approved", called);
+      }
+      assertEquals(asked.length, 2);
+      assertEquals(calls, []);
+      // A tool outside the pair is not covered by the rule.
+      assertEquals(
+        await executeConfiguredTool(
+          `veryfront__${OTHER}`,
+          {},
+          tools,
+          { toolCallId: "other", requestToolApproval: deny },
+          undefined,
+          [source],
+          undefined,
+          { toolApprovalRules: rules },
+        ),
+        { ran: OTHER },
+      );
+      assertEquals(asked.length, 2);
+    });
+  }
+
   for (const [label, listed] of LISTINGS) {
     it(`resolves a stored previous name when the API lists ${label}`, async () => {
       const calls: string[] = [];
