@@ -587,6 +587,27 @@ const disabledToolsSelectors = createPrivateWeakStore<
   { config: object; selector: ObservedSelector }
 >();
 
+function observeSelectorPaths(
+  selector: readonly unknown[],
+): NormalizedProjectKnowledgeScopeSelector | undefined {
+  // The path normalizer accepts coercible values. Never run an author's
+  // coercion hooks or array getters while collecting the declaration.
+  const length = Object.getOwnPropertyDescriptor(selector, "length")?.value;
+  if (
+    !Number.isSafeInteger(length) || length < 0 || length > 1024 ||
+    Object.getOwnPropertyNames(selector).length !== length + 1
+  ) return undefined;
+  const paths: string[] = [];
+  for (let i = 0; i < length; i++) {
+    const item = Object.getOwnPropertyDescriptor(selector, i);
+    if (!item?.enumerable || !Object.hasOwn(item, "value") || typeof item.value !== "string") {
+      return undefined;
+    }
+    paths.push(item.value);
+  }
+  return normalizeProjectKnowledgeScopeSelector(paths);
+}
+
 function observeSelector(config: unknown): ObservedSelector {
   try {
     if (!config || typeof config !== "object") return undefined;
@@ -600,24 +621,7 @@ function observeSelector(config: unknown): ObservedSelector {
     if (selector && typeof selector === "object" && Object.getOwnPropertySymbols(selector).length) {
       return undefined;
     }
-    if (Array.isArray(selector)) {
-      // The path normalizer accepts coercible values. Never run an author's
-      // coercion hooks or array getters while collecting the declaration.
-      const length = Object.getOwnPropertyDescriptor(selector, "length")?.value;
-      if (
-        !Number.isSafeInteger(length) || length < 0 || length > 1024 ||
-        Object.getOwnPropertyNames(selector).length !== length + 1
-      ) return undefined;
-      const paths: string[] = [];
-      for (let i = 0; i < length; i++) {
-        const item = Object.getOwnPropertyDescriptor(selector, i);
-        if (!item?.enumerable || !Object.hasOwn(item, "value") || typeof item.value !== "string") {
-          return undefined;
-        }
-        paths.push(item.value);
-      }
-      return normalizeProjectKnowledgeScopeSelector(paths);
-    }
+    if (Array.isArray(selector)) return observeSelectorPaths(selector);
     return normalizeProjectKnowledgeScopeSelector(selector);
   } catch {
     // Invalid selectors have no observation. Never reinterpret them as absent.
