@@ -162,6 +162,8 @@ In shared Veryfront runtimes, these variables are platform-owned host env vars. 
 
 `NodeTelemetryProvider`: the Node agent service calls `initialize(options)` when telemetry is enabled. The provider starts `NodeSDK`, configures sampling, attaches HTTP/Express/fs auto-instrumentation, and registers shutdown handling.
 
+When tracing is enabled, the standalone hosted agent uses the running Node SDK for spans, attributes and trace IDs when the framework has no tracer provider. A host tracer takes precedence even if installed after service startup. Look for `auth.verifyRunCancellationToken` and `auth.verifyRunResumeToken` under the configured service name. A refused request also logs `Run control token refused` with the operation and reason class.
+
 ## Capabilities
 
 - **net `*`:** OTLP exporter reaches the configured collector.
