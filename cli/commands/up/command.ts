@@ -67,6 +67,7 @@ export const getUpArgsSchema = defineSchema((v) =>
     force: v.boolean().default(false),
     dryRun: v.boolean().default(false),
     account: v.string().optional(),
+    adoptNewDeps: v.boolean().default(false),
   })
 );
 
@@ -80,6 +81,7 @@ export const parseUpArgs = createArgParser(UpArgsSchema, {
   force: CommonArgs.force,
   dryRun: CommonArgs.dryRun,
   account: { keys: ["account"], type: "string" },
+  adoptNewDeps: { keys: ["adopt-new-deps"], type: "boolean" },
 });
 
 type ProjectContext =
@@ -377,7 +379,7 @@ export async function upCommand(
   env: EnvironmentConfig = getEnvironmentConfig(),
   dependencies: UpDependencies = {},
 ): Promise<void> {
-  const { projectDir = cwd(), force = false, dryRun = false } = options;
+  const { projectDir = cwd(), force = false, dryRun = false, adoptNewDeps = false } = options;
   const jsonOutput = isJsonMode();
 
   const userInfo = await ensureAuthenticated(env, projectDir);
@@ -549,7 +551,13 @@ export async function upCommand(
       // up publishes what is on disk, so a receipt that no longer describes
       // this directory is refreshed rather than refused: refusing would leave
       // the preview serving source the operator already replaced.
-      source: { kind: "ensure-pushed", refreshStaleSource: true },
+      source: {
+        kind: "ensure-pushed",
+        refreshStaleSource: true,
+        // The refresh push cannot ask, so accepting a dependency the resolver
+        // added or moved takes the operator's explicit flag.
+        ...(adoptNewDeps ? { adoptNewDeps: true } : {}),
+      },
     }, {
       onEvent(event) {
         if (event.kind === "warning") {

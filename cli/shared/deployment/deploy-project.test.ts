@@ -1548,6 +1548,50 @@ describe("DeployProject", () => {
     });
   });
 
+  it("passes --adopt-new-deps to the refresh push only when the caller opted in", async () => {
+    // The refresh push runs quiet, so it can never ask. Without the opt-in it
+    // must keep refusing a dependency the resolver added or moved; with it,
+    // the push is the one place that decides, so the flag has to arrive there.
+    for (const adoptNewDeps of [true, false]) {
+      await withDeployEnv(async () => {
+        const { projectDir } = await createPushedProject();
+        await Deno.writeTextFile(
+          `${projectDir}/app/page.tsx`,
+          "export default function Page() { return <main>Changed</main>; }\n",
+        );
+        const pushes: Array<Record<string, unknown>> = [];
+        try {
+          const error = await expectDeployError(() =>
+            createDeployProject({
+              controlPlaneFactory: () => new InMemoryDeployControlPlane(),
+              pushSource: (options = {}) => {
+                pushes.push({ ...options });
+                return Promise.reject(new Error("sentinel push stop"));
+              },
+            }).execute({
+              projectDir,
+              environment: "production",
+              mode: "apply",
+              source: {
+                kind: "ensure-pushed",
+                refreshStaleSource: true,
+                ...(adoptNewDeps ? { adoptNewDeps: true } : {}),
+              },
+            })
+          );
+
+          assertStringIncludes((error as Error).message, "sentinel push stop");
+          assertEquals(pushes.length, 1);
+          assertEquals(pushes[0]?.quiet, true);
+          assertEquals(pushes[0]?.force, false);
+          assertEquals(pushes[0]?.adoptNewDeps, adoptNewDeps);
+        } finally {
+          await Deno.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+  });
+
   it("surfaces readiness failures for the discovered page route", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createPushedProject();

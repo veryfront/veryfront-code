@@ -34,6 +34,11 @@ export const deployHelp: CommandHelp = {
       flag: "-q, --quiet",
       description: "Suppress progress and summary output",
     },
+    {
+      flag: "--adopt-new-deps",
+      description:
+        "Passed to the source push, like veryfront up --adopt-new-deps. No effect today: deploy only pushes a project's first upload, which never reconciles dependencies",
+    },
   ],
   examples: [
     "veryfront deploy",
