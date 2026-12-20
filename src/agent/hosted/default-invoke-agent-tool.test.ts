@@ -141,8 +141,8 @@ it("invoke_agent resolves a missing description before selecting the child agent
     );
   }
   assertEquals(seenDescriptions, [
-    "Synthesize the child findings in",
-    "Review auth",
+    "Delegated task",
+    "Delegated task",
     "inspect auth",
     "Delegated task",
   ]);

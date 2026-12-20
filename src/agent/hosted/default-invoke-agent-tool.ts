@@ -318,6 +318,7 @@ export type DefaultHostedInvokeAgentToolCallInput =
   & {
     context?: ParsedDefaultHostedInvokeAgentInput["context"];
   };
+/** Default hosted invoke agent input with the task description resolved. */
 export type DefaultHostedInvokeAgentInput =
   & Omit<DefaultHostedInvokeAgentToolCallInput, "description">
   & {

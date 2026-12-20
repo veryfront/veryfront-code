@@ -3,7 +3,7 @@ import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { withDefaultResearchArtifactPath } from "../artifacts/default-research-artifact-policy.ts";
 import type { ChildRunResultMode } from "../child-run/result-summary.ts";
 import {
-  OPTIONAL_CHILD_TASK_DESCRIPTION_HINT,
+  CHILD_TASK_DESCRIPTION_HINT,
   resolveChildTaskDescription,
 } from "../child-run/task-description.ts";
 import { INVALID_AGENT_PROJECT_REFERENCE_MESSAGE } from "../project/context.ts";
@@ -24,7 +24,7 @@ export type HostedChildForkResultMode = ChildRunResultMode;
 
 export const getHostedChildForkToolInputSchema = defineSchema((v) =>
   v.object({
-    description: v.string().optional().describe(OPTIONAL_CHILD_TASK_DESCRIPTION_HINT),
+    description: v.string().optional().describe(CHILD_TASK_DESCRIPTION_HINT),
     prompt: v.string().describe("Detailed instructions for the task"),
     context: v.record(v.string(), getJsonValueSchema()).default({}).describe(
       "Structured data payload for the child task. Use this for critical facts, records, ids, decisions, and values the child must act on. Defaults to {} when the delegation has no record or evidence payload.",
@@ -94,7 +94,7 @@ export type HostedChildForkToolInput =
 
 /** Returns the tool call input with its task description resolved. */
 export function withResolvedHostedChildForkDescription<
-  TInput extends { description?: string; prompt: string },
+  TInput extends { description?: string },
 >(input: TInput): Omit<TInput, "description"> & { description: string } {
   return { ...input, description: resolveChildTaskDescription(input) };
 }

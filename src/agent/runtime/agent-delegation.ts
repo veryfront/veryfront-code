@@ -9,7 +9,7 @@ import { AGENT_DELEGATE_TOOL_PREFIX, isProviderSafeDelegateId } from "./agent-de
 import { markRuntimeLocalTool, markSkillDelegationOverridesUnsupported } from "./local-tool.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
 import {
-  OPTIONAL_CHILD_TASK_DESCRIPTION_HINT,
+  CHILD_TASK_DESCRIPTION_HINT,
   resolveChildTaskDescription,
 } from "../child-run/task-description.ts";
 
@@ -53,7 +53,7 @@ const getInvokeAgentInputSchema = defineSchema((v) =>
       // Local providers cannot compile the nonblank regex into a sampling grammar.
       .refine((value: string) => /\S/.test(value), "agent_id must not be blank")
       .describe("Built-in child agent type or user-defined agent id."),
-    description: v.string().optional().describe(OPTIONAL_CHILD_TASK_DESCRIPTION_HINT),
+    description: v.string().optional().describe(CHILD_TASK_DESCRIPTION_HINT),
     prompt: v.string().describe("Detailed instructions for the task"),
     context: v.record(v.string(), getJsonValueSchema()).default({}).describe(
       "Structured data payload containing facts, records, ids, decisions, and values the child must act on.",
