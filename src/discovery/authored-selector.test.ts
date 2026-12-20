@@ -4,6 +4,7 @@ import { afterAll, afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { discoverProjectAgentRuntime } from "#veryfront/agent/project/agent-runtime.ts";
 import { discoverAll, readDiscoveredSelector } from "./discovery-engine.ts";
 
 async function discover(source: string) {
@@ -30,6 +31,34 @@ async function discover(source: string) {
   return result;
 }
 describe("exact agent selector observation", () => {
+  it("preserves the original observation only on the returned project runtime", async () => {
+    const adapter = createMockAdapter();
+    const path = "agents/authored.ts";
+    await adapter.fs.writeFile(
+      "/project/" + path,
+      `import {agent} from "veryfront/agent";
+      export default agent({id:"one",tools:false,knowledge:false});`,
+    );
+    const result = await discoverProjectAgentRuntime({
+      projectDir: "/project",
+      agentEntrypoint: { path },
+      fsAdapter: adapter.fs,
+      adapter,
+      config: {},
+      cacheKey: crypto.randomUUID(),
+      allowHostProjectCodeExecution: true,
+    });
+    assertEquals(result.errors, []);
+    const selected = result.agents.get("one")!;
+    assertEquals(readDiscoveredSelector(result, "one", selected), {
+      agentId: "one",
+      exportName: "default",
+      path,
+      selector: { includeAll: false, includes: [], excludes: [] },
+    });
+    assertEquals(readDiscoveredSelector({ ...result }, "one", selected), undefined);
+  });
+
   afterEach(() => agentRegistry.clear());
   afterAll(() => stopEsbuild());
   it("binds the selected export and distinguishes an absent selector from false", async () => {
