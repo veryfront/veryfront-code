@@ -172,6 +172,36 @@ describe("SSR distributed cache batched reads", () => {
     }
   });
 
+  it("reads a write again from the backend, which applies its TTL", async () => {
+    const store = new Map<string, string>();
+    const backend: CacheBackend = {
+      type: "api",
+      get: (key) => Promise.resolve(store.get(key) ?? null),
+      set(key, value, ttl) {
+        if (ttl !== undefined && ttl <= 0) store.delete(key);
+        else store.set(key, value);
+        return Promise.resolve();
+      },
+      del: () => Promise.resolve(),
+    };
+    const original = CacheBackends.ssrModule;
+    CacheBackends.ssrModule = () => Promise.resolve(backend);
+    try {
+      const redis = await import("./redis.ts?write-then-read-test");
+      const reads = await inProject("project-a", "token-a", () =>
+        runWithCacheBatching(async () => {
+          await redis.setInRedis("k1", "export default 1;");
+          const kept = await redis.getFromRedis("k1");
+          await redis.setInRedis("k1", "export default 2;", { ttlSeconds: 0 });
+          return [kept, await redis.getFromRedis("k1")];
+        }));
+
+      assertEquals(reads, ["export default 1;", null]);
+    } finally {
+      CacheBackends.ssrModule = original;
+    }
+  });
+
   for (const failBatch of ["reject", "misses"] as const) {
     it(`treats a failed batch (${failBatch}) as misses and lets a later read try again`, async () => {
       const { backend, calls } = scopedBackend({ failBatch });

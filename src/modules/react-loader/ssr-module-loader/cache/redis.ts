@@ -217,8 +217,8 @@ export async function setInRedis(
     // Use setCode() for automatic tokenization
     const key = await getDistributedCacheKey(cacheKey);
     await gateway.setCode(key, code, ttl);
-    // Later reads in this request see what it wrote, not what it read before.
-    scopedReads(gateway)?.reads.set(key, Promise.resolve(code));
+    // Later reads in this request ask the backend again, which applies the TTL.
+    scopedReads(gateway)?.reads.delete(key);
   } catch (error) {
     logger.debug("Distributed cache set failed", { key: cacheKey, error });
   }
