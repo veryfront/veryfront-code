@@ -43,11 +43,17 @@ import {
   isValidServerExternalPackageName,
   MAX_SERVER_EXTERNAL_PACKAGE_COUNT,
 } from "#veryfront/config/server-external-packages.ts";
-
-const logger = rendererLogger.component("http-cache-wrapper");
+import {
+  cancelQueuedDistributedWrites,
+  enqueueDistributedWrites,
+  readDistributedKey,
+  readDistributedKeysDirect,
+} from "./http-cache-batcher.ts";
 
 /** Maximum number of keys per batch request to distributed cache API */
 const BATCH_FETCH_CHUNK_SIZE = 100;
+
+const logger = rendererLogger.component("http-cache-wrapper");
 
 /** Lazy-loaded distributed cache backend for cross-pod sharing */
 const getDistributedCache = createDistributedCacheAccessor(
@@ -247,20 +253,10 @@ async function readBatch(
   keys: readonly string[],
 ): Promise<Map<string, string>> {
   const values = new Map<string, string>();
-  for (let i = 0; i < keys.length; i += BATCH_FETCH_CHUNK_SIZE) {
-    const chunk = keys.slice(i, i + BATCH_FETCH_CHUNK_SIZE);
-    try {
-      const chunkValues = distributed.getBatch ? await distributed.getBatch(chunk) : new Map(
-        await Promise.all(
-          chunk.map(async (key) => [key, await distributed.get(key)] as const),
-        ),
-      );
-      for (const [key, value] of chunkValues) {
-        if (value) values.set(key, value);
-      }
-    } catch (error) {
-      logger.debug("Batch recovery identity read failed", { error });
-    }
+  for (
+    const [key, value] of await readDistributedKeysDirect(distributed, keys, BATCH_FETCH_CHUNK_SIZE)
+  ) {
+    if (value) values.set(key, value);
   }
   return values;
 }
@@ -446,7 +442,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      const rawCode = await distributed.get(distributedKey("code", hashStr));
+      const rawCode = await readDistributedKey(distributed, distributedKey("code", hashStr));
       if (!rawCode) {
         return { code: null, wasGzipped: false, failReason: "not_found" };
       }
@@ -502,7 +498,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      const rawCode = await distributed.get(distributedKey("url", hashStr));
+      const rawCode = await readDistributedKey(distributed, distributedKey("url", hashStr));
       if (!rawCode) {
         return { code: null, wasGzipped: false, failReason: "not_found" };
       }
@@ -534,6 +530,9 @@ class HttpBundleCache {
    * Store module code in distributed cache.
    * ALWAYS tokenizes LocalModuleCode before storing.
    *
+   * The writes are queued and sent in batches after this returns, so a render
+   * never waits on the distributed cache. A failed write is logged and dropped.
+   *
    * @param hash - Bundle hash
    * @param code - Local module code to store
    * @param url - Original URL for reverse lookup
@@ -562,22 +561,22 @@ class HttpBundleCache {
       const portableStr = unbrand(portableCode);
 
       const writes = [
-        distributed.set(distributedKey("url", hashStr), portableStr, ttl),
-        distributed.set(distributedKey("code", hashStr), portableStr, ttl),
-        distributed.set(distributedKey("hash", hashStr), urlStr, ttl),
+        { key: distributedKey("url", hashStr), value: portableStr, ttl },
+        { key: distributedKey("code", hashStr), value: portableStr, ttl },
+        { key: distributedKey("hash", hashStr), value: urlStr, ttl },
       ];
       if (identityMetadata) {
         const importMapFingerprint = identityMetadata.importMapFingerprint ??
           await fingerprintImportMap(identityMetadata.importMap);
         writes.push(
-          distributed.set(
-            distributedKey("import-map", importMapFingerprint),
-            JSON.stringify(identityMetadata.importMap),
+          {
+            key: distributedKey("import-map", importMapFingerprint),
+            value: JSON.stringify(identityMetadata.importMap),
             ttl,
-          ),
-          distributed.set(
-            distributedKey("identity", hashStr),
-            JSON.stringify({
+          },
+          {
+            key: distributedKey("identity", hashStr),
+            value: JSON.stringify({
               url: identityMetadata.url,
               reactVersion: identityMetadata.reactVersion,
               serverExternalPackages: identityMetadata.serverExternalPackages,
@@ -585,12 +584,12 @@ class HttpBundleCache {
               importMapFingerprint,
             }),
             ttl,
-          ),
+          },
         );
       }
-      await Promise.all(writes);
+      enqueueDistributedWrites(distributed, writes);
 
-      logger.debug("Stored code in distributed cache", { hash: hashStr });
+      logger.debug("Queued code for distributed cache", { hash: hashStr });
     } catch (error) {
       if (error instanceof VeryfrontError && error.slug === "cache-invariant-violation") {
         throw error;
@@ -619,15 +618,11 @@ class HttpBundleCache {
     const keyToHash = new Map(hashStrs.map((h, i) => [codeKeys[i], h]));
 
     try {
-      for (let i = 0; i < codeKeys.length; i += BATCH_FETCH_CHUNK_SIZE) {
-        const chunk = codeKeys.slice(i, i + BATCH_FETCH_CHUNK_SIZE);
-
-        const chunkResults = distributed.getBatch ? await distributed.getBatch(chunk) : new Map(
-          await Promise.all(chunk.map(async (key) => [key, await distributed.get(key)] as const)),
-        );
-
-        appendRecoveredBatchCodes(chunkResults, keyToHash, results);
-      }
+      appendRecoveredBatchCodes(
+        await readDistributedKeysDirect(distributed, codeKeys, BATCH_FETCH_CHUNK_SIZE),
+        keyToHash,
+        results,
+      );
     } catch (error) {
       logger.debug("Batch get failed", { error });
     }
@@ -648,7 +643,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      return await distributed.get(distributedKey("hash", hashStr));
+      return await readDistributedKey(distributed, distributedKey("hash", hashStr));
     } catch (_) {
       /* expected: distributed cache may be unavailable */
       return null;
@@ -664,12 +659,13 @@ class HttpBundleCache {
 
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
     try {
-      const raw = await distributed.get(distributedKey("identity", hashStr));
+      const raw = await readDistributedKey(distributed, distributedKey("identity", hashStr));
       if (!raw) return null;
       const parsed = parseIdentityMetadata(raw);
       if (!parsed || "importMap" in parsed) return parsed;
 
-      const rawImportMap = await distributed.get(
+      const rawImportMap = await readDistributedKey(
+        distributed,
         distributedKey("import-map", parsed.importMapFingerprint),
       );
       const importMap = await parseVerifiedImportMap(rawImportMap, parsed.importMapFingerprint);
@@ -736,13 +732,13 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
+      const keys = ["url", "code", "hash", "identity"].map((prefix) =>
+        distributedKey(prefix, hashStr)
+      );
+      // A write queued before this delete must not bring the bundle back.
+      cancelQueuedDistributedWrites(distributed, keys);
       // Delete all keys associated with this hash
-      await Promise.all([
-        distributed.del(distributedKey("url", hashStr)),
-        distributed.del(distributedKey("code", hashStr)),
-        distributed.del(distributedKey("hash", hashStr)),
-        distributed.del(distributedKey("identity", hashStr)),
-      ]);
+      await Promise.all(keys.map((key) => distributed.del(key)));
 
       logger.info("Deleted bundle from distributed cache", { hash: hashStr });
       return true;
@@ -772,4 +768,5 @@ export const httpBundleCache = new HttpBundleCache();
  * These should eventually be removed once all code uses the wrapper.
  */
 export { asBundleHash } from "./http-cache-invariants.ts";
+export { flushDistributedWrites as flushHttpBundleCacheWrites } from "./http-cache-batcher.ts";
 export { detokenize, tokenize };
