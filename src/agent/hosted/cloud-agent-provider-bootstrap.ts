@@ -26,7 +26,6 @@ import {
 import type { CreateNodeAgentServiceRuntimeInfrastructureOptions } from "../service/node-runtime-infrastructure.ts";
 import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
 import { resolveNodeAgentServiceTelemetryConfig } from "../service/node-telemetry.ts";
-import type { AgentServiceRuntimeTrace } from "../service/runtime.ts";
 import type { RunAgentServiceMainOptions } from "../service/bootstrap.ts";
 import { snapshotOwnDeploymentArtifactOption } from "../service/deployment-artifact.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
@@ -51,9 +50,14 @@ type SchemaZodExtensionModule = {
   createZodAdapter: () => SchemaValidator;
 };
 
+type NodeTracingAPI = CreateNodeAgentServiceRuntimeInfrastructureOptions["nodeTracingAPI"];
+
+type HostedTelemetryProvider = NodeTelemetryProvider & {
+  loadTracingAPI?: () => Promise<NodeTracingAPI>;
+};
+
 type OpenTelemetryExtensionModule = {
-  OpenTelemetryNodeTelemetryProvider: new () => NodeTelemetryProvider;
-  createNodeServiceTrace?: (serviceName: string) => Promise<AgentServiceRuntimeTrace>;
+  OpenTelemetryNodeTelemetryProvider: new () => HostedTelemetryProvider;
 };
 
 /**
@@ -62,7 +66,7 @@ type OpenTelemetryExtensionModule = {
  */
 export type ResolvedNodeVeryfrontCloudAgentServiceOptions = {
   serviceName: string;
-  nodeServiceTrace?: AgentServiceRuntimeTrace;
+  nodeTracingAPI?: NodeTracingAPI;
   agentId?: string;
   baseDir?: AgentServicePathOption;
   projectDir?: string;
@@ -94,7 +98,7 @@ export type ResolvedNodeVeryfrontCloudAgentServiceOptions = {
 type BootstrapInput =
   & Omit<
     ResolvedNodeVeryfrontCloudAgentServiceOptions,
-    "createBashTool" | "serviceName" | "nodeServiceTrace"
+    "createBashTool" | "serviceName" | "nodeTracingAPI"
   >
   & {
     createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -155,24 +159,18 @@ async function ensureDefaultAuthProvider(): Promise<void> {
 async function ensureDefaultNodeTelemetryProvider(
   env: CreateNodeAgentServiceRuntimeInfrastructureOptions["env"],
   defaultServiceName: string,
-): Promise<AgentServiceRuntimeTrace | undefined> {
-  const current = tryResolve<NodeTelemetryProvider>(NodeTelemetryProviderName);
-  const telemetry = resolveNodeAgentServiceTelemetryConfig({ env, defaultServiceName });
-  const needsTrace = telemetry.tracesEnabled && !isGlobalTracerProviderInstalled();
-  if (current && !needsTrace) return;
-  const extension = await importOpenTelemetryExtension();
-  if (!extension) return;
-  if (!current) {
-    register<NodeTelemetryProvider>(
-      NodeTelemetryProviderName,
-      new extension.OpenTelemetryNodeTelemetryProvider(),
-    );
-  } else if (!(current instanceof extension.OpenTelemetryNodeTelemetryProvider)) {
-    return;
+): Promise<NodeTracingAPI> {
+  let provider = tryResolve<HostedTelemetryProvider>(NodeTelemetryProviderName);
+  if (!provider) {
+    const extension = await importOpenTelemetryExtension();
+    if (!extension) return;
+    provider = new extension.OpenTelemetryNodeTelemetryProvider();
+    register<NodeTelemetryProvider>(NodeTelemetryProviderName, provider);
   }
-  // The standalone agent starts the Node SDK directly, without the web server's
-  // shim installation. Reuse its tracer only for this service's route callbacks.
-  if (needsTrace) return await extension.createNodeServiceTrace?.(telemetry.serviceName);
+  const telemetry = resolveNodeAgentServiceTelemetryConfig({ env, defaultServiceName });
+  if (telemetry.tracesEnabled && !isGlobalTracerProviderInstalled()) {
+    return await provider.loadTracingAPI?.();
+  }
 }
 
 async function importOpenTelemetryExtension() {
@@ -236,11 +234,11 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
     env: environment,
     processTarget: options.processTarget,
   });
-  const nodeServiceTrace = await ensureDefaultNodeTelemetryProvider(environment, serviceName);
+  const nodeTracingAPI = await ensureDefaultNodeTelemetryProvider(environment, serviceName);
 
   return {
     serviceName,
-    nodeServiceTrace,
+    nodeTracingAPI,
     agentId: options.agentId,
     baseDir: options.baseDir,
     projectDir: options.projectDir,

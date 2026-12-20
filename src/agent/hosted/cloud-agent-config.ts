@@ -97,6 +97,7 @@ export function createNodeVeryfrontCloudAgentServiceContext(
   );
   const infrastructure = createNodeAgentServiceRuntimeInfrastructure({
     serviceName: options.serviceName,
+    nodeTracingAPI: options.nodeTracingAPI,
     env: environment,
     processTarget,
   });

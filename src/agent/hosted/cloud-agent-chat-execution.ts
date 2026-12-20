@@ -846,7 +846,7 @@ export function createNodeVeryfrontCloudAgentServiceRuntimeOptions(
       });
     },
     setActiveSpanAttributes: context.infrastructure.setActiveSpanAttributes,
-    trace: context.options.nodeServiceTrace ?? context.trace,
+    trace: context.trace,
     logger: context.infrastructure.logger,
     drainTimeoutMs: context.options.drainTimeoutMs ?? 15_000,
   };

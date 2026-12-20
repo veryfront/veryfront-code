@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
-import { trace } from "npm:@opentelemetry/api@1.9.1";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { AsyncLocalStorageContextManager } from "npm:@opentelemetry/context-async-hooks@2.12.1";
+import { context as otelContext, trace } from "npm:@opentelemetry/api@1.9.1";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
@@ -10,6 +11,10 @@ import {
   getGlobalTracerProvider,
   installGlobalTelemetryAPI,
 } from "#veryfront/observability/tracing/api-shim.ts";
+import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
+import { NodeTelemetryProviderName } from "#veryfront/extensions/observability/index.ts";
+import { createDetachedRunTracker } from "../service/detached-run-tracker.ts";
+import { createHostedRunControlHandler } from "../service/run-control-handler.ts";
 import { createHostedServiceAuth } from "../service/auth.ts";
 import { createNodeVeryfrontCloudAgentServiceRuntimeOptions } from "./cloud-agent-chat-execution.ts";
 import { createNodeVeryfrontCloudAgentServiceContext } from "./cloud-agent-config.ts";
@@ -64,9 +69,25 @@ Deno.test("hosted routes preserve an installed framework tracer", async () => {
   const installation = installGlobalTelemetryAPI({ tracerProvider: getGlobalTracerProvider() });
   try {
     const context = await hostedContext(true);
+    assertEquals(context.options.nodeTracingAPI, undefined);
     assertEquals(createNodeVeryfrontCloudAgentServiceRuntimeOptions(context).trace, context.trace);
   } finally {
     installation.dispose();
+  }
+});
+
+Deno.test("hosted routes preserve custom telemetry providers without a Node API", async () => {
+  const previous = tryResolve(NodeTelemetryProviderName);
+  const custom = { initialize: () => Promise.resolve(true) };
+  unregister(NodeTelemetryProviderName);
+  try {
+    register(NodeTelemetryProviderName, custom);
+    const context = await hostedContext(true);
+    assertEquals(context.options.nodeTracingAPI, undefined);
+    assert(tryResolve(NodeTelemetryProviderName) === custom);
+  } finally {
+    unregister(NodeTelemetryProviderName);
+    if (previous) register(NodeTelemetryProviderName, previous);
   }
 });
 
@@ -76,31 +97,74 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
   assertEquals(trace.setGlobalTracerProvider(provider), true);
+  otelContext.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   try {
     for (const enabled of [true, false]) {
-      const runtime = createNodeVeryfrontCloudAgentServiceRuntimeOptions(
-        await hostedContext(enabled),
-      );
+      const context = await hostedContext(enabled);
+      const runtime = createNodeVeryfrontCloudAgentServiceRuntimeOptions(context);
+      const installation = installGlobalTelemetryAPI({ tracerProvider: getGlobalTracerProvider() });
+      try {
+        assert(runtime.trace);
+        await runtime.trace("host.owned", () => Promise.resolve());
+        assertEquals(exporter.getFinishedSpans(), []);
+      } finally {
+        installation.dispose();
+      }
       const auth = createHostedServiceAuth({
         getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.test" }),
         trace: runtime.trace,
       });
-      const input = { token: "invalid", runId: "run" };
-      assertEquals(await auth.verifyRunCancellationToken(input), false);
-      assertEquals(await auth.verifyRunResumeToken(input), false);
+      const handle = createHostedRunControlHandler({
+        tracker: createDetachedRunTracker(),
+        authenticateRequest: () => Promise.resolve({ authToken: "invalid", userId: "user" }),
+        verifyRunCancellationToken: auth.verifyRunCancellationToken,
+        verifyRunResumeToken: auth.verifyRunResumeToken,
+        trace: runtime.trace,
+        setActiveSpanAttributes: runtime.setActiveSpanAttributes,
+      });
+      const traceContext = context.trace(
+        "chat.createRuntime",
+        context.infrastructure.getTraceContext,
+      );
+      for (const operation of ["cancel", "resume"] as const) {
+        const request = new Request("https://agent.example.test/api/runs/run", {
+          method: operation === "cancel" ? "DELETE" : "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        });
+        assertEquals((await handle({ request, runId: "run" }, operation)).status, 403);
+      }
       await provider.forceFlush();
+      const spans = exporter.getFinishedSpans();
       assertEquals(
-        exporter.getFinishedSpans().map((span) => span.instrumentationScope.name + "/" + span.name),
+        spans.map((span) => span.instrumentationScope.name + "/" + span.name),
         enabled
           ? [
+            "agent-staging/chat.createRuntime",
             "agent-staging/auth.verifyRunCancellationToken",
+            "agent-staging/handler.durableChatRunCancel",
             "agent-staging/auth.verifyRunResumeToken",
+            "agent-staging/handler.durableChatRunResume",
           ]
           : [],
       );
+      if (enabled) {
+        assert(spans[0]);
+        assertEquals(traceContext.traceId, spans[0].spanContext().traceId);
+        for (const index of [2, 4]) {
+          const handler = spans[index];
+          const verifier = spans[index - 1];
+          assert(handler && verifier);
+          assertEquals(handler.attributes["run.id"], "run");
+          assertEquals(verifier.parentSpanContext?.spanId, handler.spanContext().spanId);
+        }
+      } else {
+        assertEquals(traceContext, {});
+      }
       exporter.reset();
     }
   } finally {
+    otelContext.disable();
     trace.disable();
     await provider.shutdown();
   }
