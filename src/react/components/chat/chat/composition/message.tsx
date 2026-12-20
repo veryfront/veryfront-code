@@ -26,7 +26,7 @@ import type { PartGroup } from "../utils/message-parts.ts";
 import { MessageItem } from "#veryfront/react/primitives/index.ts";
 import { MessageContextProvider, useMessageContext } from "../contexts/message-context.tsx";
 import type { MessageContextValue } from "../contexts/message-context.tsx";
-import { useChatContextOptional } from "../contexts/chat-context.tsx";
+import { useChatRowContext } from "../contexts/chat-context.tsx";
 import type { FeedbackValue } from "../components/message-feedback.tsx";
 import { useClipboard } from "../hooks/use-clipboard.ts";
 import { Slot } from "../../../ui/slot.tsx";
@@ -103,7 +103,7 @@ function MessageRoot(
   { message, isStreaming, children, className, ref, ...overrides }: MessageRootProps,
 ): React.ReactElement {
   {
-    const chat = useChatContextOptional();
+    const chat = useChatRowContext();
     const role = message.role as MessageContextValue["role"];
     // Derive streaming from context unless the caller pins it explicitly.
     const resolvedStreaming = isStreaming ??
@@ -226,7 +226,7 @@ function MessageAvatar(
   { className }: MessageAvatarProps,
 ): React.ReactElement | null {
   const { message, role } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
   if (role === "user") return null;
   return (
     <AvatarImpl
@@ -271,7 +271,7 @@ function MessageContent({
   ref,
 }: MessageContentProps): React.ReactElement {
   const { message, role, parts, textContent } = useMessageContext();
-  const chat = useChatContextOptional();
+  const chat = useChatRowContext();
 
   if (role === "user") {
     const fileParts = message.parts.filter((p) => p.type === "file");
