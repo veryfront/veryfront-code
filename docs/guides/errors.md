@@ -198,6 +198,13 @@ Compilation failed.
 - **HTTP status:** 500
 - **What to do:** Review compiler output for specific errors
 
+### release-dependency-vendor-missing
+
+Immutable release dependencies have no vendor.
+
+- **HTTP status:** 503
+- **What to do:** Register a ReleaseAssetHttpDependencyVendor extension or turn off hosted dependency vendoring
+
 ## Runtime
 
 Raised while executing project code.

@@ -14,6 +14,9 @@ export interface BuildInstruments {
   dependencyArtifactBuildBytes: Histogram | null;
   dependencyArtifactBuildAssetCount: Histogram | null;
   dependencyArtifactBuildExternalImportCount: Histogram | null;
+  releaseAssetBuildCounter: Counter | null;
+  releaseAssetBuildDuration: Histogram | null;
+  releaseAssetBuildDependencyCount: Histogram | null;
 }
 
 export function createBuildInstruments(
@@ -58,6 +61,22 @@ export function createBuildInstruments(
       {
         description: "Allowed external imports remaining after artifact materialization",
         unit: "imports",
+      },
+    ),
+    releaseAssetBuildCounter: meter.createCounter(`${prefix}.release_asset.builds`, {
+      description: "Hosted release asset build outcomes by dependency mode",
+      unit: "builds",
+    }),
+    releaseAssetBuildDuration: meter.createHistogram(`${prefix}.release_asset.build.duration`, {
+      description: "Hosted release asset build duration",
+      unit: "ms",
+      advice: { explicitBucketBoundaries: [...DURATION_HISTOGRAM_BOUNDARIES_MS] },
+    }),
+    releaseAssetBuildDependencyCount: meter.createHistogram(
+      `${prefix}.release_asset.build.dependencies`,
+      {
+        description: "Dependency entries published in a hosted release asset manifest",
+        unit: "dependencies",
       },
     ),
   };
