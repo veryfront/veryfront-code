@@ -5,6 +5,7 @@ import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { inheritTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
 
 /** Options accepted by project-scoped remote tool. */
 export type ProjectScopedRemoteToolOptions = {
@@ -302,10 +303,10 @@ function withActiveProjectContext(
     return context;
   }
 
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     projectId: activeProjectId,
-  };
+  });
 }
 
 function snapshotToolInput(

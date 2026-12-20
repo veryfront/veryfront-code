@@ -3,13 +3,18 @@ import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 
-const controlKey = Symbol("terminal-run-control");
-const credentialOwnerKey = Symbol("terminal-credential-owner");
+// Host-only associations of a tool execution context. They are never own
+// properties of the context, so application code handed the context (a tool's
+// `execute`) cannot read, copy or strip them. Host code that copies a context
+// carries them over with `inheritTerminalRunControl`.
+const controls = new WeakMap<object, TerminalRunControl>();
+const credentialOwners = new WeakMap<object, TerminalRunControl | null>();
 const terminalErrors = new WeakSet<object>();
 const dispatches = new WeakMap<object, AdmittedDispatch>();
 const outcomes = new WeakMap<object, AdmittedDispatch>();
 const canonicalResponseIds = new WeakMap<object, string>();
 const weakMapGet = WeakMap.prototype.get;
+const weakMapHas = WeakMap.prototype.has;
 const weakMapSet = WeakMap.prototype.set;
 const freeze = Object.freeze;
 const defineProperties = Object.defineProperties;
@@ -35,7 +40,7 @@ export function admitTerminalDispatch(
   },
   prepare: () => Promise<void>,
 ): void {
-  const invocation = (context as ControlContext)[controlKey];
+  const invocation = controlOf(context);
   if (!invocation) return;
   const record = freeze({
     invocation,
@@ -98,37 +103,55 @@ export function isTerminalRunControlError(error: unknown): error is TerminalRunC
     apply(weakSetHas, terminalErrors, [error]) === true;
 }
 
-type ControlContext = ToolExecutionContext & {
-  [controlKey]?: TerminalRunControl;
-  [credentialOwnerKey]?: TerminalRunControl | null;
-};
+// WeakMap lookups of a primitive find nothing, so these take any value.
+function controlOf(context: unknown): TerminalRunControl | undefined {
+  return apply(weakMapGet, controls, [context]) as TerminalRunControl | undefined;
+}
+
+function hasCredentialOwner(context: unknown): boolean {
+  return apply(weakMapHas, credentialOwners, [context]) === true;
+}
+
+function credentialOwnerOf(context: unknown): TerminalRunControl | null | undefined {
+  return apply(weakMapGet, credentialOwners, [context]) as TerminalRunControl | null | undefined;
+}
+
+/**
+ * Carry the host-only terminal associations of `source` over to `target`, a
+ * host-made copy of it. Returns `target`. A copy made any other way, such as
+ * an object spread by application code, has no terminal authority.
+ */
+export function inheritTerminalRunControl<T extends object>(source: unknown, target: T): T {
+  if (source === target) return target;
+  const control = controlOf(source);
+  if (control) apply(weakMapSet, controls, [target, control]);
+  if (hasCredentialOwner(source)) {
+    apply(weakMapSet, credentialOwners, [target, credentialOwnerOf(source)]);
+  }
+  return target;
+}
 
 /** Preserve the original invocation owner when remote credentials cross delegation boundaries. */
 export function bindTerminalRunCredentialOwner(
   context: ToolExecutionContext,
   owner: ToolExecutionContext,
 ): ToolExecutionContext {
-  const ownerControl = owner as ControlContext;
-  if (
-    !ownerControl[controlKey] && ownerControl[credentialOwnerKey] === undefined &&
-    !(context as ControlContext)[controlKey]
-  ) return context;
-  return {
-    ...context,
-    [credentialOwnerKey]: ownerControl[credentialOwnerKey] !== undefined
-      ? ownerControl[credentialOwnerKey]
-      : ownerControl[controlKey] ?? null,
-  };
+  const ownerHasCredentialOwner = hasCredentialOwner(owner);
+  if (!controlOf(owner) && !ownerHasCredentialOwner && !controlOf(context)) return context;
+  const bound = inheritTerminalRunControl(context, { ...context });
+  apply(weakMapSet, credentialOwners, [
+    bound,
+    ownerHasCredentialOwner ? credentialOwnerOf(owner) : controlOf(owner) ?? null,
+  ]);
+  return bound;
 }
 
 /** A delegate's independent terminal control cannot exercise its ancestor's credential. */
 export function hasCurrentTerminalRunCredentialAuthority(
   context: ToolExecutionContext | undefined,
 ): boolean {
-  const controlContext = context as ControlContext | undefined;
-  const control = controlContext?.[controlKey];
-  return !!control && (controlContext?.[credentialOwnerKey] === undefined ||
-    controlContext[credentialOwnerKey] === control);
+  const control = controlOf(context);
+  return !!control && (!hasCredentialOwner(context) || credentialOwnerOf(context) === control);
 }
 
 /** An authoritative terminal action stops this execution, including sibling tools. */
@@ -355,7 +378,7 @@ export function bindTerminalRunResponseIdentity(
   canonicalRunId: string,
 ): void {
   if (!hasCurrentTerminalRunCredentialAuthority(context)) return;
-  const control = (context as ControlContext)[controlKey];
+  const control = controlOf(context);
   if (!control) return;
   const existing = apply(weakMapGet, canonicalResponseIds, [control]);
   if (existing && existing !== canonicalRunId) {
@@ -370,14 +393,20 @@ export function createTerminalRunControl(
   signal?: AbortSignal,
   validateOutput?: (output: unknown) => Promise<unknown>,
 ): {
+  /** A copy of `context` bound to this gate. */
   context: Record<string, unknown>;
-  binding: Record<symbol, unknown>;
+  /** Bind `target`, a host-made tool execution context, to this gate. Returns `target`. */
+  bind<T extends object>(target: T): T;
   signal: AbortSignal;
 } {
   const control = new TerminalRunControl(validateOutput);
+  const bind = <T extends object>(target: T): T => {
+    apply(weakMapSet, controls, [target, control]);
+    return target;
+  };
   return {
-    context: { ...context, [controlKey]: control },
-    binding: { [controlKey]: control },
+    context: bind(inheritTerminalRunControl(context, { ...context })),
+    bind,
     signal: signal
       ? AbortSignal.any([signal, control.controller.signal])
       : control.controller.signal,
@@ -386,7 +415,7 @@ export function createTerminalRunControl(
 
 /** Pause dispatch while an authenticated terminal write is being reconciled. */
 export async function awaitTerminalRunControl(context?: ToolExecutionContext): Promise<void> {
-  await (context as ControlContext | undefined)?.[controlKey]?.ready();
+  await controlOf(context)?.ready();
   context?.abortSignal?.throwIfAborted();
 }
 
@@ -395,7 +424,7 @@ export async function dispatchWithTerminalRunControl(
   context: ToolExecutionContext | undefined,
   execute: () => Promise<unknown>,
 ): Promise<unknown> {
-  const control = (context as ControlContext | undefined)?.[controlKey];
+  const control = controlOf(context);
   if (control) return control.dispatch(execute, context);
   context?.abortSignal?.throwIfAborted();
   return execute();
@@ -440,7 +469,7 @@ export async function executeTerminalRunTool(
   if (!isTerminalRunToolName(name)) {
     return dispatchWithTerminalRunControl(context, () => execute(input));
   }
-  const control = (context as ControlContext | undefined)?.[controlKey];
+  const control = controlOf(context);
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
   const bareName = name.replace(/^veryfront__/, "");
   const action = bareName === "finalize_run" ? "finalize" : bareName;

@@ -40,6 +40,7 @@ import { getAgentRuntimeToolCallPart } from "./message-adapter.ts";
 import {
   admitTerminalDispatch,
   createTerminalRunControl,
+  inheritTerminalRunControl,
   isTerminalRunControlError,
   terminalCompletionResponse,
   terminalDispatchRecord,
@@ -3059,7 +3060,7 @@ function applicationExecutionContext(
   context: ToolExecutionContext | undefined,
   providerObservedSkillBodies?: readonly ProviderObservedSkillBody[],
 ): ToolExecutionContext {
-  const projected: ToolExecutionContext = {};
+  const projected: ToolExecutionContext = inheritTerminalRunControl(context, {});
   if (providerObservedSkillBodies !== undefined) {
     setProviderObservedSkillBodies(projected, providerObservedSkillBodies);
   }
@@ -4356,11 +4357,10 @@ export class AgentRuntime {
                       await observeGeneratedAgentMessage(message);
                     },
                     turnPersistence.prepareTerminalDispatch,
-                    {
-                      ...terminalControl.binding,
+                    terminalControl.bind({
                       agentId: this.id,
                       projectId: tryGetCacheKeyContext()?.projectId,
-                    },
+                    }),
                     context,
                     runRuntimeContext,
                     supportsToolCalling,
@@ -4521,13 +4521,17 @@ export class AgentRuntime {
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
       const streamCacheCtx = tryGetCacheKeyContext();
-      const toolContext = {
-        ...terminalControl.binding,
-        agentId: this.id,
-        abortSignal: streamAbortSignal,
-        projectId: streamCacheCtx?.projectId,
-        ...context,
-      };
+      // The caller's own terminal associations, when it has any, win over
+      // this invocation's, as its other fields do.
+      const toolContext = inheritTerminalRunControl(
+        context,
+        terminalControl.bind({
+          agentId: this.id,
+          abortSignal: streamAbortSignal,
+          projectId: streamCacheCtx?.projectId,
+          ...context,
+        }),
+      );
       const textPartId = generateId("text");
 
       // Resolve model BEFORE creating the ReadableStream. If this throws
@@ -5001,7 +5005,10 @@ export class AgentRuntime {
           runtimeContext: stepRuntimeContext,
           step,
           systemPrompt: currentSystemPrompt,
-          toolContextBase: { ...toolContextBase, abortSignal },
+          toolContextBase: inheritTerminalRunControl(toolContextBase, {
+            ...toolContextBase,
+            abortSignal,
+          }),
           strictConfiguredToolsOnly: hasToolReplacements,
           frameworkLocalTools,
           toolExposureState,

@@ -58,6 +58,7 @@ import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
 import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
 import { isGenuineUserTurnMessage } from "./runtime-message-origin.ts";
+import { inheritTerminalRunControl } from "./terminal-run-control.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -324,7 +325,13 @@ export async function prepareAgentRuntimeStep(
     input.providerOptionKey ??
       resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
   );
-  const toolContext: ToolExecutionContext = { ...input.toolContextBase, ...runtimeState.context };
+  const toolContext: ToolExecutionContext = inheritTerminalRunControl(
+    runtimeState.context,
+    inheritTerminalRunControl(input.toolContextBase, {
+      ...input.toolContextBase,
+      ...runtimeState.context,
+    }),
+  );
   // An agent run started from a workflow tool step can be handed that step's
   // context. Its own tool calls are agent calls: a refused integration call returns
   // the error result (with its connect action) to the model instead of throwing.
