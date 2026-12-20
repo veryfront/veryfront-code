@@ -219,6 +219,7 @@ import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
 import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
+import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
@@ -541,7 +542,8 @@ export interface ProjectRunExecuteResponse {
     | "OUTPUT_VALIDATION_FAILED"
     | "OUTPUT_TOO_LARGE"
     | "TASK_FILESYSTEM_READ_ONLY"
-    | "TASK_EXECUTION_FAILED";
+    | "TASK_EXECUTION_FAILED"
+    | typeof AGENT_NOT_FOUND_CODE;
   /**
    * Structured failure detail, such as schema validation errors, or
    * `{ size_bytes, limit_bytes }` for `OUTPUT_TOO_LARGE`.
@@ -2874,6 +2876,9 @@ async function runDiscoveredWorkflow(
           ...(run.error.detail === undefined ? {} : { error_detail: run.error.detail }),
         }
         : {}),
+      // A step called an agent the project does not define; the control plane
+      // holds the run's schedule on this code until the workflow is fixed.
+      ...(run.error?.code === AGENT_NOT_FOUND_CODE ? { error_code: AGENT_NOT_FOUND_CODE } : {}),
       logs: null,
       duration_ms: durationMs,
     };

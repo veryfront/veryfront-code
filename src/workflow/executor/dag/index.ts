@@ -28,7 +28,12 @@ import {
   captureWorkflowSourceIntegrationPolicy,
   runWithWorkflowSourceIntegrationPolicy,
 } from "../../source-integration-policy.ts";
-import { INVALID_ARGUMENT, NOT_SUPPORTED, ORCHESTRATION_ERROR } from "#veryfront/errors";
+import {
+  INVALID_ARGUMENT,
+  NOT_SUPPORTED,
+  ORCHESTRATION_ERROR,
+  VeryfrontError,
+} from "#veryfront/errors";
 import type { CheckpointOwnership } from "../checkpoint-manager.ts";
 import { toJsonOutput } from "../json-output.ts";
 import { parseWorkflowInput } from "../workflow-input.ts";
@@ -2120,7 +2125,13 @@ export class DAGExecutor {
             completedAt: new Date(),
           };
 
-          if (!outcome) outcome = { kind: "failed", nodeId, error };
+          // A step that calls an agent the project does not define keeps its typed
+          // error, so the run records the code a person must act on.
+          const errorCause = result.reason instanceof VeryfrontError &&
+              result.reason.slug === "agent-not-found"
+            ? result.reason
+            : undefined;
+          if (!outcome) outcome = { kind: "failed", nodeId, error, errorCause };
           continue;
         }
 

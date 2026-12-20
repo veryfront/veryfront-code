@@ -44,6 +44,9 @@ import {
 } from "#veryfront/schemas/validation-errors.ts";
 import type { WorkflowExecutionError } from "../executor/output-validation.ts";
 
+/** The run error code of a workflow whose step calls an agent the project does not define. */
+export const AGENT_NOT_FOUND_CODE = "AGENT_NOT_FOUND";
+
 const logger = baseLogger.component("workflow-run-control");
 
 export interface WorkflowRunControlExecuteResult {
@@ -1381,6 +1384,10 @@ async function failRun(
       code: INPUT_VALIDATION_FAILED_CODE,
       detail: { errors: validationErrors },
     }
+    : error instanceof VeryfrontError && error.slug === "agent-not-found"
+    // A step called an agent the project does not define: a person must fix the
+    // workflow, so the control plane records the code it holds a schedule on.
+    ? { code: AGENT_NOT_FOUND_CODE }
     : {};
   return await updateRunIfStatus(
     backend,

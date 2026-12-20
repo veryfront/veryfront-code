@@ -1973,6 +1973,47 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     ]);
   });
 
+  it("reports a workflow that calls a missing agent as AGENT_NOT_FOUND", async () => {
+    const message = "Step todo calls agent replace-me, which does not exist in this project";
+    const failedWith = (code: string | undefined) =>
+      new ProjectRunExecuteHandler(createDeps({
+        createWorkflowClient: () => ({
+          statePersistence: "durable",
+          register: () => {},
+          start: async (_workflowId: string, _input: unknown, options?: { runId?: string }) => ({
+            runId: options?.runId ?? "workflow-run",
+          }),
+          getRun: async () => ({
+            status: "failed",
+            nodeStates: {},
+            pendingApprovals: [],
+            error: { message, ...(code === undefined ? {} : { code }) },
+          }),
+          getPendingEventWaits: async () => [],
+          cancel: async () => {},
+          destroy: async () => {},
+        }),
+      }));
+    const execute = async (handler: ProjectRunExecuteHandler, runId: string) => {
+      const { request, publicKeyPem } = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+      );
+      const result = await handler.handle(request, createCtx(publicKeyPem));
+      assertExists(result.response);
+      return await result.response.json();
+    };
+
+    const missing = await execute(failedWith("AGENT_NOT_FOUND"), "run_workflow_missing_agent");
+    assertEquals(missing.success, false);
+    assertEquals(missing.error_code, "AGENT_NOT_FOUND");
+    assertStringIncludes(missing.error, message);
+
+    const generic = await execute(failedWith(undefined), "run_workflow_generic_failure");
+    assertEquals(generic.success, false);
+    assertEquals(generic.error_code, undefined);
+  });
+
   it("fails the bridge response when parallel child-run waits exceed the aggregate cap", async () => {
     const childIds = (prefix: string) =>
       Array.from({ length: 600 }, (_, index) => `run_${prefix}_${index}`);
