@@ -912,7 +912,8 @@ function previewEnd(text: string, limit: number): number {
 /**
  * Read the contract of one executable tool as the model names it. A lookup
  * under either reserved name of a renamed platform tool reads the platform
- * tool the catalog lists under the other name. Any other name is exact.
+ * tool the catalog lists under the other name. A bare name is tried literally
+ * first, then under the platform namespace.
  */
 export function readListedToolExposureContract(input: {
   name: string;
@@ -920,6 +921,14 @@ export function readListedToolExposureContract(input: {
 }): ToolExposureContract | undefined {
   const contract = readToolExposureContract(input);
   if (contract !== undefined) return contract;
+  // A bare name no tool carries literally reads the platform tool of that name,
+  // as a `names` lookup resolves it.
+  if (privateTextIndexOf(input.name, "__") < 0) {
+    return readListedToolExposureContract({
+      name: `${PLATFORM_TOOL_NAMESPACE}__${input.name}`,
+      authorized: input.authorized,
+    });
+  }
   const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
     ? renamedPlatformToolNameCounterpart(input.name)
     : undefined;
