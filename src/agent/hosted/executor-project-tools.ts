@@ -1,3 +1,4 @@
+import { describeToolApproval } from "#veryfront/tool/approval.ts";
 import { projectToolChannelAdmission } from "./project-tool-channel-admission.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
@@ -60,6 +61,9 @@ const freeze = Object.freeze;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const hasOwn = Object.hasOwn;
 const nativeSetHas = Set.prototype.has;
+
+/** Captured before project code runs. */
+const objectHasOwn = Object.hasOwn;
 
 export interface ExecutorProjectToolSource extends RemoteToolSource {
   readonly aliases: readonly { readonly name: string; readonly shortName: string }[];
@@ -253,9 +257,12 @@ export function createExecutorProjectToolOperations(
         release.resolve();
       }
     };
+    // The project runs the tool's own approval; the definition publishes it so the host knows the tool is gated.
+    const ownApproval = objectHasOwn(registered, "approval") ? registered.approval : undefined;
     const definition = executorToolDefinition({
       ...toolToProviderDefinition(registered),
       name,
+      ...(ownApproval ? { approval: describeToolApproval(ownApproval) } : {}),
     }, limits);
     catalog.set(name, { definition, execute });
     if (registered.ownerAgentId === fixed.agentId && registered.shortName !== undefined) {

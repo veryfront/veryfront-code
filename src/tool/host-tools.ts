@@ -24,6 +24,7 @@ import {
   combineToolApprovalPolicies,
   grantToolCallApproval,
   isPerCallToolApprovalPolicy,
+  markSourceToolApproval,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
@@ -75,6 +76,11 @@ export type HostToolDefinition = {
    * approval channel in the execution context the call fails.
    */
   approval?: ToolApprovalPolicy;
+  /**
+   * The approval the tool's source asks for before it runs a call (for example a project tool run in the project's
+   * own process). The host does not ask under it; agent approval rules combine with it so one request covers both.
+   */
+  sourceApproval?: ToolApprovalPolicy;
 };
 
 /** Public API contract for host tool set. */
@@ -459,6 +465,19 @@ export function createToolsFromHostDefinitions(
         : undefined;
       if (materializedTool && advertisedSchemaGetter) {
         forwardAdvertisedInputSchema(materializedTool, originalDefinition, advertisedSchemaGetter);
+      }
+      if (materializedTool && !askPolicy && objectHasOwn(definition, "sourceApproval")) {
+        const sourceApproval = definition.sourceApproval as ToolApprovalPolicy | undefined;
+        if (sourceApproval) {
+          markSourceToolApproval(
+            materializedTool,
+            isPerCallToolApprovalPolicy(sourceApproval) ? sourceApproval : snapshotHostToolApproval(
+              sourceApproval,
+              toolName,
+              materializedTool.inputSchemaJson,
+            )!,
+          );
+        }
       }
       if (materializedTool) {
         copyToolDiscoveryMetadata(definition, materializedTool);

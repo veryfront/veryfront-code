@@ -9,7 +9,7 @@ import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
-import type { ToolExecutionContext } from "./types.ts";
+import type { Tool, ToolExecutionContext } from "./types.ts";
 import { snapshotToolApprovalSummary } from "./approval-summary.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -230,6 +230,7 @@ export function withToolApprovalRefusalOutput<T>(
 // Captured before project code runs, so a replaced global cannot leave a policy mutable or loosen it.
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
+const objectHasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
@@ -463,6 +464,76 @@ const PER_CALL_POLICY: ToolApprovalPolicy = objectFreeze({});
  */
 export function isPerCallToolApprovalPolicy(policy: unknown): boolean {
   return policy === PER_CALL_POLICY;
+}
+
+/**
+ * A tool's approval as it publishes it with its definition: the static policy it asks under, or `{ perCall: true }`
+ * for a tool whose approval function decides each call. A source that runs the tool enforces it; this only describes
+ * it, so a host can see that the tool is gated and whom it asks. A policy's `summary` is display text for the request
+ * and is not published.
+ */
+export type ToolApprovalMetadata =
+  | { readonly perCall: true }
+  | Omit<ToolApprovalPolicy, "summary">;
+
+/** A frozen copy of approver targets, without the array's prototype methods project code could replace. */
+function copyApprovers(approvers: readonly ApproverTarget[]): readonly ApproverTarget[] {
+  const copy: ApproverTarget[] = [];
+  for (let index = 0; index < approvers.length; index++) {
+    copy[index] = objectFreeze({ ...approvers[index]! });
+  }
+  return objectFreeze(copy);
+}
+
+/** @internal What a tool with this `approval` publishes about it. */
+export function describeToolApproval(policy: ToolApprovalPolicy): ToolApprovalMetadata {
+  if (isPerCallToolApprovalPolicy(policy)) return objectFreeze({ perCall: true as const });
+  return objectFreeze({
+    ...(policy.approvers === undefined ? {} : { approvers: copyApprovers(policy.approvers) }),
+    ...(policy.quorum === undefined ? {} : { quorum: policy.quorum }),
+    ...(policy.stepUpSeconds === undefined ? {} : { stepUpSeconds: policy.stepUpSeconds }),
+    ...(policy.expiresInSeconds === undefined ? {} : { expiresInSeconds: policy.expiresInSeconds }),
+  });
+}
+
+/**
+ * @internal The policy a source's published approval describes: the per-call marker for `{ perCall: true }`, else the
+ * static policy, validated as `tool()` validates one. Throws on anything else.
+ */
+export function readToolApprovalMetadata(value: unknown, toolId: string): ToolApprovalPolicy {
+  if (value !== null && typeof value === "object" && !isArray(value)) {
+    const keys = objectKeys(value);
+    if (keys.length === 1 && keys[0] === "perCall") {
+      if ((value as { perCall?: unknown }).perCall !== true) {
+        throw INVALID_ARGUMENT.create({ detail: `Tool "${toolId}" approval metadata is invalid` });
+      }
+      return PER_CALL_POLICY;
+    }
+    if (objectHasOwn(value, "summary")) {
+      throw INVALID_ARGUMENT.create({ detail: `Tool "${toolId}" approval metadata is invalid` });
+    }
+  }
+  const policy = snapshotToolApprovalPolicy(value, toolId);
+  if (policy === undefined) {
+    throw INVALID_ARGUMENT.create({ detail: `Tool "${toolId}" approval metadata is invalid` });
+  }
+  return policy;
+}
+
+/** The approval a tool's source enforces, for tools that run somewhere else (a project's own process). */
+const sourceToolApprovals = createPrivateWeakStore<Tool, ToolApprovalPolicy>();
+
+/** @internal Record that `tool`'s source asks for `policy` (or the per-call marker) before it runs a call. */
+export function markSourceToolApproval(tool: Tool, policy: ToolApprovalPolicy): void {
+  sourceToolApprovals.set(tool, policy);
+}
+
+/**
+ * @internal The approval `tool`'s source enforces before it runs a call, when it published one. The host does not ask
+ * under it itself; agent rules combine with it, so one request covers both.
+ */
+export function readSourceToolApproval(tool: Tool): ToolApprovalPolicy | undefined {
+  return sourceToolApprovals.get(tool);
 }
 
 /** The most characters of a policy function's refusal reason the model reads. */
