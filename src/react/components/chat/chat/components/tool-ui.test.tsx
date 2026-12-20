@@ -1358,4 +1358,45 @@ describe("approval lifecycle cards", () => {
       assertEquals(html.includes("animate-pulse"), false);
     });
   }
+
+  // These tests run in the reader view (NODE_ENV=production), where a tool call
+  // is one plain line and its result never reaches the page. The approval card
+  // names what is being decided, so it keeps the summary and the arguments; the
+  // result and error stay behind the same guard the plain line applies.
+  const decided: ChatDynamicToolPart = {
+    ...tool,
+    state: "output-available",
+    output: { balance: "iban-secret" },
+  };
+  it("withholds the tool result from a reader even after the call is approved", () => {
+    const html = renderToString(
+      <Message
+        message={{
+          id: "a",
+          role: "assistant",
+          parts: [decided, lifecycle("submitted", "approved")],
+        }}
+      />,
+    );
+    assertStringIncludes(html, "Approved");
+    assertStringIncludes(html, "recipient");
+    assertEquals(html.includes("iban-secret"), false);
+  });
+
+  describe("in the builder's view", () => {
+    useBuilderView();
+    it("shows the tool result next to the decision", () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [decided, lifecycle("submitted", "approved")],
+          }}
+        />,
+      );
+      assertStringIncludes(html, "Approved");
+      assertStringIncludes(html, "iban-secret");
+    });
+  });
 });

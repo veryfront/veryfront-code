@@ -906,9 +906,19 @@ function ToolCallRoot(
               Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
             </p>
           )}
+          {
+            /* The arguments say what is being approved, so a reader sees them
+              even on a deployed page. The result and error stay behind the
+              reader-view guard the default line already applies: deciding the
+              call never turns a tool's internals into transcript. */
+          }
           <ToolCallInput />
-          <ToolCallOutput />
-          <ToolCallError />
+          {!isReaderView() && (
+            <>
+              <ToolCallOutput />
+              <ToolCallError />
+            </>
+          )}
         </section>
       </ToolCallContext.Provider>
     );
