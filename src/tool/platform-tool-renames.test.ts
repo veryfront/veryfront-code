@@ -54,6 +54,7 @@ const EXPECTED_PAIRS = [
   ["get_conversation_analytics", "get_account_conversation_analytics"],
   ["list_connected_agents", "list_agent_runtimes"],
   ["list_eval_run_projections", "list_eval_run_summaries"],
+  ["update_branch_status_check", "upsert_branch_status_check"],
 ] as const;
 
 describe("renamed platform tool names", () => {
