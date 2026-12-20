@@ -59,10 +59,6 @@ const DEFAULT_TOP_K = 3;
 const DEFAULT_QUERY_MAX_CHARS = 500;
 const DEFAULT_LOOKUP_LIMIT = 8;
 const MAX_LOOKUP_LIMIT = 12;
-// Scoped RAG search cannot pre-filter before vector ranking with the current
-// store API. Overscan reduces false negatives, but exact scoped ranking needs
-// store-level filtering.
-const SCOPED_RAG_SEARCH_MIN_TOP_K = 50;
 const MAX_FRONTMATTER_FIELDS = 6;
 const MAX_FRONTMATTER_VALUE_LENGTH = 240;
 const MAX_KNOWLEDGE_SCOPE_ENTRIES = 1_024;
@@ -1569,11 +1565,11 @@ export function projectKnowledge(config: ProjectKnowledgeConfig = {}): ProjectKn
     if (!projectKnowledgeScopeSelectorGrantsAnyPath(config.scope)) return [];
     const requestedTopK = options?.topK ?? config.topK ?? DEFAULT_TOP_K;
     const documentScope = createHostedDocumentScope(config);
-    const storeTopK = config.scope === undefined
-      ? requestedTopK
-      : Math.max(requestedTopK, SCOPED_RAG_SEARCH_MIN_TOP_K);
+    // Local stores run the document predicate before ranking. Cloud stores
+    // require the API to confirm that it applied the scope before ranking.
+    if (documentScope && requestedTopK <= 0) return [];
     const results = await store.search(normalizedQuery, {
-      topK: storeTopK,
+      topK: requestedTopK,
       threshold: options?.threshold ?? config.threshold,
       filterDocument: createRagDocumentScopePredicate(config, options?.filterDocument),
       documentScope,

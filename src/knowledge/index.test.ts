@@ -194,7 +194,7 @@ describe("projectKnowledge", () => {
     });
   });
 
-  it("overscans scoped RAG search before filtering to the requested topK", async () => {
+  it("returns the requested topK after filtering scoped RAG documents", async () => {
     registerTestEmbeddingProvider();
 
     await withTempDir(async (projectDir) => {
