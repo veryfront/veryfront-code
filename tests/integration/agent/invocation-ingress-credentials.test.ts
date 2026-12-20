@@ -364,7 +364,7 @@ describe("invocation credentials from ingress headers", () => {
     // Observes the first value whose `then` is looked up, then removes itself.
     const install = () => {
       installed = true;
-      Object.defineProperty(Object.prototype, "then", {
+      Object.defineProperty(Object.prototype, "then", { // NOSONAR S7739: synthetic promise-resolution probe.
         configurable: true,
         get(this: unknown) {
           remove();
