@@ -8,6 +8,7 @@ import {
   type ToolDefinition,
   toolRegistry,
 } from "#veryfront/tool";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { createMcpToolPolicyGate } from "../mcp-tool-policy.ts";
 import {
   createLivePlatformMcpSource,
@@ -174,6 +175,64 @@ describe("renamed platform tools in agent tool selection", () => {
       assertEquals(asked.length, 2);
     });
   }
+
+  it("matches a rule that names the other name of a pair only for the platform tool", async () => {
+    const calls: string[] = [];
+    const external: RemoteToolSource = {
+      id: "external",
+      listTools: () => Promise.resolve([definition(CURRENT)]),
+      executeTool: (name) => {
+        calls.push(name);
+        return Promise.resolve({ ran: name });
+      },
+    };
+    const rules = snapshotAgentToolApprovalRules([{ tools: [PREVIOUS] }], "agent");
+    const asked: ToolApprovalRequest[] = [];
+    const result = await executeConfiguredTool(
+      CURRENT,
+      {},
+      { [CURRENT]: true },
+      {
+        toolCallId: "external",
+        requestToolApproval: (request) => {
+          asked.push(request);
+          return Promise.resolve({ approved: false, outcome: "denied" as const });
+        },
+      },
+      undefined,
+      [external],
+      undefined,
+      { toolApprovalRules: rules },
+    );
+    assertEquals(result, { ran: CURRENT });
+    assertEquals(asked, []);
+    assertEquals(calls, [CURRENT]);
+  });
+
+  it("calls an external tool with a previous name when the platform catalog cannot be listed", async () => {
+    const calls: string[] = [];
+    const external: RemoteToolSource = {
+      id: "external",
+      listTools: () => Promise.resolve([definition(PREVIOUS)]),
+      executeTool: (name) => {
+        calls.push(name);
+        return Promise.resolve({ ran: name });
+      },
+    };
+    const unavailable = markTrustedPlatformSource<RemoteToolSource>({
+      id: "veryfront-api",
+      listTools: () => Promise.reject(new Error("platform catalog unavailable")),
+      executeTool: () => Promise.reject(new Error("must not run")),
+    });
+    assertEquals(
+      await executeConfiguredTool(PREVIOUS, {}, { [PREVIOUS]: true }, undefined, undefined, [
+        external,
+        unavailable,
+      ]),
+      { ran: PREVIOUS },
+    );
+    assertEquals(calls, [PREVIOUS]);
+  });
 
   it("reads the called tool's own annotations from a source that is not the platform catalog", async () => {
     const calls: string[] = [];

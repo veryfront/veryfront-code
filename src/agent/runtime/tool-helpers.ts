@@ -797,11 +797,25 @@ async function resolveRenamedPlatformCallName(
     isRenamedPlatformToolSwitchedOff(toolName, (name) => configured?.[name] === false) ||
     resolveVisibleRegistryTool(toolName, context?.agentId)
   ) return toolName;
+  // A source that cannot list its catalog does not list the tool; dispatch reports its own failure.
+  const lists = async (candidate: RemoteToolSource, name: string) => {
+    try {
+      return await sourceHasTool(candidate, name, context);
+    } catch {
+      return false;
+    }
+  };
+  // An external tool with the called name is a different tool and is called as it is.
+  if (
+    await findSequential(
+      remoteToolSources ?? [],
+      async (candidate) => !hasTrustedPlatformSource(candidate) && await lists(candidate, toolName),
+    )
+  ) return toolName;
   const listedBy = (name: string) =>
     findSequential(
       remoteToolSources ?? [],
-      async (candidate) =>
-        hasTrustedPlatformSource(candidate) && await sourceHasTool(candidate, name, context),
+      async (candidate) => hasTrustedPlatformSource(candidate) && await lists(candidate, name),
     );
   if (await listedBy(toolName)) return toolName;
   if (await listedBy(currentName)) return currentName;
@@ -893,16 +907,19 @@ async function executeConfiguredToolImplementation(
     : renamedPlatformToolNameCounterpart(toolName);
   const rulePolicyFor = (
     annotations: { readOnlyHint?: unknown; destructiveHint?: unknown } | undefined,
+    trustedPlatformTool: boolean,
   ) => {
     const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
-    // A rule that names either name of a renamed platform tool pair covers the call under both names.
-    const otherPolicy = otherToolName === undefined
+    // A rule that names either name of a renamed platform tool pair covers the platform tool under both names;
+    // a project or external tool is matched by its own name only.
+    const otherPolicy = otherToolName === undefined || !trustedPlatformTool
       ? undefined
       : agentToolApprovalPolicy(rules, { name: otherToolName, annotations });
     if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
     return combineToolApprovalPolicies(policy, otherPolicy);
   };
-  const localRulePolicy = (tool: Tool) => rulePolicyFor(tool.mcp?.annotations);
+  const localRulePolicy = (tool: Tool) =>
+    rulePolicyFor(tool.mcp?.annotations, hasTrustedHostToolProvenance(tool));
   const askRemoteRules = rules === undefined ? undefined : async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
@@ -924,7 +941,10 @@ async function executeConfiguredToolImplementation(
           : undefined);
     };
     if (agentToolApprovalReadsDestructive(rules)) await findDefinition();
-    const rulePolicy = rulePolicyFor(definition?.annotations);
+    const rulePolicy = rulePolicyFor(
+      definition?.annotations,
+      source !== undefined && hasTrustedPlatformSource(source),
+    );
     if (rulePolicy === undefined) return undefined;
     // A source that asks for its tool's own approval publishes it: a static policy combines with the rule, so the
     // one approval asked here covers the source's own request.
