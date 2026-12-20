@@ -373,6 +373,13 @@ testSuite("streamed route responses of a project worker", () => {
       { do: "raw-frame", sequence: 0 },
       { do: "raw-frame", sequence: 1 },
     ]],
+    // The frames arrive after the body is open, as they can on a loaded host.
+    ["a second frame for one credit sent after a pause", [
+      { do: "head" },
+      { do: "sleep", ms: 50 },
+      { do: "raw-frame", sequence: 0 },
+      { do: "raw-frame", sequence: 1 },
+    ]],
     ["a frame that is not bytes", [{ do: "head" }, {
       do: "raw",
       message: { type: "route-stream-frame", sequence: 0, chunk: "text" },
