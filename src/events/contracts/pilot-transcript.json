@@ -4,7 +4,7 @@
   "status": "synthetic-cross-repository-contract-fixture",
   "artifacts": {
     "target-catalog.json": "6e614abd88b0bbb81dd919503b18c062697aeda1cacd4390a81b3231a6874393",
-    "target-payload-schemas.json": "5911c983b066c4323c218c2ba37fe89572de8b1fd8d935a40614493d394bbdb6",
+    "target-payload-schemas.json": "ef4d9d752d96802ddf5543cbea2b6ad2390fdb8258a3577c64d50810867acd88",
     "target-envelope.schema.json": "ff017c5bb244ddcc7f663bd8084cae1071264d1cde287ea5654210050463b318"
   },
   "purpose": "Validate the same target records and reducer outcomes in Code, API and Studio. Positions are opaque fixture labels, not a production cursor format. This fixture proves no real producer authority or deployment.",

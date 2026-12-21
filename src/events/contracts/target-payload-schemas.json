@@ -207,13 +207,84 @@
           "items": {
             "$ref": "#/$defs/JsonValue"
           }
+        },
+        "multiple": {
+          "type": "boolean"
+        },
+        "allowOther": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 20000
+              }
+            },
+            "required": [
+              "label",
+              "value"
+            ],
+            "additionalProperties": false
+          }
         }
       },
       "required": [
         "name",
         "type"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "anyOf": [
+              {
+                "required": [
+                  "multiple"
+                ]
+              },
+              {
+                "required": [
+                  "allowOther"
+                ]
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "select",
+                  "radio"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "details"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "confirm"
+              }
+            }
+          }
+        }
+      ]
     },
     "InputRequestSnapshot": {
       "type": "object",

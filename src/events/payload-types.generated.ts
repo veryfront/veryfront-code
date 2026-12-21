@@ -73,6 +73,12 @@ export type InputField = {
   readonly "label"?: string;
   readonly "required"?: boolean;
   readonly "options"?: readonly EventJsonValue[];
+  readonly "multiple"?: boolean;
+  readonly "allowOther"?: boolean;
+  readonly "details"?: readonly {
+    readonly "label": string;
+    readonly "value": string;
+  }[];
 };
 
 export type InputRequestSnapshot = {

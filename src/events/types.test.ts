@@ -202,6 +202,10 @@ const createdSnapshot: EventPayloadByType["com.veryfront.input-request.created"]
   inputRequest: {
     id: "request-a",
     status: "open",
+    fields: [
+      { name: "sources", type: "select", multiple: true, allowOther: true },
+      { name: "send", type: "confirm", details: [{ label: "Subject", value: "Report" }] },
+    ],
   },
 };
 
