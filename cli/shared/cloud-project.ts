@@ -9,6 +9,12 @@ import { getEnvironmentConfig } from "veryfront/config";
 import { inferProjectSlugFromDirectory, persistProjectLink } from "./project-resolution.ts";
 import { saveSharedProjectAssociation } from "./project-link.ts";
 import { reserveProjectSlug } from "./reserve-slug.ts";
+import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
+import { join } from "veryfront/platform/path";
+import { parse } from "#veryfront/compat/std/dotenv.ts";
+import { setEnv } from "#cli/process-env";
+import { promptForEnvVars } from "../utils/env-prompt.ts";
+import { PROVIDER_KEY_ENV_NAMES } from "./inference-setup.ts";
 import { select } from "../utils/terminal-select.ts";
 
 /**
@@ -16,19 +22,75 @@ import { select } from "../utils/terminal-select.ts";
  * prompt. A caller reports what the reader needs next, because only the caller
  * knows whether inference is already configured.
  */
-export type CloudProjectChoice = "linked" | "declined" | "cancelled";
+export type CloudProjectChoice = "linked" | "key" | "declined" | "cancelled";
 
 /** Associate source without publishing it; new login credentials stay in the private login store. */
 export async function chooseCloudProject(
   projectDir: string,
   prompt: typeof select = select,
-  options: { timeoutMs?: number; create?: boolean; quiet?: boolean } = {},
+  options: { timeoutMs?: number; create?: boolean; quiet?: boolean; promptForEnvVars?: typeof promptForEnvVars } = {},
 ): Promise<CloudProjectChoice> {
-  const useCloud = options.create ? "yes" : await prompt("Use Veryfront Cloud?", [
-    { value: "yes", label: "Yes" },
-    { value: "no", label: "No" },
+  const source = options.create ? "cloud" : await prompt("How should your agent get a model?", [
+    {
+      value: "cloud",
+      label: "Veryfront Cloud",
+      description: "Use credits or a stored OpenAI or Anthropic provider key",
+    },
+    {
+      value: "key",
+      label: "My own key",
+      description: "Call your provider directly from this machine",
+    },
+    { value: "later", label: "Later" },
   ], 0);
-  if (useCloud !== "yes") return "declined";
+  if (source === "key") {
+    const name = await prompt("Select your model provider:", [
+      {
+        value: "OPENAI_API_KEY",
+        label: "OpenAI",
+        description: "Works with the default agent model",
+      },
+      { value: "ANTHROPIC_API_KEY", label: "Anthropic" },
+      { value: "GOOGLE_API_KEY", label: "Google" },
+      { value: "MISTRAL_API_KEY", label: "Mistral" },
+    ], 0);
+    if (!name || !PROVIDER_KEY_ENV_NAMES.some((key) => key === name)) return "cancelled";
+    const path = join(projectDir, ".env");
+    let content = "";
+    try {
+      if ((await lstat(path)).isSymlink) {
+        throw new Error("Cannot write a model key through a .env symbolic link.");
+      }
+      content = await readTextFile(path);
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
+    }
+    const existing = parse(content)[name];
+    const result = await (options.promptForEnvVars ?? promptForEnvVars)([{
+      name,
+      description: "Your model provider API key",
+      sensitive: true,
+      required: false,
+    }], { prefilledValues: existing ? { [name]: existing } : {} });
+    const value = result.values[name]?.trim();
+    if (!value) return "declined";
+    // Quote the key so dotenv never treats its characters as comments or interpolation.
+    if (!existing) {
+      await writeTextFile(
+        path,
+        `${content}${content && !content.endsWith("\n") ? "\n" : ""}${name}=${
+          JSON.stringify(value)
+        }\n`,
+      );
+    }
+    // dev has already loaded .env before this prompt; use the key on this start too.
+    setEnv(name, value);
+    if (name !== "OPENAI_API_KEY") {
+      console.log(`  Set your agent's model to "auto" or "<provider>/<model>" to use this key.`);
+    }
+    return "key";
+  }
+  if (source !== "cloud") return "declined";
   const mode = options.create ? "new" : await prompt("Choose a cloud project:", [
     { value: "new", label: "Create a new cloud project" },
     { value: "existing", label: "Use an existing cloud project" },

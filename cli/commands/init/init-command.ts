@@ -226,7 +226,8 @@ export async function offerCloudProjectAfterInit(
 ): Promise<void> {
   let linked = false;
   try {
-    linked = await choose(projectDir) === "linked";
+    const choice = await choose(projectDir);
+    linked = choice === "linked" || choice === "key";
   } catch (error) {
     log(
       `  Cloud setup could not finish: ${error instanceof Error ? error.message : "Unknown error"}`,

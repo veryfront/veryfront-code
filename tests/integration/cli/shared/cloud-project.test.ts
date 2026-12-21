@@ -90,7 +90,7 @@ it("preserves the original failure when temporary cleanup also fails", async () 
   }
 });
 
-it("asks Yes/No before project selection and skips Cloud setup on No", async () => {
+it("offers model sources and skips Cloud setup on Later", async () => {
   const { chooseCloudProject } = await import("../../../../cli/shared/cloud-project.ts");
   const directory = await makeTempDirWithOptions();
   const prompts: Array<{ question: string; labels: string[] }> = [];
@@ -100,13 +100,16 @@ it("asks Yes/No before project selection and skips Cloud setup on No", async () 
   try {
     const choice = await chooseCloudProject(directory, (question, options) => {
       prompts.push({ question, labels: options.map((option) => option.label) });
-      return Promise.resolve("no");
+      return Promise.resolve("later");
     });
     // Only the caller knows whether inference is already configured (a key in
     // .env), so the caller, not this prompt, says what the reader needs next.
     assertEquals(choice, "declined");
     assertEquals(printed, []);
-    assertEquals(prompts, [{ question: "Use Veryfront Cloud?", labels: ["Yes", "No"] }]);
+    assertEquals(prompts, [{
+      question: "How should your agent get a model?",
+      labels: ["Veryfront Cloud", "My own key", "Later"],
+    }]);
     assertEquals(await Array.fromAsync(Deno.readDir(directory)), []);
   } finally {
     console.log = originalLog;
@@ -114,16 +117,19 @@ it("asks Yes/No before project selection and skips Cloud setup on No", async () 
   }
 });
 
-it("asks new or existing project only after choosing Yes", async () => {
+it("asks new or existing project only after choosing Veryfront Cloud", async () => {
   const { chooseCloudProject } = await import("../../../../cli/shared/cloud-project.ts");
   const prompts: Array<{ question: string; labels: string[] }> = [];
   const choice = await chooseCloudProject("unused", (question, options) => {
     prompts.push({ question, labels: options.map((option) => option.label) });
-    return Promise.resolve(prompts.length === 1 ? "yes" : null);
+    return Promise.resolve(prompts.length === 1 ? "cloud" : null);
   });
   assertEquals(choice, "cancelled");
   assertEquals(prompts, [
-    { question: "Use Veryfront Cloud?", labels: ["Yes", "No"] },
+    {
+      question: "How should your agent get a model?",
+      labels: ["Veryfront Cloud", "My own key", "Later"],
+    },
     {
       question: "Choose a cloud project:",
       labels: ["Create a new cloud project", "Use an existing cloud project"],
@@ -142,7 +148,11 @@ it("creates a cloud project without uploading local source", async () => {
       async () => {
         const choice = await chooseCloudProject(directory, (_question, _options) =>
           Promise.resolve(
-            requests.length ? null : _question === "Use Veryfront Cloud?" ? "yes" : "new",
+            requests.length
+              ? null
+              : _question === "How should your agent get a model?"
+              ? "cloud"
+              : "new",
           ));
         assertEquals(choice, "linked");
       },
@@ -180,7 +190,7 @@ it("lists every cloud project page and saves the selected canonical identity", a
       }) as typeof fetch,
       async () => {
         await chooseCloudProject(directory, (question, options) => {
-          if (question === "Use Veryfront Cloud?") return Promise.resolve("yes");
+          if (question === "How should your agent get a model?") return Promise.resolve("cloud");
           if (question === "Choose a cloud project:") return Promise.resolve("existing");
           assertEquals(options.map((option) => option.value), ["cloud-first", "cloud-second"]);
           return Promise.resolve("cloud-second");
@@ -207,7 +217,9 @@ it("leaves local source unassociated when the cloud project list is empty", asyn
             chooseCloudProject(
               directory,
               (question) =>
-                Promise.resolve(question === "Use Veryfront Cloud?" ? "yes" : "existing"),
+                Promise.resolve(
+                  question === "How should your agent get a model?" ? "cloud" : "existing",
+                ),
             ),
           Error,
           "No cloud projects found",
@@ -235,8 +247,8 @@ it("keeps the local project unassociated when cloud project selection is cancell
       async () => {
         const choice = await chooseCloudProject(directory, (question) =>
           Promise.resolve(
-            question === "Use Veryfront Cloud?"
-              ? "yes"
+            question === "How should your agent get a model?"
+              ? "cloud"
               : question === "Choose a cloud project:"
               ? "existing"
               : null,
@@ -282,7 +294,7 @@ for (const mode of ["new", "existing"]) {
           () =>
             chooseCloudProject(directory, (question) =>
               Promise.resolve(
-                question === "Use Veryfront Cloud?" ? "yes" : mode,
+                question === "How should your agent get a model?" ? "cloud" : mode,
               ), { timeoutMs: 5 }),
           Error,
           "timed out",
@@ -292,3 +304,90 @@ for (const mode of ["new", "existing"]) {
     });
   });
 }
+
+it("writes an own key without replacing existing environment values or linking Cloud", async () => {
+  const directory = await makeTempDirWithOptions();
+  const previousKey = getEnv("OPENAI_API_KEY");
+  try {
+    await Deno.writeTextFile(`${directory}/.env`, "# Existing config\nAPP_NAME=demo\n");
+    const choice = await chooseCloudProject(directory, (question, options) => {
+      if (question === "How should your agent get a model?") return Promise.resolve("key");
+      assertEquals(options.some((option) => option.value === "OPENAI_API_KEY"), true);
+      return Promise.resolve("OPENAI_API_KEY");
+    }, {
+      promptForEnvVars: (variables) => {
+        assertEquals(variables.map((variable) => variable.name), ["OPENAI_API_KEY"]);
+        assertEquals(variables[0]?.sensitive, true);
+        return Promise.resolve({
+          envContent: 'OPENAI_API_KEY="<API_KEY>"\n',
+          envExampleContent: "",
+          values: { OPENAI_API_KEY: "<API_KEY>" },
+        });
+      },
+    });
+    assertEquals(choice, "key");
+    assertEquals(
+      await Deno.readTextFile(`${directory}/.env`),
+      '# Existing config\nAPP_NAME=demo\nOPENAI_API_KEY="<API_KEY>"\n',
+    );
+    assertEquals(await readProjectLink(directory), null);
+  } finally {
+    if (previousKey === undefined) deleteEnv("OPENAI_API_KEY");
+    else setEnv("OPENAI_API_KEY", previousKey);
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "MISTRAL_API_KEY"]) {
+  it(`preserves an existing ${name} without rewriting .env`, async () => {
+    const directory = await makeTempDirWithOptions();
+    const previous = getEnv(name);
+    const content = `${name}="<API_KEY>"\nAPP_NAME=demo\n`;
+    try {
+      await Deno.writeTextFile(`${directory}/.env`, content);
+      const choice = await chooseCloudProject(
+        directory,
+        (question) =>
+          Promise.resolve(question === "How should your agent get a model?" ? "key" : name),
+        {
+          promptForEnvVars: (_variables, options) => {
+            assertEquals(options?.prefilledValues, { [name]: "<API_KEY>" });
+            return Promise.resolve({
+              envContent: "",
+              envExampleContent: "",
+              values: options!.prefilledValues!,
+            });
+          },
+        },
+      );
+      assertEquals(choice, "key");
+      assertEquals(getEnv(name), "<API_KEY>");
+      assertEquals(await Deno.readTextFile(`${directory}/.env`), content);
+    } finally {
+      if (previous === undefined) deleteEnv(name);
+      else setEnv(name, previous);
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+}
+
+it("leaves .env untouched when the key is skipped", async () => {
+  const directory = await makeTempDirWithOptions();
+  try {
+    const choice = await chooseCloudProject(
+      directory,
+      (question) =>
+        Promise.resolve(
+          question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+        ),
+      {
+        promptForEnvVars: () =>
+          Promise.resolve({ envContent: "", envExampleContent: "", values: {} }),
+      },
+    );
+    assertEquals(choice, "declined");
+    assertEquals(await Array.fromAsync(Deno.readDir(directory)), []);
+  } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});

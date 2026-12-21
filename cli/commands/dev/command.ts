@@ -38,6 +38,7 @@ import { findAvailablePort, isPortAvailable, isPortInUseError } from "./port-fal
 import {
   advertisesCloudGateway,
   devInferenceHintLines,
+  hasUsableInference,
   listInferenceOptions,
   readProviderKeys,
 } from "./inference-status.ts";
@@ -370,7 +371,11 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
           "Link a project with veryfront init --cloud before using --cloud with sync disabled.",
         );
       }
-      if (!linkedProjectSlug && !connectedDisabled && (cloud || (isTTY() && isInteractive()))) {
+      if (
+        !linkedProjectSlug && !connectedDisabled &&
+        (cloud || (!hasUsableInference(listInferenceOptions(readProviderKeys(getEnv))) &&
+          isTTY() && isInteractive()))
+      ) {
         await chooseCloudProject(projectDir, undefined, { create: cloud });
         linkedProjectSlug = await resolveLinkedProjectSlug(projectDir);
       }
