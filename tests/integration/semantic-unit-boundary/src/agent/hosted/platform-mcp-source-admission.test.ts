@@ -256,7 +256,7 @@ describe("platform MCP source admission", () => {
     }
   });
 
-  it("keeps a deployment factory on the public constructor working until it claims", async () => {
+  it("sends nothing from a deployment factory on the public constructor, claimed or not", async () => {
     __resetPlatformRemoteMCPToolSourceFactoryForTests();
     try {
       const deploymentFactory = getRemoteToolSourceFactory({
@@ -266,9 +266,7 @@ describe("platform MCP source admission", () => {
         },
       } as never);
       sealPlatformRemoteMCPToolSourceFactory();
-      assertPlatformCall(await dispatchAdmittedCall(deploymentFactory));
-      // Outside the host's own call of the deployment factory, nothing changes.
-      assertPlainCall(await dispatchAdmittedCall(createRemoteMCPToolSource));
+      assertPlainCall(await dispatchAdmittedCall(deploymentFactory));
 
       __resetPlatformRemoteMCPToolSourceFactoryForTests();
       const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
