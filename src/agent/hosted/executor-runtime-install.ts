@@ -2,6 +2,11 @@ import {
   PROJECT_TOOL_APPROVAL_DECISION,
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
+import {
+  PROJECT_PERSON_ACTION_DECLARATIONS,
+  PROJECT_PERSON_ACTION_REQUEST,
+  PROJECT_PERSON_ACTION_RESULT,
+} from "./project-person-action.ts";
 import { executorSourcePolicyOperation } from "./executor-discovery-schema.ts";
 import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -114,6 +119,9 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
       ? [
         [PROJECT_TOOL_APPROVAL_DECISION, "unary"] as const,
         [PROJECT_TOOL_APPROVAL_REQUEST, "unary"] as const,
+        [PROJECT_PERSON_ACTION_REQUEST, "unary"] as const,
+        [PROJECT_PERSON_ACTION_RESULT, "unary"] as const,
+        [PROJECT_PERSON_ACTION_DECLARATIONS, "unary"] as const,
       ]
       : []),
   ];

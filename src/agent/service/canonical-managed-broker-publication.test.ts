@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { projectId, userId } from "./broker-ingress.test-helpers.ts";
+import { getHostedPersonActionCapability } from "#veryfront/agent/hosted/person-action-capability.ts";
 import {
   fixture,
   publicationBinding,
@@ -10,6 +11,10 @@ import {
 } from "../../../tests/fixtures/canonical-managed-broker.ts";
 
 type Result = Awaited<ReturnType<typeof fixture>>;
+
+/** A stand-in for the broker pod's projected service account token. */
+const brokerCredential = "publication.broker.credential";
+const readBrokerCredential = () => Promise.resolve(brokerCredential);
 
 /** A refused run never reads the API, claims admission or prepares an executor. */
 function assertRefusedBeforeAdmission(result: Result, status = 403) {
@@ -137,14 +142,39 @@ describe("canonical managed broker account-agent publication runs", () => {
     });
   }
 
+  it("opens person actions only for a bound publication run with the broker credential", async () => {
+    const cases = [
+      ["bound publication", { readBrokerCredential, toolCallAdmissions: true }, true],
+      ["project run", { readBrokerCredential, toolCallAdmissions: true, sameProject: true }, false],
+      ["no broker credential", { toolCallAdmissions: true }, false],
+      ["no tool-call admissions", { readBrokerCredential }, false],
+    ] as const;
+    for (const [name, options, opened] of cases) {
+      const result = await fixture(options);
+      try {
+        assert(result.started, name);
+        assertEquals(
+          typeof getHostedPersonActionCapability(result.started.tools.admitToolCall),
+          opened ? "function" : "undefined",
+          name,
+        );
+      } finally {
+        await result.close();
+      }
+    }
+  });
+
   it("keeps the run, writer, terminal and binding authority out of executor data", async () => {
-    const result = await fixture();
+    const result = await fixture({ readBrokerCredential, toolCallAdmissions: true });
     try {
       assert(result.started);
+      // Person actions are open for this run, and still nothing secret reaches the executor.
+      assert(getHostedPersonActionCapability(result.started.tools.admitToolCall));
       const executorData = JSON.stringify({
         installation: result.started.installation,
         prepare: result.started.prepare,
         session: result.started.session,
+        tools: result.started.tools,
       });
       for (
         const secret of [
@@ -155,6 +185,7 @@ describe("canonical managed broker account-agent publication runs", () => {
           "broker-token",
           terminal,
           publicationBinding().publicationAccessKey,
+          brokerCredential,
         ]
       ) {
         assertEquals(executorData.includes(secret), false, secret);

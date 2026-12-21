@@ -7,6 +7,8 @@
  * @module cli/test-utils/deploy-test-support
  */
 
+import { pushedBranchDigest } from "../shared/deployment/branch-source.ts";
+import type { DependencyPreimage } from "../commands/push/dependency-pins.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -269,11 +271,10 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
   deploymentReadCount = 0;
   /** The branch fingerprint `getBranchSourceSnapshot` answers; `undefined` means none. */
   branchSourceSnapshot: string | undefined;
-  /** The branch's push digest; `undefined` answers the digest of `releaseFiles`. */
-  branchSourceDigest: string | undefined;
   readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
   /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
   branchSourceSnapshotHangs = false;
+  dependencyPreimages: DependencyPreimage[] = [];
 
   private release: DeployRelease | null = null;
   private deployment: DeployDeployment | null = null;
@@ -288,6 +289,7 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
+    uploadedPackageJson?: string,
   ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
     this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
     if (this.branchSourceSnapshotHangs) {
@@ -302,8 +304,11 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     }
     return {
       snapshot: this.branchSourceSnapshot,
-      // The default release files are the source `createPushedProject` pushes.
-      sourceDigest: this.branchSourceDigest ?? await computeSourceDigest(this.releaseFiles),
+      sourceDigest: await pushedBranchDigest(
+        this.releaseFiles,
+        uploadedPackageJson,
+        this.dependencyPreimages,
+      ),
     };
   }
 

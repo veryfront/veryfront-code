@@ -114,6 +114,14 @@ export type {
   ActsForPeopleWriteCapability,
   ActsForPersonCapability,
 } from "./acts-for-person.ts";
+export { PERSON_ACTION_METHODS, PersonActionError } from "./as-person.ts";
+export type {
+  PersonActionErrorCode,
+  PersonActionMethod,
+  PersonActionRequest,
+  PersonActionResponse,
+  PersonActions,
+} from "./as-person.ts";
 export { createSleepTool, DEFAULT_SLEEP_TOOL_MAX_SECONDS, sleepTool } from "./sleep.ts";
 export type {
   CreateSleepToolOptions,

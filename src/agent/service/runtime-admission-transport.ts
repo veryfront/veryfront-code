@@ -14,7 +14,11 @@ const admissionSlice = String.prototype.slice,
 export function runtimeAdmissionEndpoint(
   apiUrl: string,
   runId: string,
-  operation: "admission" | "project-admission" | "project-admission/observe",
+  operation:
+    | "admission"
+    | "selector-challenges"
+    | "project-admission"
+    | "project-admission/observe",
 ): string {
   let end = apiUrl.length;
   while (end > 0 && apiUrl[end - 1] === "/") end--;
@@ -34,7 +38,8 @@ function runtimeAdmissionFailure(status: number): BrokerIngressError {
 /** Host-only reader. The deployment owns rotation and access to the projected token. */
 export type ReadBrokerCredential = (signal: AbortSignal) => Promise<string>;
 
-async function brokerCredential(read: ReadBrokerCredential, signal: AbortSignal) {
+/** Read and shape-check the broker workload token. Reader errors never escape: they can name the mount. */
+export async function brokerCredential(read: ReadBrokerCredential, signal: AbortSignal) {
   try {
     const value = await awaitAbortable(read(signal), signal);
     if (

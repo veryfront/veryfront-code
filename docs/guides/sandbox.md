@@ -220,6 +220,11 @@ await sandbox.updateLifetime({ ttlMode: "duration", ttlHours: 4 });
 await sandbox.close();
 ```
 
+`checkHealth()` and `checkReadiness()` report a runtime that is not ready as a
+result rather than an error: `ok` is `false` whether the API answers the typed
+probe body with 200 or with 503. A 503 that carries anything else, and every
+other error status, is still thrown.
+
 `checkHealth()` and `checkReadiness()` do not record activity. `heartbeat()`
 records activity but does not extend fixed expiry. `getEnvironment()` returns
 redacted values. A creation response must explicitly identify ephemeral storage before automatic

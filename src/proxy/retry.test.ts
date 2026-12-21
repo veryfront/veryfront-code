@@ -8,6 +8,7 @@ import {
 import { describe, it } from "#veryfront/testing/bdd";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 import {
+  describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
   isConnectionRefusedError,
@@ -542,5 +543,94 @@ describe("isRefusedRunDispatch", () => {
     }
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, refused()), false);
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, reset), false);
+  });
+});
+
+describe("describeUpstreamErrorCause", () => {
+  it("names the socket-level code and message behind a fetch failure", () => {
+    const cause = Object.assign(new Error("connection closed before message completed"), {
+      code: "ECONNRESET",
+    });
+    const error = new TypeError("fetch failed", { cause });
+    assertEquals(describeUpstreamErrorCause(error), {
+      causeCode: "ECONNRESET",
+      causeMessage: "connection closed before message completed",
+    });
+  });
+
+  it("keeps the first code and the innermost message of a nested chain", () => {
+    const root = new Error("Connection reset by peer (os error 54)");
+    const middle = Object.assign(new Error("client error (SendRequest)", { cause: root }), {
+      code: "ECONNRESET",
+    });
+    const error = new TypeError("fetch failed", { cause: middle });
+    assertEquals(describeUpstreamErrorCause(error), {
+      causeCode: "ECONNRESET",
+      causeMessage: "Connection reset by peer (os error 54)",
+    });
+  });
+
+  it("reports nothing for an error without a cause, or a non-error", () => {
+    assertEquals(describeUpstreamErrorCause(new TypeError("fetch failed")), {});
+    assertEquals(describeUpstreamErrorCause("fetch failed"), {});
+    assertEquals(describeUpstreamErrorCause(null), {});
+  });
+
+  it("keeps the reason of a real Deno fetch failure but no URL, host or address", () => {
+    const cause = new Error(
+      "error sending request from 10.0.0.1:53122 for " +
+        "http://upstream.internal.example/api/runs/run_1/execute?token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request from <address> for <url>: client error (SendRequest): " +
+        "connection closed before message completed",
+    );
+  });
+
+  it("drops the whole URL even when its query values hold parentheses", () => {
+    const cause = new Error(
+      "error sending request for http://upstream.internal.example/api/x?q=(value)&token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection reset",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request for <url>: client error (SendRequest): connection reset",
+    );
+  });
+
+  it("redacts an IPv6 socket address", () => {
+    const cause = new Error("tcp connect error: [2001:db8::1]:8080: connection refused");
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(causeMessage, "tcp connect error: <address>: connection refused");
+  });
+
+  it("keeps the trailing reason when the message overruns the bound", () => {
+    const cause = new Error(
+      `${
+        "detail ".repeat(60)
+      }for http://upstream.internal.example/x?q=secret (upstream.internal.example): ` +
+        "client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals((causeMessage ?? "").length, 300);
+    assertEquals(
+      (causeMessage ?? "").endsWith("connection closed before message completed"),
+      true,
+    );
+    assertEquals((causeMessage ?? "").includes("upstream.internal.example"), false);
+  });
+
+  it("stops at a cyclic cause chain and bounds the message", () => {
+    const a = new Error("x".repeat(1_000));
+    const b = new Error("b", { cause: a });
+    Object.defineProperty(a, "cause", { value: b });
+    const result = describeUpstreamErrorCause(new TypeError("fetch failed", { cause: a }));
+    assertEquals(result.causeCode, undefined);
+    assertEquals(typeof result.causeMessage, "string");
+    assertEquals((result.causeMessage ?? "").length <= 300, true);
   });
 });

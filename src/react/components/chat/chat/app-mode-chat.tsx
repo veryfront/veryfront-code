@@ -1,16 +1,15 @@
 import * as React from "react";
-import {
-  getAgentPromptSuggestionItems,
-  useAgentMetadata,
-} from "#veryfront/agent/react/use-agent-metadata.ts";
+import { getAgentPromptSuggestionItems } from "#veryfront/agent/react/use-agent-metadata.ts";
 import type { PromptSuggestion } from "#veryfront/agent/react/use-agent-metadata.ts";
 import { AgentAvatar } from "./composition/agent-avatar.tsx";
 import { ChatMessagesSkeleton } from "./components/chat-messages-skeleton.tsx";
 import { useUpload } from "./hooks/use-upload.ts";
 import { useConversationsContextOptional } from "./contexts/conversations-context.tsx";
 import { useConversationChat } from "./hooks/use-conversation-chat.ts";
+import { useChatAgent } from "./hooks/use-chat-agent.ts";
 import type { ChatProps } from "./chat-props.ts";
 import { ControlledChat } from "./controlled-chat.tsx";
+import { UnavailableChat } from "./unavailable-chat.tsx";
 import { attachmentsToFileParts, hasPendingAttachments } from "./chat-attachments.ts";
 
 // ---------------------------------------------------------------------------
@@ -52,14 +51,7 @@ function UncontrolledChat(
     onError,
     onUpdate,
   });
-  const { agent, error: agentError } = useAgentMetadata(resolvedAgentId);
-
-  // App mode owns the loading signal: from the very first paint until the
-  // agent resolves (or errors) we render the skeleton — never flash an idle
-  // placeholder first. Keyed off "agent not yet here" rather than the hook's
-  // `isLoading` flag so there's no one-frame gap on mount. Works out of the
-  // box — no `isLoading` wiring from the consumer.
-  const agentInitializing = Boolean(resolvedAgentId) && !agent && !agentError;
+  const { agent, agentInitializing, unavailable } = useChatAgent(api, resolvedAgentId);
 
   // Agent-driven empty state: avatar + name, shown once the
   // agent resolves (the skeleton covers the load, so the generic
@@ -130,6 +122,13 @@ function UncontrolledChat(
     upload.clear();
     void chat.sendMessage({ text, files });
   }, [chat, upload]);
+
+  // No agent can answer: say so and take no input, instead of a blank page that accepts it.
+  if (unavailable) {
+    return (
+      <UnavailableChat {...rest} ref={ref} chat={chat} agent={resolvedAgent} notice={unavailable} />
+    );
+  }
 
   return (
     <ControlledChat

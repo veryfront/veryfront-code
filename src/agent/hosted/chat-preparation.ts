@@ -53,6 +53,7 @@ import {
   isLoadSkillToolName,
   restoreTrustedHostedPlatformPolicyResultsFromServerHistory,
 } from "../runtime/skill-policy-enforcement.ts";
+import { studioUploadProjectId } from "../runtime/message-file-url-refresh.ts";
 import { getRuntimeUploadUrl } from "../runtime/upload-url-client.ts";
 import {
   resolveRuntimeSkillSelectorForAgent,
@@ -1090,12 +1091,12 @@ export async function prepareHostedChatRuntimeMessages(
         options.historicalToolInputRetention?.preserveSourceMessageIds,
       ),
     },
-    resolveFileUrl: ({ uploadId }) =>
+    resolveFileUrl: ({ uploadId, part }) =>
       getRuntimeUploadUrl({
         apiUrl,
         authToken,
         uploadId,
-        projectId: options.projectId,
+        projectId: options.projectId ?? studioUploadProjectId(part.url, uploadId),
       }),
     onUnresolvableAttachment: options.onUnresolvableAttachment,
   });

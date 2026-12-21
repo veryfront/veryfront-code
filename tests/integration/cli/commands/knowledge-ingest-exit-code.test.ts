@@ -4,7 +4,7 @@
  * the output.
  */
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertMatch, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
@@ -43,6 +43,8 @@ interface IngestRun {
     };
     failed: Array<{ reason: string; published?: { path: string } }>;
   };
+  /** Upload paths the original was stored under, in order. */
+  uploadedOriginals: string[];
 }
 
 type Outcome = "succeeds" | "write-fails" | "fails-after-write";
@@ -72,6 +74,8 @@ async function runIngest(
   const stdout: string[] = [];
   const stderr: string[] = [];
   const deferredExits: IngestRun["deferredExits"] = [];
+  const uploadedOriginals: string[] = [];
+  const storageUrl = "https://storage.test/original";
   const deps = options.deferExit
     ? {
       exitAfterOutput: (code: number) => {
@@ -105,6 +109,17 @@ async function runIngest(
             : Response.json({ error: "not found" }, { status: 404 }),
         );
       }
+      // A local `--project` ingest first stores the original in project uploads.
+      if (method === "POST" && url.pathname.endsWith("/uploads")) {
+        return (input instanceof Request
+          ? input.json()
+          : Promise.resolve(JSON.parse(String(init?.body))))
+          .then((body: { path: string }) => {
+            uploadedOriginals.push(body.path);
+            return Response.json({ upload_url: storageUrl, required_headers: {} });
+          });
+      }
+      if (url.href === storageUrl) return Promise.resolve(new Response(null, { status: 200 }));
       if (url.pathname.endsWith("/knowledge/ingest-source")) {
         return Promise.resolve(Response.json({ status: "absent" }));
       }
@@ -136,6 +151,7 @@ async function runIngest(
       stdout: stdout.join("\n"),
       stderr: stderr.join("\n"),
       runResult: JSON.parse(await Deno.readTextFile(resultPath)),
+      uploadedOriginals,
     };
   } finally {
     Deno.exit = originalExit;
@@ -204,6 +220,11 @@ describe("knowledge ingest exit code", () => {
         skipped_count: 0,
         failed_count: 0,
       });
+      assertEquals(run.uploadedOriginals.length, 1);
+      assertMatch(
+        run.uploadedOriginals[0] ?? "",
+        /^uploads\/knowledge-originals\/[0-9a-f]{16}\/notes\.md$/,
+      );
       assertEquals(run.exitCodes, []);
     }
   });

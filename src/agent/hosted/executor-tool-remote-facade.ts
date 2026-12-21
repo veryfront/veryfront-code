@@ -1,6 +1,7 @@
 import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "./executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { hasProjectPersonActionRequest } from "./project-person-action.ts";
 import type {
   RemoteToolSource,
   ToolDefinition,
@@ -203,6 +204,10 @@ export async function createExecutorRemoteToolSources(options: {
                   Object.getOwnPropertyDescriptor(context, "requestToolApproval")?.value) ===
                 "function"
             ? { toolApproval: 1 }
+            : {}),
+          ...(sourceId === EXECUTOR_PROJECT_TOOL_SOURCE_ID && context &&
+              hasProjectPersonActionRequest(context)
+            ? { personActions: 1 }
             : {}),
         });
         return await consume("tool.execute", request, () => {

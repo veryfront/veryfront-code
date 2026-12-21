@@ -365,6 +365,36 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(worker, host);
   });
 
+  it("answers an agent check as on the host, without running the agent", async () => {
+    registerIn("project-a", createFakeAgent("assistant", "unused").agent);
+    const check = () =>
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "x-agent-check": "1" },
+      });
+
+    const present = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+      hostModule: { POST: createAgUiHandler("assistant") },
+    }, check);
+    assertEquals(present.host.status, 204);
+    assertEquals(present.worker, present.host);
+
+    const missing = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("missing-agent")`),
+      hostModule: { POST: createAgUiHandler("missing-agent") },
+    }, check);
+    assertEquals(missing.host.status, 404);
+    assertEquals(JSON.parse(missing.host.body ?? "null"), { error: "Agent not found" });
+    assertEquals(missing.worker, missing.host);
+  });
+
   it("rejects a malformed AG-UI body as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "unused").agent);
 

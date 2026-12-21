@@ -121,9 +121,10 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 
 ### Components
 
-| Name                             | Description                               | Source                                                                            |
-| -------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------- |
-| `DEFAULT_SLEEP_TOOL_MAX_SECONDS` | Default value for sleep tool max seconds. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/sleep.ts) |
+| Name                             | Description                                                                       | Source                                                                                |
+| -------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `DEFAULT_SLEEP_TOOL_MAX_SECONDS` | Default value for sleep tool max seconds.                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/sleep.ts)     |
+| `PERSON_ACTION_METHODS`          | HTTP methods a person action can use. Only `POST`, `PATCH` and `PUT` take a body. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts) |
 
 ### Functions
 
@@ -157,6 +158,12 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 | `traceHostTools`                                | Wrap host tools with tracing metadata.                                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/tracing.ts)                     |
 | `user`                                          | Name one person, by user ID (a UUID, as Veryfront user IDs are), who may approve the call.                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval.ts)                    |
 
+### Classes
+
+| Name                | Description                                   | Source                                                                                |
+| ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `PersonActionError` | A person action that did not reach its route. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts) |
+
 ### Types
 
 | Name                                      | Description                                                                                                                                                                                                                              | Source                                                                                                  |
@@ -180,6 +187,11 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 | `InputRequestApprovalGateOptions`         |                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval-input-request-gate.ts) |
 | `JsonSchema`                              |                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/json-schema.ts)    |
 | `ListProjectScopedRemoteToolNameOptions`  | Options accepted by list project-scoped remote tool name.                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |
+| `PersonActionErrorCode`                   | Why a person action did not reach its route.                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
+| `PersonActionMethod`                      | An HTTP method a person action can use.                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
+| `PersonActionRequest`                     | One Veryfront API request a tool makes for the person (preview).                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
+| `PersonActionResponse`                    | What the Veryfront API route answered for the person.                                                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
+| `PersonActions`                           | The client a tool receives as `context.asPerson` (preview).                                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
 | `ProjectScopedRemoteToolCatalog`          | Public API contract for project-scoped remote tool catalog.                                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |
 | `ProjectScopedRemoteToolCatalogOptions`   | Options accepted by project-scoped remote tool catalog.                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |
 | `ProjectScopedRemoteToolDefaultProjectId` | Public API contract for project-scoped remote tool default project ID.                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |

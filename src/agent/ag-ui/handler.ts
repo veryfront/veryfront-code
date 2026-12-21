@@ -67,6 +67,7 @@ import {
 } from "./runtime-restrictions.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
+import { isAgentCheckRequest } from "./agent-check.ts";
 
 export {
   type AgUiRuntimeRestrictions,
@@ -1165,6 +1166,9 @@ async function handOffAgUiRequestToHost(
   request: Request,
   options: AgUiHandlerOptions | undefined,
 ): Promise<Response> {
+  // An agent check runs nothing here: only the host knows whether the agent exists.
+  if (isAgentCheckRequest(request)) return createHostAgentHandoffResponse({ agentId, request });
+
   if (options?.beforeStream || options?.onComplete || options?.runtimeRestrictions) {
     return Response.json(
       { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
@@ -1259,6 +1263,7 @@ export function createAgUiHandler(
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
+    if (isAgentCheckRequest(applicationRequest)) return new Response(null, { status: 204 });
 
     try {
       const parsed = await parseAgUiRequestOrError(applicationRequest);

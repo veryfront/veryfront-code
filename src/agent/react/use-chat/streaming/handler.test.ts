@@ -71,6 +71,60 @@ function recorder(): Recorder {
 }
 
 describe("use-chat streaming handler", () => {
+  for (const protocol of ["legacy", "ag-ui"] as const) {
+    it(`publishes text-end while the ${protocol} stream stays open`, async () => {
+      const rec = recorder();
+      const encoder = new TextEncoder();
+      const events = protocol === "legacy"
+        ? [
+          { type: "message-start", messageId: "msg-quiet" },
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Hello" },
+          { type: "text-end", id: "t1" },
+        ].map((data) => `data: ${JSON.stringify(data)}\n`).join("")
+        : [
+          {
+            event: "TextMessageStart",
+            data: { messageId: "msg-quiet", contentId: "t1", role: "assistant" },
+          },
+          {
+            event: "TextMessageContent",
+            data: { messageId: "msg-quiet", contentId: "t1", delta: "Hello" },
+          },
+          { event: "TextMessageEnd", data: { messageId: "msg-quiet", contentId: "t1" } },
+        ].map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      let drained!: () => void;
+      const consumed = new Promise<void>((resolve) => {
+        drained = resolve;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c;
+          c.enqueue(encoder.encode(events));
+        },
+        // A second read means the handler has dispatched the whole first chunk.
+        pull() {
+          drained();
+        },
+      }, { highWaterMark: 0 });
+      const running =
+        (protocol === "legacy" ? handleStreamingResponse : handleAgUiStreamingResponse)(
+          stream,
+          rec.callbacks,
+        );
+      try {
+        await consumed;
+        assertEquals(rec.messages.length, 0, "the message has not finished");
+        assertEquals(rec.updates.at(-1)?.messageId, "msg-quiet");
+        assertEquals(rec.updates.at(-1)?.parts, [{ type: "text", text: "Hello", state: "done" }]);
+      } finally {
+        controller.close();
+        await running;
+      }
+    });
+  }
+
   it("assembles a text message across deltas and emits it on finish", async () => {
     const rec = recorder();
     await handleStreamingResponse(

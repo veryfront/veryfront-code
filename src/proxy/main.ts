@@ -42,6 +42,7 @@ import {
 import { createCacheFromEnv } from "./cache/index.ts";
 import { acquireExtensionTokenCacheStoreFromEnv } from "./cache/extension-store.ts";
 import {
+  describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
   isRefusedRunDispatch,
@@ -744,6 +745,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                       pathname: url.pathname,
                       dedicatedServerUrl,
                       error: error instanceof Error ? error.message : String(error),
+                      ...describeUpstreamErrorCause(error),
                     },
                   );
                 } else {
@@ -752,6 +754,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                     {
                       pathname: url.pathname,
                       error: error instanceof Error ? error.message : String(error),
+                      ...describeUpstreamErrorCause(error),
                     },
                   );
                 }
@@ -772,7 +775,11 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             // instead of a terminal 502.
             proxyLogger.warn(
               `${UPSTREAM_NOT_STARTED_STATUS} ${req.method} ${url.pathname} (runtime refused connection)`,
-              { ms, error: lastError instanceof Error ? lastError.message : String(lastError) },
+              {
+                ms,
+                error: lastError instanceof Error ? lastError.message : String(lastError),
+                ...describeUpstreamErrorCause(lastError),
+              },
             );
             lifecycle.end(UPSTREAM_NOT_STARTED_STATUS, lastError as Error);
             return withProxyTiming(createUpstreamNotStartedResponse());
@@ -784,7 +791,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           );
           proxyLogger[logLevel](
             `${UPSTREAM_FAILURE_STATUS} ${req.method} ${url.pathname}`,
-            { ms },
+            { ms, ...describeUpstreamErrorCause(lastError) },
             lastError as Error,
           );
           lifecycle.end(UPSTREAM_FAILURE_STATUS, lastError as Error);

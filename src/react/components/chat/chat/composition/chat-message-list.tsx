@@ -111,7 +111,7 @@ function ChatMessageListContent({
     onRetry,
   } = useChatMessageList();
   const chat = useChatContextOptional();
-  const working = isLoading ? getWorkingStatus(messages) : null;
+  const working = isLoading ? getWorkingStatus(messages, chat?.streamingMessageId) : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;

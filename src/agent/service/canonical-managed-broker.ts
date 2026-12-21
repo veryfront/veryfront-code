@@ -3,6 +3,7 @@ import { executorNodeClock } from "../hosted/executor-node-deadline.ts";
 import type { HostedExecutorSessionClock } from "../hosted/executor-session.ts";
 import type { ReadBrokerCredential } from "./runtime-admission-transport.ts";
 import { claimManagedBrokerAdmission } from "./managed-broker-admission.ts";
+import { registerHostedPersonActionCapability } from "./person-action-broker.ts";
 import { getCanonicalRunStatus } from "../conversation/durable.ts";
 import {
   createManagedBrokerPersistence,
@@ -240,6 +241,20 @@ export function createCanonicalManagedBrokerHandler<T>(
             ? { runtimeObservations: { projectId: run.project.projectId } }
             : {}),
         });
+        // A published agent's tools may act for the bound person, only through this broker:
+        // the writer token and workload credential stay here, never in executor data.
+        if (
+          runScope.scopeKind === "account-agent-publication" && readBrokerCredential &&
+          persistence.admitToolCall
+        ) {
+          registerHostedPersonActionCapability(persistence.admitToolCall, {
+            apiUrl,
+            writerToken: authority.runEventToken,
+            readBrokerCredential,
+            signal: prepared.executionSignal,
+            ...(transport ? { fetch: transport } : {}),
+          });
+        }
         const state = createManagedBrokerProjectState({
           apiUrl,
           authToken: sourceToken,

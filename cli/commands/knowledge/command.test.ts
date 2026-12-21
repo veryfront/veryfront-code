@@ -16,6 +16,7 @@ import { parseCliArgs } from "../../shared/args.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import {
   buildKnowledgeResource,
+  buildOriginalUploadPath,
   collectKnowledgeSources,
   createKnowledgeIngestResult,
   deriveKnowledgeRemotePath,
@@ -248,6 +249,19 @@ describe("knowledgeCommand", () => {
       const parsed = parseKnowledgeIngestArgs(parseCliArgs(argv));
       assertEquals(parsed.success, false);
     }
+  });
+
+  it("turns off the original upload with --no-upload-original before a source", () => {
+    const parsed = parseKnowledgeIngestArgs(
+      parseCliArgs(["knowledge", "ingest", "--no-upload-original", "doc.md"]),
+    );
+    assertEquals(parsed.success, true);
+    if (!parsed.success) return;
+    assertEquals(parsed.data.uploadOriginal, false);
+    assertEquals(parsed.data.sources, ["doc.md"]);
+
+    const defaults = parseKnowledgeIngestArgs(parseCliArgs(["knowledge", "ingest", "doc.md"]));
+    assertEquals(defaults.success && defaults.data.uploadOriginal, true);
   });
 
   it("rejects unusable ingest arguments as invalid-argument usage errors", async () => {
@@ -984,6 +998,79 @@ describe("collectKnowledgeSources", () => {
 });
 
 describe("ingestResolvedSources", () => {
+  it("uploads a local original and records its uploads path as the resource, keeping the source key", async () => {
+    const inputs: KnowledgeParserInput[] = [];
+    const uploads: Array<[string, string]> = [];
+    const source = createLocalSource("/workspace/contracts/q1.txt");
+    const run = (uploadOriginal?: boolean) =>
+      ingestResolvedSources(
+        [source],
+        { ...createKnowledgeCommandArgs(), uploadOriginal },
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir: "/workspace/knowledge",
+          runParser: async (input) => {
+            inputs.push(input);
+            return createParserSuccess();
+          },
+          indexKnowledgeDocument: async (input) => createIndexReceipt(input.published.path),
+          uploadKnowledgeFile: async (remotePath) => ({ path: remotePath }),
+          uploadOriginalFile: async (uploadPath, localPath) => {
+            uploads.push([uploadPath, localPath]);
+          },
+        },
+      );
+
+    await run();
+    const uploadPath = await buildOriginalUploadPath(source);
+    assertEquals(uploadPath.startsWith("uploads/knowledge-originals/"), true);
+    assertEquals(uploadPath.endsWith("/q1.txt"), true);
+    assertEquals(uploads, [[uploadPath, "/workspace/contracts/q1.txt"]]);
+    assertEquals(inputs[0]!.resource, uploadPath);
+    assertEquals(inputs[0]!.sourceKey, buildKnowledgeIngestIdentity(source).sourceKey);
+
+    inputs.length = 0;
+    uploads.length = 0;
+    await run(false);
+    assertEquals(uploads, []);
+    assertEquals(inputs[0]!.resource, "/workspace/contracts/q1.txt");
+  });
+
+  it("gives local originals with the same name distinct upload paths, stable across re-ingest", async () => {
+    const first = await buildOriginalUploadPath({ localPath: "/workspace/customer-a/report.txt" });
+    const second = await buildOriginalUploadPath({ localPath: "/workspace/customer-b/report.txt" });
+    assertEquals(first === second, false);
+    assertEquals(
+      await buildOriginalUploadPath({ localPath: "/workspace/customer-a/./report.txt" }),
+      first,
+    );
+  });
+
+  it("fails the source without parsing when the original upload fails", async () => {
+    let parsed = 0;
+    const result = await ingestResolvedSources(
+      [createLocalSource("/workspace/contracts/q1.txt")],
+      createKnowledgeCommandArgs(),
+      {
+        client: createMockClient(),
+        projectSlug: "my-project",
+        outputDir: "/workspace/knowledge",
+        runParser: async () => {
+          parsed++;
+          return createParserSuccess();
+        },
+        uploadKnowledgeFile: async (remotePath) => ({ path: remotePath }),
+        uploadOriginalFile: async () => {
+          throw new Error("storage down");
+        },
+      },
+    );
+    assertEquals(parsed, 0);
+    assertEquals(result.ingested.length, 0);
+    assertEquals(result.failed.length, 1);
+  });
+
   it("passes the uploaded file name and path to the parser without a path-derived slug", async () => {
     const inputs: KnowledgeParserInput[] = [];
     const uploadPath = "uploads/_knowledge-ingest/20261110201703921-e763c00b/20. Create.md";

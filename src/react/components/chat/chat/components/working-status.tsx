@@ -86,14 +86,21 @@ function stateOf(part: ChatMessage["parts"][number]): string | undefined {
 }
 
 /**
- * Read the working status off the transcript. `null` while words stream (the
+ * Read the working status from the streaming message, falling back to the last
+ * transcript message when no matching id is supplied. `null` while words stream (the
  * answer or the thinking block is the status then) and while a call waits on
  * the user's approval. The key changes with every update to the turn, so the
  * 15 quiet seconds restart on any progress, a child agent's included.
  */
-export function getWorkingStatus(messages: readonly ChatMessage[]): WorkingStatusState | null {
+export function getWorkingStatus(
+  messages: readonly ChatMessage[],
+  streamingMessageId?: string | null,
+): WorkingStatusState | null {
   const last = messages[messages.length - 1];
-  const turn = last?.role === "assistant" ? last : undefined;
+  const streaming = streamingMessageId
+    ? messages.find((message) => message.id === streamingMessageId && message.role === "assistant")
+    : undefined;
+  const turn = streaming ?? (last?.role === "assistant" ? last : undefined);
   const parts = (turn?.parts ?? []).filter((part) => !STEP_MARKERS.has(part.type));
   if (isStreamingWords(parts)) return null;
   // A call paused on the user's approval says "… needs approval" and holds

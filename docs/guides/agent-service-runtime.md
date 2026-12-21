@@ -860,13 +860,25 @@ events through the broker's opaque persistence handle.
 The scope is enforced at admission only. It is not yet recorded in run events
 or passed to the executor; the deployment's `prepareExecutor` may use it.
 
+A publication run's tools can act for its person through `context.asPerson`
+(preview) when the broker also has `readBrokerCredential` and
+`toolCallAdmissions`. A tool's request reaches the broker on its own tool
+stream. The broker refuses a capability the tool did not declare, then calls
+`POST /runs/{run_id}/delegated-actions` with the run's writer token, its workload
+credential and the tool call's admission receipt, and returns only the route's
+status and body to the tool. No credential reaches the executor. Project runs,
+and brokers without the credential or tool-call admissions, give tools no
+`asPerson`.
+
 `createInstalledCanonicalAgentService` takes the same `accountAgentPublications`
 option. Without it, its capabilities report omits `account_agent_publications`,
 so the API never selects it for a publication chat. With it, the report
 advertises `account_agent_publications` version 3: version 2's single-use
 admission plus the signed binding. An API that only speaks version 2 does not
 select the broker. Enable the option only once the API signs the binding into
-publication dispatches.
+publication dispatches. The option also turns on tool-call admissions, so with
+`readBrokerCredential` a publication run's declared tools get `asPerson`.
+Without the option, the service records no tool-call admissions.
 
 Configure each direct
 adapter's owner in trusted service configuration; project owners reject requests
