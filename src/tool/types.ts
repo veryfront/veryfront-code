@@ -9,6 +9,7 @@ import type {
   ToolApprovalPolicy,
 } from "./approval.ts";
 import type { ActsForPersonCapability } from "./acts-for-person.ts";
+import type { PersonActions } from "./as-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/annotations.ts";
@@ -118,6 +119,12 @@ export interface ToolExecutionContext {
   authToken?: string;
   /** Host approval channel for tools declared with `approval`. */
   requestToolApproval?: ToolApprovalGate;
+  /**
+   * Preview: act for the person the run acts for, within the tool's `actsForPerson`. Only the
+   * managed executor supplies it, and only to a tool that declares `actsForPerson` in a published
+   * agent's chat. Absent everywhere else.
+   */
+  asPerson?: PersonActions;
   /** Invoke an admitted platform dependency without exposing its host credential. */
   executePlatformTool?: (name: string, input: Record<string, unknown>) => Promise<unknown>;
   /** Runtime-owned Veryfront API base URL for project-local platform API tools */

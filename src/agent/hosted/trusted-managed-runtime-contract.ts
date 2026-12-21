@@ -6,6 +6,7 @@ import type { HostedExecutorOwnedWork } from "#veryfront/agent/hosted/executor-s
 import type { ExecutorRuntimeInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import type { ExecutorProjectToolSource } from "#veryfront/agent/hosted/executor-project-tools.ts";
 import type { ExecutorToolLimits } from "#veryfront/agent/hosted/executor-tool-schema.ts";
+import type { HostedPersonAction } from "#veryfront/agent/hosted/project-person-action.ts";
 import type { HostedKnowledgeExecutionContext } from "#veryfront/agent/hosted/chat-runtime-tool-assembly.ts";
 
 /** Internal trusted-process composition, supplied only at broker construction. */
@@ -19,6 +20,8 @@ export interface TrustedManagedRuntimeOptions {
   toolLimits: ExecutorToolLimits;
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   hostedKnowledgeContext?: HostedKnowledgeExecutionContext;
+  /** Host-only: runs a declared person action. Present only for a bound publication run. */
+  personActions?: HostedPersonAction;
   createGate(projectTools: ExecutorProjectToolSource): ExecutorOperationGate;
   signal: AbortSignal;
   runOwned: HostedExecutorOwnedWork;
