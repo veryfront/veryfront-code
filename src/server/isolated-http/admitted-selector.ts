@@ -92,7 +92,8 @@ export function createAdmittedSelectorCheck(
           signal,
         );
         signal.throwIfAborted();
-        if (accepted !== true || !(clock.now() < input.prepareDeadlineAt)) {
+        const withinDeadline = clock.now() < input.prepareDeadlineAt;
+        if (accepted !== true || !withinDeadline) {
           throw new TypeError("Selector observation rejected");
         }
       } finally {

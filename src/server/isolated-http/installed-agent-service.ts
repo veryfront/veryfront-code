@@ -177,6 +177,113 @@ export function createInstalledCanonicalAgentService(options: {
   });
   const broker = createTrustedManagedExecutorBroker({ maxActive: options.maxActive, signal });
   const readBrokerCredential = options.readBrokerCredential;
+  type Preparation = Parameters<ServiceOptions["prepareExecutor"]>[0];
+  function prepareHistory(ingress: Preparation["ingress"]) {
+    const checkpoint = getServerResolvedToolExposureCheckpoint(
+      ingress.executor.input.forwardedProps,
+      true,
+    );
+    if (
+      Object.hasOwn(
+        ingress.executor.input.forwardedProps ?? {},
+        "serverResolvedToolExposureCheckpoint",
+      ) && checkpoint === undefined
+    ) throw new TypeError("Invalid canonical tool exposure checkpoint");
+    const replay = ingress.executor.input.serverResolvedProviderReplayCheckpoints === undefined
+      ? undefined
+      : parseServerResolvedProviderReplayCheckpoints(
+        ingress.executor.input.serverResolvedProviderReplayCheckpoints,
+      );
+    const normalized = normalizeAgUiRuntimeMessages(ingress.executor.input.messages);
+    const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages(
+      convertRuntimeMessagesToProviderMessagesWithSource(normalized),
+    );
+    const messages = restoreTrustedHostedRuntimeHistory(
+      runtimeMessages,
+      ingress.executor.input.messages,
+      ingress.executor.input.serverResolvedTrustedHostedHistoryMessageIds,
+    );
+    return { checkpoint, replay, messages };
+  }
+
+  async function prepareSelector(
+    ingress: Preparation["ingress"],
+    runScope: Preparation["runScope"],
+    preparationSignal: AbortSignal,
+    session: ReturnType<typeof resolveSession>,
+  ) {
+    const run = ingress.executor.run;
+    const configuration = resolveSession.getProjectExecutionConfiguration(session);
+    const projectExecutionConfiguration = session.runtimeConfiguration && configuration
+      ? { version: 1 as const, reference: session.runtimeConfiguration }
+      : undefined;
+    if (session.runtimeConfiguration && !projectExecutionConfiguration) {
+      throw new TypeError("Project execution configuration unavailable");
+    }
+    const checkSelector = pinnedSelector
+      ? pinnedSelector(ingress.privateAuthority.sourceAuthToken)
+      : installedSelector;
+    const selection = {
+      reference: session.runtimeConfiguration,
+      configuration,
+      clock: session.clock,
+      prepareDeadlineAt: session.request.prepareDeadlineAt,
+      image: session.expectedImage,
+      agentEntrypoint: ingress.executor.agentEntrypoint,
+      agentId: run.agentId,
+      runId: run.runId,
+      signal: preparationSignal,
+    };
+    let verifySelector;
+    if (admittedSelector) {
+      const { apiAuthToken, terminalAuthToken, sourceAuthToken, projectEventPersistence } =
+        ingress.privateAuthority;
+      if (
+        runScope.scopeKind !== "project" || !readBrokerCredential || !sourceAuthToken ||
+        !terminalAuthToken || !projectEventPersistence
+      ) throw new TypeError("Selector admission unavailable");
+      verifySelector = await admittedSelector({
+        authToken: apiAuthToken,
+        terminalAuthToken,
+        sourceAuthToken,
+        canonicalRunId: projectEventPersistence.canonicalRunId,
+        readBrokerCredential,
+      }, selection);
+    } else {
+      verifySelector = await checkSelector?.(selection);
+    }
+    return { configuration, projectExecutionConfiguration, verifySelector };
+  }
+
+  function selectTools(
+    ingress: Preparation["ingress"],
+    apiTools: Preparation["apiTools"],
+    source: Awaited<ReturnType<typeof broker.prepareSource>>,
+  ) {
+    const invocationConfig = resolveHostedRuntimeRequestConfig({
+      request: { forwardedProps: ingress.executor.input.forwardedProps },
+      agentConfig: source.definition,
+      resolveModelId: (modelId) => modelId,
+    });
+    const requestedToolNames = invocationConfig.effectiveRuntimeOverrides?.allowedTools;
+    const deniedToolNames = new Set(source.definition.deniedTools ?? []);
+    const callerToolNames = [...apiTools.allowedToolNames];
+    const selectedCallerTools = isHostedToolSelectionClosed(
+        source.definition.tools,
+        requestedToolNames,
+        source.definition.deniedTools,
+      )
+      ? []
+      : callerToolNames.filter((name) =>
+        !deniedToolNames.has(name) &&
+        (requestedToolNames === undefined || requestedToolNames.includes(name))
+      );
+    const invocationToolNames = requestedToolNames === undefined ? undefined : [
+      ...new Set([...(invocationConfig.requestedAllowedTools ?? []), ...selectedCallerTools]),
+    ];
+    return { callerToolNames, invocationToolNames };
+  }
+
   const service = createCanonicalManagedBrokerService({
     auth: options.auth,
     readBrokerCredential,
@@ -199,30 +306,7 @@ export function createInstalledCanonicalAgentService(options: {
     }),
     async prepareExecutor({ ingress, runScope, signal: preparationSignal, apiTools }) {
       const run = ingress.executor.run;
-      const checkpoint = getServerResolvedToolExposureCheckpoint(
-        ingress.executor.input.forwardedProps,
-        true,
-      );
-      if (
-        Object.hasOwn(
-          ingress.executor.input.forwardedProps ?? {},
-          "serverResolvedToolExposureCheckpoint",
-        ) && checkpoint === undefined
-      ) throw new TypeError("Invalid canonical tool exposure checkpoint");
-      const replay = ingress.executor.input.serverResolvedProviderReplayCheckpoints === undefined
-        ? undefined
-        : parseServerResolvedProviderReplayCheckpoints(
-          ingress.executor.input.serverResolvedProviderReplayCheckpoints,
-        );
-      const normalized = normalizeAgUiRuntimeMessages(ingress.executor.input.messages);
-      const runtimeMessages = convertProviderMessagesToAgentRuntimeMessages(
-        convertRuntimeMessagesToProviderMessagesWithSource(normalized),
-      );
-      const messages = restoreTrustedHostedRuntimeHistory(
-        runtimeMessages,
-        ingress.executor.input.messages,
-        ingress.executor.input.serverResolvedTrustedHostedHistoryMessageIds,
-      );
+      const { checkpoint, replay, messages } = prepareHistory(ingress);
       const agentSource = ingress.executor.agentSource;
       if (agentSource.type !== "release") {
         throw new TypeError("Installed canonical agents require release sources");
@@ -233,45 +317,8 @@ export function createInstalledCanonicalAgentService(options: {
       ].filter((name) =>
         isHostedDelegationToolAllowed(name, ingress.executor.input.allowDelegation)
       );
-      const configuration = resolveSession.getProjectExecutionConfiguration(session);
-      const projectExecutionConfiguration = session.runtimeConfiguration && configuration
-        ? { version: 1 as const, reference: session.runtimeConfiguration }
-        : undefined;
-      if (session.runtimeConfiguration && !projectExecutionConfiguration) {
-        throw new TypeError("Project execution configuration unavailable");
-      }
-      const checkSelector = pinnedSelector
-        ? pinnedSelector(ingress.privateAuthority.sourceAuthToken)
-        : installedSelector;
-      const selection = {
-        reference: session.runtimeConfiguration,
-        configuration,
-        clock: session.clock,
-        prepareDeadlineAt: session.request.prepareDeadlineAt,
-        image: session.expectedImage,
-        agentEntrypoint: ingress.executor.agentEntrypoint,
-        agentId: run.agentId,
-        runId: run.runId,
-        signal: preparationSignal,
-      };
-      let verifySelector;
-      if (admittedSelector) {
-        const { apiAuthToken, terminalAuthToken, sourceAuthToken, projectEventPersistence } =
-          ingress.privateAuthority;
-        if (
-          runScope.scopeKind !== "project" || !readBrokerCredential || !sourceAuthToken ||
-          !terminalAuthToken || !projectEventPersistence
-        ) throw new TypeError("Selector admission unavailable");
-        verifySelector = await admittedSelector({
-          authToken: apiAuthToken,
-          terminalAuthToken,
-          sourceAuthToken,
-          canonicalRunId: projectEventPersistence.canonicalRunId,
-          readBrokerCredential,
-        }, selection);
-      } else {
-        verifySelector = await checkSelector?.(selection);
-      }
+      const { configuration, projectExecutionConfiguration, verifySelector } =
+        await prepareSelector(ingress, runScope, preparationSignal, session);
       const source = await broker.prepareSource({
         session,
         ...(configuration ? { configuration } : {}),
@@ -351,27 +398,7 @@ export function createInstalledCanonicalAgentService(options: {
           executionSignal.throwIfAborted();
           return { model, tools };
         });
-        const invocationConfig = resolveHostedRuntimeRequestConfig({
-          request: { forwardedProps: ingress.executor.input.forwardedProps },
-          agentConfig: source.definition,
-          resolveModelId: (modelId) => modelId,
-        });
-        const requestedToolNames = invocationConfig.effectiveRuntimeOverrides?.allowedTools;
-        const deniedToolNames = new Set(source.definition.deniedTools ?? []);
-        const callerToolNames = [...apiTools.allowedToolNames];
-        const selectedCallerTools = isHostedToolSelectionClosed(
-            source.definition.tools,
-            requestedToolNames,
-            source.definition.deniedTools,
-          )
-          ? []
-          : callerToolNames.filter((name) =>
-            !deniedToolNames.has(name) &&
-            (requestedToolNames === undefined || requestedToolNames.includes(name))
-          );
-        const invocationToolNames = requestedToolNames === undefined ? undefined : [
-          ...new Set([...(invocationConfig.requestedAllowedTools ?? []), ...selectedCallerTools]),
-        ];
+        const { callerToolNames, invocationToolNames } = selectTools(ingress, apiTools, source);
         const start: Omit<
           ManagedExecutorStartInput,
           "state" | "persistence" | "bindSessionOwnedWork"
