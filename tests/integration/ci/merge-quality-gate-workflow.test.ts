@@ -297,7 +297,7 @@ describe("merge quality gate workflow", () => {
       const sha = "0123456789abcdef0123456789abcdef01234567";
       for (
         const [upstream, code, expected] of [
-          [sha, 0, `check --upstream ${sha} --no-progress --no-upgrade-check --summary `],
+          [sha, 0, `check --upstream ${sha} --no-progress --no-upgrade-check `],
           ["", 1, "::error::No base commit to compare against\n"],
           ["main", 1, "::error::No base commit to compare against\n"],
           [`${sha};echo unsafe`, 1, "::error::No base commit to compare against\n"],

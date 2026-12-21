@@ -318,7 +318,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
-          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --summary
+          # Keep file and rule diagnostics in CI logs so a failing gate is actionable.
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check
 
   # ============================================
   # CI: Tests
