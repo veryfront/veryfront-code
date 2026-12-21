@@ -1617,6 +1617,170 @@ describe("ragStore", () => {
     assertEquals(fetchCalls, 0);
   });
 
+  it("selects the active branch on the cloud retrieval-document routes", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
+    setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
+    registerTestEmbeddingProvider();
+
+    const runDocumentLifecycle = async (branch?: string): Promise<string[]> => {
+      const selectors: string[] = [];
+      const fileChunks = new Map<string, Array<{ id: string; index: number; content: string }>>();
+      const ragDocuments = new Map<string, {
+        id: string;
+        title: string;
+        source: string;
+        type: string;
+        created_at: string;
+        metadata?: Record<string, unknown>;
+      }>();
+
+      await withMockFetch(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          const path = url.pathname;
+
+          const ragDocMatch = path.match(
+            /^\/projects\/[^/]+\/knowledge\/retrieval-documents(?:\/(.+))?$/,
+          );
+          if (ragDocMatch !== null) {
+            const docId = ragDocMatch[1] ? decodeURIComponent(ragDocMatch[1]) : null;
+            // Record the selector every route carried, so a missing one is as
+            // visible as a wrong one.
+            selectors.push(`${request.method} branch=${url.searchParams.get("branch") ?? ""}`);
+
+            if (request.method === "GET" && !docId) {
+              return Response.json({
+                data: [...ragDocuments.values()].map((document) => ({
+                  ...document,
+                  revision: "a".repeat(64),
+                })),
+                page_info: { next: null },
+              });
+            }
+
+            if (request.method === "POST" && !docId) {
+              const body = await request.json() as { id: string; title: string };
+              ragDocuments.set(body.id, {
+                id: body.id,
+                title: body.title,
+                source: "",
+                type: "txt",
+                created_at: new Date().toISOString(),
+              });
+              return Response.json({ id: body.id }, { status: 201 });
+            }
+
+            if (request.method === "PUT" && docId) {
+              const existing = ragDocuments.get(docId);
+              if (existing) ragDocuments.set(docId, { ...existing });
+              return Response.json({ id: docId });
+            }
+
+            if (request.method === "DELETE" && docId) {
+              ragDocuments.delete(docId);
+              return Response.json({ id: docId, status: "deleted" });
+            }
+          }
+
+          if (request.method === "GET" && path.endsWith("/files")) {
+            return Response.json({
+              data: [...fileChunks.keys()].map((filePath) => ({ path: filePath })),
+              page_info: { next: null },
+            });
+          }
+
+          const fileMatch = path.match(/^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/);
+          const filePath = fileMatch ? decodeURIComponent(fileMatch[1]!) : null;
+          if (filePath) {
+            if (request.method === "GET") {
+              const chunks = fileChunks.get(filePath);
+              return chunks
+                ? Response.json({ data: chunks, page_info: { next: null } })
+                : new Response("Not found", { status: 404 });
+            }
+            if (request.method === "DELETE") {
+              fileChunks.delete(filePath);
+              return Response.json({ deleted: 1 });
+            }
+            if (request.method === "POST") {
+              const body = await request.json() as {
+                chunks: Array<{ chunk_index: number; content: string }>;
+              };
+              const stored = body.chunks.map((chunk) => ({
+                id: `${filePath}:${chunk.chunk_index}`,
+                index: chunk.chunk_index,
+                content: chunk.content,
+              }));
+              fileChunks.set(filePath, stored);
+              return Response.json({ chunks: stored.map(({ id, index }) => ({ id, index })) });
+            }
+          }
+
+          if (request.method === "POST" && path.endsWith("/embeddings")) {
+            return Response.json({ created: 0, updated: 0 });
+          }
+
+          return new Response(`Unhandled ${request.method} ${path}`, { status: 404 });
+        },
+        async () => {
+          const store = createVeryfrontCloudRagStore({ model: "test/demo", branch });
+
+          const id = await store.ingest("Branch Doc", "Hello branch world", { type: "txt" });
+          assertEquals((await store.listDocuments()).map((document) => document.id), [id]);
+          await store.refreshDocument(id, "Hello refreshed branch world");
+          await store.removeDocument(id);
+          assertEquals(await store.listDocuments(), []);
+        },
+      );
+
+      return selectors;
+    };
+
+    // The lifecycle walks create, list, update and delete in that order.
+    assertEquals(await runDocumentLifecycle("preview"), [
+      "POST branch=preview",
+      "GET branch=preview",
+      "GET branch=preview",
+      "PUT branch=preview",
+      "GET branch=preview",
+      "DELETE branch=preview",
+      "GET branch=preview",
+    ]);
+
+    // Main carries no selector, so a project that never branches keeps the
+    // project-wide scope it has today.
+    for (const mainBranch of [undefined, "main"]) {
+      assertEquals(await runDocumentLifecycle(mainBranch), [
+        "POST branch=",
+        "GET branch=",
+        "GET branch=",
+        "PUT branch=",
+        "GET branch=",
+        "DELETE branch=",
+        "GET branch=",
+      ]);
+    }
+
+    // An empty branch addresses main on the file routes, so it must address the
+    // project-wide records here too. Only the listing is exercised: the chunk
+    // routes interpolate the branch raw and cannot serve an empty segment.
+    const emptyBranchSelectors: Array<string | null> = [];
+    await withMockFetch(
+      (input: string | URL | Request, init?: RequestInit) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        emptyBranchSelectors.push(url.searchParams.get("branch"));
+        return Promise.resolve(Response.json({ data: [], page_info: { next: null } }));
+      },
+      async () => {
+        const store = createVeryfrontCloudRagStore({ model: "test/demo", branch: "" });
+        assertEquals(await store.listDocuments(), []);
+      },
+    );
+    assertEquals(emptyBranchSelectors, [null]);
+  });
+
   it("auto-upgrades to the veryfront-cloud backend when cloud bootstrap is present", async () => {
     setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
     setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
