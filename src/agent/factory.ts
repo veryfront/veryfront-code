@@ -256,10 +256,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
 
   return {
     id,
-    config: {
-      ...publicConfig,
-      tools: toolsConfig,
-    },
+    config: lockAgentSharing({ ...publicConfig, tools: toolsConfig }, publicConfig),
 
     generate,
 
@@ -654,6 +651,20 @@ export function readAgentSelectorObservation(agent: Agent): ObservedSelector {
   }
 }
 
+/** Replace `visibility` and `listed` with the validated own values, read-only. */
+function lockAgentSharing<T extends object>(
+  target: T,
+  sharing: ReturnType<typeof readOwnAgentVisibility>,
+): T {
+  for (const key of ["visibility", "listed"] as const) {
+    delete (target as Record<string, unknown>)[key];
+    if (sharing[key] !== undefined) {
+      Object.defineProperty(target, key, { value: sharing[key], enumerable: true });
+    }
+  }
+  return target;
+}
+
 function createAgent<TOutput = never>(
   authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
@@ -715,12 +726,7 @@ function createAgent<TOutput = never>(
     model: resolveConfiguredAgentModel(config.model),
     ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
-  for (const key of ["visibility", "listed"] as const) {
-    delete publicConfig[key];
-    if (sharing[key] !== undefined) {
-      Object.defineProperty(publicConfig, key, { value: sharing[key], enumerable: true });
-    }
-  }
+  lockAgentSharing(publicConfig, sharing);
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
@@ -806,6 +812,7 @@ function createAgent<TOutput = never>(
     system: augmentedSystem,
     middleware: resolvedMiddleware,
   };
+  lockAgentSharing(runtimeConfig, sharing);
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(runtimeConfig, null);
   const runtime = new AgentRuntime(id, runtimeConfig, options.runtimeOptions);
 
