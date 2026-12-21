@@ -7,10 +7,12 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { getReactUrls } from "#veryfront/transforms/esm/react-cdn.ts";
 import { computeHashBytes } from "#veryfront/utils";
 import { FakeTime } from "#std/testing/time";
 import {
   buildDependencyArtifactGraph,
+  createHostedHttpImportVendor,
   type DependencyArtifactBuildClient,
   type DependencyArtifactBuildTaskInput,
   dependencyArtifactUpstreamUrl,
@@ -103,6 +105,44 @@ function failureCodeOf(
   if (result.success) throw new Error("expected dependency artifact build failure");
   return result.failureCode;
 }
+
+describe("hosted release dependency vendor", () => {
+  it("rejects denied entry URLs before making a request", async () => {
+    const calls: string[] = [];
+    const vendor = createHostedHttpImportVendor(fixtureFetch({}, calls));
+    for (
+      const url of [
+        "http://esm.sh/pkg",
+        "https://esm.sh.example/pkg",
+        "https://user@esm.sh/pkg",
+        "https://esm.sh:8443/pkg",
+        "//denied.example/pkg",
+      ]
+    ) {
+      await assertRejects(() => vendor(`import "${url}";`, { tempDir: "/unused" }));
+    }
+    assertEquals(calls, []);
+  });
+
+  it("shares the graph across roots and resolves bare React imports at the release version", async () => {
+    const calls: string[] = [];
+    const source = 'import "//esm.sh/first"; export * from "https://esm.sh/second";';
+    const react = getReactUrls("19.1.1").react!;
+    const vendor = createHostedHttpImportVendor(fixtureFetch({
+      "https://esm.sh/first": response('import "react";'),
+      "https://esm.sh/second": response('export * from "react";'),
+      [react]: response("export const version = '19.1.1';"),
+    }, calls));
+    const result = await vendor(source, { tempDir: "/unused", reactVersion: "19.1.1" });
+    assertEquals(calls, ["https://esm.sh/first", react, "https://esm.sh/second"]);
+    assertEquals(result.dependencies.length, 3);
+    const hash = await computeHashBytes(encoder.encode("export const version = '19.1.1';"));
+    for (const entry of ["//esm.sh/first", "https://esm.sh/second"]) {
+      const dependency = result.dependencies.find(({ manifestKey }) => manifestKey === entry);
+      assertStringIncludes(dependency!.code, `/_vf/assets/${hash}.js`);
+    }
+  });
+});
 
 describe("release-assets/dependency-artifact-builder", () => {
   it("constructs and fetches exact public npm URLs for scoped package subpaths", async () => {
