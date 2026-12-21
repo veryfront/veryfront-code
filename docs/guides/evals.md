@@ -613,6 +613,10 @@ replacing its configured tools with deterministic eval doubles. The agent still
 produces the answer and trace; `mockTools` only changes the request-scoped tool
 set passed to `agent.generate({ tools })`.
 
+Each mock tool can have its own input schema. Use `satisfies ToolSet` from
+`veryfront/tool` to check a reusable mock map while preserving each tool's inferred
+input and output types.
+
 ```ts
 import { datasets, evalAgent, metrics } from "veryfront/eval";
 import { defineSchema } from "veryfront/schemas";
