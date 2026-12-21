@@ -232,9 +232,17 @@ The tool never holds a credential. The managed executor's host sends the
 request to Veryfront with credentials only it holds, and refuses a capability
 the tool did not declare. Veryfront then checks the request against the
 agent's published declaration, the account's allowance and the person's
-consent. A sensitive capability opens the person's approval card and does not
-act yet: `request` rejects with `PERSON_ACTION_REFUSED` and status `403`. A tool
-cannot wait for that decision yet.
+consent.
+
+A sensitive capability first opens the person's approval card, which names the
+agent and the exact request, and `request` waits for the person's decision, up
+to the card's 10 minutes. Once the person approves, Veryfront runs exactly the
+approved request and `request` resolves with its route's status and body. When
+the person denies the request or the card expires, `request` rejects with
+`PERSON_ACTION_REFUSED` and status `403`, and nothing was changed. When
+Veryfront cannot tell whether the approved request ran, `request` rejects with
+`PERSON_ACTION_UNAVAILABLE`; check before you try again. A run can ask for at
+most 5 approvals.
 
 `request` rejects with a `PersonActionError` when the request does not reach
 its route. Its `code` is one of:

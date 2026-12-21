@@ -17,7 +17,6 @@ import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/
 
 import { delegatedResponseStatus, isToolCallIdHeaderValue } from "./delegated-user-credential.ts";
 import {
-  type DelegatedJson,
   forbiddenWriteFailure,
   getJson,
   type HostedDelegatedUserApi,
@@ -103,9 +102,9 @@ export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonl
   ),
 );
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The problem slug of a delegated call that waits for the person's approval. */
-const APPROVAL_REQUIRED_SLUG = "approval-required";
+export const APPROVAL_REQUIRED_SLUG = "approval-required";
 
 /** The first status read follows the card's opening by this long, and each wait doubles to the cap. */
 const APPROVAL_POLL_FIRST_MS = 1_000;
@@ -124,14 +123,16 @@ const APPROVAL_FINAL_STATUSES: ReadonlySet<string> = new Set([
 /** Statuses of an approval the person gave, whose action runs or is about to. */
 const APPROVAL_APPROVED_STATUSES: ReadonlySet<string> = new Set(["approved", "executing"]);
 
-type ApprovalOutcome =
+/** How the wait for an approval ended. */
+export type DelegatedApprovalOutcome =
   | { status: "denied" | "expired" | "executed" | "failed" | "unknown"; result: unknown }
   /** The status route stopped answering for this run: the outcome is not known. */
   | { status: "lost"; approved: boolean }
   /** The wait ran out while the action had been approved, or the card's state never settled. */
   | { status: "timed_out"; approved: boolean };
 
-function parseInstantMs(value: unknown): number | undefined {
+/** An ISO instant as epoch milliseconds, or undefined for anything else. */
+export function parseInstantMs(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   const ms = Date.parse(value);
   return Number.isFinite(ms) ? ms : undefined;
@@ -144,21 +145,28 @@ export type DelegatedApprovalClock = {
 };
 
 /**
- * Read the run's approval status route until the approval settles, the card
+ * One read of an approval's status route: its HTTP status and JSON body, or
+ * undefined for a read that failed. A failed read is tried again.
+ */
+export type DelegatedApprovalStatusRead = (
+  abortSignal: AbortSignal | undefined,
+) => Promise<{ status: number; body: unknown } | undefined>;
+
+/**
+ * Read an approval's status route until the approval settles, the card
  * lapses or the wait runs out. Reads back off from 1 to 10 seconds, wait 30
  * seconds after a 429, and stop at once when the call is cancelled.
+ *
+ * Shared by the built-in agent's delegated grant and a customer agent's
+ * managed executor broker: each reads its own status route with its own
+ * credentials, and both wait the same way.
  */
-async function waitForApproval(
-  api: HostedDelegatedUserApi,
-  approvalId: string,
+export async function waitForDelegatedApproval(
+  read: DelegatedApprovalStatusRead,
   expiresAtMs: number | undefined,
-  context: ToolExecutionContext | undefined,
+  abortSignal: AbortSignal | undefined,
   clock: DelegatedApprovalClock,
-): Promise<ApprovalOutcome> {
-  const abortSignal = context?.abortSignal;
-  const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
-    encodeURIComponent(approvalId)
-  }`;
+): Promise<DelegatedApprovalOutcome> {
   // A card never keeps the wait past the API's own lifetime, so the tool ends
   // before the run's tool cap above.
   const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
@@ -170,30 +178,30 @@ async function waitForApproval(
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
-    let read: DelegatedJson | undefined;
+    let answer: { status: number; body: unknown } | undefined;
     try {
-      read = await getJson(api, path, abortSignal);
+      answer = await read(abortSignal);
     } catch (error) {
       if (abortSignal?.aborted) throw error;
       // A failed read is tried again until the wait runs out.
-      read = undefined;
+      answer = undefined;
     }
-    if (read !== undefined && read.status >= 200 && read.status <= 299) {
-      const status = ownValue(read.body, "status");
+    if (answer !== undefined && answer.status >= 200 && answer.status <= 299) {
+      const status = ownValue(answer.body, "status");
       if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
         return {
           status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
-          result: ownValue(read.body, "result"),
+          result: ownValue(answer.body, "result"),
         };
       }
       if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
         approvedAtMs ??= clock.now();
       }
-      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(read.body, "expires_at"))) ??
+      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(answer.body, "expires_at"))) ??
         decisionEndsAtMs;
-    } else if (read?.status === 429) {
+    } else if (answer?.status === 429) {
       delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
-    } else if (read !== undefined && read.status >= 400 && read.status <= 499) {
+    } else if (answer !== undefined && answer.status >= 400 && answer.status <= 499) {
       // The grant ended, lost approvals.read, or the approval is not this run's.
       return { status: "lost", approved: approvedAtMs !== undefined };
     }
@@ -268,7 +276,7 @@ export type DelegatedApprovalCall = {
 
 /** What the model sees once the approval settled, timed out or could no longer be read. */
 function approvalOutcome<Executed>(
-  outcome: ApprovalOutcome,
+  outcome: DelegatedApprovalOutcome,
   describe: DelegatedApprovalDescription<Executed>,
   toolName: string,
 ): Executed | ToolApprovalRefusal {
@@ -398,11 +406,13 @@ export async function callWithApproval<Executed>(
     if (known !== undefined) throw new Error(known);
     throw forbiddenWriteFailure(problem);
   }
-  const outcome = await waitForApproval(
-    api,
-    approvalId,
+  const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
+    encodeURIComponent(approvalId)
+  }`;
+  const outcome = await waitForDelegatedApproval(
+    (signal) => getJson(api, path, signal),
     parseInstantMs(ownValue(problem, "expires_at")),
-    context,
+    abortSignal,
     clock,
   );
   return approvalOutcome(outcome, describe, toolName);

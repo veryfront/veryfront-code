@@ -44,8 +44,10 @@ export interface PersonActions {
   readonly capabilities: readonly ActsForPersonCapability[];
   /**
    * Run one Veryfront API request for the person. Resolves with the route's own status and body.
-   * Rejects with a {@link PersonActionError} when the request is not sent or Veryfront refuses
-   * to act for the person.
+   * A sensitive capability waits for the person to approve the exact request on their approval
+   * card, then resolves with the approved request's answer. Rejects with a
+   * {@link PersonActionError} when the request is not sent, Veryfront refuses to act for the
+   * person, or the person denies the request or lets its card expire.
    */
   request(request: PersonActionRequest): Promise<PersonActionResponse>;
 }
@@ -56,7 +58,10 @@ export type PersonActionErrorCode =
   | "PERSON_ACTION_INVALID"
   /** The tool did not declare the capability in `actsForPerson`. */
   | "PERSON_ACTION_NOT_DECLARED"
-  /** Veryfront refused to act for the person, for example without the person's consent. */
+  /**
+   * Veryfront refused to act for the person, for example without the person's consent, or the
+   * person denied a sensitive request or let its approval card expire.
+   */
   | "PERSON_ACTION_REFUSED"
   /** Veryfront is busy or unreachable, or the tool call has ended. Worth trying again later. */
   | "PERSON_ACTION_UNAVAILABLE";
