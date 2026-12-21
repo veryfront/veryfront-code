@@ -671,13 +671,18 @@ describe("runCommand", () => {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     const immediate = () => new Promise<void>((resolve) => setImmediate(() => resolve()));
 
-    const pending = runCommand("sh", { args: ["-c", "echo captured"], capture: true });
+    const pending = runCommand("sh", {
+      args: ["-c", "echo captured; echo diagnostic >&2"],
+      capture: true,
+    });
     holdThread(400);
 
     let holds = 3;
     let holder: ReturnType<typeof setInterval> | undefined;
     try {
-      for (let turn = 0; turn < 10; turn++) {
+      // Keep immediates queued through both timer/immediate confirmation
+      // turns too. They can finish before either pipe has been polled.
+      for (let turn = 0; turn < 16; turn++) {
         await immediate();
         // Same interval as the release check, armed after it: the two share
         // a timer list, and the holder runs right after each check.
@@ -695,6 +700,7 @@ describe("runCommand", () => {
 
       assertEquals(result.code, 0, result.stderr);
       assertEquals(result.stdout, "captured\n");
+      assertEquals(result.stderr, "diagnostic\n");
     } finally {
       clearInterval(holder);
     }
