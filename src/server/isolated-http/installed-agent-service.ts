@@ -88,6 +88,8 @@ export function createInstalledCanonicalAgentService(options: {
   maxActive: number;
   signal?: AbortSignal;
   fetch?: ServiceOptions["fetch"];
+  /** Deployment opt-in for per-call input receipts on canonical project runs. */
+  modelCallCaptureReceipts?: true;
   /** Deployment-only reader for the managed broker's projected service account token. */
   readBrokerCredential?: ServiceOptions["readBrokerCredential"];
   /** Require an independently observed source before any executor policy preparation. */
@@ -118,6 +120,12 @@ export function createInstalledCanonicalAgentService(options: {
   if (
     !Number.isSafeInteger(options.maxActive) || options.maxActive < 1 || options.maxActive > 256
   ) throw new TypeError("Invalid installed agent capacity");
+  const modelCallCaptureReceipts = Object.hasOwn(options, "modelCallCaptureReceipts")
+    ? options.modelCallCaptureReceipts
+    : undefined;
+  if (modelCallCaptureReceipts !== undefined && modelCallCaptureReceipts !== true) {
+    throw new TypeError("Invalid installed model receipt option");
+  }
   const modelLimits = Object.freeze({ ...options.modelLimits });
   const toolLimits = Object.freeze({ ...options.toolLimits });
   if (
@@ -461,7 +469,10 @@ export function createInstalledCanonicalAgentService(options: {
                 : undefined),
             hostedKnowledgeApiUrl: apiUrl,
           },
-          model: prepared.model.model,
+          model: {
+            ...prepared.model.model,
+            ...(modelCallCaptureReceipts ? { modelCallCaptureReceipts } : {}),
+          },
           tools: prepared.tools.tools,
           prepare: {
             agentId: run.agentId,
@@ -513,6 +524,7 @@ export function createInstalledCanonicalAgentService(options: {
   return {
     capabilities,
     // Hosts that require broker identity must detect an SDK that ignored their reader.
+    modelCallCaptureReceiptsConfigured: modelCallCaptureReceipts === true,
     brokerCredentialConfigured: typeof readBrokerCredential === "function",
     get ready() {
       return !capabilitySignal.aborted;
