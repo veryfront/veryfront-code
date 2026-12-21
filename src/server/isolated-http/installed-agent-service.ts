@@ -533,6 +533,7 @@ export function createInstalledCanonicalAgentService(options: {
     capabilities,
     // Hosts that require broker identity must detect an SDK that ignored their reader.
     modelCallCaptureReceiptsConfigured: modelCallCaptureReceipts === true,
+    selectorReceiptConfigured: admittedSelector !== undefined,
     brokerCredentialConfigured: typeof readBrokerCredential === "function",
     get ready() {
       return !capabilitySignal.aborted;

@@ -9,6 +9,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { BrokerIngressError } from "./broker-ingress.ts";
 import {
   claimManagedBrokerAdmission,
+  redeemManagedSelectorReceipt,
   requestManagedSelectorChallenge,
   requestManagedSelectorSourceChallenge,
 } from "./managed-broker-admission.ts";
@@ -449,5 +450,70 @@ describe("managed selector challenge", () => {
     );
     assert(error instanceof BrokerIngressError);
     assertEquals(calls, 0);
+  });
+});
+
+describe("managed selector receipt transport", () => {
+  const digest = "d".repeat(64);
+  const signed = { payload: "signed-observation", signature: "a".repeat(86) };
+  it("rejects malformed, unpaired and expired submissions before transport", async () => {
+    let calls = 0;
+    const request = {
+      ...input(),
+      readBrokerCredential: () => Promise.resolve("broker.workload.credential"),
+      fetch: () => {
+        calls++;
+        return Promise.resolve(Response.json({ version: 1, selector_sha256: digest }));
+      },
+    };
+    for (
+      const invalid of [
+        true,
+        { ...signed, extra: true },
+        { ...signed, payload: "x".repeat(16385) },
+        { ...signed, signature: "" },
+      ]
+    ) {
+      await assertRejects(() => redeemManagedSelectorReceipt(request, invalid, digest));
+    }
+    for (
+      const change of [{ canonicalRunId: crypto.randomUUID() }, { runId: "other" }, {
+        timeoutMs: 0,
+      }, { apiUrl: "http://api.example.test" }]
+    ) {
+      await assertRejects(() =>
+        redeemManagedSelectorReceipt({ ...request, ...change }, signed, digest)
+      );
+    }
+    assertEquals(calls, 0);
+  });
+
+  it("never retries an ambiguous redemption or accepts a redirect or wrong response", async () => {
+    for (
+      const response of [
+        Response.redirect("https://example.test/"),
+        new Response(null, { status: 409 }),
+        Response.json({ version: 2, selector_sha256: digest }),
+        Response.json({ version: 1, selector_sha256: "d".repeat(65) }),
+        Response.json({ version: 1, selector_sha256: digest, confidential: "private-data" }),
+      ]
+    ) {
+      let calls = 0;
+      const error = await assertRejects(() =>
+        redeemManagedSelectorReceipt(
+          {
+            ...input(),
+            readBrokerCredential: () => Promise.resolve("broker.workload.credential"),
+            fetch: () => {
+              calls++;
+              return Promise.resolve(response);
+            },
+          },
+          signed,
+          digest,
+        ), BrokerIngressError);
+      assertEquals(calls, 1);
+      assertEquals(String(error).includes("private-data"), false);
+    }
   });
 });

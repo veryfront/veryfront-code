@@ -7,7 +7,7 @@ import {
   createSelectorReleaseReader,
 } from "./selector-release-source.ts";
 
-import { createAdmittedSelectorCheck } from "./admitted-selector.ts";
+import { createAdmittedSelectorCheck, selectorObservationDigest } from "./admitted-selector.ts";
 import { agent } from "#veryfront/agent/factory.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
 
@@ -246,7 +246,11 @@ Deno.test("admitted selector matches independent deployment pins before source a
       ),
     ),
   );
-  let reads = 0, redemptions = 0;
+  let reads = 0, redemptions = 0, posts = 0;
+  const selectorSha256 = digest('{"excludes":[],"includeAll":false,"includes":[]}');
+  const signature = "a".repeat(86);
+  let reply: unknown = { version: 1, selector_sha256: selectorSha256 };
+  let malformed = false;
   let swapped = false;
   const lost = new AbortController();
   let fingerprint = {
@@ -278,18 +282,27 @@ Deno.test("admitted selector matches independent deployment pins before source a
       }
       return pins;
     },
-    async redeem(proof, budget) {
-      if (redemptions === 2) {
+    async sign(proof, budget) {
+      if (malformed) return true as never;
+      if (redemptions === 4) {
         lost.abort();
         assertEquals(budget.aborted, true);
-        return true;
+        throw new Error("cancelled");
       }
       assertEquals(proof.challenge.nonce, nonce);
       assertEquals(proof.selection.runId, input.runId);
       assertEquals(proof.selector, { includeAll: false, includes: [], excludes: [] });
       assertEquals(JSON.stringify(proof).includes("synthetic."), false);
       redemptions++;
-      return redemptions === 1;
+      assertEquals(proof.selectorSha256, selectorSha256);
+      return {
+        payload: JSON.stringify({
+          nonce,
+          binding_sha256: "f".repeat(64),
+          selector_sha256: selectorSha256,
+        }),
+        signature,
+      };
     },
   }, async (url, init) => {
     const headers = new Headers(init?.headers);
@@ -301,6 +314,26 @@ Deno.test("admitted selector matches independent deployment pins before source a
         binding_sha256: "f".repeat(64),
         source_fingerprint: fingerprint,
       });
+    }
+    if (String(url).endsWith("/selector-receipts")) {
+      posts++;
+      assertEquals(String(url), origin + "/runs/" + canonicalRunId + "/runtime/selector-receipts");
+      assertEquals(init?.redirect, "error");
+      assertEquals(headers.get("authorization"), "Bearer synthetic.api");
+      assertEquals(headers.get("X-Veryfront-Run-Terminal-Token"), terminalAuthToken);
+      assertEquals(
+        headers.get("X-Veryfront-Managed-Executor-Broker-Credential"),
+        "synthetic.workload.token",
+      );
+      assertEquals(JSON.parse(String(init?.body)), {
+        payload: JSON.stringify({
+          nonce,
+          binding_sha256: "f".repeat(64),
+          selector_sha256: selectorSha256,
+        }),
+        signature,
+      });
+      return Response.json(reply);
     }
     reads++;
     assertEquals(headers.get("authorization"), "Bearer " + token);
@@ -333,10 +366,38 @@ Deno.test("admitted selector matches independent deployment pins before source a
   await verify(definition);
   await assertRejects(() => verify(definition));
   assertEquals(redemptions, 1);
-  const denied = await check(authority, input);
-  await assertRejects(() => denied(definition));
-  assertEquals(redemptions, 2);
+  assertEquals(posts, 1);
+  for (
+    reply of [true, { version: 1, selector_sha256: digest("null") }, {
+      version: 1,
+      selector_sha256: selectorSha256,
+      extra: true,
+    }]
+  ) {
+    const denied = await check(authority, input);
+    await assertRejects(() => denied(definition));
+    await assertRejects(() => denied(definition));
+  }
+  assertEquals(redemptions, 4);
+  assertEquals(posts, 4);
+  malformed = true;
+  const invalid = await check(authority, input);
+  await assertRejects(() => invalid(definition));
+  malformed = false;
+  assertEquals(posts, 4);
   const stale = await check(authority, input);
   await assertRejects(() => stale(definition, lost.signal));
   assertEquals(lost.signal.aborted, true);
+});
+
+Deno.test("selector receipt digest distinguishes missing, denied, included and excluded paths", () => {
+  assertEquals(selectorObservationDigest(null), digest("null"));
+  assertEquals(
+    selectorObservationDigest({ includes: [], excludes: [], includeAll: false }),
+    digest('{"excludes":[],"includeAll":false,"includes":[]}'),
+  );
+  assertEquals(
+    selectorObservationDigest({ includes: ["z", "a"], excludes: ["private/**"], includeAll: true }),
+    digest('{"excludes":["private/**"],"includeAll":true,"includes":["z","a"]}'),
+  );
 });
