@@ -35,8 +35,8 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import { getExecutorDataEventSchema } from "../streaming/executor-data-schema.ts";
 import {
-  createRemoteMCPToolSource,
-  createRemoteMCPToolSourceFactoryWithTransport,
+  createPlatformRemoteMCPToolSource,
+  createPlatformRemoteMCPToolSourceFactoryWithTransport,
 } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
@@ -417,7 +417,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+    const createSource = createPlatformRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [...owning, ...other.slice(0, -1)],
       requestFetch: (url, init) => {
         configuredRequests.push(new Request(url, init));
@@ -551,7 +551,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const source = createRemoteMCPToolSourceFactoryWithTransport({
+    const source = createPlatformRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [endpoint],
       requestFetch: (url, init) => {
         configuredMethods.push(JSON.parse(String((init as RequestInit).body)).method);
@@ -903,7 +903,7 @@ describe("private tool-call admission", () => {
       persistence.bindSessionOwnedWork((operation) => operation());
       const f = toolFixture({
         admitToolCall: persistence.admitToolCall,
-        source: createRemoteMCPToolSource({
+        source: createPlatformRemoteMCPToolSource({
           endpoint: "https://api.example.test/mcp",
           headers: {
             Authorization: "Bearer synthetic-application-token",

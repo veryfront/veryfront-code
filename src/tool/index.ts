@@ -130,6 +130,7 @@ export type {
   SleepToolWait,
 } from "./sleep.ts";
 export {
+  claimPlatformRemoteMCPToolSourceFactory,
   createRemoteMCPToolSource,
   createRemoteMCPToolSourceFactoryWithTransport,
   getRemoteMCPSharedDiscoveryScope,

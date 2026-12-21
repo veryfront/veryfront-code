@@ -8,8 +8,8 @@ order: 43
 
 ```ts
 import {
+  claimPlatformRemoteMCPToolSourceFactory,
   createContext7ToolSource,
-  createInputRequestApprovalGate,
   dynamicTool,
   loadRemoteToolsFromSource,
   tool,
@@ -130,6 +130,7 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 
 | Name                                            | Description                                                                                                                                                                   | Source                                                                                                  |
 | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `claimPlatformRemoteMCPToolSourceFactory`       | Claim the factory for this deployment's platform MCP sources.                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/remote-mcp.ts)                  |
 | `createContext7ToolSource`                      | Create context7 tool source.                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/context7.ts)                    |
 | `createInputRequestApprovalGate`                | Create an approval channel that asks a checker through the run's input requests.                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval-input-request-gate.ts) |
 | `createProjectScopedRemoteToolCatalog`          | Create project-scoped remote tool catalog.                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |

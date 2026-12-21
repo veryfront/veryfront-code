@@ -1,4 +1,5 @@
 import { type AdmittedSelectorEvidence, createAdmittedSelectorCheck } from "./admitted-selector.ts";
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   createPinnedSelectorCheck,
   type InstalledSelectorPins,
@@ -103,6 +104,8 @@ export function createInstalledCanonicalAgentService(options: {
   >[0]["createRemoteToolSource"];
   onExecutionError?: ServiceOptions["onExecutionError"];
 }) {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   for (
     const key of [
       "authenticateRequest",

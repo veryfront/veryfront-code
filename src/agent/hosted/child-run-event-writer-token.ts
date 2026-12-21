@@ -1,3 +1,4 @@
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import { hash } from "node:crypto";
 import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import type { HostedAcceptedChildEvidence } from "./accepted-child-evidence.ts";
@@ -272,6 +273,9 @@ export function bindHostedToolCallAdmissionWriter(
   },
 ): void {
   const state = getWeakMapValue(capabilityState, input.capability);
+  // A host that admits tool calls has started: close the platform MCP source
+  // claim here too, in case its entry point did not.
+  sealPlatformRemoteMCPToolSourceFactory();
   if (
     !state || state.runId !== input.expectedRunId || !isRunUuid(state.canonicalRunId) ||
     !isRunUuid(input.projectId) || getWeakMapValue(admissionWriterState, callback)

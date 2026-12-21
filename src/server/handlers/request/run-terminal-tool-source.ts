@@ -16,12 +16,15 @@ import {
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
   terminalToolCallIdHeaderValue,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import {
-  createRemoteMCPToolSourceFactoryWithTransport,
-  type RemoteMCPToolSourceConfig,
+import type {
+  RemoteMCPToolSourceConfig,
+  RemoteToolSource,
+  ToolExecutionContext,
 } from "#veryfront/tool";
-import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
-import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
+import {
+  createPlatformRemoteMCPToolSourceFactoryWithTransport,
+  shareRemoteMCPProtocolState,
+} from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
   INGRESS_RUN_EVENT_TOKEN_HEADER,
@@ -51,7 +54,7 @@ export function createRunPlatformToolSource(
     | null = null,
 ): RemoteToolSource {
   const hostApi = resolveHostOwnedSourceApiBaseUrl();
-  createSource ??= createRemoteMCPToolSourceFactoryWithTransport({
+  createSource ??= createPlatformRemoteMCPToolSourceFactoryWithTransport({
     trustedEndpoints: [`${hostApi}/mcp`],
     requestFetch: createVeryfrontApiOriginBoundOutboundFetch(hostApi),
   });
