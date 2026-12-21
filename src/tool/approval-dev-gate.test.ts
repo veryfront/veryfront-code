@@ -10,6 +10,7 @@ import {
   devApprovalGateFor,
   installDevApprovalGate,
 } from "./approval-dev-gate.ts";
+import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { getToolApproval } from "#veryfront/react/components/chat/chat/utils/tool-approval.ts";
 import { DevToolApprovalHandler } from "#veryfront/server/handlers/dev/dev-tool-approval.handler.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
@@ -87,6 +88,32 @@ describe("dev tool approval gate", () => {
       assertEquals(devApprovalGateFor(request(), { runId: "run-1" }), undefined);
     });
   }
+
+  it("reaches a project chat route, which sees a detached copy of the local request", () => {
+    dispose = installDevApprovalGate();
+    // The API router and the agent handler each detach the request before project code runs.
+    const routed = createApplicationRequest(createApplicationRequest(chatRequest("127.0.0.1")));
+    assertExists(devApprovalGateFor(routed, { runId: "run-1" }));
+    // A copy of a remote request, or one the project builds itself, gets nothing.
+    assertEquals(
+      devApprovalGateFor(createApplicationRequest(chatRequest("192.0.2.10")), { runId: "run-1" }),
+      undefined,
+    );
+    assertEquals(devApprovalGateFor(new Request(routed), { runId: "run-1" }), undefined);
+  });
+
+  it("stops carrying local admission once the dev server stops", () => {
+    const stop = installDevApprovalGate();
+    stop();
+    dispose = installDevApprovalGate();
+    const before = createApplicationRequest(chatRequest("127.0.0.1"));
+    dispose();
+    dispose = undefined;
+    const after = createApplicationRequest(chatRequest("127.0.0.1"));
+    dispose = installDevApprovalGate();
+    assertExists(devApprovalGateFor(before, { runId: "run-1" }));
+    assertEquals(devApprovalGateFor(after, { runId: "run-1" }), undefined);
+  });
 
   it("waits for the developer's answer and announces the call as an approval card with a decision url", async () => {
     dispose = installDevApprovalGate();

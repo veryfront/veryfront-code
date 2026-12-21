@@ -15,6 +15,9 @@ const NativeNumber = Number;
 const NativeSet = Set;
 const NativeHeaders = Headers;
 const NativeRequest = Request;
+const NativeWeakSet = WeakSet;
+const weakSetAdd = NativeWeakSet.prototype.add;
+const weakSetHas = NativeWeakSet.prototype.has;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const getOwnPropertySymbols = Object.getOwnPropertySymbols;
@@ -240,6 +243,34 @@ export function cancelUnusedRequestBody(request: Request): void {
 }
 
 /**
+ * Application requests derived from a request the host admitted as local control.
+ *
+ * Detaching drops transport provenance, so a project route can no longer show that
+ * its request came straight from the developer's machine. While a local-only host
+ * surface needs that answer (the `veryfront dev` approval channel), the verdict on
+ * the transport request is taken here, at the detach boundary, and carried to every
+ * request derived from it. Project code cannot add to this set.
+ */
+const locallyAdmittedRequests = new NativeWeakSet<Request>();
+let localAdmission: ((request: Request) => boolean) | undefined;
+
+/**
+ * @internal Carry the local-control verdict across {@link createApplicationRequest}
+ * until the returned function is called.
+ */
+export function carryLocalAdmission(isAdmitted: (request: Request) => boolean): () => void {
+  localAdmission = isAdmitted;
+  return () => {
+    if (localAdmission === isAdmitted) localAdmission = undefined;
+  };
+}
+
+/** @internal Whether `request` was derived from a request admitted as local control. */
+export function wasAdmittedLocally(request: Request): boolean {
+  return apply(weakSetHas, locallyAdmittedRequests, [request]) as boolean;
+}
+
+/**
  * Detach a Request before exposing it to project-controlled code.
  *
  * Cloning first preserves the host-owned request body for later framework
@@ -262,5 +293,8 @@ export function createApplicationRequest(
   // Bun clones this intermediate body, whereas other runtimes transfer it.
   // Release the remaining unlocked branch so cancellation reaches the source.
   cancelUnusedRequestBody(cloned);
+  if (localAdmission && (wasAdmittedLocally(request) || localAdmission(request))) {
+    apply(weakSetAdd, locallyAdmittedRequests, [applicationRequest]);
+  }
   return applicationRequest;
 }

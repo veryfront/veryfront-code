@@ -10,6 +10,10 @@
  */
 import { buildInputRequestLifecycleDataEvent } from "#veryfront/agent/input/request-lifecycle.ts";
 import { isTrustedLocalControlRequest } from "#veryfront/security/http/local-control-request.ts";
+import {
+  carryLocalAdmission,
+  wasAdmittedLocally,
+} from "#veryfront/security/http/application-request.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { INTERNAL_ENDPOINTS } from "#veryfront/utils/constants/server.ts";
 import type { ToolApprovalDecision, ToolApprovalGate, ToolApprovalRequest } from "./approval.ts";
@@ -54,7 +58,9 @@ let installed: Map<string, Pending> | undefined;
 export function installDevApprovalGate(): () => void {
   const pending = new Map<string, Pending>();
   installed = pending;
+  const stopCarrying = carryLocalAdmission(isTrustedLocalControlRequest);
   return () => {
+    stopCarrying();
     if (installed === pending) installed = undefined;
     // Settling removes the call from the map; a Map keeps iterating safely past deleted entries.
     for (const call of pending.values()) call.settle("deny");
@@ -76,7 +82,11 @@ export function devApprovalGateFor(
   request: Request,
   run: { runId: string; threadId?: string },
 ): ToolApprovalGate | undefined {
-  if (!installed || !isTrustedLocalControlRequest(request)) return undefined;
+  // A project chat route sees a detached copy of the request, so the verdict taken on the
+  // transport request at the detach boundary counts too.
+  if (!installed || !(wasAdmittedLocally(request) || isTrustedLocalControlRequest(request))) {
+    return undefined;
+  }
   const pending = installed;
   const conversationId = run.threadId && UUID.test(run.threadId.toLowerCase())
     ? run.threadId.toLowerCase()
