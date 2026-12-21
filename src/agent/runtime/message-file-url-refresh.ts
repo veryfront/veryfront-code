@@ -1,4 +1,4 @@
-import { replacePrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { execPrivateRegExp, replacePrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
 import { flatMapPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -75,6 +75,15 @@ export type UnresolvableRuntimeAttachment = {
   error: unknown;
 };
 
+/** Only a matching relative Studio proxy path identifies the upload's project. */
+export function studioUploadProjectId(url: string, uploadId: string): string | undefined {
+  const match = execPrivateRegExp(
+    /^\/api\/projects\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})\/uploads\/([A-Za-z0-9_-]{1,128})(?:[?#].*)?$/,
+    url,
+  );
+  return match && match[2] === uploadId ? match[1] : undefined;
+}
+
 /** Resolves runtime message file urls. */
 export async function resolveRuntimeMessageFileUrls(
   messages: readonly ChatUiMessage[],
@@ -84,8 +93,8 @@ export async function resolveRuntimeMessageFileUrls(
     onUnresolvableAttachment?: (attachment: UnresolvableRuntimeAttachment) => void;
   } = {},
 ): Promise<ChatUiMessage[]> {
-  const urlByUploadId = new Map<string, Promise<string | undefined>>();
-  const reportedUploadIds = new Set<string>();
+  const urlByUpload = new Map<string, Promise<string | undefined>>();
+  const reportedUploads = new Set<string>();
 
   return Promise.all(
     mapPrivateArray(messages, async (message) => {
@@ -98,7 +107,10 @@ export async function resolveRuntimeMessageFileUrls(
           const uploadId = getUploadId(part);
           if (!uploadId) return [part];
 
-          let urlPromise = urlByUploadId.get(uploadId);
+          // A denied or ownerless reference must not supply the result for a different project.
+          const owner = studioUploadProjectId(getStringField(part, "url") ?? "", uploadId);
+          const uploadKey = `${owner ?? ""}:${uploadId}`;
+          let urlPromise = urlByUpload.get(uploadKey);
           if (!urlPromise) {
             // The async wrapper is load-bearing: a resolver that throws
             // SYNCHRONOUSLY (validation, client setup) would otherwise escape
@@ -110,7 +122,7 @@ export async function resolveRuntimeMessageFileUrls(
                 part: toResolverPart(part, uploadId),
                 message,
               }))();
-            urlByUploadId.set(uploadId, urlPromise);
+            urlByUpload.set(uploadKey, urlPromise);
           }
 
           let signedUrl: string | undefined;
@@ -123,8 +135,8 @@ export async function resolveRuntimeMessageFileUrls(
             if (options.abortSignal?.aborted) throw error;
 
             const filename = getStringField(part, "filename");
-            if (!reportedUploadIds.has(uploadId)) {
-              reportedUploadIds.add(uploadId);
+            if (!reportedUploads.has(uploadKey)) {
+              reportedUploads.add(uploadKey);
               const mediaType = getMediaType(part);
               options.onUnresolvableAttachment?.({
                 uploadId,
