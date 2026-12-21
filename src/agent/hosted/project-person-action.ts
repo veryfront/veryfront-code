@@ -333,20 +333,15 @@ export function createProjectPersonActionReceiver(scope: {
       const callSignal = context.abortSignal
         ? joinPrivateAbortSignals(context.abortSignal, scope.signal)
         : scope.signal;
-      const unavailable = () =>
-        new PersonActionError(
-          "PERSON_ACTION_UNAVAILABLE",
-          "The tool call has ended, so it can no longer act for the person.",
-        );
       const live = () => {
         scope.assertActive();
-        if (ended || callSignal.aborted) throw unavailable();
+        if (ended || callSignal.aborted) throw callEnded();
       };
       const request = async (input: PersonActionRequest): Promise<PersonActionResponse> => {
         live();
         const action = readAction(toolName, allowed, input, maxArgumentBytes);
         const publish = context.publishDataEvent;
-        if (!context.toolCallId || !publish) throw unavailable();
+        if (!context.toolCallId || !publish) throw callEnded();
         const event = parseExecutorToolData(getRequestSchema(), {
           type: REQUEST_EVENT,
           personActionRequestId: randomUUID(),
@@ -365,14 +360,14 @@ export function createProjectPersonActionReceiver(scope: {
           open.delete(finish);
           pending.delete(requestId);
           callSignal.removeEventListener("abort", finish);
-          outcome.reject(unavailable());
+          outcome.reject(callEnded());
         };
         open.add(finish);
         pending.set(requestId, {
           resolve: outcome.resolve,
           active: () => {
             live();
-            if (settled) throw unavailable();
+            if (settled) throw callEnded();
           },
           request: event,
           answered: false,
@@ -414,6 +409,13 @@ export type HostedPersonAction = (
  * Host side. Consume the private request locally; neither it nor the answer reaches model or UI
  * progress. Refuses a capability the tool did not declare before anything reaches the API.
  */
+function callEnded(): PersonActionError {
+  return new PersonActionError(
+    "PERSON_ACTION_UNAVAILABLE",
+    "The tool call has ended, so it can no longer act for the person.",
+  );
+}
+
 /** Check the request against the host's record, then act at most once per change. */
 function actOnce(action: PersonActionWireRequest, input: {
   toolName: string;
