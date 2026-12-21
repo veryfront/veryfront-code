@@ -56,7 +56,7 @@ describe("knowledge/source-parts", () => {
     const count = await readPartChunkCount(source);
     assert(count <= 750, `chunk count ${count}`);
     // Real providers return full-precision numbers, unlike zero-vector stubs.
-    const vector = Array(4096).fill(-0.12345678901234567);
+    const vector = Array(4096).fill(-Math.PI / 10);
     assert(
       new TextEncoder().encode(JSON.stringify(Array(count).fill({ vector }))).length >
         32 * 1024 * 1024,
