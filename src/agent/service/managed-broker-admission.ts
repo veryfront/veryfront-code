@@ -28,22 +28,35 @@ const getAdmissionReceipt = defineSchema((v) =>
   }).strict()
 );
 
-/** Consume the dispatch in the API before any deployment callback can allocate or execute. */
-export async function claimManagedBrokerAdmission(input: {
+type ManagedBrokerRequest = {
   apiUrl: string;
-  readBrokerCredential?: ReadBrokerCredential;
   authToken: string;
   terminalAuthToken: string;
-  projectId: string;
   runId: string;
   canonicalRunId: string;
-  latestEventId: number;
-  latestExternalEventSequence: number;
   signal: AbortSignal;
   /** Remaining signed-run budget; the transport also retains its five-second ceiling. */
   timeoutMs?: number;
   fetch?: typeof globalThis.fetch;
-}): Promise<void> {
+};
+
+function pairedHeaders(authToken: string, terminalAuthToken: string) {
+  return {
+    authorization: `Bearer ${authToken}`,
+    "content-type": "application/json",
+    "X-Veryfront-Run-Terminal-Token": terminalAuthToken,
+  };
+}
+
+/** Consume the dispatch in the API before any deployment callback can allocate or execute. */
+export async function claimManagedBrokerAdmission(
+  input: ManagedBrokerRequest & {
+    readBrokerCredential?: ReadBrokerCredential;
+    projectId: string;
+    latestEventId: number;
+    latestExternalEventSequence: number;
+  },
+): Promise<void> {
   const terminal = terminalRoute(input.terminalAuthToken, input.runId);
   if (terminal.id !== input.canonicalRunId) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
@@ -58,11 +71,7 @@ export async function claimManagedBrokerAdmission(input: {
   await postRuntimeAdmission({
     url: runtimeAdmissionEndpoint(input.apiUrl, expected.canonicalRunId, "admission"),
     readBrokerCredential: input.readBrokerCredential,
-    headers: {
-      authorization: `Bearer ${input.authToken}`,
-      "content-type": "application/json",
-      "X-Veryfront-Run-Terminal-Token": input.terminalAuthToken,
-    },
+    headers: pairedHeaders(input.authToken, input.terminalAuthToken),
     body: privateJsonStringify({
       latest_event_id: expected.latestEventId,
       latest_external_event_sequence: expected.latestExternalEventSequence,
@@ -82,6 +91,46 @@ export async function claimManagedBrokerAdmission(input: {
       ) {
         throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
       }
+    },
+  });
+}
+
+const getSelectorChallenge = defineSchema((v) =>
+  v.object({
+    version: v.literal(1),
+    nonce: v.string().uuid(),
+    binding_sha256: v.string().regex(/^[a-f0-9]{64}$/),
+  }).strict()
+);
+
+/** Host only, after admission. The API binds the challenge to the live dispatch.
+ * Neither the nonce nor the opaque digest is proof of selector authority.
+ */
+export async function requestManagedSelectorChallenge(
+  input: ManagedBrokerRequest & { readBrokerCredential: ReadBrokerCredential },
+): Promise<Readonly<{ nonce: string; bindingSha256: string }>> {
+  const { readBrokerCredential, authToken, terminalAuthToken, canonicalRunId, runId } = input;
+  const terminal = terminalRoute(terminalAuthToken, runId);
+  if (
+    typeof readBrokerCredential !== "function" || !authToken || !runId ||
+    terminal.id !== canonicalRunId
+  ) {
+    throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  }
+  return await postRuntimeAdmission({
+    url: runtimeAdmissionEndpoint(input.apiUrl, terminal.id, "selector-challenges"),
+    readBrokerCredential,
+    headers: pairedHeaders(authToken, terminalAuthToken),
+    body: "{}",
+    signal: input.signal,
+    timeoutMs: input.timeoutMs,
+    fetch: input.fetch,
+    validate(value) {
+      const challenge = getSelectorChallenge().parse(value);
+      if (challenge.nonce === terminal.generation) {
+        throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+      }
+      return { nonce: challenge.nonce, bindingSha256: challenge.binding_sha256 };
     },
   });
 }
