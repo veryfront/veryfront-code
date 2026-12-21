@@ -382,8 +382,12 @@ export function createProjectPersonActionReceiver(scope: {
         callSignal.addEventListener("abort", finish, { once: true });
         try {
           // The notice stays small; the host reads the request itself through the nonce.
-          const { action: _action, ...notice } = event;
-          await publish(notice);
+          await publish({
+            type: event.type,
+            personActionRequestId: event.personActionRequestId,
+            toolName: event.toolName,
+            toolCallId: event.toolCallId,
+          });
           return settleOutcome(await observePrivatePromise(outcome.promise));
         } finally {
           finish();
@@ -394,7 +398,8 @@ export function createProjectPersonActionReceiver(scope: {
         client,
         close() {
           ended = true;
-          for (const finish of [...open]) finish();
+          // Each finish removes itself, so this ends when every request has ended.
+          while (open.size > 0) open.values().next().value!();
         },
       };
     },

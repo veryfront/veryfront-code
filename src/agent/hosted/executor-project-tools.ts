@@ -1,4 +1,5 @@
 import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import type { BoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { projectToolChannelAdmission } from "./project-tool-channel-admission.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
@@ -206,6 +207,51 @@ function callField<K extends keyof ToolExecutionContext>(
   return descriptor.value;
 }
 
+/** A metadata operation the host may read once, on this invocation's own binding. */
+function describeOnce(
+  scope: {
+    binding: ExecutorBinding;
+    signal: AbortSignal;
+    assertActive(): void;
+  },
+  unavailable: string,
+  describe: () => BoundedJsonValue,
+): ExecutorOperation {
+  let described = false;
+  return {
+    mode: "unary",
+    handle(value, context) {
+      parseExecutorToolData(getExecutorToolEmptySchema(), value);
+      scope.assertActive();
+      scope.signal.throwIfAborted();
+      context.signal.throwIfAborted();
+      const { binding } = scope;
+      if (
+        described || context.deadline <= Date.now() ||
+        binding.allocationId !== context.binding.allocationId ||
+        binding.invocationId !== context.binding.invocationId ||
+        binding.generation !== context.binding.generation
+      ) {
+        throw new TypeError(unavailable);
+      }
+      described = true;
+      return describe();
+    },
+  };
+}
+
+/** The tool's `actsForPerson` declaration, recorded for the host when there is one. */
+function recordActsForPerson(
+  declarations: { name: string; capabilities: string[] }[],
+  registered: Tool,
+  name: string,
+): { actsForPerson?: readonly ActsForPersonCapability[] } {
+  const actsForPerson = readActsForPerson(registered, name);
+  if (!actsForPerson) return {};
+  pushPrivateArray(declarations, { name, capabilities: slicePrivateArray(actsForPerson) });
+  return { actsForPerson };
+}
+
 /** Install only project-tool operations. Construction receives no private host capabilities. */
 export function createExecutorProjectToolOperations(
   options: ExecutorProjectToolOperationsOptions,
@@ -304,11 +350,11 @@ export function createExecutorProjectToolOperations(
       name,
       ...(ownApproval ? { approval: describeToolApproval(ownApproval) } : {}),
     }, limits);
-    const actsForPerson = readActsForPerson(registered, name);
-    catalog.set(name, { definition, execute, ...(actsForPerson ? { actsForPerson } : {}) });
-    if (actsForPerson) {
-      pushPrivateArray(declarations, { name, capabilities: slicePrivateArray(actsForPerson) });
-    }
+    catalog.set(name, {
+      definition,
+      execute,
+      ...recordActsForPerson(declarations, registered, name),
+    });
     if (registered.ownerAgentId === fixed.agentId && registered.shortName !== undefined) {
       pushPrivateArray(aliases, {
         name,
@@ -374,52 +420,55 @@ export function createExecutorProjectToolOperations(
   const signal = options.scope.signal;
   const assertScope = options.scope.assertActive;
   const assertActive = () => apply(assertScope, options.scope, []);
-  let described = false;
-  operations.set(TOOL_ALIASES_OPERATION, {
-    mode: "unary",
-    handle(value, context) {
-      parseExecutorToolData(getExecutorToolEmptySchema(), value);
-      assertActive();
-      signal.throwIfAborted();
-      context.signal.throwIfAborted();
-      if (
-        described || context.deadline <= Date.now() ||
-        binding.allocationId !== context.binding.allocationId ||
-        binding.invocationId !== context.binding.invocationId ||
-        binding.generation !== context.binding.generation
-      ) {
-        throw new TypeError("Project tool metadata is unavailable");
-      }
-      described = true;
-      return parseExecutorToolData(getAliasesSchema(), { agentId: fixed.agentId, aliases });
-    },
-  });
+  const scope = { binding, signal, assertActive };
+  operations.set(
+    TOOL_ALIASES_OPERATION,
+    describeOnce(
+      scope,
+      "Project tool metadata is unavailable",
+      () => parseExecutorToolData(getAliasesSchema(), { agentId: fixed.agentId, aliases }),
+    ),
+  );
   // A separate operation, so a host or executor one version apart never sees an unknown field.
-  let declared = false;
-  operations.set(PROJECT_PERSON_ACTION_DECLARATIONS, {
-    mode: "unary",
-    handle(value, context) {
-      parseExecutorToolData(getExecutorToolEmptySchema(), value);
-      assertActive();
-      signal.throwIfAborted();
-      context.signal.throwIfAborted();
-      if (
-        declared || context.deadline <= Date.now() ||
-        binding.allocationId !== context.binding.allocationId ||
-        binding.invocationId !== context.binding.invocationId ||
-        binding.generation !== context.binding.generation
-      ) {
-        throw new TypeError("Project person action declarations are unavailable");
-      }
-      declared = true;
-      return parseProjectPersonActionDeclarations({ tools: declarations });
-    },
-  });
+  operations.set(
+    PROJECT_PERSON_ACTION_DECLARATIONS,
+    describeOnce(
+      scope,
+      "Project person action declarations are unavailable",
+      () => parseProjectPersonActionDeclarations({ tools: declarations }),
+    ),
+  );
   operations.set(PROJECT_TOOL_APPROVAL_DECISION, approvalReceiver.operation);
   operations.set(PROJECT_TOOL_APPROVAL_REQUEST, approvalReceiver.requestOperation);
   operations.set(PROJECT_PERSON_ACTION_REQUEST, personActionReceiver.requestOperation);
   operations.set(PROJECT_PERSON_ACTION_RESULT, personActionReceiver.resultOperation);
   return operations;
+}
+
+/** What each project tool declared in `actsForPerson`, keyed by tool, as the executor reports it. */
+async function readDeclarations(
+  channel: ExecutorChannel,
+  catalog: ReadonlyMap<string, unknown>,
+  signal: AbortSignal,
+): Promise<Map<string, Set<string>>> {
+  let reported: unknown;
+  try {
+    reported = await channel.request(PROJECT_PERSON_ACTION_DECLARATIONS, {}, { signal });
+  } catch {
+    // An executor without person actions has no such operation: its tools get no asPerson.
+    signal.throwIfAborted();
+    reported = { tools: [] };
+  }
+  const declared = createPrivateMap<string, Set<string>>();
+  const declarations = parseProjectPersonActionDeclarations(reported).tools;
+  for (let index = 0; index < declarations.length; index++) {
+    const entry = declarations[index]!;
+    if (declared.has(entry.name) || !catalog.has(entry.name)) {
+      throw new TypeError("Invalid project person action declarations");
+    }
+    declared.set(entry.name, createPrivateSet(entry.capabilities));
+  }
+  return declared;
 }
 
 /** Trusted peer adapter. Peer metadata never enlarges the invocation's tool grant. */
@@ -524,25 +573,10 @@ export async function createExecutorProjectToolSource(
   }
   // What each tool declared, recorded before any call. The API checks the release's own record.
   // Read only by a host that can act for the person, on a channel with room for the handshake.
-  const declared = createPrivateMap<string, Set<string>>();
-  if (options.personActions && admission.supportsPersonActions) {
-    let reported: unknown;
-    try {
-      reported = await channel.request(PROJECT_PERSON_ACTION_DECLARATIONS, {}, { signal });
-    } catch {
-      // An executor without person actions has no such operation: its tools get no asPerson.
-      reported = { tools: [] };
-    }
-    check();
-    const declarations = parseProjectPersonActionDeclarations(reported).tools;
-    for (let index = 0; index < declarations.length; index++) {
-      const entry = declarations[index]!;
-      if (declared.has(entry.name) || !catalog.has(entry.name)) {
-        throw new TypeError("Invalid project person action declarations");
-      }
-      declared.set(entry.name, createPrivateSet(entry.capabilities));
-    }
-  }
+  const declared = options.personActions && admission.supportsPersonActions
+    ? await readDeclarations(channel, catalog, signal)
+    : createPrivateMap<string, Set<string>>();
+  check();
   return freeze({
     id: EXECUTOR_PROJECT_TOOL_SOURCE_ID,
     aliasMetadataBytes,
