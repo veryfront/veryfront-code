@@ -13,6 +13,11 @@ import {
   parseDiscoveryData,
 } from "./executor-discovery-schema.ts";
 
+function isPathMap(value: unknown): value is Record<string, boolean> {
+  return !!value && typeof value === "object" && !Array.isArray(value) &&
+    Object.values(value).every((flag) => typeof flag === "boolean");
+}
+
 /**
  * Independently project a single default agent without importing project code.
  * The caller must separately authenticate source, SDK resolution and environment.
@@ -33,7 +38,8 @@ export async function projectDeclarativeAgent(
   if (
     typeof id !== "string" || id !== agentId || typeof system !== "string" ||
     typeof model !== "string" ||
-    !(knowledge === undefined || knowledge === false || typeof knowledge === "string") ||
+    !(knowledge === undefined || knowledge === false || typeof knowledge === "string" ||
+      isPathMap(knowledge)) ||
     Object.keys(snapshot).some((k) => !["id", "system", "model", "knowledge"].includes(k))
   ) throw new Error("Unsupported declarative agent");
   const agent = createEphemeralAgent({ id, system, model, knowledge });
@@ -42,7 +48,13 @@ export async function projectDeclarativeAgent(
     await createRuntimeAgentDefinitionFromAgent(agent),
     true,
   );
-  if (definition.id !== agentId || definition.knowledge !== knowledge) {
+  if (
+    definition.id !== agentId ||
+    !isDeepStrictEqual(
+      snapshotOwnDataRecords(definition.knowledge),
+      snapshotOwnDataRecords(knowledge),
+    )
+  ) {
     throw new Error("Agent projection changed");
   }
   // Compare exactly what discovery transmits, including omitted optional fields.

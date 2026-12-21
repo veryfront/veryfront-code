@@ -122,3 +122,49 @@ Deno.test("declarative projection refuses inherited or accessor grants and respe
   await assertRejects(() => load(source, Object.create({ ENABLE_READ: "1" })));
   await assertRejects(() => load(source, {}, AbortSignal.abort()));
 });
+
+Deno.test("declarative selectors preserve exclusions before overrides", async () => {
+  const rule = { "knowledge/**": true, "knowledge/private/**": false };
+  const expression = JSON.stringify(rule);
+  const instance = agent({
+    id: "reader",
+    system: "Synthetic",
+    model: "openai/synthetic",
+    knowledge: rule,
+  });
+  const wire = JSON.parse(JSON.stringify(await createRuntimeAgentDefinitionFromAgent(instance)));
+  const conditional = source.replace('"knowledge/allowed/**"', expression);
+  const direct = source.replace(
+    'getEnv("ENABLE_READ") ? "knowledge/allowed/**" : false',
+    expression,
+  );
+  for (const projected of [await load(direct), await load(conditional, { ENABLE_READ: "yes" })]) {
+    const selector = projected.verify(wire);
+    assertEquals(selector, readAgentSelectorObservation(instance));
+    assertEquals(selector?.excludes, ["knowledge/private/**"]);
+    assertThrows(() => projected.verify({ ...wire, knowledge: { "knowledge/**": true } }));
+    assertThrows(() =>
+      projected.verify({ ...wire, knowledge: { ...rule, "knowledge/private/**": true } })
+    );
+  }
+  const denied = await load(conditional);
+  assertThrows(() => denied.verify(wire));
+});
+
+Deno.test("invalid selector maps are refused even in an inactive branch", async () => {
+  for (
+    const entry of [
+      '"knowledge/**":true,"knowledge/**":false',
+      '"knowledge/**":true,...{}',
+      'get "knowledge/**"(){return true}',
+      '["knowledge/**"]:true',
+      '"knowledge/**":getEnv("OTHER")',
+      '"__proto__":false',
+      '"knowledge/**":"true"',
+      '"../private":true',
+      '"./knowledge/**":false,"knowledge/**":true',
+      '"knowledge/\\u0000":true',
+      '"knowledge/\\u007f":true',
+    ]
+  ) await assertRejects(() => load(source.replace('"knowledge/allowed/**"', "{" + entry + "}")));
+});
