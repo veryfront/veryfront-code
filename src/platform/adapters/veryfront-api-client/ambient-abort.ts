@@ -8,9 +8,10 @@ import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
  * retrying long after the caller has given up. Running the lookup inside this
  * scope lets the API client abort those requests when the caller does.
  *
- * Work that is shared between requests (in-flight dedupe) must run through
- * `runWithoutAmbientAbortSignal` so one caller's abort cannot cancel it for
- * the callers that joined it.
+ * Shared work uses its own reference-counted signal in this scope. Each
+ * caller joins with its signal; the physical operation aborts only when its
+ * last waiter leaves. Independent background work uses
+ * `runWithoutAmbientAbortSignal` so it does not inherit a caller's deadline.
  */
 const storage = new AsyncLocalStorage<AbortSignal | null>();
 

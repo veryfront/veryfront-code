@@ -1,3 +1,8 @@
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+  runWithoutAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { Buffer } from "node:buffer";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
@@ -1084,7 +1089,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   private readonly statOps: StatOperations;
   private initialized = false;
   private initializationFlight: SharedInitialization | null = null;
-  private exactReadInitializationPromise: Promise<void> | null = null;
+  private exactReadInitializationFlight: SharedInitialization | null = null;
   private exactReadInitializationGeneration = 0;
 
   /** Resolves when file list initialization is complete (for coordinating reads) */
@@ -1093,6 +1098,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
   // Resolves with the files it fetched, so a caller that waited does not have
   // to depend on the cache write having succeeded -- writes are skipped
   // entirely when caching is disabled, and can fail on a backend cache.
+  private fileListWarmupFlight:
+    | SharedInitialization<Array<{ path: string; content?: string }> | null>
+    | null = null;
   private fileListWarmupPromise: Promise<Array<{ path: string; content?: string }> | null> | null =
     null;
   private fileListWarmupKey: string | null = null;
@@ -1329,9 +1337,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
     }
 
     if (files === undefined) {
+      const previousWarmup = this.fileListWarmupFlight;
+      if (previousWarmup && isSharedInitializationAborted(previousWarmup)) {
+        await drainSharedInitialization(previousWarmup, resolveRequestSignal(undefined));
+      }
       this.scheduleFileListWarmup(missReason, cacheKey, effectiveContext);
       if (options.waitForWarmup) {
         files = await this.awaitFileListWarmup<T>(cacheKey) ?? files;
+      } else if (this.fileListWarmupFlight) {
+        ignorePromiseRejection(joinSharedInitialization(this.fileListWarmupFlight));
       }
     }
 
@@ -1406,7 +1420,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const warmupPromise = this.fileListWarmupPromise;
     if (!warmupPromise || this.fileListWarmupKey !== cacheKey) return undefined;
 
-    const fetched = await warmupPromise;
+    const flight = this.fileListWarmupFlight;
+    const fetched = flight
+      ? await joinSharedInitialization(flight, resolveRequestSignal(undefined))
+      : await warmupPromise;
     return fetched === null ? undefined : (fetched as T[]);
   }
 
@@ -1972,6 +1989,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #refreshBranchSnapshotAfterMiss(path: string, signal?: AbortSignal): Promise<void> {
+    signal = resolveRequestSignal(signal);
     throwIfAborted(signal);
     const recoveryScope = this.#getBranchMissRecoveryScope();
     let flight = this.branchMissRecoveryFlights.get(recoveryScope);
@@ -2040,7 +2058,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       try {
         await this.#refreshBranchSnapshotAfterMiss(path, options?.signal);
       } catch (refreshError) {
-        throwIfAborted(options?.signal);
+        throwIfAborted(resolveRequestSignal(options?.signal));
         this.branchMissRecoveryFailures.set(recoveryKey, currentTime());
         logger.warn("Branch snapshot recovery failed after result miss", {
           path: this.normalizer.normalize(path),
@@ -2080,7 +2098,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       try {
         await this.#refreshBranchSnapshotAfterMiss(path, options?.signal);
       } catch (refreshError) {
-        throwIfAborted(options?.signal);
+        throwIfAborted(resolveRequestSignal(options?.signal));
         this.branchMissRecoveryFailures.set(recoveryKey, currentTime());
         logger.warn("Branch snapshot recovery failed after not-found miss", {
           path: this.normalizer.normalize(path),
@@ -2148,147 +2166,157 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const warmupSnapshotVersion = this.#sourceSnapshotVersion;
     const warmupListing = this.#beginSourceListing();
     let warmupPromise: Promise<Array<{ path: string; content?: string }> | null> | null = null;
-    warmupPromise = (async () => {
-      try {
-        const existing = await this.cache.getAsync<Array<{ path: string; content?: string }>>(
-          effectiveCacheKey,
-        );
-
-        if (existing !== undefined) {
-          logger.debug("Skipping file list warmup because cache is already populated", {
-            reason,
-            cacheKey: effectiveCacheKey,
-            fileCount: existing.length,
-          });
-          return existing;
-        }
-
-        logger.debug("Starting file list warmup", {
-          reason,
-          cacheKey: effectiveCacheKey,
-          sourceType: warmupContext.sourceType,
-          branch: warmupContext.branch,
-          environmentName: warmupContext.environmentName,
-          releaseId: warmupContext.releaseId,
-        });
-
-        const fetchedListing = await this.#fetchSourceListing(warmupContext);
-        let files = fetchedListing.files;
-        let listing = fetchedListing;
-
-        // A WebSocket snapshot can land while this fetch is open. Publishing
-        // the pre-poke listing would roll both the cache and this caller's
-        // answer back to the older draft, so the write is serialized against
-        // snapshot mutations and stands down when one won the race.
-        const applied = await this.#runSourceSnapshotMutation(async () => {
-          const isSnapshotSuperseded = () =>
-            this.contentContext !== warmupBaseContext ||
-            this.#getCurrentSourceSnapshotIdentity() !== warmupIdentity ||
-            this.#sourceSnapshotVersion !== warmupSnapshotVersion;
-          if (isSnapshotSuperseded()) {
-            return false;
-          }
-
-          files = this.#overlayReservedDataPatches(files, warmupListing);
-          listing = { ...fetchedListing, files };
-          const sourceChanged = this.#sourceSnapshotFiles === undefined
-            ? this.hasAppliedSourceSnapshot
-            : !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
-          if (sourceChanged) {
-            // Route discovery reads the persistent `stat:` and `dir:` tiers
-            // before either in-memory structure is rebuilt, so clearing memory
-            // alone would leave a stale listing -- or a negative
-            // `stat:...:resolve` sentinel -- answering with the pre-edit file
-            // set until those entries expired. Drop them before the new
-            // snapshot is published rather than after, so no read can observe
-            // the new generation while the old derived entries still stand.
-            await this.statOps.dropCachedResolutions(() =>
-              IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
-                this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
-                this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
-                this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
-                this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
-              ]])
-            );
-            if (isSnapshotSuperseded()) {
-              return false;
-            }
-            await this.#invalidateDerivedSourceCaches();
-            if (isSnapshotSuperseded()) {
-              return false;
-            }
-          }
-
-          await this.#storeFileList(effectiveCacheKey, listing);
-          // A poke can advance the generation while a distributed cache write
-          // is pending. Remove the value that just landed before releasing the
-          // mutation lock, so neither this waiter nor a later read sees it.
-          if (isSnapshotSuperseded()) {
-            await this.cache.deleteAsync(effectiveCacheKey);
-            return false;
-          }
-          // A successful warmup is a newly observed source snapshot even when
-          // no poke advanced the generation. Publish that generation before
-          // retaining the list so in-memory indexes rebuild from these bytes.
-          this.#markSourceSnapshotChanged(files, warmupIdentity);
-          this.#noteListingApplied(warmupListing);
-          if (sourceChanged) {
-            this.statOps.clearIndex();
-            this.dirOps.clearTree();
-          }
-          this.retainFileList(effectiveCacheKey, files, warmupListing);
-          return true;
-        });
-
-        if (!applied) {
-          logger.debug("Discarding file list warmup superseded by a newer source snapshot", {
-            reason,
-            cacheKey: effectiveCacheKey,
-          });
-
-          // Answer with the snapshot that superseded this fetch rather than
-          // the listing it carries, so the caller stays as fresh as the poke.
-          return await this.cache.getAsync<Array<{ path: string; content?: string }>>(
+    const flight = startSharedInitialization((sharedSignal) =>
+      runWithAmbientAbortSignal(sharedSignal, async () => {
+        try {
+          const existing = await this.cache.getAsync<Array<{ path: string; content?: string }>>(
             effectiveCacheKey,
-          ) ?? this.readRetainedFileList<{ path: string; content?: string }>(effectiveCacheKey) ??
-            null;
+          );
+
+          if (existing !== undefined) {
+            logger.debug("Skipping file list warmup because cache is already populated", {
+              reason,
+              cacheKey: effectiveCacheKey,
+              fileCount: existing.length,
+            });
+            return existing;
+          }
+
+          logger.debug("Starting file list warmup", {
+            reason,
+            cacheKey: effectiveCacheKey,
+            sourceType: warmupContext.sourceType,
+            branch: warmupContext.branch,
+            environmentName: warmupContext.environmentName,
+            releaseId: warmupContext.releaseId,
+          });
+
+          const fetchedListing = await this.#fetchSourceListing(warmupContext, sharedSignal);
+          let files = fetchedListing.files;
+          let listing = fetchedListing;
+
+          // A WebSocket snapshot can land while this fetch is open. Publishing
+          // the pre-poke listing would roll both the cache and this caller's
+          // answer back to the older draft, so the write is serialized against
+          // snapshot mutations and stands down when one won the race.
+          const applied = await this.#runSourceSnapshotMutation(async () => {
+            const isSnapshotSuperseded = () =>
+              this.contentContext !== warmupBaseContext ||
+              this.#getCurrentSourceSnapshotIdentity() !== warmupIdentity ||
+              this.#sourceSnapshotVersion !== warmupSnapshotVersion;
+            if (isSnapshotSuperseded()) {
+              return false;
+            }
+
+            files = this.#overlayReservedDataPatches(files, warmupListing);
+            listing = { ...fetchedListing, files };
+            const sourceChanged = this.#sourceSnapshotFiles === undefined
+              ? this.hasAppliedSourceSnapshot
+              : !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
+            if (sourceChanged) {
+              // Route discovery reads the persistent `stat:` and `dir:` tiers
+              // before either in-memory structure is rebuilt, so clearing memory
+              // alone would leave a stale listing -- or a negative
+              // `stat:...:resolve` sentinel -- answering with the pre-edit file
+              // set until those entries expired. Drop them before the new
+              // snapshot is published rather than after, so no read can observe
+              // the new generation while the old derived entries still stand.
+              await this.statOps.dropCachedResolutions(() =>
+                IntrinsicReflectApply(PromiseAll, IntrinsicPromise, [[
+                  this.cache.deleteByPrefixAsync(buildFileCacheKeyPrefix(warmupContext)),
+                  this.cache.deleteByPrefixAsync(buildStatCacheKeyPrefix(warmupContext)),
+                  this.cache.deleteByPrefixAsync(buildDirCacheKeyPrefix(warmupContext)),
+                  this.cache.deleteByPrefixAsync(buildFileListCacheKey(warmupContext)),
+                ]])
+              );
+              if (isSnapshotSuperseded()) {
+                return false;
+              }
+              await this.#invalidateDerivedSourceCaches();
+              if (isSnapshotSuperseded()) {
+                return false;
+              }
+            }
+
+            await this.#storeFileList(effectiveCacheKey, listing);
+            // A poke can advance the generation while a distributed cache write
+            // is pending. Remove the value that just landed before releasing the
+            // mutation lock, so neither this waiter nor a later read sees it.
+            if (isSnapshotSuperseded()) {
+              await this.cache.deleteAsync(effectiveCacheKey);
+              return false;
+            }
+            // A successful warmup is a newly observed source snapshot even when
+            // no poke advanced the generation. Publish that generation before
+            // retaining the list so in-memory indexes rebuild from these bytes.
+            this.#markSourceSnapshotChanged(files, warmupIdentity);
+            this.#noteListingApplied(warmupListing);
+            if (sourceChanged) {
+              this.statOps.clearIndex();
+              this.dirOps.clearTree();
+            }
+            this.retainFileList(effectiveCacheKey, files, warmupListing);
+            return true;
+          });
+
+          if (!applied) {
+            logger.debug("Discarding file list warmup superseded by a newer source snapshot", {
+              reason,
+              cacheKey: effectiveCacheKey,
+            });
+
+            // Answer with the snapshot that superseded this fetch rather than
+            // the listing it carries, so the caller stays as fresh as the poke.
+            return await this.cache.getAsync<Array<{ path: string; content?: string }>>(
+              effectiveCacheKey,
+            ) ?? this.readRetainedFileList<{ path: string; content?: string }>(effectiveCacheKey) ??
+              null;
+          }
+
+          const fileSummary = summarizeFileList(files);
+
+          if (fileSummary.sourceFilesWithContent > 0 && this.shouldBackgroundPregenerateStyles()) {
+            ignorePromiseRejection(this.triggerCSSPregeneration(files));
+          }
+
+          logger.debug("File list warmup complete", {
+            reason,
+            cacheKey: effectiveCacheKey,
+            totalFiles: files.length,
+            filesWithContent: files.filter((file) => file.content).length,
+          });
+
+          return files;
+        } catch (error) {
+          if (sharedSignal.aborted) throw error;
+          logger.warn("File list warmup failed", {
+            reason,
+            cacheKey: effectiveCacheKey,
+            error: error instanceof Error ? error.message : String(error),
+          });
+
+          return null;
+        } finally {
+          if (warmupPromise && this.fileListWarmupPromise === warmupPromise) {
+            this.fileListWarmupFlight = null;
+            this.fileListWarmupPromise = null;
+            this.fileListWarmupKey = null;
+          }
         }
-
-        const fileSummary = summarizeFileList(files);
-
-        if (fileSummary.sourceFilesWithContent > 0 && this.shouldBackgroundPregenerateStyles()) {
-          ignorePromiseRejection(this.triggerCSSPregeneration(files));
-        }
-
-        logger.debug("File list warmup complete", {
-          reason,
-          cacheKey: effectiveCacheKey,
-          totalFiles: files.length,
-          filesWithContent: files.filter((file) => file.content).length,
-        });
-
-        return files;
-      } catch (error) {
-        logger.warn("File list warmup failed", {
-          reason,
-          cacheKey: effectiveCacheKey,
-          error: error instanceof Error ? error.message : String(error),
-        });
-
-        return null;
-      } finally {
-        if (warmupPromise && this.fileListWarmupPromise === warmupPromise) {
-          this.fileListWarmupPromise = null;
-          this.fileListWarmupKey = null;
-        }
-      }
-    })();
+      })
+    );
+    warmupPromise = flight.promise;
+    this.fileListWarmupFlight = flight;
 
     this.fileListWarmupPromise = warmupPromise;
     this.fileListWarmupKey = effectiveCacheKey;
-    // That collaborator only needs completion, not the payload.
+    // This observer only needs completion. Consume its rejection independently;
+    // callers still receive cancellation through the owned warmup flight.
     this.readOps.setFileListReadyPromise(
-      IntrinsicReflectApply(PromisePrototypeThen, warmupPromise, [() => undefined]) as Promise<
+      IntrinsicReflectApply(PromisePrototypeThen, warmupPromise, [
+        () => undefined,
+        () => undefined,
+      ]) as Promise<
         void
       >,
     );
@@ -2907,6 +2935,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       const listing = { ...fetchedListing, files };
       const sourceChanged = !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
       if (sourceChanged) {
+        this.fileListWarmupFlight = null;
         this.fileListWarmupPromise = null;
         this.fileListWarmupKey = null;
         this.clearRetainedFileList();
@@ -3016,7 +3045,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
       if (signal) {
         await this.#performSourceSnapshotRefresh(reason, signal);
       } else {
-        this.sourceSnapshotRefreshPromise ??= this.#performSourceSnapshotRefresh(reason);
+        this.sourceSnapshotRefreshPromise ??= runWithoutAmbientAbortSignal(() =>
+          this.#performSourceSnapshotRefresh(reason)
+        );
         const refresh = this.sourceSnapshotRefreshPromise;
 
         try {
@@ -3323,8 +3354,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.dirOps.clearTree();
     this.initialized = false;
     cancelSharedInitialization(this.initializationFlight ?? undefined);
-    this.exactReadInitializationPromise = null;
+    cancelSharedInitialization(this.fileListWarmupFlight ?? undefined);
+    cancelSharedInitialization(this.exactReadInitializationFlight ?? undefined);
+    this.exactReadInitializationFlight = null;
     this.exactReadInitializationGeneration++;
+    this.fileListWarmupFlight = null;
     this.fileListWarmupPromise = null;
     this.fileListWarmupKey = null;
     this.clearRetainedFileList();
@@ -3463,6 +3497,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.readOps.clearFileListIndex();
     this.statOps.clearIndex();
     this.dirOps.clearTree();
+    this.fileListWarmupFlight = null;
     this.fileListWarmupPromise = null;
     this.fileListWarmupKey = null;
     this.#clearBranchMissRecoveryFlights();
@@ -3548,6 +3583,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // happen to agree on those three values would serve each other's file
       // contents -- and cache them under the new context's key.
       this.readOps.clearFileListIndex();
+      this.fileListWarmupFlight = null;
       this.fileListWarmupPromise = null;
       this.fileListWarmupKey = null;
       this.clearRetainedFileList();
@@ -3587,6 +3623,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #ensureInitialized(signal?: AbortSignal): Promise<boolean> {
+    signal = resolveRequestSignal(signal);
     throwIfAborted(signal);
     if (this.initialized) return false;
     await this.initialize(signal);
@@ -3594,37 +3631,49 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #ensureExactReadInitialized(): Promise<void> {
+    const signal = resolveRequestSignal(undefined);
+    throwIfAborted(signal);
+    const previous = this.exactReadInitializationFlight;
+    if (previous && isSharedInitializationAborted(previous)) {
+      await drainSharedInitialization(previous, signal);
+    }
     if (this.client.isInitialized() && this.contentContext) return;
-    if (this.exactReadInitializationPromise) {
-      await this.exactReadInitializationPromise;
-      return;
+    if (!this.exactReadInitializationFlight) {
+      const generation = ++this.exactReadInitializationGeneration;
+      const flight = startSharedInitialization((sharedSignal) =>
+        runWithAmbientAbortSignal(sharedSignal, async () => {
+          await this.client.initialize(sharedSignal);
+          if (!this.contentContext) {
+            this.setContentContext(
+              await resolveContentContext(
+                this.client,
+                this.contentSource,
+                this.projectSlug,
+                sharedSignal,
+              ),
+            );
+          }
+          if (!this.contentContext) {
+            throw toError(
+              createError({
+                type: "config",
+                message: "Veryfront adapter content context resolution failed",
+              }),
+            );
+          }
+        })
+      );
+      this.exactReadInitializationFlight = flight;
+      onSharedInitializationSettled(flight, () => {
+        if (
+          this.exactReadInitializationGeneration === generation &&
+          this.exactReadInitializationFlight === flight
+        ) {
+          this.exactReadInitializationFlight = null;
+        }
+      });
     }
-
-    const generation = ++this.exactReadInitializationGeneration;
-    const initialization = (async () => {
-      await this.client.initialize();
-      if (!this.contentContext) {
-        this.setContentContext(
-          await resolveContentContext(this.client, this.contentSource, this.projectSlug),
-        );
-      }
-      if (!this.contentContext) {
-        throw toError(
-          createError({
-            type: "config",
-            message: "Veryfront adapter content context resolution failed",
-          }),
-        );
-      }
-    })();
-    this.exactReadInitializationPromise = initialization;
-    try {
-      await initialization;
-    } finally {
-      if (this.exactReadInitializationGeneration === generation) {
-        this.exactReadInitializationPromise = null;
-      }
-    }
+    await joinSharedInitialization(this.exactReadInitializationFlight, signal);
   }
 
   /**

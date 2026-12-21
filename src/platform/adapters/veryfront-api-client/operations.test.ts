@@ -2038,7 +2038,12 @@ describe("VeryfrontAPIOperations", () => {
           seen.push(init?.signal);
           return Promise.resolve(
             new Response(
-              JSON.stringify({ data: [], page_info: {}, release_id: "r", release_version: "1" }),
+              JSON.stringify({
+                data: [],
+                page_info: { self: null, first: null, next: null, prev: null },
+                release_id: "r",
+                release_version: "1",
+              }),
               {
                 status: 200,
                 headers: { "Content-Type": "application/json" },
@@ -2054,6 +2059,7 @@ describe("VeryfrontAPIOperations", () => {
         () => runWithoutAmbientAbortSignal(() => createOps().listReleaseFiles("proj", "rel")),
       );
       assertEquals(seen.length, 1);
+      assertEquals(seen[0]?.aborted, false);
     });
   });
 });
