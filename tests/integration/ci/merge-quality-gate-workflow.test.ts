@@ -1424,7 +1424,7 @@ describe("trusted merge-group cancellation workflow", () => {
     }
   });
 
-  it("cancels only merge-group runs while preserving always aggregators", async () => {
+  it("admits trusted PR and merge-group cancellation while preserving always aggregators", async () => {
     const workflow = asRecord(
       parse(await readRepoFile(".github/workflows/cancel-failed-merge-group.yml")),
       "cancel workflow",
@@ -1434,7 +1434,35 @@ describe("trusted merge-group cancellation workflow", () => {
     const jobs = asRecord(workflow.jobs, "cancel jobs");
     assertEquals(Object.keys(jobs), ["cancel"]);
     const job = asRecord(jobs.cancel, "cancel job");
-    assertEquals(job.if, "${{ github.event_name == 'merge_group' }}");
+    for (
+      const event of [
+        "pull_request",
+        "merge_group",
+        "push",
+        "workflow_dispatch",
+        "pull_request_target",
+      ]
+    ) {
+      for (
+        const headRepo of [
+          "veryfront/veryfront-code",
+          "contributor/veryfront-code",
+          "",
+        ]
+      ) {
+        assertEquals(
+          evaluateWorkflowCondition(String(job.if), {
+            "github.event_name": event,
+            "github.repository": "veryfront/veryfront-code",
+            "github.event.pull_request.head.repo.full_name": headRepo,
+          }),
+          event === "merge_group" ||
+            (event === "pull_request" &&
+              headRepo === "veryfront/veryfront-code"),
+          `${event} from ${headRepo || "no PR"}`,
+        );
+      }
+    }
     assertEquals(job["timeout-minutes"], 2);
     assert(Array.isArray(job.steps));
     assertEquals(job.steps.length, 1);
