@@ -13,9 +13,10 @@ import { AnthropicProvider } from "./anthropic-provider.ts";
 const trustedAnthropicProvider = new AnthropicProvider();
 
 /** @internal Framework-owned factory captured before project code can replace provider methods. */
-export const createAnthropicProviderModel = trustedAnthropicProvider.createModel.bind(
-  trustedAnthropicProvider,
-);
+export const createAnthropicProviderModel: AnthropicProvider["createModel"] =
+  trustedAnthropicProvider.createModel.bind(
+    trustedAnthropicProvider,
+  );
 
 const extAnthropic: ExtensionFactory = () => {
   const provider = new AnthropicProvider();
