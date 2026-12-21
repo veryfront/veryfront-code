@@ -29,7 +29,8 @@ export function noteIsolatedRenderReadiness(input: IsolatedRenderSupportInput): 
     if (noted.has(key)) return Promise.resolve();
     check = isolatedRenderBlocker(input);
   } catch (error) {
-    return Promise.resolve(failed(error));
+    failed(error);
+    return Promise.resolve();
   }
   if (noted.size >= MAX_NOTED_PAGES) noted.clear();
   noted.add(key);
