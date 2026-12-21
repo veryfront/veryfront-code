@@ -85,7 +85,7 @@ jobs:
             exit 1
           fi
 
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ needs.public-analysis.result == 'skipped' && steps.checkout.outcome == 'success' }}
         with:
           languages: javascript-typescript
@@ -118,7 +118,7 @@ jobs:
       # SHA, and this run's moot-green could then satisfy a live entry. If the
       # queue's merge method ever changes, revisit this guard first.
       - id: analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: ${{ needs.public-analysis.result == 'skipped' && steps.checkout.outcome == 'success' }}
         continue-on-error: true
         with:
@@ -137,7 +137,7 @@ jobs:
         id: public-upload
         if: ${{ needs.public-analysis.result == 'success' && steps.public-download.outcome == 'success' }}
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: dist/codeql-results
           category: "/language:javascript-typescript"
