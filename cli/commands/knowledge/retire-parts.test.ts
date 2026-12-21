@@ -181,7 +181,7 @@ describe("retireObsoleteKnowledgeParts", () => {
         }),
       Error,
       "knowledge/moby-dick-part-3.md",
-    );
+    ) as Error;
     assertEquals(error.message.includes("403 Forbidden"), true);
     // Part 3 failed first, so part 2 is never deleted and the run stays contiguous.
     assertEquals(scope.deleted, []);
@@ -219,7 +219,7 @@ describe("retireObsoleteKnowledgeParts", () => {
         }),
       Error,
       "another run published it",
-    );
+    ) as Error;
     assertEquals(error.message.includes("knowledge/moby-dick-part-2.md"), true);
     assertEquals(scope.deleted, []);
   });

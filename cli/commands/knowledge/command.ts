@@ -1202,6 +1202,24 @@ export async function ingestResolvedSources(
   const queue: Array<
     { source: KnowledgeSource; index: number; document?: KnowledgeIngestDocument }
   > = sources.map((source, index) => ({ source, index }));
+
+  /**
+   * Drops the parts of this source still queued behind a document that failed.
+   *
+   * Retirement finds a previous split by probing its part positions in order and
+   * stops at the first one this source has no document for, so a hole in the
+   * published parts hides every part behind it from a later, shorter ingest.
+   * Publishing part 3 after part 2 failed opens exactly that hole, and the run
+   * reports success while part 3 keeps answering. Stopping the source at its
+   * first failure leaves a contiguous run instead, which the next ingest of this
+   * source finds whole. The other sources stay queued and are ingested as usual.
+   */
+  const dropRemainingParts = (position: number, index: number): void => {
+    let next = position + 1;
+    while (next < queue.length && queue[next]!.index === index) next++;
+    queue.splice(position + 1, next - position - 1);
+  };
+
   for (let position = 0; position < queue.length; position++) {
     const { source, index } = queue[position]!;
     // Set once a source turns out to need parts, so that part 1 reports its own position too.
@@ -1509,6 +1527,7 @@ export async function ingestResolvedSources(
       deps.signal?.throwIfAborted();
       const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, failureReason, published);
+      dropRemainingParts(position, index);
     }
   }
 

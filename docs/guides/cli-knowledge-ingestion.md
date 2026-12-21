@@ -53,6 +53,14 @@ another ingest republished in the meantime is refused rather than removed. A
 delete that fails fails that source's ingest and leaves the parts the run
 published in place; ingest the source again to retry.
 
+Finding the parts to retire relies on a split having no hole in it, so a part
+that fails to publish or index stops that source at that position: its later
+parts are not published, the source is reported as failed, and the other sources
+of the run are ingested as usual. Without that, a part published past the failed
+one would be invisible to the next, shorter ingest, which stops looking at the
+first position the source has no document for. Ingest the source again to
+publish the parts the failure left out.
+
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.
 

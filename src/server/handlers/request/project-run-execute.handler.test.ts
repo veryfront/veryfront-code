@@ -3332,6 +3332,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
                     headers: { "Content-Type": "application/octet-stream" },
                   });
                 }
+                // The source publishes one document, so the retirement probe of
+                // its next part position finds nothing to retire.
+                if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+                  return Response.json({ status: "absent" });
+                }
                 return await canonicalKnowledgePublicationResponse(
                   "knowledge/guide.md",
                   init,

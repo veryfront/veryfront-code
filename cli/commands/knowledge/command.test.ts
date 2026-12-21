@@ -9850,4 +9850,75 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+
+  it("stops a split at its first failed part instead of publishing behind the hole", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-hole-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const peerPath = join(tempDir, "whale.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+      // Long enough to need parts behind the one that fails below.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1200));
+      await Deno.writeTextFile(peerPath, "# Whale\n\nA short note that fits one document.\n");
+
+      const attempted: string[] = [];
+      const upload = scope.deps.uploadKnowledgeFile;
+      const split = await ingestResolvedSources(
+        [
+          createUploadSource("uploads/moby-dick.md", localPath),
+          createUploadSource("uploads/whale.md", peerPath),
+        ],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir,
+          runParser: runKnowledgeParser,
+          ...scope.deps,
+          uploadKnowledgeFile: (remotePath: string, localSourcePath: string) => {
+            attempted.push(remotePath);
+            return remotePath.endsWith("-part-2.md")
+              ? Promise.reject(new Error("503 Service Unavailable"))
+              : upload(remotePath, localSourcePath);
+          },
+        },
+      );
+
+      // Part 1 reports how many parts the source needs, so the run had parts
+      // behind the one that failed.
+      const splitCount = split.ingested[0]?.partCount ?? 1;
+      assert(splitCount >= 3, `expected a split of at least three parts, got ${splitCount}`);
+      // Parts 3 and up are never attempted, though the source needs them. A hole
+      // at position 2 would hide every part behind it from the retirement probe,
+      // which stops at the first position this source has no document for.
+      assertEquals(attempted, [
+        "knowledge/moby-dick.md",
+        "knowledge/moby-dick-part-2.md",
+        // Dropping the parts behind the hole drops this source's parts only:
+        // the next source of the run is ingested as usual.
+        "knowledge/whale.md",
+      ]);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+      assertEquals(split.ingested.map((entry) => entry.remotePath), [
+        "knowledge/moby-dick.md",
+        "knowledge/whale.md",
+      ]);
+      assertEquals(split.failed.length, 1);
+      assertEquals(split.failed[0]?.reason, "upload_error");
+      assertStringIncludes(split.failed[0]?.message ?? "", "503 Service Unavailable");
+
+      // The next ingest therefore sees a contiguous run and finds nothing stale:
+      // the shortened source publishes one document and retires nothing.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const single = await ingestInto(scope, outputDir, localPath);
+
+      assertEquals(single.failed, []);
+      assertEquals(single.ingested.map((entry) => entry.remotePath), ["knowledge/moby-dick.md"]);
+      assertEquals(single.ingested[0]?.retired, undefined);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
 });
