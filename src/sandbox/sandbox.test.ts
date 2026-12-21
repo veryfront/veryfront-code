@@ -6281,6 +6281,71 @@ describe("Sandbox", () => {
       });
       await assertRejects(() => sandbox.checkReadiness(), Error, "Invalid sandbox runtime check");
     });
+    it("reads a not-ready probe answered with 503 as a result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "provisioning", reason: "Starting runtime" }, 503),
+        jsonResponse({ ok: false, status: "running", reason: "Runtime restarting" }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      assertEquals(await sandbox.checkReadiness(), {
+        ok: false,
+        status: "provisioning",
+        reason: "Starting runtime",
+      });
+      assertEquals(await sandbox.checkHealth(), {
+        ok: false,
+        status: "running",
+        reason: "Runtime restarting",
+      });
+      assertEquals(fetchCalls.map((call) => new URL(call.url).pathname), [
+        "/sandboxes/existing/readyz",
+        "/sandboxes/existing/healthz",
+      ]);
+    });
+    it("rejects a 503 that carries a transport problem instead of a probe body", async () => {
+      mockFetch([
+        jsonResponse({
+          type: "https://api.veryfront.com/errors/service-unavailable",
+          title: "Service Unavailable",
+          status: 503,
+          slug: "service-unavailable",
+        }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "Sandbox request failed: 503");
+    });
+    it("rejects an oversized 503 body rather than buffering it as a probe result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "running", reason: "x".repeat(9 * 1024) }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "[truncated]");
+    });
+    it("rejects a probe answered with another error status", async () => {
+      mockFetch([jsonResponse({ ok: false, status: "running", reason: "Gateway" }, 502)]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkHealth(), Error, "Sandbox request failed: 502");
+    });
   });
 
   describe("properties", () => {
