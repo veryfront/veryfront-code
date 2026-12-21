@@ -76,7 +76,8 @@ export function createInstalledCanonicalAgentService(options: {
    * the service then neither advertises the publication protocol nor runs a
    * publication dispatch. When on, each publication run must carry the API's
    * signed binding to its execution home, publication access, release, agent
-   * and person.
+   * and person. It also records each tool call's admission with the API, so
+   * the call has a receipt for actions it takes for the person.
    */
   accountAgentPublications?: true;
   apiUrl: string;
@@ -304,7 +305,11 @@ export function createInstalledCanonicalAgentService(options: {
     clock: options.source.clock,
     resolveProvider: options.resolveProvider,
     onExecutionError: options.onExecutionError,
-    ...(accountAgentPublications ? { accountAgentPublications: true as const } : {}),
+    // Publication brokers admit each tool call with the API: `context.asPerson`
+    // needs its receipt. Single-project brokers keep their append shape.
+    ...(accountAgentPublications
+      ? { accountAgentPublications: true as const, toolCallAdmissions: true as const }
+      : {}),
     resolveIngressOptions: () => ({
       ...ingressOptions,
       expectedOwner: { scopeKind: "project", projectId: ingressOptions.projectId },
