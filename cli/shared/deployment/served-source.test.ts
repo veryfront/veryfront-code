@@ -80,6 +80,28 @@ describe("served source reconciliation", () => {
     assertEquals(result, "confirmed");
   });
 
+  it("keeps the validated fingerprint when a refresh read fails", async () => {
+    let probes = 0;
+    const result = await withMockFetch(() => {
+      probes++;
+      return Promise.resolve(
+        new Response("ready", {
+          headers: {
+            "x-veryfront-source-snapshot": probes === 1
+              ? "veryfront-source-snapshot-multiset-v1:older"
+              : beforePins,
+          },
+        }),
+      );
+    }, () =>
+      waitForServedSource(target, beforePins, {
+        timeoutMs: 100,
+        pollIntervalMs: 1,
+        refreshExpectedSnapshot: () => Promise.resolve(undefined),
+      }));
+    assertEquals(result, "confirmed");
+  });
+
   it("does not adopt a served fingerprint when the refreshed receipt mismatches", async () => {
     let reads = 0;
     const result = await withMockFetch(

@@ -2063,7 +2063,11 @@ export async function waitForServedSource(
         reconciledSnapshots.add(served);
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) return "unconfirmed";
-        expected = await options.refreshExpectedSnapshot(remainingMs) ?? null;
+        // `undefined` means the read itself failed (control-plane outage), which
+        // says nothing about the source: keep the expectation already proven.
+        // `null` means the branch no longer matches the receipt.
+        const refreshed = await options.refreshExpectedSnapshot(remainingMs);
+        if (refreshed !== undefined) expected = refreshed;
       }
       if (answered && served === expected && Date.now() <= deadline) return "confirmed";
     } catch {
