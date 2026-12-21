@@ -506,6 +506,7 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-ssg",
   "no-sync",
   "no-tui",
+  "no-upload-original",
   "okf-bundle",
   "open",
   "overwrite-local",

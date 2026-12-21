@@ -16,6 +16,7 @@ import { parseCliArgs } from "../../shared/args.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import {
   buildKnowledgeResource,
+  buildOriginalUploadPath,
   collectKnowledgeSources,
   createKnowledgeIngestResult,
   deriveKnowledgeRemotePath,
@@ -243,6 +244,19 @@ describe("knowledgeCommand", () => {
       const parsed = parseKnowledgeIngestArgs(parseCliArgs(argv));
       assertEquals(parsed.success, false);
     }
+  });
+
+  it("turns off the original upload with --no-upload-original before a source", () => {
+    const parsed = parseKnowledgeIngestArgs(
+      parseCliArgs(["knowledge", "ingest", "--no-upload-original", "doc.md"]),
+    );
+    assertEquals(parsed.success, true);
+    if (!parsed.success) return;
+    assertEquals(parsed.data.uploadOriginal, false);
+    assertEquals(parsed.data.sources, ["doc.md"]);
+
+    const defaults = parseKnowledgeIngestArgs(parseCliArgs(["knowledge", "ingest", "doc.md"]));
+    assertEquals(defaults.success && defaults.data.uploadOriginal, true);
   });
 
   it("rejects unusable ingest arguments as invalid-argument usage errors", async () => {
@@ -1004,8 +1018,11 @@ describe("ingestResolvedSources", () => {
       );
 
     await run();
-    assertEquals(uploads, [["uploads/q1.txt", "/workspace/contracts/q1.txt"]]);
-    assertEquals(inputs[0]!.resource, "uploads/q1.txt");
+    const uploadPath = await buildOriginalUploadPath(source);
+    assertEquals(uploadPath.startsWith("uploads/knowledge-originals/"), true);
+    assertEquals(uploadPath.endsWith("/q1.txt"), true);
+    assertEquals(uploads, [[uploadPath, "/workspace/contracts/q1.txt"]]);
+    assertEquals(inputs[0]!.resource, uploadPath);
     assertEquals(inputs[0]!.sourceKey, buildKnowledgeIngestIdentity(source).sourceKey);
 
     inputs.length = 0;
@@ -1013,6 +1030,16 @@ describe("ingestResolvedSources", () => {
     await run(false);
     assertEquals(uploads, []);
     assertEquals(inputs[0]!.resource, "/workspace/contracts/q1.txt");
+  });
+
+  it("gives local originals with the same name distinct upload paths, stable across re-ingest", async () => {
+    const first = await buildOriginalUploadPath({ localPath: "/workspace/customer-a/report.txt" });
+    const second = await buildOriginalUploadPath({ localPath: "/workspace/customer-b/report.txt" });
+    assertEquals(first === second, false);
+    assertEquals(
+      await buildOriginalUploadPath({ localPath: "/workspace/customer-a/./report.txt" }),
+      first,
+    );
   });
 
   it("fails the source without parsing when the original upload fails", async () => {

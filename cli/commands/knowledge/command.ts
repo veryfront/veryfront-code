@@ -6,17 +6,7 @@ type SafeParseResult<T> = { success: true; data: T } | {
   error: Error & { issues: unknown[] };
 };
 import { createFileSystem, getEnv } from "veryfront/platform";
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  join,
-  normalize,
-  relative,
-  resolve,
-  sep,
-} from "veryfront/platform/path";
+import { basename, dirname, extname, join, normalize, resolve } from "veryfront/platform/path";
 import { withSpan } from "veryfront/observability/otlp-setup";
 import { getErrorMessage } from "veryfront/errors";
 import { exitProcessAfterOutput } from "#cli/utils";
@@ -158,11 +148,19 @@ export type KnowledgeIngestExecutionOptions =
     uploadOriginal?: boolean;
   };
 
-/** Where a local original is stored in project uploads: its path under the input root, else its name. */
-export function buildOriginalUploadPath(source: { input: string; localPath: string }): string {
-  const rel = relative(resolve(source.input), resolve(source.localPath));
-  const inside = rel !== "" && rel !== "." && !rel.startsWith("..") && !isAbsolute(rel);
-  return `uploads/${(inside ? rel : basename(source.localPath)).split(sep).join("/")}`;
+/**
+ * Where a local original is stored in project uploads. The folder is a digest of the
+ * absolute path (the source key), so two sources never share an upload, and a
+ * re-ingest of the same file replaces only its own original.
+ */
+export async function buildOriginalUploadPath(source: { localPath: string }): Promise<string> {
+  const absolutePath = resolve(source.localPath);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(absolutePath));
+  const folder = Array.from(
+    new Uint8Array(digest).slice(0, 8),
+    (byte) => byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `uploads/knowledge-originals/${folder}/${basename(absolutePath)}`;
 }
 
 function createKnowledgeIngestEventLogger(): Logger | null {
@@ -1014,7 +1012,7 @@ export async function ingestResolvedSources(
       source.kind === "local" && deps.uploadOriginalFile && options.uploadOriginal !== false &&
       !options.okfBundle
     ) {
-      const uploadPath = buildOriginalUploadPath(source);
+      const uploadPath = await buildOriginalUploadPath(source);
       try {
         await deps.uploadOriginalFile(uploadPath, source.localPath);
         originalResources.set(source, uploadPath);
