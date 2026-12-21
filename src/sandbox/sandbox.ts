@@ -254,12 +254,12 @@ export class Sandbox {
 
   /** Check runtime health without recording activity. */
   async checkHealth(): Promise<SandboxRuntimeCheck> {
-    return parseSandboxRuntimeCheck(await this.#requestControlPlane("/healthz"));
+    return await this.#requestProbe("/healthz");
   }
 
   /** Check command readiness without recording activity. */
   async checkReadiness(): Promise<SandboxRuntimeCheck> {
-    return parseSandboxRuntimeCheck(await this.#requestControlPlane("/readyz"));
+    return await this.#requestProbe("/readyz");
   }
 
   /** Get environment variable names with redacted values. */
@@ -309,6 +309,15 @@ export class Sandbox {
       getSandboxAuthToken(this),
       `/sandboxes/${encodeURIComponent(state.sessionId)}${path}`,
       init,
+    );
+  }
+
+  #requestProbe(path: "/healthz" | "/readyz"): Promise<SandboxRuntimeCheck> {
+    const state = getSandboxPrivateState(this);
+    return requestSandboxProbe(
+      state.apiUrl,
+      getSandboxAuthToken(this),
+      `/sandboxes/${encodeURIComponent(state.sessionId)}${path}`,
     );
   }
 
@@ -747,4 +756,39 @@ async function requestSandboxControlPlane(
     throw await createSandboxHttpError(response, "Sandbox request failed", init?.signal);
   }
   return response.json();
+}
+
+/**
+ * A probe reports "not ready" as a result, not as a transport failure. A not-ready sandbox is
+ * answered with 503 carrying the same typed probe body, so the body decides before the status
+ * does. A 503 carrying anything else -- a Problem JSON from an unreachable runtime, an error
+ * page -- is still a transport failure, and so is every other error status.
+ */
+async function requestSandboxProbe(
+  apiUrl: string,
+  authToken: string,
+  path: string,
+): Promise<SandboxRuntimeCheck> {
+  const response = await fetchSandboxUrl(`${apiUrl}${path}`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (response.ok) return parseSandboxRuntimeCheck(await response.json());
+  if (response.status === 503) {
+    // Read a copy so an unusable body still shapes the transport error from the original.
+    const check = await readSandboxRuntimeCheck(response.clone());
+    if (check) return check;
+  }
+  throw await createSandboxHttpError(response, "Sandbox request failed");
+}
+
+/** Decode a typed probe body, or report none when the payload is not one. */
+async function readSandboxRuntimeCheck(
+  response: Response,
+): Promise<SandboxRuntimeCheck | undefined> {
+  try {
+    return parseSandboxRuntimeCheck(await response.json());
+  } catch (_) {
+    /* expected: a 503 without a probe body is a transport failure, not a readiness result */
+    return undefined;
+  }
 }
