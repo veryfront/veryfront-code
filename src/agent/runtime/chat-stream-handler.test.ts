@@ -5206,3 +5206,235 @@ describe("native provider authentication failures", () => {
     }
   });
 });
+
+describe("stream first-token timing", () => {
+  function createRecordingSpan(): { span: Span; attributes: Record<string, unknown> } {
+    const attributes: Record<string, unknown> = {};
+    const span: Span = {
+      setAttribute(key, value) {
+        attributes[key] = value;
+        return span;
+      },
+      setAttributes(values) {
+        Object.assign(attributes, values);
+        return span;
+      },
+      setStatus() {
+        return span;
+      },
+      recordException() {},
+      addEvent() {
+        return span;
+      },
+      end() {},
+      spanContext(): SpanContext {
+        return {
+          traceId: "00000000000000000000000000000003",
+          spanId: "0000000000000003",
+          traceFlags: 1,
+        };
+      },
+      updateName() {},
+    };
+    setGlobalTracerProvider({
+      getTracer() {
+        return {
+          startSpan() {
+            return span;
+          },
+          startActiveSpan<T>(
+            _name: string,
+            optionsOrFn:
+              | { kind?: number; attributes?: Record<string, AttributeValue> }
+              | ((span: Span) => T),
+            contextOrFn?: unknown,
+            fn?: (span: Span) => T,
+          ): T {
+            if (typeof optionsOrFn === "function") return optionsOrFn(span);
+            if (typeof contextOrFn === "function") return (contextOrFn as (span: Span) => T)(span);
+            return fn!(span);
+          },
+        };
+      },
+    });
+    return { span, attributes };
+  }
+
+  function assertFirstTokenTiming(attributes: Record<string, unknown>, mode: string): void {
+    const timeToFirstToken = attributes["gen_ai.server.time_to_first_token"];
+    assertEquals(
+      typeof timeToFirstToken,
+      "number",
+      `${mode} mode records the seconds to the first generated token`,
+    );
+    assert(
+      (timeToFirstToken as number) >= 0,
+      `${mode} mode records a non-negative time to first token`,
+    );
+    const timeToFirstChunk = attributes["stream.time_to_first_chunk_ms"];
+    assertEquals(
+      typeof timeToFirstChunk,
+      "number",
+      `${mode} mode records the milliseconds to the first stream chunk`,
+    );
+    assert(
+      (timeToFirstChunk as number) >= 0,
+      `${mode} mode records a non-negative time to first chunk`,
+    );
+  }
+
+  it("records the time to the first token on the legacy model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy");
+  });
+
+  it("records the time to the first token on the active model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "active");
+  });
+
+  it("records a reasoning delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "reasoning-start", id: "r1" },
+          { type: "reasoning-delta", id: "r1", delta: "thinking" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy reasoning");
+  });
+
+  it("records the first chunk but no first token when the model emits none", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("records the first chunk of an active stream that yields no frame", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    // A provider error settles the outcome without yielding a lifecycle frame,
+    // so the measurement has to come from the raw provider part.
+    await assertRejects(() =>
+      processStream(
+        createRuntimeStreamSource(() =>
+          createMockResult([
+            { type: "error", error: new Error("provider refused the stream") },
+          ])
+        ),
+        createStreamState(),
+        controller,
+        encoder,
+        "text-1",
+        { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+      )
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty active-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty legacy-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "reasoning-delta", id: "r1", delta: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+});

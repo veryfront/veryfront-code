@@ -93,6 +93,25 @@ describe("observability/telemetry-error", () => {
     );
   });
 
+  it("preserves numeric GenAI token latency measures while redacting token secrets", () => {
+    const attributes: Record<string, TelemetryAttributeValue> = {
+      "gen_ai.server.time_to_first_token": 0.42,
+      "gen_ai.server.time_per_output_token": 0.013,
+      "gen_ai.server.time_to_first_token_source": "run-token",
+      refresh_token: 0.42,
+    };
+
+    assertEquals(
+      sanitizeTelemetryAttributes(attributes),
+      {
+        "gen_ai.server.time_to_first_token": 0.42,
+        "gen_ai.server.time_per_output_token": 0.013,
+        "gen_ai.server.time_to_first_token_source": "[REDACTED]",
+        refresh_token: "[REDACTED]",
+      },
+    );
+  });
+
   it("sanitizes values with hostile prototype inspection without throwing", () => {
     let proxyTrapCalls = 0;
     const hostile = new Proxy({}, {
