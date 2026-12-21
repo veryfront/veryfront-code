@@ -1,3 +1,4 @@
+import { type AdmittedSelectorEvidence, createAdmittedSelectorCheck } from "./admitted-selector.ts";
 import {
   createPinnedSelectorCheck,
   type InstalledSelectorPins,
@@ -90,7 +91,9 @@ export function createInstalledCanonicalAgentService(options: {
   /** Deployment-only reader for the managed broker's projected service account token. */
   readBrokerCredential?: ServiceOptions["readBrokerCredential"];
   /** Require an independently observed source before any executor policy preparation. */
-  selectorEvidence?: InstalledSelectorEvidence | InstalledSelectorPins;
+  selectorEvidence?: InstalledSelectorEvidence | InstalledSelectorPins | {
+    admitted: AdmittedSelectorEvidence;
+  };
   resolveProvider: ServiceOptions["resolveProvider"];
   createRemoteToolSource?: Parameters<
     typeof prepareCanonicalBrokerTools
@@ -141,10 +144,13 @@ export function createInstalledCanonicalAgentService(options: {
   const ingressOptions = Object.freeze({ ...options.ingress });
   const accountAgentPublications = options.accountAgentPublications === true;
   const apiUrl = normalizeFixedApiBaseUrl(options.apiUrl);
-  const pinnedSelector = evidence && "resolvePins" in evidence
+  const admittedSelector = evidence && "admitted" in evidence
+    ? createAdmittedSelectorCheck(apiUrl, evidence.admitted, options.fetch)
+    : undefined;
+  const pinnedSelector = evidence && !("admitted" in evidence) && "resolvePins" in evidence
     ? createPinnedSelectorCheck(apiUrl, evidence, options.fetch)
     : undefined;
-  const installedSelector = evidence && !("resolvePins" in evidence)
+  const installedSelector = evidence && !("admitted" in evidence) && !("resolvePins" in evidence)
     ? createInstalledSelectorCheck(evidence)
     : undefined;
   const inferenceApiBaseUrl = options.inferenceApiBaseUrl;
@@ -191,7 +197,7 @@ export function createInstalledCanonicalAgentService(options: {
       resolveBoundSource: resolveSession.resolveBoundSource,
       authorizeScope,
     }),
-    async prepareExecutor({ ingress, signal: preparationSignal, apiTools }) {
+    async prepareExecutor({ ingress, runScope, signal: preparationSignal, apiTools }) {
       const run = ingress.executor.run;
       const checkpoint = getServerResolvedToolExposureCheckpoint(
         ingress.executor.input.forwardedProps,
@@ -237,7 +243,7 @@ export function createInstalledCanonicalAgentService(options: {
       const checkSelector = pinnedSelector
         ? pinnedSelector(ingress.privateAuthority.sourceAuthToken)
         : installedSelector;
-      const verifySelector = await checkSelector?.({
+      const selection = {
         reference: session.runtimeConfiguration,
         configuration,
         clock: session.clock,
@@ -247,7 +253,25 @@ export function createInstalledCanonicalAgentService(options: {
         agentId: run.agentId,
         runId: run.runId,
         signal: preparationSignal,
-      });
+      };
+      let verifySelector;
+      if (admittedSelector) {
+        const { apiAuthToken, terminalAuthToken, sourceAuthToken, projectEventPersistence } =
+          ingress.privateAuthority;
+        if (
+          runScope.scopeKind !== "project" || !readBrokerCredential || !sourceAuthToken ||
+          !terminalAuthToken || !projectEventPersistence
+        ) throw new TypeError("Selector admission unavailable");
+        verifySelector = await admittedSelector({
+          authToken: apiAuthToken,
+          terminalAuthToken,
+          sourceAuthToken,
+          canonicalRunId: projectEventPersistence.canonicalRunId,
+          readBrokerCredential,
+        }, selection);
+      } else {
+        verifySelector = await checkSelector?.(selection);
+      }
       const source = await broker.prepareSource({
         session,
         ...(configuration ? { configuration } : {}),
@@ -306,7 +330,7 @@ export function createInstalledCanonicalAgentService(options: {
         })();
       try {
         const prepared = await source.runOwned(async () => {
-          verifySelector?.(source.definition);
+          if (verifySelector) await verifySelector(source.definition, executionSignal);
           model = await prepareCanonicalBrokerModel({
             ingress,
             sourceDefinition: source.definition,
