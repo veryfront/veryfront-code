@@ -8,17 +8,16 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getReactUrls } from "#veryfront/transforms/esm/react-cdn.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { computeHashBytes } from "#veryfront/utils";
 import { FakeTime } from "#std/testing/time";
 import {
   buildDependencyArtifactGraph,
+  createHostedHttpImportVendor,
   type DependencyArtifactBuildClient,
   type DependencyArtifactBuildTaskInput,
   dependencyArtifactUpstreamUrl,
   parseDependencyArtifactBuildTaskInput,
   runDependencyArtifactBuild,
-  vendorHostedHttpImports,
 } from "./dependency-artifact-builder.ts";
 import { materializeDependencyArtifactGraph } from "./dependency-artifact-graph.ts";
 
@@ -110,21 +109,18 @@ function failureCodeOf(
 describe("hosted release dependency vendor", () => {
   it("rejects denied entry URLs before making a request", async () => {
     const calls: string[] = [];
-    await withMockFetch(fixtureFetch({}, calls), async () => {
-      for (
-        const url of [
-          "http://esm.sh/pkg",
-          "https://esm.sh.example/pkg",
-          "https://user@esm.sh/pkg",
-          "https://esm.sh:8443/pkg",
-          "//denied.example/pkg",
-        ]
-      ) {
-        await assertRejects(() =>
-          vendorHostedHttpImports(`import "${url}";`, { tempDir: "/unused" })
-        );
-      }
-    });
+    const vendor = createHostedHttpImportVendor(fixtureFetch({}, calls));
+    for (
+      const url of [
+        "http://esm.sh/pkg",
+        "https://esm.sh.example/pkg",
+        "https://user@esm.sh/pkg",
+        "https://esm.sh:8443/pkg",
+        "//denied.example/pkg",
+      ]
+    ) {
+      await assertRejects(() => vendor(`import "${url}";`, { tempDir: "/unused" }));
+    }
     assertEquals(calls, []);
   });
 
@@ -132,14 +128,12 @@ describe("hosted release dependency vendor", () => {
     const calls: string[] = [];
     const source = 'import "//esm.sh/first"; export * from "https://esm.sh/second";';
     const react = getReactUrls("19.1.1").react!;
-    const result = await withMockFetch(
-      fixtureFetch({
-        "https://esm.sh/first": response('import "react";'),
-        "https://esm.sh/second": response('export * from "react";'),
-        [react]: response("export const version = '19.1.1';"),
-      }, calls),
-      () => vendorHostedHttpImports(source, { tempDir: "/unused", reactVersion: "19.1.1" }),
-    );
+    const vendor = createHostedHttpImportVendor(fixtureFetch({
+      "https://esm.sh/first": response('import "react";'),
+      "https://esm.sh/second": response('export * from "react";'),
+      [react]: response("export const version = '19.1.1';"),
+    }, calls));
+    const result = await vendor(source, { tempDir: "/unused", reactVersion: "19.1.1" });
     assertEquals(calls, ["https://esm.sh/first", react, "https://esm.sh/second"]);
     assertEquals(result.dependencies.length, 3);
     const hash = await computeHashBytes(encoder.encode("export const version = '19.1.1';"));

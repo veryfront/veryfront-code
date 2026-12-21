@@ -743,45 +743,51 @@ export async function buildDependencyArtifactGraph(
 }
 
 /** Vendor the HTTP roots of a transformed project module under the strict upstream policy. */
-export const vendorHostedHttpImports: ReleaseAssetHttpDependencyVendor = async (code, options) => {
-  const specifiers = await readDependencyArtifactModuleSpecifiers({
-    id: "project",
-    code,
-    contentType: "text/javascript",
-  });
-  const entryIds = [
-    ...new Set(specifiers.filter((specifier) => /^(?:https?:)?\/\//i.test(specifier))),
-  ];
-  if (!entryIds.length) return { code, dependencies: [] };
+export function createHostedHttpImportVendor(
+  fetchModule: typeof fetch = (input, init) => fetch(input, init),
+): ReleaseAssetHttpDependencyVendor {
+  return async (code, options) => {
+    const specifiers = await readDependencyArtifactModuleSpecifiers({
+      id: "project",
+      code,
+      contentType: "text/javascript",
+    });
+    const entryIds = [
+      ...new Set(specifiers.filter((specifier) => /^(?:https?:)?\/\//i.test(specifier))),
+    ];
+    if (!entryIds.length) return { code, dependencies: [] };
 
-  // Keep the original URL as the executor's lookup key. It rewrites project
-  // imports after collecting the dependencies of every project module.
-  const reactUrls = getReactUrls(options.reactVersion);
-  const resolveImport = (specifier: string, parent: DependencyArtifactSourceModule) =>
-    resolveUpstreamImport(
-      Object.hasOwn(reactUrls, specifier) ? reactUrls[specifier]! : specifier,
-      parent.resolutionBaseId ?? parent.id,
-      [],
-    );
-  const modules = await fetchSourceModules(entryIds, resolveImport, fetch, DEFAULT_LIMITS);
-  const { assets } = await materializeDependencyArtifactEntries({
-    modules,
-    entryIds,
-    maxAssetBytes: DEFAULT_LIMITS.maxAssetBytes,
-    resolveImport,
-  });
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const dependencies = assets.map(({ sourceId, bytes, contentType }) => {
-    if (contentType !== "text/javascript") {
-      throw new DependencyArtifactBuildError(
-        "invalid_root_content_type",
-        "Hosted dependencies must be JavaScript",
+    // Keep the original URL as the executor's lookup key. It rewrites project
+    // imports after collecting the dependencies of every project module.
+    const reactUrls = getReactUrls(options.reactVersion);
+    const resolveImport = (specifier: string, parent: DependencyArtifactSourceModule) =>
+      resolveUpstreamImport(
+        Object.hasOwn(reactUrls, specifier) ? reactUrls[specifier]! : specifier,
+        parent.resolutionBaseId ?? parent.id,
+        [],
       );
-    }
-    return { specifier: sourceId, manifestKey: sourceId, code: decoder.decode(bytes) };
-  });
-  return { code, dependencies };
-};
+    const modules = await fetchSourceModules(entryIds, resolveImport, fetchModule, DEFAULT_LIMITS);
+    const { assets } = await materializeDependencyArtifactEntries({
+      modules,
+      entryIds,
+      maxAssetBytes: DEFAULT_LIMITS.maxAssetBytes,
+      resolveImport,
+    });
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    const dependencies = assets.map(({ sourceId, bytes, contentType }) => {
+      if (contentType !== "text/javascript") {
+        throw new DependencyArtifactBuildError(
+          "invalid_root_content_type",
+          "Hosted dependencies must be JavaScript",
+        );
+      }
+      return { specifier: sourceId, manifestKey: sourceId, code: decoder.decode(bytes) };
+    });
+    return { code, dependencies };
+  };
+}
+
+export const vendorHostedHttpImports = createHostedHttpImportVendor();
 
 function failureCode(error: unknown): string {
   if (error instanceof DependencyArtifactBuildError) return error.failureCode;
