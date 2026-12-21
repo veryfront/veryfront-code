@@ -318,7 +318,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
-          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --summary
+          # Print each finding and any tool error. A bare issue count names no
+          # file or rule, so a failure here cannot be acted on from the log.
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --print-errors
 
   # ============================================
   # CI: Tests
