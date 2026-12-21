@@ -97,8 +97,8 @@ describe("import rewrite compatibility golden tests", () => {
     );
   });
 
-  it("preserves Deno discovery rewrites", () => {
-    const out = rewriteForDeno(
+  it("preserves Deno discovery rewrites", async () => {
+    const out = await rewriteForDeno(
       [
         `import { tool } from "veryfront/tool";`,
         `import "reflect-metadata";`,

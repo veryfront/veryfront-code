@@ -5,6 +5,13 @@
  * (Deno, Node.js) and handles veryfront package resolution.
  */
 
+import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
+import type { ImportSpecifier, ModuleLexer } from "#veryfront/extensions/bundler/module-lexer.ts";
+import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
+import {
+  replaceSourceSpans,
+  type SourceSpanReplacement,
+} from "#veryfront/transforms/mdx/esm-module-loader/utils/source-spans.ts";
 import { isDenoCompiled } from "#veryfront/platform/compat/runtime.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
@@ -46,8 +53,28 @@ interface DenoRewriteOptions {
   resolveSpecifier?: (specifier: string) => string;
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+type LiteralImport = ImportSpecifier & { n: string };
+
+// Discovery bundles can contain source code as data, such as a tool seeded by an eval.
+// Use offsets from the same bundle for both dependency lookup and replacement.
+async function discoveryImports(code: string): Promise<LiteralImport[]> {
+  await ensureDefaultBundlerContracts();
+  const lexer = resolveContract<ModuleLexer>("ModuleLexer");
+  await lexer.init?.();
+  return lexer.parse(code).filter((entry): entry is LiteralImport =>
+    !!entry.n &&
+    !(entry.d === -1 && /^(?:import|export)\s+type\b/.test(code.slice(entry.ss, entry.s)))
+  );
+}
+
+function specifierEdit(entry: LiteralImport, target: string): SourceSpanReplacement {
+  // Static offsets exclude the quotes. Dynamic offsets include them.
+  const padding = entry.d === -1 ? 1 : 0;
+  return { start: entry.s - padding, end: entry.e + padding, replacement: JSON.stringify(target) };
+}
+
+function isVeryfrontSpecifier(specifier: string): boolean {
+  return specifier === "veryfront" || specifier.startsWith("veryfront/");
 }
 
 function toDestructuredBindings(imports: string): string {
@@ -58,55 +85,21 @@ function toDestructuredBindings(imports: string): string {
     .join(", ");
 }
 
-function rewriteDenoPublicVeryfrontImports(
-  code: string,
-  resolveSpecifier: (specifier: string) => string,
-): string {
-  const resolve = (specifier: string): string | null => {
-    try {
-      return resolveSpecifier(specifier);
-    } catch (_) {
-      return null;
-    }
-  };
-
-  return code
-    .replace(/from\s+["'](veryfront(?:\/[^"']+)?)["']/g, (match, specifier: string) => {
-      const resolved = resolve(specifier);
-      return resolved ? `from "${resolved}"` : match;
-    })
-    .replace(/import\s*\(\s*["'](veryfront(?:\/[^"']+)?)["']\s*\)/g, (match, specifier: string) => {
-      const resolved = resolve(specifier);
-      return resolved ? `import("${resolved}")` : match;
-    });
-}
-
-function rewriteDenoCompiledVeryfrontImports(code: string): string {
-  let transformed = code;
-
-  for (const mod of DISCOVERY_GLOBAL_VERYFRONT_MODULES) {
-    const escapedMod = escapeRegExp(mod);
-
-    const importPattern = new RegExp(
-      `import\\s*\\{([^}]+)\\}\\s*from\\s*["']${escapedMod}["'];?`,
-      "g",
-    );
-    transformed = transformed.replace(importPattern, (_match, imports: string) => {
-      return `const { ${
-        toDestructuredBindings(imports)
-      } } = globalThis.__VERYFRONT_MODULES__["${mod}"];`;
-    });
-
-    const namespacePattern = new RegExp(
-      `import\\s*\\*\\s*as\\s+(\\w+)\\s*from\\s*["']${escapedMod}["'];?`,
-      "g",
-    );
-    transformed = transformed.replace(namespacePattern, (_match, name: string) => {
-      return `const ${name} = globalThis.__VERYFRONT_MODULES__["${mod}"];`;
-    });
+function compiledBinding(code: string, entry: LiteralImport): SourceSpanReplacement | undefined {
+  if (entry.d !== -1 || !DISCOVERY_GLOBAL_VERYFRONT_MODULES.some((mod) => mod === entry.n)) {
+    return;
   }
-
-  return transformed;
+  const statement = code.slice(entry.ss, entry.se);
+  const named = /^import\s*\{([^}]+)\}\s*from\s*/.exec(statement);
+  const binding = named
+    ? `{ ${toDestructuredBindings(named[1]!)} }`
+    : /^import\s*\*\s*as\s+(\w+)\s*from\s*/.exec(statement)?.[1];
+  if (!binding) return;
+  return {
+    start: entry.ss,
+    end: code[entry.se] === ";" ? entry.se + 1 : entry.se,
+    replacement: `const ${binding} = globalThis.__VERYFRONT_MODULES__[${JSON.stringify(entry.n)}];`,
+  };
 }
 
 /**
@@ -125,13 +118,8 @@ function isUnprefixedNpmSpecifier(specifier: string): boolean {
     specifier.startsWith("http:") ||
     specifier.startsWith("https:")
   ) return false;
-  if (specifier === "veryfront" || specifier.startsWith("veryfront/")) return false;
-  return true;
+  return !isVeryfrontSpecifier(specifier);
 }
-
-// `import type` / `export type` lines reference types only; they get erased
-// by TypeScript and must not trigger filesystem resolution.
-const TYPE_ONLY_STATIC_RE = /(?:^|[\s;{}])(?:import|export)\s+type\b/;
 
 function isNotFoundError(error: unknown): boolean {
   const DenoNotFound = globalThis.Deno?.errors?.NotFound;
@@ -139,29 +127,17 @@ function isNotFoundError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }
 
-function rewriteBareNpmImportsForDeno(code: string): string {
-  return code
-    // `import x from "spec"`, `export { x } from "spec"`, `export * from "spec"`.
-    // The leading-context capture lets us skip `import type` / `export type`.
-    .replace(
-      /(^|[\s;{}])((?:import|export)\b[^"']*?\bfrom\s+)["']([^"']+)["']/g,
-      (match, lead: string, head: string, specifier: string) => {
-        if (TYPE_ONLY_STATIC_RE.test(lead + head)) return match;
-        return isUnprefixedNpmSpecifier(specifier) ? `${lead}${head}"npm:${specifier}"` : match;
-      },
-    )
-    .replace(/import\s*\(\s*["']([^"']+)["']\s*\)/g, (match, specifier: string) => {
-      return isUnprefixedNpmSpecifier(specifier) ? `import("npm:${specifier}")` : match;
-    })
-    // Side-effect-only imports: `import "reflect-metadata";`, `import "dotenv/config";`.
-    .replace(
-      /(^|[\n;{}])([^\S\n]*)import\s+["']([^"']+)["'](\s*;?)/g,
-      (match, lead: string, indent: string, specifier: string, tail: string) => {
-        return isUnprefixedNpmSpecifier(specifier)
-          ? `${lead}${indent}import "npm:${specifier}"${tail}`
-          : match;
-      },
-    );
+function resolveRuntimeSpecifierToFileUrl(
+  specifier: string,
+  resolve: (specifier: string) => string,
+): string | null {
+  try {
+    const resolved = resolve(specifier);
+    return resolved && resolved !== specifier ? resolved : null;
+  } catch {
+    // Leave unknown exports for the runtime to diagnose.
+    return null;
+  }
 }
 
 /**
@@ -170,37 +146,29 @@ function rewriteBareNpmImportsForDeno(code: string): string {
  * - Resolves relative imports to absolute file:// URLs
  * - For compiled binaries, rewrites veryfront imports to use globals
  */
-export function rewriteForDeno(
+export async function rewriteForDeno(
   code: string,
   fileDir: string,
   options: DenoRewriteOptions = {},
-): string {
-  let transformed = code;
-
-  // Handle relative imports
-  transformed = transformed.replace(
-    /from\s+["'](\.\.\/[^"']+)["']/g,
-    (_match, relativePath: string) => `from "file://${pathHelper.resolve(fileDir, relativePath)}"`,
-  );
-
-  // For compiled binaries, rewrite veryfront imports to use globals
+): Promise<string> {
   const compiled = options.compiled ?? isDenoCompiled;
-  if (compiled) {
-    transformed = rewriteDenoCompiledVeryfrontImports(transformed);
-  } else {
-    transformed = rewriteDenoPublicVeryfrontImports(
-      transformed,
-      options.resolveSpecifier ?? ((specifier) => import.meta.resolve(specifier)),
-    );
+  const resolve = options.resolveSpecifier ?? resolveDiscoveryRuntimeImport;
+  const edits: SourceSpanReplacement[] = [];
+  for (const entry of await discoveryImports(code)) {
+    const specifier = entry.n;
+    if (specifier.startsWith("../")) {
+      edits.push(specifierEdit(entry, `file://${pathHelper.resolve(fileDir, specifier)}`));
+    } else if (compiled && isVeryfrontSpecifier(specifier)) {
+      const edit = compiledBinding(code, entry);
+      if (edit) edits.push(edit);
+    } else if (isVeryfrontSpecifier(specifier)) {
+      const resolved = resolveRuntimeSpecifierToFileUrl(specifier, resolve);
+      if (resolved) edits.push(specifierEdit(entry, resolved));
+    } else if (isUnprefixedNpmSpecifier(specifier)) {
+      edits.push(specifierEdit(entry, `npm:${specifier}`));
+    }
   }
-
-  // Prefix any remaining bare npm specifiers with `npm:` so Deno can resolve
-  // them from the temp directory the discovery module is loaded from. Covers
-  // `zod` plus arbitrary npm packages a tool/agent depends on, after the
-  // discovery bundler externalizes them via `packages: "external"`.
-  transformed = rewriteBareNpmImportsForDeno(transformed);
-
-  return transformed;
+  return replaceSourceSpans(code, edits);
 }
 
 // Memoizes resolved bare-specifier → file:// URL lookups across all
@@ -256,18 +224,25 @@ export async function rewriteDiscoveryImports(
   fileDir: string,
   options: DiscoveryRewriteOptions = {},
 ): Promise<string> {
-  let transformed = code;
+  const imports = await discoveryImports(code);
+  if (imports.length === 0) return code;
+  const targets = new Map<string, string>();
+  const veryfrontSpecifiers = new Set<string>();
+  const packages = new Set<string>();
 
   try {
     const { pathToFileURL } = await import("node:url");
     const projectRoot = pathHelper.resolve(projectDir);
 
-    // Handle relative imports
-    transformed = transformed.replace(
-      /from\s+["'](\.\.\/[^"']+)["']/g,
-      (_match, relativePath: string) =>
-        `from "${pathToFileURL(pathHelper.resolve(fileDir, relativePath)).href}"`,
-    );
+    for (const { n: specifier } of imports) {
+      if (specifier.startsWith("../")) {
+        targets.set(specifier, pathToFileURL(pathHelper.resolve(fileDir, specifier)).href);
+      } else if (isVeryfrontSpecifier(specifier)) {
+        veryfrontSpecifiers.add(specifier);
+      } else if (isUnprefixedNpmSpecifier(specifier)) {
+        packages.add(specifier);
+      }
+    }
 
     // Resolve a bare specifier (optionally with subpath) to a file:// URL,
     // honoring the package's `exports` map for subpath imports such as
@@ -317,105 +292,12 @@ export async function rewriteDiscoveryImports(
       return null;
     };
 
-    const rewritePackageImports = (input: string, pkg: string, resolvedUrl: string): string => {
-      const escapedPkg = escapeRegExp(pkg);
-      const staticImportRegex = new RegExp(
-        `(^|[\\s;{}])((?:import|export)\\b[^"']*?\\bfrom\\s+)["']${escapedPkg}["']`,
-        "g",
-      );
-      const dynamicImportRegex = new RegExp(`import\\s*\\(\\s*["']${escapedPkg}["']\\s*\\)`, "g");
-      const sideEffectRegex = new RegExp(
-        `(^|[\\n;{}])(\\s*)import\\s+["']${escapedPkg}["'](\\s*;?)`,
-        "g",
-      );
-
-      return input
-        .replace(staticImportRegex, (match, lead: string, head: string) => {
-          if (TYPE_ONLY_STATIC_RE.test(lead + head)) return match;
-          return `${lead}${head}"${resolvedUrl}"`;
-        })
-        .replace(dynamicImportRegex, `import("${resolvedUrl}")`)
-        .replace(
-          sideEffectRegex,
-          (_m, lead: string, indent: string, tail: string) =>
-            `${lead}${indent}import "${resolvedUrl}"${tail}`,
-        );
-    };
-
-    // Collect every bare specifier the transformed source still imports,
-    // then resolve each to a file:// URL in the project's node_modules.
-    // With `packages: "external"` in the discovery bundler, npm packages a
-    // tool/agent depends on (e.g. `pdf-parse`, `mammoth`, `react/jsx-runtime`)
-    // survive as bare imports here and need explicit resolution before the
-    // temp module is loaded from outside the project's resolution root.
-    const collectBareSpecifiers = (input: string): string[] => {
-      const specifiers = new Set<string>();
-      // Matches `import x from "spec"`, `export { x } from "spec"`,
-      // `export * from "spec"`. The leading-context capture lets us skip
-      // `import type` / `export type` lines, which TypeScript erases at
-      // emit time and must not trigger filesystem resolution.
-      for (
-        const match of input.matchAll(
-          /(?:^|[\s;{}])((?:import|export)\b[^"']*?\bfrom\s+)["']([^"']+)["']/g,
-        )
-      ) {
-        const head = match[1] ?? "";
-        const s = match[2];
-        if (TYPE_ONLY_STATIC_RE.test(head)) continue;
-        if (s && isUnprefixedNpmSpecifier(s)) specifiers.add(s);
-      }
-      for (const match of input.matchAll(/import\s*\(\s*["']([^"']+)["']\s*\)/g)) {
-        const s = match[1];
-        if (s && isUnprefixedNpmSpecifier(s)) specifiers.add(s);
-      }
-      // Side-effect imports: `import "reflect-metadata";`, `import "dotenv/config";`.
-      for (
-        const match of input.matchAll(
-          /(?:^|[\n;{}])[^\S\n]*import\s+["']([^"']+)["']\s*;?/g,
-        )
-      ) {
-        const s = match[1];
-        if (s && isUnprefixedNpmSpecifier(s)) specifiers.add(s);
-      }
-      return [...specifiers];
-    };
-
-    // Resolve every bare specifier in parallel — each lookup is independent
-    // node_modules I/O. Apply the resulting rewrites sequentially against
-    // the same source string.
-    const specifiers = collectBareSpecifiers(transformed);
-    const resolvedPairs = await Promise.all(
-      specifiers.map(async (pkg) => [pkg, await resolvePackageToFileUrl(pkg)] as const),
-    );
-    for (const [pkg, resolvedUrl] of resolvedPairs) {
-      if (!resolvedUrl) continue;
-      transformed = rewritePackageImports(transformed, pkg, resolvedUrl);
-    }
+    await Promise.all([...packages].map(async (pkg) => {
+      const resolved = await resolvePackageToFileUrl(pkg);
+      if (resolved) targets.set(pkg, resolved);
+    }));
 
     const resolveSpecifier = options.resolveSpecifier ?? resolveDiscoveryRuntimeImport;
-
-    const resolveRuntimeSpecifierToFileUrl = (specifier: string): string | null => {
-      try {
-        const resolved = resolveSpecifier(specifier);
-        return resolved && resolved !== specifier ? resolved : null;
-      } catch (_) {
-        return null;
-      }
-    };
-
-    const rewriteResolvedSpecifierImports = (
-      input: string,
-      specifier: string,
-      resolvedUrl: string,
-    ): string => {
-      const escapedSpecifier = escapeRegExp(specifier);
-      return input
-        .replace(new RegExp(`from\\s*["']${escapedSpecifier}["']`, "g"), `from "${resolvedUrl}"`)
-        .replace(
-          new RegExp(`import\\s*\\(\\s*["']${escapedSpecifier}["']\\s*\\)`, "g"),
-          `import("${resolvedUrl}")`,
-        );
-    };
 
     type VeryfrontExportSource =
       | { kind: "absent" }
@@ -470,18 +352,6 @@ export async function rewriteDiscoveryImports(
       return { kind: "absent" };
     };
 
-    const veryfrontSpecifiers = new Set<string>();
-    for (const match of transformed.matchAll(/from\s+["'](veryfront(?:\/[^"']+)?)["']/g)) {
-      const specifier = match[1];
-      if (specifier) veryfrontSpecifiers.add(specifier);
-    }
-    for (
-      const match of transformed.matchAll(/import\s*\(\s*["'](veryfront(?:\/[^"']+)?)["']\s*\)/g)
-    ) {
-      const specifier = match[1];
-      if (specifier) veryfrontSpecifiers.add(specifier);
-    }
-
     const veryfrontExportSource = await findVeryfrontExportSource();
 
     const resolveVeryfrontExportToFileUrl = (
@@ -518,7 +388,7 @@ export async function rewriteDiscoveryImports(
     for (const specifier of veryfrontSpecifiers) {
       if (veryfrontExportSource.kind === "absent") continue;
 
-      const runtimeUrl = resolveRuntimeSpecifierToFileUrl(specifier);
+      const runtimeUrl = resolveRuntimeSpecifierToFileUrl(specifier, resolveSpecifier);
       const runningPackageUrl = runtimeUrl === null
         ? null
         : getInstalledVeryfrontPackageUrl(runtimeUrl);
@@ -527,28 +397,32 @@ export async function rewriteDiscoveryImports(
         runningPackageUrl !== null &&
         runningPackageUrl !== projectVeryfrontPackageUrl
       ) {
-        transformed = rewriteResolvedSpecifierImports(transformed, specifier, runtimeUrl);
+        targets.set(specifier, runtimeUrl);
         continue;
       }
 
       const result = resolveVeryfrontExportToFileUrl(specifier);
       if (result.kind === "resolved") {
-        transformed = rewriteResolvedSpecifierImports(transformed, specifier, result.url);
+        targets.set(specifier, result.url);
       }
     }
 
     if (veryfrontExportSource.kind === "absent") {
       for (const specifier of veryfrontSpecifiers) {
-        const resolvedUrl = resolveRuntimeSpecifierToFileUrl(specifier);
+        const resolvedUrl = resolveRuntimeSpecifierToFileUrl(specifier, resolveSpecifier);
         if (resolvedUrl) {
-          transformed = rewriteResolvedSpecifierImports(transformed, specifier, resolvedUrl);
+          targets.set(specifier, resolvedUrl);
         }
       }
     }
   } catch (_) {
     /* expected: Node.js URL module unavailable in non-Node runtime */
-    return transformed;
   }
 
-  return transformed;
+  const edits: SourceSpanReplacement[] = [];
+  for (const entry of imports) {
+    const target = targets.get(entry.n);
+    if (target) edits.push(specifierEdit(entry, target));
+  }
+  return replaceSourceSpans(code, edits);
 }
