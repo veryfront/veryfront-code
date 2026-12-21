@@ -16,12 +16,11 @@ import {
   type MetricsAPI,
   setGlobalMetricsAPI,
 } from "#veryfront/observability/tracing/api-shim.ts";
+import { createExecutorMetricsBroker, recordProjectMetric } from "./executor-metrics-bridge.ts";
 import {
-  createExecutorMetricsBroker,
   EXECUTOR_METRICS_OPERATION,
   installExecutorMetricsExporter,
-  recordProjectMetric,
-} from "./executor-metrics-bridge.ts";
+} from "./executor-metrics-exporter.ts";
 
 const binding = { allocationId: "alloc-1", generation: 1, invocationId: "inv-1" };
 
@@ -206,6 +205,51 @@ describe("executor metrics bridge", () => {
     } finally {
       _resetShimForTests();
     }
+  });
+
+  it("splits a batch by encoded size so large valid samples are not lost together", async () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    const sizes: number[] = [];
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 60_000,
+      channel: {
+        request: (_name, payload) => {
+          sizes.push(new TextEncoder().encode(JSON.stringify(payload)).byteLength);
+          return Promise.resolve({});
+        },
+      },
+    });
+    const wide = Object.fromEntries(
+      Array.from({ length: 15 }, (_, i) => [`k${i}`, "\u20ac".repeat(256)]),
+    );
+    for (let i = 0; i < 60; i++) metrics.counter("wide_total", 1, { ...wide, i });
+    await drainExecutorMetrics();
+    assert(sizes.length > 1);
+    assert(sizes.every((size) => size < 512 * 1_024));
+  });
+
+  it("counts differently typed label values as different series", async () => {
+    const { operation, recorded } = wire();
+    const samples = [
+      { kind: "counter", name: "m", value: 1, attributes: { a: 1 } },
+      { kind: "counter", name: "m", value: 1, attributes: { a: "1" } },
+    ];
+    for (let i = 0; i < 100; i++) {
+      samples.push({ kind: "counter", name: `s${i}`, value: 1, attributes: {} });
+    }
+    for (let i = 100; i < 198; i++) {
+      samples.push({ kind: "counter", name: `s${i}`, value: 1, attributes: {} });
+    }
+    await operation.handle({ samples: samples.slice(0, 100) }, context());
+    await operation.handle({ samples: samples.slice(100, 200) }, context());
+    // 200 distinct series fit, and a 201st does not.
+    assertEquals(recorded.length, 200);
+    await operation.handle({
+      samples: [{ kind: "counter", name: "extra", value: 1, attributes: {} }],
+    }, context());
+    assertEquals(recorded.length, 200);
   });
 
   it("refuses a second sink", () => {

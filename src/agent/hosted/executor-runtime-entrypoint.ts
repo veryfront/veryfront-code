@@ -1,4 +1,5 @@
 import { constants } from "node:fs";
+import { installExecutorMetricsExporter } from "./executor-metrics-exporter.ts";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import process from "node:process";
@@ -325,12 +326,17 @@ export async function startExecutorRuntimeEntrypoint(
       operations: installation.operations,
       signal,
     });
-    void bootstrap.ready.then(channel.resolve, channel.reject);
-    // Project code records metrics here; the host files them under the run's project.
-    void bootstrap.ready.then(async (connected) => {
-      const { installExecutorMetricsExporter } = await import("./executor-metrics-bridge.ts");
-      installExecutorMetricsExporter({ channel: connected, signal });
-    }).catch(() => {});
+    // The exporter is installed before the channel is handed to any installation, so no
+    // project code runs without it. Project metrics reach the host; the host files them.
+    void bootstrap.ready.then((connected) => {
+      try {
+        installExecutorMetricsExporter({ channel: connected, signal });
+      } catch {
+        channel.reject(new Error("Executor metrics unavailable"));
+        return;
+      }
+      channel.resolve(connected);
+    }, channel.reject);
     void bootstrap.ready.then(async (connected) => {
       await connected.closed;
       lifetime.abort();
