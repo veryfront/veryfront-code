@@ -1220,10 +1220,6 @@ async function handOffAgUiRequestToHost(
   }
 }
 
-const AG_UI_AMBIGUOUS_APP_AGENT =
-  "This app offers several agents. Send agentId with the request, or name the agent in " +
-  "createAgUiHandler().";
-
 const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
   "beforeStream, onComplete, runtimeRestrictions and injected tools are not supported " +
   "for an agent referenced by id from an isolated API route";
@@ -1246,7 +1242,7 @@ async function readRequestedAgentId(request: Request): Promise<string | undefine
 }
 
 /**
- * Resolve the agent for a route that named none: the app's only agent, or the
+ * Resolve the agent for a route that named none: the app's own agent, or the
  * one the request names as long as the app offers it.
  */
 async function resolveAppAgentForRequest(
@@ -1263,12 +1259,6 @@ async function resolveAppAgentForRequest(
     // agent, so the host resolves the app's agent for this request from its
     // own registry and refuses an id the app does not offer.
     return { response: await handOffAgUiRequestToHost(undefined, applicationRequest, options) };
-  }
-
-  if (resolution.kind === "ambiguous") {
-    return {
-      response: Response.json({ error: AG_UI_AMBIGUOUS_APP_AGENT }, { status: 400 }),
-    };
   }
 
   // A refused id answers as an unknown one: an agent the app does not offer is

@@ -128,25 +128,54 @@ describe("agent/ag-ui/app-agent", () => {
     });
   });
 
-  it("leaves the choice to the request when the app offers several agents", async () => {
-    const { agent: first } = createRegisteredAgent("book-club");
-    const { agent: second } = createRegisteredAgent("house-sitter");
+  it("resolves an agent id that is not an ASCII token", async () => {
+    // `agent()` accepts any non-blank id, so a published route must too. The
+    // run-id token pattern would 400 a route bound to this agent.
+    const { agent } = createRegisteredAgent("support.v2");
 
-    await withRegisteredAgents([first, second], async () => {
-      const resolution = resolveAppAgent(undefined);
-      assertEquals(resolution.kind, "ambiguous");
-      assertEquals(resolveAppAgent("book-club").kind, "agent");
+    await withRegisteredAgents([agent], async () => {
+      const resolution = resolveAppAgent("support.v2");
+      assertEquals(resolution.kind === "agent" ? resolution.agent.id : null, "support.v2");
       await Promise.resolve();
     });
   });
 
-  it("refuses an id the app does not offer and reports an unknown one as unresolved", async () => {
+  it("answers with the app's first agent when it offers several and none is named", async () => {
+    const { agent: first } = createRegisteredAgent("book-club");
+    const { agent: second } = createRegisteredAgent("house-sitter");
+
+    await withRegisteredAgents([first, second], async () => {
+      // `agents/` order decides, so a published page keeps answering when the
+      // project grows a second agent. Name one to be explicit.
+      const resolution = resolveAppAgent(undefined);
+      assertEquals(resolution.kind === "agent" ? resolution.agent.id : null, "book-club");
+      assertEquals(resolveAppAgent("house-sitter").kind, "agent");
+      await Promise.resolve();
+    });
+  });
+
+  it("falls back to the app's agent for an id it no longer defines", async () => {
+    // A stored conversation keeps the id it was started with. After a rename
+    // that id is gone, and a route that names no agent answers for the app's
+    // agent rather than 404 — the bug this resolution exists for.
+    const { agent } = createRegisteredAgent("house_sitter_helper");
+
+    await withRegisteredAgents([agent], async () => {
+      const resolution = resolveAppAgent("assistant");
+      assertEquals(resolution.kind === "agent" ? resolution.agent.id : null, "house_sitter_helper");
+      await Promise.resolve();
+    });
+  });
+
+  it("refuses an id the app hides and resolves nothing when it offers none", async () => {
     const { agent: subAgent } = createRegisteredAgent("retriever", { listed: false });
 
     await withRegisteredAgents([subAgent], async () => {
+      // A hidden sub-agent is refused outright: it is not the app's agent, so
+      // it is never fallen back from either.
       assertEquals(resolveAppAgent("retriever").kind, "refused");
-      assertEquals(resolveAppAgent("nobody").kind, "unresolved");
       // A project with only sub-agents offers nothing to resolve.
+      assertEquals(resolveAppAgent("nobody").kind, "unresolved");
       assertEquals(resolveAppAgent(undefined).kind, "unresolved");
       await Promise.resolve();
     });
@@ -184,16 +213,43 @@ describe("agent/ag-ui/handler without an agent id", () => {
     });
   });
 
-  it("asks for an agent id when the app offers several and the request names none", async () => {
-    const { agent: first } = createRegisteredAgent("book-club");
+  it("streams the app's first agent when it offers several and the request names none", async () => {
+    const { agent: first, messages } = createRegisteredAgent("book-club");
     const { agent: second } = createRegisteredAgent("house-sitter");
     const handler = createAgUiHandler();
 
     await withRegisteredAgents([first, second], async () => {
       const response = await handler(chatRequest());
 
-      assertEquals(response.status, 400);
-      assertStringIncludes(await readError(response), "agentId");
+      assertEquals(response.status, 200);
+      assertStringIncludes(await response.text(), '"delta":"answered by book-club"');
+      assertEquals(messages().length, 1);
+    });
+  });
+
+  it("streams the app's agent for a request naming an id the app no longer defines", async () => {
+    const { agent, messages } = createRegisteredAgent("house_sitter_helper");
+    const handler = createAgUiHandler();
+
+    await withRegisteredAgents([agent], async () => {
+      const response = await handler(chatRequest({ agentId: "assistant" }));
+
+      assertEquals(response.status, 200);
+      assertStringIncludes(await response.text(), '"delta":"answered by house_sitter_helper"');
+      assertEquals(messages().length, 1);
+    });
+  });
+
+  it("streams an agent whose id is not an ASCII token", async () => {
+    const { agent, messages } = createRegisteredAgent("support.v2");
+    const handler = createAgUiHandler();
+
+    await withRegisteredAgents([agent], async () => {
+      const response = await handler(chatRequest({ agentId: "support.v2" }));
+
+      assertEquals(response.status, 200);
+      assertStringIncludes(await response.text(), '"delta":"answered by support.v2"');
+      assertEquals(messages().length, 1);
     });
   });
 

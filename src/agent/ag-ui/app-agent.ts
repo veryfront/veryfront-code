@@ -30,38 +30,42 @@ export type AppAgentResolution =
   /** The agent to run this request with. */
   | { kind: "agent"; agent: Agent }
   /**
-   * No agent here answers for the id. A project API worker holds no agent
-   * registry, so this is also what an unresolved id looks like there, and the
+   * The app offers no agent to answer with. A project API worker holds no
+   * agent registry, so this is also what every id looks like there, and the
    * request is handed to the host rather than refused.
    */
   | { kind: "unresolved" }
   /** The id names an agent the app does not offer, so the request is refused. */
-  | { kind: "refused" }
-  /** The app offers several agents and the request named none of them. */
-  | { kind: "ambiguous"; agentIds: string[] };
+  | { kind: "refused" };
 
 /**
  * Resolve the agent for an AG-UI request whose route named none.
  *
- * With an id, the request gets that agent as long as the app offers it. With
- * no id, the app's only agent answers; several leave the choice to the
- * request, so it must name one.
+ * With no id, the app's first agent answers — the only one for the starter,
+ * and `agents/` order for an app that grew a second. With an id, the request
+ * gets that agent as long as the app offers it.
+ *
+ * An id the app no longer defines falls back to the app's own agents instead
+ * of answering 404. That is the renamed-agent case this whole path exists
+ * for: a stored conversation keeps the id it was started with, and a route
+ * that names no agent is by definition "whichever agent this app offers".
+ * An id the app deliberately hides is refused, not fallen back from.
  */
 export function resolveAppAgent(requestedAgentId: string | undefined): AppAgentResolution {
   // A realm without a registry, such as a project API worker, answers the
   // registry reads by throwing. That is an unresolved agent, not a failure:
   // the request is handed to the host, which holds the agents.
   try {
+    const agentIds = getAppAgentIds();
+
     if (requestedAgentId !== undefined) {
-      const agent = getAgent(requestedAgentId);
-      if (!agent) return { kind: "unresolved" };
-      return isAppAgent(agent) ? { kind: "agent", agent } : { kind: "refused" };
+      const requested = getAgent(requestedAgentId);
+      if (requested) {
+        return isAppAgent(requested) ? { kind: "agent", agent: requested } : { kind: "refused" };
+      }
     }
 
-    const agentIds = getAppAgentIds();
     if (agentIds.length === 0) return { kind: "unresolved" };
-    if (agentIds.length > 1) return { kind: "ambiguous", agentIds };
-
     const agent = getAgent(agentIds[0]!);
     return agent ? { kind: "agent", agent } : { kind: "unresolved" };
   } catch {

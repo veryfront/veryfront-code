@@ -1845,7 +1845,16 @@ async function checkStarterDevServer(
       server.log(),
     );
   }
-  if (!/<title[^>]*>Assistant<\/title>/.test(page.body)) {
+  // The starter names no agent id, so its title is the resolved agent's name
+  // and the server has no agent to resolve from: the document ships the
+  // fallback and the client swaps in the agent's name once `GET /api/agents`
+  // answers. Asserting a fixed name here is what hard-wired `assistant` into
+  // the template. That the route and the page resolve the right agent — and
+  // keep working when it is renamed — is covered by
+  // `src/agent/ag-ui/app-agent.test.ts` and the isolated-route integration
+  // test; what this asserts is that the document renders a managed title at
+  // all, which is what broke when the page went blank.
+  if (!/<title[^>]*data-vf-head="true"[^>]*>Chat<\/title>/.test(page.body)) {
     fail(
       `packed ai-agent starter response did not contain its title\n${
         page.body.slice(0, 2_000)

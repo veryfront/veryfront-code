@@ -1,14 +1,11 @@
 import * as React from "react";
-import { getAgentPromptSuggestionItems } from "#veryfront/agent/react/use-agent-metadata.ts";
 import type { PromptSuggestion } from "#veryfront/agent/react/use-agent-metadata.ts";
-import { useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
-import { AgentPicker } from "../agent-picker.tsx";
-import { AgentAvatar } from "./composition/agent-avatar.tsx";
 import { ChatMessagesSkeleton } from "./components/chat-messages-skeleton.tsx";
 import { useUpload } from "./hooks/use-upload.ts";
 import { useConversationsContextOptional } from "./contexts/conversations-context.tsx";
 import { useConversationChat } from "./hooks/use-conversation-chat.ts";
-import { useChatAgent } from "./hooks/use-chat-agent.ts";
+import { useAppModeAgent } from "./hooks/use-app-mode-agent.ts";
+import { useChatPresentation } from "./hooks/use-chat-presentation.tsx";
 import type { ChatProps } from "./chat-props.ts";
 import { ControlledChat } from "./controlled-chat.tsx";
 import { UnavailableChat } from "./unavailable-chat.tsx";
@@ -39,99 +36,30 @@ function UncontrolledChat(
     onDrop: userOnDrop,
     attachments: userAttachments,
     onRemoveAttachment: userOnRemoveAttachment,
-    toolbarStart,
     ref,
     ...rest
   }: ChatProps,
 ): React.ReactElement {
-  // No `agentId` from app code: the app's own agents answer which one this is,
-  // so a project whose agent was renamed keeps working without touching the
-  // page. One agent is used as-is; several are offered in a switcher.
-  const resolveAgent = agentId === undefined;
-  const {
-    agent: appAgent,
-    agents: appAgents,
-    isLoading: appAgentLoading,
-  } = useAppAgent({ enabled: resolveAgent });
-  const [pickedAgentId, setPickedAgentId] = React.useState<string | undefined>(undefined);
-  const effectiveAgentId = agentId ??
-    (pickedAgentId !== undefined && appAgents.some((candidate) => candidate.id === pickedAgentId)
-      ? pickedAgentId
-      : appAgent?.id);
-
   // Seed + persistence are the library's job, not app code's: `useConversationChat`
   // does `useChat` + conversation seeding + the persist bridge internally. This
   // component stays a presenter of the resulting session.
   const { chat, resolvedAgentId } = useConversationChat({
     api,
-    agentId: effectiveAgentId,
+    agentId,
     initialMessages,
     onError,
     onUpdate,
   });
-  const listedAgent = resolveAgent
-    ? appAgents.find((candidate) => candidate.id === resolvedAgentId) ?? null
-    : null;
-  const { agent, agentInitializing: metadataInitializing, unavailable } = useChatAgent(
-    api,
-    resolvedAgentId,
-    listedAgent,
-  );
-  const agentInitializing = (resolveAgent && appAgentLoading) || metadataInitializing;
 
-  // Several agents and no `agentId` from app code: offer the choice in the
-  // composer, listing only the agents the app exposes. An explicit
-  // `toolbarStart` still wins.
-  const derivedToolbarStart = toolbarStart ??
-    (resolveAgent && appAgents.length > 1
-      ? (
-        <AgentPicker
-          agents={appAgents}
-          value={effectiveAgentId}
-          onValueChange={setPickedAgentId}
-        />
-      )
-      : undefined);
-
-  // Agent-driven empty state: avatar + name, shown once the
-  // agent resolves (the skeleton covers the load, so the generic
-  // "What can I help with?" placeholder never flashes). A consumer-supplied
-  // `emptyState` still wins.
-  const derivedEmptyState = React.useMemo(() => {
-    if (emptyState) return emptyState;
-    if (!agent) return undefined;
-    return {
-      icon: (
-        <AgentAvatar
-          name={agent.name}
-          avatarUrl={agent.avatarUrl ?? undefined}
-          className="size-12"
-        />
-      ),
-      title: agent.name,
-    };
-  }, [emptyState, agent]);
-
-  // Chips show the short `title`; the click sends the full `prompt`.
-  const suggestionItems = React.useMemo(
-    () => getAgentPromptSuggestionItems(agent),
-    [agent],
-  );
-  const derivedSuggestions = suggestionsProp ??
-    (suggestionItems.length > 0 ? suggestionItems : undefined);
-
-  const resolvedAgent = agent || userAgent
-    ? {
-      ...(agent
-        ? {
-          name: agent.name,
-          avatarUrl: agent.avatarUrl ?? undefined,
-          description: agent.description ?? undefined,
-        }
-        : {}),
-      ...userAgent,
-    }
-    : undefined;
+  // No `agentId` from app code: the app's own agents answer which one this is,
+  // so a project whose agent was renamed keeps working without touching the
+  // page. The route resolves the same agent server-side, so no id is sent.
+  const { agent, agentInitializing, unavailable } = useAppModeAgent(api, resolvedAgentId);
+  const presentation = useChatPresentation(agent, {
+    agent: userAgent,
+    emptyState,
+    suggestions: suggestionsProp,
+  });
 
   const handleSuggestionSelect = onSuggestionSelect ??
     ((suggestion: PromptSuggestion) => {
@@ -166,7 +94,13 @@ function UncontrolledChat(
   // No agent can answer: say so and take no input, instead of a blank page that accepts it.
   if (unavailable) {
     return (
-      <UnavailableChat {...rest} ref={ref} chat={chat} agent={resolvedAgent} notice={unavailable} />
+      <UnavailableChat
+        {...rest}
+        ref={ref}
+        chat={chat}
+        agent={presentation.agent}
+        notice={unavailable}
+      />
     );
   }
 
@@ -176,12 +110,11 @@ function UncontrolledChat(
       ref={ref}
       chat={chat}
       submit={manageAttachments ? submitWithAttachments : chat.handleSubmit}
-      emptyState={derivedEmptyState}
-      agent={resolvedAgent}
+      emptyState={presentation.emptyState}
+      agent={presentation.agent}
       initializing={agentInitializing}
-      suggestions={derivedSuggestions}
+      suggestions={presentation.suggestions}
       onSuggestionSelect={handleSuggestionSelect}
-      toolbarStart={derivedToolbarStart}
       onAttach={manageAttachments ? upload.upload : userOnAttach}
       onDrop={manageAttachments ? upload.upload : userOnDrop}
       attachments={manageAttachments ? upload.attachments : userAttachments}

@@ -112,14 +112,24 @@ export default function ChatPage() {
 
 How the agent resolves:
 
-- One agent in `agents/`: the app chats with it, whatever its id.
-- Several: `<Chat>` offers them in a switcher and sends the chosen id with each
-  request. `useAppAgent()` returns the first by name as `agent`, and the whole
-  list as `agents`.
+- One agent in `agents/`: the app chats with it, whatever its id. `<Chat>` shows
+  its name, avatar and prompt suggestions, and `useAppAgent()` returns it.
+- Several: the route answers with the first in `agents/` order unless the
+  request names one. There is no single agent the app is "about", so `<Chat>`
+  claims no identity and `useAppAgent()` returns `agent: null` with the whole
+  list in `agents` — render `<AgentPicker>` over it and pass the chosen id as
+  `<Chat agentId>` to offer a switcher.
 - A sub-agent (`listed: false`) is never resolved and never reachable through a
   route that names no agent. It stays callable as a delegate.
+- An id the app no longer defines resolves as if the request named none, so a
+  conversation stored before a rename keeps answering.
 - An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
   wins over resolution.
+
+`<Chat>` never sends a resolved id with its requests. Resolution decides the
+identity the chat shows; the route decides which agent answers. A route bound
+to one agent therefore stays authoritative, and the UI cannot show one agent
+while another answers.
 
 ## Add request preprocessing
 

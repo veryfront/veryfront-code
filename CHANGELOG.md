@@ -6,19 +6,34 @@ versions are listed at
 
 ## Unreleased
 
-### Added: an app can resolve its agent instead of naming an id
+### Changed: an app can resolve its agent instead of naming an id
 
-`createAgUiHandler()` without an agent id, and `<Chat>` without an `agentId`,
-now resolve the agent the project exposes: the only agent in `agents/`, or the
-one the request names when there are several. An id the app does not offer,
-such as a sub-agent marked `listed: false`, is refused with 404. The new
-`useAppAgent()` hook returns the same resolved agent for everything around the
-chat, such as the tab title.
+`createAgUiHandler()` without an agent id now resolves the agent the project
+exposes: the only agent in `agents/`, the one the request names, or — for a
+project that grew a second agent — the first in `agents/` order. An id the app
+no longer defines falls back the same way, so a stored conversation started
+before a rename keeps answering. An id the app deliberately hides
+(`listed: false`) is refused with 404, on the host and through an isolated
+project worker alike.
 
-The `ai-agent` starter uses this: its page, AG-UI route and title no longer
-repeat `"assistant"`, so an agent built with another id keeps a working
-published chat. An explicit `agentId`, or `createAgUiHandler("assistant")`,
-behaves as before.
+`<Chat>` without an `agentId` now shows the identity of the agent the app
+exposes — its name, avatar and prompt suggestions — where before it showed
+none. It resolves that identity only when the app exposes exactly one agent,
+and it sends no resolved id with its requests: the route resolves the same
+agent server-side, so a route bound with `createAgUiHandler("support")` stays
+authoritative and cannot be contradicted by the UI. A chat in a project that
+exposes no agent now says so instead of offering a composer whose every
+submission answers 404.
+
+The new `useAppAgent()` hook returns the same resolved agent for everything
+around the chat, such as the tab title. The `ai-agent` starter uses it: its
+page, AG-UI route and title no longer repeat `"assistant"`, so an agent built
+with another id keeps a working published chat. An explicit `agentId`, or
+`createAgUiHandler("assistant")`, behaves as before.
+
+AG-UI requests may now carry an `agentId`. It is validated as an agent id —
+bounded in length, any non-blank value — rather than as a run-id token, so an
+agent such as `support.v2` is no longer refused with 400.
 
 ### Changed: a request too large for the model is `REQUEST_TOO_LARGE`, not `RATE_LIMITED`
 

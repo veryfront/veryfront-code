@@ -28,12 +28,13 @@ export interface UseAppAgentResult {
 }
 
 /**
- * Resolve the agent the app chats with, so app code does not repeat an agent
- * id it would have to keep in step with `agents/`.
+ * Resolve the agent the app is about, so app code does not repeat an agent id
+ * it would have to keep in step with `agents/`.
  *
- * An app with one agent gets that agent whatever its id. An app with several
- * gets the first by name, and `agents` carries the rest for a switcher (see
- * `<ChatAgentPicker>`). Sub-agents marked `listed: false` are left out, as in
+ * An app with one agent gets that agent whatever its id — the renamed-agent
+ * case this exists for. An app with several has no single answer, so `agent`
+ * is `null` and `agents` carries them all for a switcher to choose from (see
+ * `<AgentPicker>`). Sub-agents marked `listed: false` are left out, as in
  * `GET /api/agents`.
  *
  * `<Chat>` resolves the same way when it is given no `agentId`, so a page
@@ -60,7 +61,12 @@ export function useAppAgent(options: UseAppAgentOptions = {}): UseAppAgentResult
 
 /**
  * Pick the app's agent out of the agents it offers: the named one, else the
- * only one, else the first of several (the list is sorted by name).
+ * only one.
+ *
+ * Several agents and no id is not a resolution but a choice, so this answers
+ * `null` rather than guessing. A caller that wants one of several offers the
+ * list; a chat that guessed here would claim an identity the AG-UI route need
+ * not answer as.
  */
 export function pickAppAgent(
   agents: AgentMetadata[],
@@ -69,5 +75,5 @@ export function pickAppAgent(
   if (agentId !== undefined) {
     return agents.find((agent) => agent.id === agentId) ?? null;
   }
-  return agents[0] ?? null;
+  return agents.length === 1 ? agents[0]! : null;
 }

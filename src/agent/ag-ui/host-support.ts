@@ -4,7 +4,12 @@ import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import type { Message } from "../types.ts";
 import { parseAgUiJsonBody, parseAgUiJsonRequestOrError } from "./request-shared.ts";
 
-const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+// Run ids are minted by the client as ASCII tokens. Agent ids are not: they
+// come from `agents/`, and `agent()` accepts any non-blank id, so this pattern
+// must not be applied to them.
+const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+/** Matches the agent id contract on the wire elsewhere (`worker-model-host`). */
+const MAX_AGENT_ID_LENGTH = 256;
 const MAX_TOOL_PARAMETERS_BYTES = 16_384;
 const MAX_CONTEXT_ITEM_BYTES = 16_384;
 const MAX_CONTEXT_TOTAL_BYTES = 65_536;
@@ -33,7 +38,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const getAgUiRunIdSchema = defineSchema((v) => v.string().min(1).max(128).regex(AGENT_ID_PATTERN));
+const getAgUiRunIdSchema = defineSchema((v) => v.string().min(1).max(128).regex(RUN_ID_PATTERN));
 
 export const getAgUiInjectedToolSchema = defineSchema((v) =>
   v.object({
@@ -106,8 +111,13 @@ export const getAgUiRequestSchema = defineSchema((v) =>
      * The agent the request is for. A route that names its own agent ignores
      * it; a route that names none resolves the agent from this id, refusing
      * any the app does not offer.
+     *
+     * Bounded in length only. An agent id is whatever `agents/` defines —
+     * `support.v2` is a valid one — so the run-id token pattern would reject
+     * ids that the rest of the framework accepts, including on a route
+     * explicitly bound to them.
      */
-    agentId: v.string().min(1).max(128).regex(AGENT_ID_PATTERN).optional(),
+    agentId: v.string().min(1).max(MAX_AGENT_ID_LENGTH).optional(),
     threadId: v.string().uuid().optional(),
     runId: getAgUiRunIdSchema().optional(),
     messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST),

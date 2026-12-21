@@ -15,11 +15,13 @@ describe("agent/react/use-app-agent", () => {
     assertEquals(pickAppAgent([only]), only);
   });
 
-  it("picks the first by name when the app offers several", () => {
+  it("picks nothing when the app offers several and none is named", () => {
+    // Several agents are a choice, not a resolution: a caller that wants one
+    // offers the list rather than claiming whichever sorts first.
     const first = agentMetadata("book-club", "Book Club");
     const second = agentMetadata("house-sitter", "House Sitter");
 
-    assertEquals(pickAppAgent([first, second]), first);
+    assertEquals(pickAppAgent([first, second]), null);
   });
 
   it("picks the named agent, and nothing for an id the app does not offer", () => {

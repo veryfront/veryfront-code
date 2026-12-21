@@ -287,38 +287,55 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
 });
 
 describe("ConversationBoundChat — app mode without an agentId", () => {
+  /** One request the chat made. */
+  interface RecordedRequest {
+    url: string;
+    method: string;
+    body: Record<string, unknown> | null;
+  }
+
   /**
    * Answer `GET /api/agents` with `agents`, and `GET /api/agents/:id` with the
-   * matching entry, recording every request the chat makes.
+   * matching entry. The AG-UI route answers the agent check as a route with no
+   * agent, so the unavailable path is reachable. Every request is recorded.
    */
   function installAgentsFetch(
     agents: Array<{ id: string; name: string }>,
-  ): { urls: string[]; restore: () => void } {
-    const urls: string[] = [];
+  ): { requests: RecordedRequest[]; restore: () => void } {
+    const requests: RecordedRequest[] = [];
     const previousFetch = globalThis.fetch;
-    globalThis.fetch = ((input: RequestInfo | URL) => {
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      urls.push(url);
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = typeof init?.body === "string"
+          ? JSON.parse(init.body) as Record<string, unknown>
+          : null;
+      } catch {
+        body = null;
+      }
+      requests.push({ url, method: init?.method ?? "GET", body });
       const wire = agents.map((agent) => ({ ...agent, description: null, avatar_url: null }));
+      const notFound = () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "Agent not found" }), { status: 404 }),
+        );
       if (url === "/api/agents") {
         return Promise.resolve(new Response(JSON.stringify({ agents: wire })));
       }
+      if (!url.startsWith("/api/agents/")) return notFound();
       const id = decodeURIComponent(url.slice("/api/agents/".length));
       const agent = wire.find((candidate) => candidate.id === id);
-      return agent ? Promise.resolve(new Response(JSON.stringify({ agent }))) : Promise.resolve(
-        new Response(JSON.stringify({ error: "Agent not found" }), {
-          status: 404,
-        }),
-      );
+      return agent ? Promise.resolve(new Response(JSON.stringify({ agent }))) : notFound();
     }) as typeof fetch;
-    return { urls, restore: () => void (globalThis.fetch = previousFetch) };
+    return { requests, restore: () => void (globalThis.fetch = previousFetch) };
   }
 
   async function renderChat(
     agents: Array<{ id: string; name: string }>,
     element: React.ReactElement,
     inspect?: (root: HTMLElement) => void,
-  ): Promise<{ text: string; urls: string[] }> {
+  ): Promise<{ text: string; requests: RecordedRequest[]; urls: string[] }> {
     const restoreDom = installDom();
     const fetchStub = installAgentsFetch(agents);
     let root: ReturnType<typeof createRoot> | undefined;
@@ -328,9 +345,15 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
       const createdRoot = createRoot(rootElement);
       root = createdRoot;
       flushSync(() => createdRoot.render(element));
+      // Twice: the agents list, then the route check it can lead to.
+      await settle();
       await settle();
       inspect?.(rootElement);
-      return { text: rootElement.textContent ?? "", urls: fetchStub.urls };
+      return {
+        text: rootElement.textContent ?? "",
+        requests: fetchStub.requests,
+        urls: fetchStub.requests.map((request) => request.url),
+      };
     } finally {
       if (root) await unmountReactRoot(root);
       fetchStub.restore();
@@ -352,30 +375,60 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
     );
   });
 
-  it("offers a switcher when the app exposes several agents", async () => {
+  it("resolves an identity without touching its own route", async () => {
+    // Resolution decides the identity the chat shows, never the agent that
+    // answers: the AG-UI route resolves the same agent server-side from the
+    // same registry, so the chat sends no resolved id and a route bound to
+    // another agent cannot be contradicted by one.
+    const { text, urls } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat api="/api/support" />,
+    );
+
+    assertStringIncludes(text, "House Sitter Helper");
+    assertEquals(
+      urls.filter((url) => url === "/api/support"),
+      [],
+      `resolution asked the chat route about the agent, got ${urls.join(", ")}`,
+    );
+  });
+
+  it("shows no identity and no switcher when the app exposes several agents", async () => {
+    // Several agents are a choice, not a resolution. Guessing one would show
+    // an identity the route need not answer as, so the chat shows none and the
+    // composer still works — exactly as it did before resolution existed.
     const { text } = await renderChat(
       [{ id: "book-club", name: "Book Club" }, { id: "house-sitter", name: "House Sitter" }],
       <ConversationBoundChat />,
       (root) => {
-        assertStringIncludes(root.textContent ?? "", "Book Club");
-        const trigger = Array.from(root.querySelectorAll<HTMLElement>("[aria-haspopup]"))
-          .find((element) => element.textContent?.includes("Book Club"));
-        assert(trigger, "the composer offers an agent picker");
-        flushSync(() => trigger.click());
-        const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
-        assertEquals(
-          options.map((option) => option.querySelector("span.min-w-0.flex-1")?.textContent?.trim()),
-          [
-            "Book Club",
-            "House Sitter",
-          ],
+        assert(
+          !(root.textContent ?? "").includes("Book Club"),
+          "no agent identity is claimed when the app offers several",
         );
-        const sitter = options.find((option) => option.textContent?.includes("House Sitter"));
-        assert(sitter, "the other app agent is offered");
-        flushSync(() => sitter.click());
+        assert(
+          root.querySelector("textarea"),
+          "the composer still accepts input",
+        );
       },
     );
-    assertStringIncludes(text, "House Sitter");
+
+    assert(!text.includes("House Sitter"), "no switcher is rendered");
+  });
+
+  it("says the chat is unavailable when the app exposes no agent", async () => {
+    // `agents/` is empty and the route confirms it has no agent: say so rather
+    // than offer a composer whose every submission answers 404.
+    const warn = captureWarnings();
+    try {
+      const { text, requests } = await renderChat([], <ConversationBoundChat />);
+
+      assertStringIncludes(text, UNAVAILABLE);
+      const checks = requests.filter((request) => request.url === "/api/ag-ui");
+      assertEquals(checks.length, 1, "the route is asked once whether it has an agent");
+      assertEquals(checks[0]?.method, "POST");
+    } finally {
+      warn.restore();
+    }
   });
 
   it("keeps an explicit agentId and skips resolution", async () => {
