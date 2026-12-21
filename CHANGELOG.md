@@ -19,9 +19,10 @@ project worker alike.
 `<Chat>` without an `agentId` now shows the identity of the agent the app
 exposes — its name, avatar and prompt suggestions — where before it showed
 none. It resolves that identity only when the app exposes exactly one agent,
-and it sends no resolved id with its requests: the route resolves the same
-agent server-side, so a route bound with `createAgUiHandler("support")` stays
-authoritative and cannot be contradicted by the UI. A chat in a project that
+and the configured chat route confirms that identity through a bodiless agent
+check. It sends no resolved id with its requests. A custom route bound to a
+different agent, or a legacy route with no identity response, leaves implicit
+metadata unset. A chat in a project that
 exposes no agent now says so instead of offering a composer whose every
 submission answers 404.
 

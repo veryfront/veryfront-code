@@ -25,7 +25,11 @@ import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import type * as React from "react";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
@@ -303,8 +307,7 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
     agents: Array<{ id: string; name: string }>,
   ): { requests: RecordedRequest[]; restore: () => void } {
     const requests: RecordedRequest[] = [];
-    const previousFetch = globalThis.fetch;
-    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    installMockFetch((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       let body: Record<string, unknown> | null = null;
       try {
@@ -323,12 +326,28 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
       if (url === "/api/agents") {
         return Promise.resolve(new Response(JSON.stringify({ agents: wire })));
       }
+      if (url === "/api/ag-ui" && agents.length) {
+        return Promise.resolve(
+          new Response(null, {
+            status: 204,
+            headers: { "x-agent-id": encodeURIComponent(agents[0]!.id) },
+          }),
+        );
+      }
+      if (url === "/api/support" || url === "/api/other") {
+        return Promise.resolve(
+          new Response(null, {
+            status: 204,
+            headers: url === "/api/other" ? { "x-agent-id": "private-agent" } : {},
+          }),
+        );
+      }
       if (!url.startsWith("/api/agents/")) return notFound();
       const id = decodeURIComponent(url.slice("/api/agents/".length));
       const agent = wire.find((candidate) => candidate.id === id);
       return agent ? Promise.resolve(new Response(JSON.stringify({ agent }))) : notFound();
-    }) as typeof fetch;
-    return { requests, restore: () => void (globalThis.fetch = previousFetch) };
+    });
+    return { requests, restore: restoreMockFetch };
   }
 
   async function renderChat(
@@ -375,22 +394,24 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
     );
   });
 
-  it("resolves an identity without touching its own route", async () => {
-    // Resolution decides the identity the chat shows, never the agent that
-    // answers: the AG-UI route resolves the same agent server-side from the
-    // same registry, so the chat sends no resolved id and a route bound to
-    // another agent cannot be contradicted by one.
+  it("leaves identity unset when a custom route does not confirm the listed agent", async () => {
+    // A legacy or inline route can answer as a different agent. Without an
+    // identity attestation, a listed agent is no proof of who answers.
     const { text, urls } = await renderChat(
       [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
       <ConversationBoundChat api="/api/support" />,
     );
 
-    assertStringIncludes(text, "House Sitter Helper");
-    assertEquals(
-      urls.filter((url) => url === "/api/support"),
-      [],
-      `resolution asked the chat route about the agent, got ${urls.join(", ")}`,
+    assert(!text.includes("House Sitter Helper"), "an unrelated listed agent is never shown");
+    assertEquals(urls.filter((url) => url === "/api/support").length, 1);
+  });
+
+  it("never borrows listed metadata for a route bound to an unlisted agent", async () => {
+    const { text } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat api="/api/other" />,
     );
+    assert(!text.includes("House Sitter Helper"));
   });
 
   it("shows no identity and no switcher when the app exposes several agents", async () => {

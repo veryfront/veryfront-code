@@ -113,7 +113,8 @@ export default function ChatPage() {
 How the agent resolves:
 
 - One agent in `agents/`: the app chats with it, whatever its id. `<Chat>` shows
-  its name, avatar and prompt suggestions, and `useAppAgent()` returns it.
+  its name, avatar and prompt suggestions when the chat route confirms the same
+  agent. `useAppAgent()` returns the listed agent.
 - Several: the route answers with the first in `agents/` order unless the
   request names one. There is no single agent the app is "about", so `<Chat>`
   claims no identity and `useAppAgent()` returns `agent: null` with the whole
@@ -126,10 +127,12 @@ How the agent resolves:
 - An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
   wins over resolution.
 
-`<Chat>` never sends a resolved id with its requests. Resolution decides the
-identity the chat shows; the route decides which agent answers. A route bound
-to one agent therefore stays authoritative, and the UI cannot show one agent
-while another answers.
+`<Chat>` never sends a resolved id with its requests. Before showing implicit
+metadata, it sends a bodiless agent check to its configured route. The route
+identifies its agent without running it. If that identity differs from the
+listed agent, or a legacy route cannot confirm an identity, the chat leaves
+implicit metadata unset and keeps the composer usable. A confirmed missing
+agent disables the composer.
 
 ## Add request preprocessing
 

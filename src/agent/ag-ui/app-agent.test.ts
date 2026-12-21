@@ -183,6 +183,33 @@ describe("agent/ag-ui/app-agent", () => {
 });
 
 describe("agent/ag-ui/handler without an agent id", () => {
+  it("identifies the route's actual agent without running it", async () => {
+    const { agent: listed, messages: listedMessages } = createRegisteredAgent("listed");
+    const { agent: hidden, messages: hiddenMessages } = createRegisteredAgent("support.v2", {
+      listed: false,
+    });
+    const { agent: inline, messages: inlineMessages } = createRegisteredAgent("inline/agent");
+    await withRegisteredAgents([listed, hidden], async () => {
+      for (
+        const [handler, id] of [
+          [createAgUiHandler(), "listed"],
+          [createAgUiHandler("support.v2"), "support.v2"],
+          [createAgUiHandler({ agent: inline }), "inline/agent"],
+        ] as const
+      ) {
+        const response = await handler(
+          new Request("http://localhost/api/support", {
+            method: "POST",
+            headers: { "x-agent-check": "1" },
+          }),
+        );
+        assertEquals(response.status, 204);
+        assertEquals(response.headers.get("x-agent-id"), encodeURIComponent(id));
+      }
+      assertEquals([listedMessages(), hiddenMessages(), inlineMessages()], [[], [], []]);
+    });
+  });
+
   it("streams the project's only agent for a route that names none", async () => {
     const { agent, messages } = createRegisteredAgent("house_sitter_helper");
     const handler = createAgUiHandler();

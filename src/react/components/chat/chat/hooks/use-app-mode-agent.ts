@@ -1,48 +1,65 @@
 /**
- * `useAppModeAgent`: which agent an app-mode `<Chat>` shows, and whether any
- * agent can answer it.
- *
- * With an `agentId` from app code this is just that agent's metadata. Without
- * one the chat resolves the agent the app exposes, so a page does not repeat
- * an id it would have to keep in step with `agents/` — the bug this exists
- * for is a renamed agent leaving `<Chat agentId="assistant">` pointing at
- * nothing.
- *
- * Resolution decides the *identity* the chat shows, never the agent the
- * request runs: an unbound AG-UI route resolves the app's agent server-side
- * from the same registry, and a bound one answers as the agent it names. The
- * chat therefore sends no resolved id, and cannot show one agent while
- * another answers.
- *
+ * Resolve app-mode chat metadata only when the configured route confirms its identity.
  * @module react/components/chat/chat/hooks/use-app-mode-agent
  */
+import * as React from "react";
+import {
+  AGENT_CHECK_HEADER,
+  AGENT_CHECK_ID_HEADER,
+  isAgentNotFoundResponse,
+} from "#veryfront/agent/ag-ui/agent-check.ts";
 import { useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
-import { useChatAgent, type UseChatAgentResult } from "./use-chat-agent.ts";
+import {
+  CHAT_UNAVAILABLE_MESSAGE,
+  useChatAgent,
+  type UseChatAgentResult,
+} from "./use-chat-agent.ts";
 
-/**
- * Resolve the agent behind an app-mode chat.
- *
- * @param api The chat's AG-UI route, asked whether it has an agent at all.
- * @param agentId The id app code named, or `undefined` to resolve the app's.
- */
+/** Resolve display metadata without changing which agent a request runs. */
 export function useAppModeAgent(
   api: string,
   agentId: string | undefined,
 ): UseChatAgentResult {
   const resolve = agentId === undefined;
-  const { agent: appAgent, agents: appAgents, isLoading } = useAppAgent({ enabled: resolve });
+  const { agent: appAgent, isLoading } = useAppAgent({ enabled: resolve });
+  const [checked, setChecked] = React.useState<
+    {
+      api: string;
+      id: string | null;
+      missing: boolean;
+    } | null
+  >(null);
 
-  // `useAppAgent` resolves only an unambiguous agent, so with several this is
-  // `null` and the chat shows no identity, exactly as it did before resolution
-  // existed: guessing one would claim an identity the route need not answer as.
-  const listedAgent = resolve ? appAgent : null;
-  // The app exposes nothing to resolve. The route has the last word — it may
-  // still hold an inline `agent()` — so this only suspects, it does not decide.
-  const suspectMissing = resolve && !isLoading && appAgents.length === 0;
+  React.useEffect(() => {
+    if (!resolve) return;
+    const controller = new AbortController();
+    void (async () => {
+      let id: string | null = null;
+      let missing = false;
+      try {
+        const response = await fetch(api, {
+          method: "POST",
+          headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
+          signal: controller.signal,
+        });
+        missing = await isAgentNotFoundResponse(response);
+        if (response.status === 204) id = response.headers.get(AGENT_CHECK_ID_HEADER);
+      } catch {
+        // A legacy or unavailable route cannot attest an identity. Keep chat usable.
+      }
+      if (!controller.signal.aborted) setChecked({ api, id, missing });
+    })();
+    return () => controller.abort();
+  }, [api, resolve]);
 
-  const chatAgent = useChatAgent(api, agentId, listedAgent, suspectMissing);
+  const answer = resolve && checked?.api === api ? checked : null;
+  // Public metadata describes this chat only if the route confirms the same id.
+  // Inline, unlisted, legacy and unavailable routes never borrow another agent's identity.
+  const listedAgent = appAgent && answer?.id === encodeURIComponent(appAgent.id) ? appAgent : null;
+  const chatAgent = useChatAgent(api, agentId, resolve ? listedAgent : null);
   return {
     ...chatAgent,
-    agentInitializing: (resolve && isLoading) || chatAgent.agentInitializing,
+    agentInitializing: (resolve && (isLoading || answer === null)) || chatAgent.agentInitializing,
+    unavailable: answer?.missing ? CHAT_UNAVAILABLE_MESSAGE : chatAgent.unavailable,
   };
 }

@@ -72,7 +72,7 @@ import {
 } from "./runtime-restrictions.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
-import { isAgentCheckRequest } from "./agent-check.ts";
+import { AGENT_CHECK_ID_HEADER, isAgentCheckRequest } from "./agent-check.ts";
 
 export {
   type AgUiRuntimeRestrictions,
@@ -1329,7 +1329,12 @@ export function createAgUiHandler(
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
-    if (isAgentCheckRequest(applicationRequest)) return new Response(null, { status: 204 });
+    if (isAgentCheckRequest(applicationRequest)) {
+      return new Response(null, {
+        status: 204,
+        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+      });
+    }
 
     try {
       const parsed = await parseAgUiRequestOrError(applicationRequest);
