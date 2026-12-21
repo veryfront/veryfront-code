@@ -231,6 +231,17 @@ export async function readConfigFile(projectDir: string): Promise<VeryfrontConfi
   return (await readConfigFileResolution(projectDir)).config;
 }
 
+let warnedIgnoredConfigApiToken = false;
+
+function warnIgnoredConfigApiToken(): void {
+  if (warnedIgnoredConfigApiToken) return;
+  warnedIgnoredConfigApiToken = true;
+  cliLogger.warn(
+    "Ignoring apiToken in veryfront.json: it is committed with the project. " +
+      "Remove it, then run `veryfront login` or set VERYFRONT_API_KEY.",
+  );
+}
+
 export async function readConfigJsonFile(projectDir: string): Promise<VeryfrontConfig | null> {
   const fs = createFileSystem();
   const configJsonPath = join(projectDir, "veryfront.json");
@@ -239,7 +250,12 @@ export async function readConfigJsonFile(projectDir: string): Promise<VeryfrontC
     if (await fs.exists(configJsonPath)) {
       const content = await fs.readTextFile(configJsonPath);
       const parsed = VeryfrontConfigSchema.safeParse(JSON.parse(content));
-      return parsed.success ? parsed.data : null;
+      if (!parsed.success) return null;
+      // veryfront.json is committed to the repository, so it must never carry
+      // a credential. Ignore apiToken and point at the supported sources.
+      const { apiToken, ...config } = parsed.data;
+      if (apiToken !== undefined) warnIgnoredConfigApiToken();
+      return config;
     }
   } catch (error) {
     cliLogger.debug(`Failed to read veryfront.json:`, error);

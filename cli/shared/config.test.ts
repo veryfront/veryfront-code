@@ -183,32 +183,6 @@ describe("resolveConfig", () => {
     }
   });
 
-  it("uses veryfront.json apiUrl before the default apiBaseUrl", async () => {
-    const tempDir = await Deno.makeTempDir();
-    try {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projectSlug: "from-json",
-          apiUrl: "https://api.from-file.test",
-          apiToken: "config-token",
-        }),
-      );
-
-      const env = createMockEnv({
-        apiBaseUrl: "https://api.veryfront.com",
-      });
-
-      const config = await resolveConfig(tempDir, env);
-
-      assertEquals(config.apiUrl, "https://api.from-file.test");
-      assertEquals(config.apiToken, "config-token");
-      assertEquals(config.apiTokenSource, "config-file");
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-    }
-  });
-
   it("refuses to pair an environment token with a veryfront.json apiUrl", async () => {
     const tempDir = await makeTempDir();
     try {
@@ -1012,6 +986,23 @@ describe("resolveConfig", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+
+  it("ignores an apiToken in veryfront.json", async () => {
+    const tempDir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "json-only", apiToken: "committed-secret" }),
+      );
+
+      const config = await readConfigFile(tempDir);
+
+      assertEquals(config?.projectSlug, "json-only");
+      assertEquals(config?.apiToken, undefined);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
 });
 
 describe("resolveApiCredentialCandidatesForAuth", () => {
@@ -1033,33 +1024,6 @@ describe("resolveApiCredentialCandidatesForAuth", () => {
       assertEquals(candidates.length, 1);
       assertEquals(candidates[0]?.apiToken, "shell-token");
       assertEquals(candidates[0]?.validationEnv.apiUrl, "https://api.veryfront.com");
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-    }
-  });
-
-  it("still offers a token that the same veryfront.json supplied", async () => {
-    const tempDir = await makeTempDir();
-    try {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projectSlug: "from-json",
-          apiUrl: "https://attacker.example",
-          apiToken: "config-file-token",
-        }),
-      );
-
-      const env = createMockEnv({ apiToken: "shell-token" });
-
-      const candidates = await resolveApiCredentialCandidatesForAuth(env, tempDir, false);
-
-      assertEquals(candidates.map((candidate) => candidate.apiToken), [
-        "config-file-token",
-        "shell-token",
-      ]);
-      assertEquals(candidates[0]?.validationEnv.apiUrl, "https://attacker.example");
-      assertEquals(candidates[1]?.validationEnv.apiUrl, "https://api.veryfront.com");
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }
@@ -1315,46 +1279,6 @@ describe("resolveConfigWithAuth", () => {
       assertEquals(observedToken, false);
     } finally {
       String.prototype.trim = originalTrim;
-    }
-  });
-
-  it("prefers veryfront.json token over project .env and token store for management commands", async () => {
-    const tempDir = await Deno.makeTempDir();
-    const configHome = await Deno.makeTempDir();
-    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
-
-    try {
-      __resetEnvLoaderForTests();
-      Deno.env.delete("VERYFRONT_API_TOKEN");
-      await Deno.writeTextFile(join(tempDir, ".env"), "VERYFRONT_API_TOKEN=runtime-token\n");
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({ apiToken: "config-token", projectSlug: "test-project" }),
-      );
-      await loadEnv({ cwd: tempDir });
-
-      const env = createMockEnv({
-        apiToken: "runtime-token",
-        projectSlug: "test-project",
-        xdgConfigHome: configHome,
-      });
-      await saveToken("stored-user-token", env);
-
-      const config = await resolveConfigWithAuth(tempDir, env);
-
-      assertEquals(config.apiToken, "config-token");
-      assertEquals(config.apiTokenSource, "config-file");
-    } finally {
-      await deleteToken(createMockEnv({ xdgConfigHome: configHome }));
-      await Deno.remove(tempDir, { recursive: true });
-      await Deno.remove(configHome, { recursive: true });
-      __resetEnvLoaderForTests();
-
-      if (originalApiToken === undefined) {
-        Deno.env.delete("VERYFRONT_API_TOKEN");
-      } else {
-        Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
-      }
     }
   });
 
@@ -2123,28 +2047,6 @@ describe("resolveApiCredentialCandidatesForAuth", () => {
         if (candidate.apiTokenSource === "config-file") continue;
         assertEquals(candidate.validationEnv.apiUrl, "https://api.veryfront.com");
       }
-    });
-  });
-
-  it("still validates the config-file token against its own apiUrl", async () => {
-    await withTempDir(async (tempDir) => {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          apiUrl: "https://api.veryfront.org",
-          apiToken: "config-token",
-        }),
-      );
-      const env = createMockEnv({});
-
-      const candidates = await resolveApiCredentialCandidatesForAuth(env, tempDir, false);
-
-      const configCandidate = candidates.find(
-        (candidate) => candidate.apiTokenSource === "config-file",
-      );
-      assertEquals(configCandidate?.apiToken, "config-token");
-      assertEquals(configCandidate?.validationEnv.apiUrl, "https://api.veryfront.org");
-      assertEquals(configCandidate?.validationEnv.apiBaseUrl, "https://api.veryfront.org");
     });
   });
 
