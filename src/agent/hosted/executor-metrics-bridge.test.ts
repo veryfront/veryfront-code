@@ -2,7 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { metrics } from "#veryfront/metrics/index.ts";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
+  drainExecutorMetrics,
   type ExecutorMetricSample,
   getExecutorMetricsSink,
 } from "#veryfront/metrics/executor-sink.ts";
@@ -114,6 +118,94 @@ describe("executor metrics bridge", () => {
     assert(getExecutorMetricsSink() !== undefined);
     lifetime.abort();
     assertEquals(getExecutorMetricsSink(), undefined);
+  });
+
+  it("delivers samples recorded just before the run ends, through the drain", async () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    const sent: unknown[] = [];
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 60_000,
+      channel: { request: (_name, payload) => (sent.push(payload), Promise.resolve({})) },
+    });
+    metrics.counter("orders_total", 1);
+    assertEquals(sent.length, 0);
+    await drainExecutorMetrics();
+    assertEquals(sent.length, 1);
+  });
+
+  it("keeps valid samples when one sample in the batch is invalid", async () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    const { recorded, operation } = wire();
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 60_000,
+      channel: {
+        request: (_name, payload) => Promise.resolve(operation.handle(payload, context())),
+      },
+    });
+    metrics.counter("too_long_label", 1, { note: "x".repeat(257) });
+    metrics.counter("orders_total", 1);
+    await drainExecutorMetrics();
+    assertEquals(recorded.map((entry) => entry.sample.name), ["orders_total"]);
+  });
+
+  it("sends through the sink even when an export endpoint is configured", async () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    const sent: unknown[] = [];
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 60_000,
+      channel: { request: (_name, payload) => (sent.push(payload), Promise.resolve({})) },
+    });
+    let exported = 0;
+    await withEnv({
+      OTEL_METRICS_ENABLED: "true",
+      VERYFRONT_API_BASE_URL: "http://api.invalid",
+      VERYFRONT_API_INTERNAL_USER: "u",
+      VERYFRONT_API_INTERNAL_PASS: "p",
+    }, async () => {
+      await withMockFetch(() => (exported++, Promise.resolve(new Response("{}"))), async () => {
+        metrics.counter("orders_total", 1);
+        await metrics.__flushForTests();
+        await drainExecutorMetrics();
+      });
+    });
+    assertEquals(exported, 0);
+    assertEquals(sent.length, 1);
+  });
+
+  it("files a host-recorded sample under the admitted project despite an ambient request context", async () => {
+    const calls: Array<{ attributes?: Record<string, unknown> }> = [];
+    setGlobalMetricsAPI({
+      getMeter: () => ({
+        createCounter: () => ({
+          add: (_value: number, attributes?: Record<string, unknown>) => calls.push({ attributes }),
+        }),
+        createHistogram: () => ({ record() {} }),
+        createUpDownCounter: () => ({ add() {} }),
+        createObservableGauge: () => ({ addCallback() {} }),
+      }),
+    } as unknown as MetricsAPI);
+    try {
+      await runWithRequestContext(
+        { projectSlug: "other", projectId: "project-b", token: "t", productionMode: true },
+        async () =>
+          recordProjectMetric("project-a", {
+            kind: "counter",
+            name: "orders_total",
+            value: 1,
+            attributes: {},
+          }),
+      );
+      assertEquals(calls.length, 1);
+      assertEquals(calls[0]!.attributes?.project_id, "project-a");
+    } finally {
+      _resetShimForTests();
+    }
   });
 
   it("refuses a second sink", () => {

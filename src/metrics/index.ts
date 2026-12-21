@@ -510,6 +510,9 @@ function hasTenantMetricsScope(): boolean {
 }
 
 function resolveDirectMetricsTarget(): DirectMetricsTarget | null {
+  // An executor never exports directly, even when project configuration names an endpoint:
+  // the host admits, attributes and bounds every sample it sends.
+  if (getExecutorMetricsSink() !== undefined) return null;
   const projectOtlpUrl = resolveProjectOtlpMetricsUrl();
   if (isDedicatedRuntime() && projectOtlpUrl) {
     return {

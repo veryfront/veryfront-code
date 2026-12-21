@@ -23,14 +23,29 @@ export interface ExecutorMetricSample {
 export type ExecutorMetricsSink = (sample: ExecutorMetricSample) => void;
 
 let installed: ExecutorMetricsSink | undefined;
+let installedDrain: (() => Promise<void>) | undefined;
 
-/** Install the executor's sink once. Returns the function that removes it. */
-export function installExecutorMetricsSink(sink: ExecutorMetricsSink): () => void {
+/**
+ * Install the executor's sink once. `drain` sends what is queued and never
+ * rejects. Returns the function that removes the sink.
+ */
+export function installExecutorMetricsSink(
+  sink: ExecutorMetricsSink,
+  drain?: () => Promise<void>,
+): () => void {
   if (installed !== undefined) throw new TypeError("Executor metrics sink is already installed");
   installed = sink;
+  installedDrain = drain;
   return () => {
-    if (installed === sink) installed = undefined;
+    if (installed !== sink) return;
+    installed = undefined;
+    installedDrain = undefined;
   };
+}
+
+/** Send queued samples before an executor operation ends, while its channel is still open. */
+export async function drainExecutorMetrics(): Promise<void> {
+  await installedDrain?.();
 }
 
 export function getExecutorMetricsSink(): ExecutorMetricsSink | undefined {

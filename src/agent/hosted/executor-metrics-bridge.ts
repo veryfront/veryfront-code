@@ -7,6 +7,8 @@ import {
   type ExecutorMetricSample,
   installExecutorMetricsSink,
 } from "#veryfront/metrics/executor-sink.ts";
+import { runWithoutRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { serverLogger } from "#veryfront/utils/logger/logger.ts";
 import type { ExecutorBinding } from "../executor/protocol.ts";
@@ -25,6 +27,7 @@ const MAX_ATTRIBUTES = 16;
 const MAX_QUEUED_SAMPLES = 1_000;
 // Short, because a run can end right after its last sample.
 const FLUSH_DELAY_MS = 200;
+const DRAIN_TIMEOUT_MS = 2_000;
 /** What one run may add to the host: a burst, then a steady rate. */
 const RUN_BURST_SAMPLES = 500;
 const RUN_SAMPLES_PER_SECOND = 100;
@@ -53,11 +56,18 @@ function parse<T>(schema: Schema<T>, value: unknown): T {
   return result.data;
 }
 
+const MAX_ATTRIBUTE_VALUE_LENGTH = 256;
+
 function isAcceptable(sample: ExecutorMetricSample): boolean {
   if (!METRIC_NAME.test(sample.name) || !Number.isFinite(sample.value)) return false;
   const keys = Object.keys(sample.attributes);
   if (keys.length > MAX_ATTRIBUTES) return false;
-  return keys.every((key) => LABEL_KEY.test(key));
+  return keys.every((key) => {
+    const value = sample.attributes[key];
+    return LABEL_KEY.test(key) &&
+      (typeof value !== "string" || value.length <= MAX_ATTRIBUTE_VALUE_LENGTH) &&
+      (typeof value !== "number" || Number.isFinite(value));
+  });
 }
 
 function seriesKey(sample: ExecutorMetricSample): string {
@@ -73,9 +83,16 @@ function seriesKey(sample: ExecutorMetricSample): string {
  * refuses reserved names and applies its name, label, series and sample limits.
  */
 export function recordProjectMetric(projectId: string, sample: ExecutorMetricSample): void {
-  runWithTrustedProjectEnv({}, { projectId }, () => {
-    metrics[sample.kind](sample.name, sample.value, sample.attributes);
-  });
+  // The admitted project replaces any ambient request identity, which the metrics module prefers.
+  runWithoutRequestContext(() =>
+    runWithRuntimeRequestContext(
+      { projectSlug: "", projectId, token: "", productionMode: true },
+      () =>
+        runWithTrustedProjectEnv({}, { projectId }, () => {
+          metrics[sample.kind](sample.name, sample.value, sample.attributes);
+        }),
+    )
+  );
 }
 
 export interface ExecutorMetricsBrokerOptions {
@@ -202,6 +219,11 @@ export function installExecutorMetricsExporter(
   };
   const sink = (sample: ExecutorMetricSample): void => {
     if (options.signal.aborted) return;
+    // One invalid sample must not take its batch with it.
+    if (!isAcceptable(sample)) {
+      warnOnce("invalid-sample");
+      return;
+    }
     if (queue.length >= MAX_QUEUED_SAMPLES) {
       warnOnce("queue-full");
       return;
@@ -216,7 +238,22 @@ export function installExecutorMetricsExporter(
       (timer as { unref?: () => void }).unref?.();
     }
   };
-  const uninstall = installExecutorMetricsSink(sink);
+  const drain = async (): Promise<void> => {
+    if (options.signal.aborted) return;
+    flush();
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        sending,
+        new Promise<void>((resolve) => {
+          timeout = setTimeout(resolve, DRAIN_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
+  const uninstall = installExecutorMetricsSink(sink, drain);
   const stop = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
