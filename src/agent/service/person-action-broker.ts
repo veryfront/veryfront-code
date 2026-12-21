@@ -10,7 +10,6 @@
  */
 import {
   bindHostedPersonActionCapability,
-  getHostedPersonActionCapability,
   hasHostedPersonActionCapability,
 } from "#veryfront/agent/hosted/person-action-capability.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
@@ -61,6 +60,36 @@ function refusalReason(status: number, value: unknown): string {
   return reason.length > PERSON_ACTION_MAX_REASON_LENGTH
     ? reason.slice(0, PERSON_ACTION_MAX_REASON_LENGTH)
     : reason;
+}
+
+/** The endpoint's answer as the tool may see it: the route's status and body, or why not. */
+async function readOutcome(response: Response, signal: AbortSignal): Promise<PersonActionOutcome> {
+  const content = await readResponseBytesPrefix(response, PERSON_ACTION_MAX_RESULT_BYTES, signal);
+  if (content.truncated) return unavailable("The Veryfront API answer is too large for the tool.");
+  let value: unknown = null;
+  try {
+    if (content.bytes.length > 0) {
+      value = privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes));
+    }
+  } catch {
+    value = null;
+  }
+  const status = response.status;
+  // Busy or failing: worth another try later, unlike a refusal.
+  if (status === 429 || status >= 500) {
+    return {
+      ok: false,
+      code: "unavailable",
+      status,
+      reason: `Veryfront could not act for the person right now (${status}).`,
+    };
+  }
+  if (status !== 200) {
+    return { ok: false, code: "refused", status, reason: refusalReason(status, value) };
+  }
+  const answer = getAnswerSchema().safeParse(value);
+  if (!answer.success) return unavailable("The Veryfront API answer was malformed.");
+  return { ok: true, status: answer.data.status, body: answer.data.body };
 }
 
 /**
@@ -155,38 +184,7 @@ export function registerHostedPersonActionCapability(
           },
         }),
       });
-      const content = await readResponseBytesPrefix(
-        response,
-        PERSON_ACTION_MAX_RESULT_BYTES,
-        signal,
-      );
-      if (content.truncated) {
-        return unavailable("The Veryfront API answer is too large for the tool.");
-      }
-      let value: unknown = null;
-      if (content.bytes.length > 0) {
-        try {
-          value = privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes));
-        } catch {
-          value = null;
-        }
-      }
-      const status = response.status;
-      // Busy or failing: worth another try later, unlike a refusal.
-      if (status === 429 || status >= 500) {
-        return {
-          ok: false,
-          code: "unavailable",
-          status,
-          reason: `Veryfront could not act for the person right now (${status}).`,
-        };
-      }
-      if (status !== 200) {
-        return { ok: false, code: "refused", status, reason: refusalReason(status, value) };
-      }
-      const answer = getAnswerSchema().safeParse(value);
-      if (!answer.success) return unavailable("The Veryfront API answer was malformed.");
-      return { ok: true, status: answer.data.status, body: answer.data.body };
+      return await readOutcome(response, signal);
     } catch {
       // A transport error can quote the request; only a fixed reason reaches the tool.
       callSignal.throwIfAborted();
@@ -201,5 +199,3 @@ export function registerHostedPersonActionCapability(
   };
   bindHostedPersonActionCapability(admitToolCall, act);
 }
-
-export { getHostedPersonActionCapability };

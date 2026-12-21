@@ -14,11 +14,11 @@ import {
   bindToolCallAdmissionOwner,
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import {
-  getHostedPersonActionCapability,
   registerHostedPersonActionCapability,
 } from "#veryfront/agent/service/person-action-broker.ts";
 import { createExecutorToolBroker } from "#veryfront/agent/hosted/executor-tool-bridge.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { getHostedPersonActionCapability } from "#veryfront/agent/hosted/person-action-capability.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";

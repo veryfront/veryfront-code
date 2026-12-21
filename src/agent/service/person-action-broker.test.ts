@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getHostedPersonActionCapability } from "#veryfront/agent/hosted/person-action-capability.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -8,10 +9,7 @@ import {
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import type { PersonActionWireRequest } from "../hosted/project-person-action.ts";
-import {
-  getHostedPersonActionCapability,
-  registerHostedPersonActionCapability,
-} from "./person-action-broker.ts";
+import { registerHostedPersonActionCapability } from "./person-action-broker.ts";
 
 const canonicalRunId = "30000000-3000-4000-8000-300000000001";
 const projectId = "00000000-0000-4000-8000-000000000001";

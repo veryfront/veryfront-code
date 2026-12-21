@@ -411,6 +411,56 @@ export type HostedPersonAction = (
  * Host side. Consume the private request locally; neither it nor the answer reaches model or UI
  * progress. Refuses a capability the tool did not declare before anything reaches the API.
  */
+/** Check the request against the host's record, then act at most once per change. */
+function actOnce(action: PersonActionWireRequest, input: {
+  toolName: string;
+  toolCallId: string;
+  declared: ReadonlySet<string> | undefined;
+  act: HostedPersonAction;
+  sentChanges: Set<string>;
+  signal: AbortSignal;
+}): Promise<PersonActionOutcome> {
+  const { capability, method, path } = action;
+  if (!input.declared?.has(capability)) {
+    return Promise.resolve({
+      ok: false,
+      code: "not_declared",
+      reason: `Tool "${input.toolName}" did not declare "${capability}" in actsForPerson.`,
+    });
+  }
+  if (method !== "GET") {
+    const change = `${method} ${path}`;
+    if (input.sentChanges.has(change)) {
+      return Promise.resolve({
+        ok: false,
+        code: "invalid",
+        reason: `This tool call already sent ${change}. A tool call can send each change once.`,
+      });
+    }
+    input.sentChanges.add(change);
+  }
+  return input.act(
+    { toolName: input.toolName, toolCallId: input.toolCallId, action },
+    input.signal,
+  );
+}
+
+/** The outcome as the channel carries it, or a fixed reason when it does not fit. */
+function boundedOutcome(outcome: PersonActionOutcome): PersonActionOutcome {
+  try {
+    return parseExecutorToolData(
+      getOutcomeSchema(),
+      executorToolJson(outcome, PERSON_ACTION_MAX_RESULT_BYTES),
+    );
+  } catch {
+    return {
+      ok: false,
+      code: "unavailable",
+      reason: "The Veryfront API answer is too large for the tool.",
+    };
+  }
+}
+
 export async function handleProjectPersonAction(event: ToolExecutionDataEvent, input: {
   channel: Pick<ExecutorChannel, "request">;
   toolName: string;
@@ -444,42 +494,14 @@ export async function handleProjectPersonAction(event: ToolExecutionDataEvent, i
     request.toolName !== input.toolName || request.toolCallId !== input.toolCallId
   ) throw new TypeError("Project person action request changed");
   input.signal.throwIfAborted();
-  const { capability, method, path } = request.action;
-  const change = method === "GET" ? undefined : `${method} ${path}`;
-  let outcome: PersonActionOutcome;
-  if (!input.declared?.has(capability)) {
-    outcome = {
-      ok: false,
-      code: "not_declared",
-      reason: `Tool "${input.toolName}" did not declare "${capability}" in actsForPerson.`,
-    };
-  } else if (change !== undefined && input.sentChanges.has(change)) {
-    outcome = {
-      ok: false,
-      code: "invalid",
-      reason: `This tool call already sent ${change}. A tool call can send each change once.`,
-    };
-  } else {
-    if (change !== undefined) input.sentChanges.add(change);
-    outcome = await input.act({
-      toolName: input.toolName,
-      toolCallId: input.toolCallId,
-      action: request.action,
-    }, input.signal);
-  }
+  const outcome = boundedOutcome(
+    await actOnce(request.action, {
+      ...input,
+      toolCallId: request.toolCallId,
+      act: input.act,
+    }),
+  );
   input.signal.throwIfAborted();
-  try {
-    outcome = parseExecutorToolData(
-      getOutcomeSchema(),
-      executorToolJson(outcome, PERSON_ACTION_MAX_RESULT_BYTES),
-    );
-  } catch {
-    outcome = {
-      ok: false,
-      code: "unavailable",
-      reason: "The Veryfront API answer is too large for the tool.",
-    };
-  }
   const acknowledgement = await input.channel.request(PROJECT_PERSON_ACTION_RESULT, {
     personActionRequestId: request.personActionRequestId,
     outcome,

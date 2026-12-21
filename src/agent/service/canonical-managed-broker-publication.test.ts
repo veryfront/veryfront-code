@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { projectId, userId } from "./broker-ingress.test-helpers.ts";
-import { getHostedPersonActionCapability } from "./person-action-broker.ts";
+import { getHostedPersonActionCapability } from "#veryfront/agent/hosted/person-action-capability.ts";
 import {
   fixture,
   publicationBinding,
