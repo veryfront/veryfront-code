@@ -36,7 +36,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Mirrors the API's chunk cap for one atomic canonical index request. */
 export const MAX_INDEX_CHUNKS = 750;
 // Mirrors the API's MAX_CANONICAL_INDEX_BYTES for one canonical index request.
-const MAX_INDEX_BYTES = 32 * 1024 * 1024;
+export const MAX_INDEX_BYTES = 32 * 1024 * 1024;
 
 /**
  * The chunks one atomic index request covers for a canonical document body.
