@@ -118,7 +118,7 @@ How the agent resolves:
 - Several: the route answers with the first in `agents/` order unless the
   request names one. There is no single agent the app is "about", so `<Chat>`
   claims no identity and `useAppAgent()` returns `agent: null` with the whole
-  list in `agents` — render `<AgentPicker>` over it and pass the chosen id as
+  list in `agents`. Render `<AgentPicker>` over it and pass the chosen id as
   `<Chat agentId>` to offer a switcher.
 - A sub-agent (`listed: false`) is never resolved and never reachable through a
   route that names no agent. It stays callable as a delegate.
