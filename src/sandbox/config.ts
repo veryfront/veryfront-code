@@ -13,6 +13,7 @@ import {
   createVeryfrontApiOriginBoundOutboundFetch,
   guardedExactHttpLoopbackOutboundFetch,
 } from "#veryfront/security/http/outbound-fetch.ts";
+import { readUnverifiedTokenUse } from "#veryfront/security/unverified-token-claims.ts";
 import type { SandboxClientOptions } from "./types.ts";
 
 const NativeURL = URL;
@@ -20,45 +21,10 @@ const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringReplace = String.prototype.replace;
 const urlOriginGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
-const stringSplit = String.prototype.split;
-const stringCharCodeAt = String.prototype.charCodeAt;
-const nativeAtob = globalThis.atob;
-const nativeJsonParse = JSON.parse;
-const NativeTextDecoder = TextDecoder;
-const NativeUint8Array = Uint8Array;
 
 /** The token use of the credential a sandbox command holds as `VERYFRONT_API_TOKEN`. */
 const SANDBOX_EXECUTION_TOKEN_USE = "sandbox_execution";
 
-/**
- * Reads `tokenUse` from a JWT without verifying it. It only decides that a
- * sandbox command's credential is not offered for sandbox calls; it grants
- * nothing.
- */
-function readUnverifiedTokenUse(token: string): unknown {
-  const parts = applyIntrinsic(stringSplit, token, ["."]) as string[];
-  const payload = parts[1];
-  if (parts.length !== 3 || !payload) return undefined;
-  try {
-    const normalized = applyIntrinsic(stringReplace, payload, [/-/g, "+"]) as string;
-    const base64 = applyIntrinsic(stringReplace, normalized, [/_/g, "/"]) as string;
-    const binary = applyIntrinsic(nativeAtob, globalThis, [
-      base64 + "=".repeat((4 - (base64.length % 4)) % 4),
-    ]) as string;
-    const bytes = new NativeUint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) {
-      bytes[index] = applyIntrinsic(stringCharCodeAt, binary, [index]) as number;
-    }
-    const claims: unknown = applyIntrinsic(nativeJsonParse, JSON, [
-      new NativeTextDecoder().decode(bytes),
-    ]);
-    return claims && typeof claims === "object"
-      ? (claims as { tokenUse?: unknown }).tokenUse
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 function trimString(value: string | undefined): string | undefined {
   return value === undefined ? undefined : applyIntrinsic(stringTrim, value, []) as string;
 }
@@ -93,16 +59,21 @@ export function fetchSandboxRuntimeUrl(url: string, init?: RequestInit): Promise
   return createHostInternalOriginBoundOutboundFetch(url)(url, init);
 }
 
+function sandboxApiUrlEnvironmentKey(): "VERYFRONT_API_URL" | "VERYFRONT_API_BASE_URL" {
+  return getHostEnv("VERYFRONT_API_URL") ? "VERYFRONT_API_URL" : "VERYFRONT_API_BASE_URL";
+}
+
 export function resolveSandboxApiUrl(options: SandboxClientOptions = {}): string {
   const url = options.apiUrl || getCurrentVeryfrontCloudContext()?.apiBaseUrl ||
-    getHostEnv("VERYFRONT_API_URL");
+    getHostEnv(sandboxApiUrlEnvironmentKey());
   if (url) return applyIntrinsic(stringReplace, url, [/(?<!\/)\/+$/, ""]) as string;
 
   // Fail closed: never silently default to the production API while attaching an
-  // ambient auth token — a missing VERYFRONT_API_URL in staging/CI would
+  // ambient auth token — missing API URL configuration in staging/CI would
   // otherwise send credentialed traffic to prod. Require an explicit value.
   throw CONFIG_INVALID.create({
-    detail: "Sandbox API URL not configured. Set VERYFRONT_API_URL or pass apiUrl explicitly.",
+    detail:
+      "Sandbox API URL not configured. Set VERYFRONT_API_URL or VERYFRONT_API_BASE_URL, or pass apiUrl explicitly.",
   });
 }
 
@@ -144,7 +115,7 @@ function resolveEnvironmentSandboxAuthToken(
         });
       }
       const tokenFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_TOKEN");
-      const urlFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_URL");
+      const urlFromEnvFile = hasEnvFileValueSource(sandboxApiUrlEnvironmentKey());
       if (tokenFromEnvFile === urlFromEnvFile) return environmentToken;
       throw CONFIG_INVALID.create({
         detail: "Sandbox API URL and auth token must come from matching environment sources.",

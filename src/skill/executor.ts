@@ -35,6 +35,7 @@ import {
   getVerifiedSkillScriptExecutionCredential,
   type VerifiedSkillScriptExecutionCredential,
 } from "./execution-credential.ts";
+import { readUnverifiedTokenScopes } from "#veryfront/security/unverified-token-claims.ts";
 import {
   SKILL_PATH_SEGMENT_MAX_LENGTH,
   SKILL_RELATIVE_PATH_MAX_LENGTH,
@@ -44,6 +45,8 @@ import {
   SKILL_SCRIPT_SNAPSHOT_MAX_FILES,
 } from "./limits.ts";
 
+/** The scope a credential needs to create and control a sandbox. */
+const SANDBOX_CONTROL_SCOPE = "sandboxes:write";
 const DEFAULT_SCRIPT_TIMEOUT_MS = 60_000;
 const MAX_SCRIPT_TIMEOUT_MS = 300_000;
 // Canonical synchronous sandbox commands have a shorter limit than local scripts.
@@ -478,6 +481,47 @@ function hasCloudScriptExecutionAuth(): boolean {
   );
 }
 
+/**
+ * The credential this process can offer for sandbox control when the run
+ * credential cannot create a sandbox.
+ *
+ * It only decides that an alternative exists. An explicit `authToken` skips the
+ * sandbox client's own origin and credential-domain checks, so the fallback
+ * passes the override alone and lets the client resolve a bootstrap credential
+ * for the origin it selects.
+ */
+function getAmbientSandboxAuth(): string | undefined {
+  return getSandboxAuthOverride() ?? getVeryfrontCloudAuthToken();
+}
+
+/**
+ * Decides whether the run credential also creates and controls the sandbox.
+ *
+ * A run credential states what the script may do; creating and driving the
+ * sandbox it runs in is a separate control-plane permission
+ * (`project.sandboxes.manage`, scope `sandboxes:write`). `veryfront dev` binds
+ * a run credential without that scope, so sandbox control falls back to the
+ * developer's own credential while the script still receives only the run
+ * credential.
+ *
+ * Only a readable scope list that omits the scope selects the fallback, and
+ * only when a different credential is actually available. An opaque credential
+ * states its scopes nowhere, so it keeps controlling its own sandbox and the
+ * API stays the authority on what it may do.
+ */
+function runCredentialControlsSandbox(
+  credential: VerifiedSkillScriptExecutionCredential,
+  ambientSandboxAuth: string | undefined,
+): boolean {
+  if (ambientSandboxAuth === undefined || ambientSandboxAuth === credential.authToken) return true;
+  const scopes = readUnverifiedTokenScopes(credential.authToken);
+  if (scopes === undefined) return true;
+  for (let index = 0; index < scopes.length; index += 1) {
+    if (scopes[index] === SANDBOX_CONTROL_SCOPE) return true;
+  }
+  return false;
+}
+
 function requireVerifiedSkillScriptExecutionCredential(): VerifiedSkillScriptExecutionCredential {
   const credential = getVerifiedSkillScriptExecutionCredential();
   if (!credential) throw new TypeError("Verified skill script execution credential is unavailable");
@@ -601,8 +645,9 @@ export class LocalScriptExecutor implements SkillScriptExecutor {
 
 /**
  * Cloud script executor using sandbox.
- * Uses SANDBOX_AUTH_TOKEN as an explicit override, otherwise falls back to the
- * standard Veryfront Cloud bootstrap.
+ * A run credential with sandbox control creates and drives the sandbox itself.
+ * Otherwise SANDBOX_AUTH_TOKEN is the explicit override, and the standard
+ * Veryfront Cloud bootstrap is the fallback.
  */
 class CloudScriptExecutor implements SkillScriptExecutor {
   async execute(input: SkillScriptExecutorInput): Promise<SkillScriptResult> {
@@ -614,18 +659,26 @@ class CloudScriptExecutor implements SkillScriptExecutor {
     // Lazy import to avoid bundling sandbox in non-cloud environments
     const { Sandbox } = await import("#veryfront/sandbox");
     const credential = getVerifiedSkillScriptExecutionCredential();
-    const authToken = credential?.authToken ?? getSandboxAuthOverride();
+    const ambientSandboxAuth = getAmbientSandboxAuth();
+    // A run credential without sandbox control still owns the script: it
+    // selects the project and is the only credential published into the
+    // sandbox. Only the sandbox API calls use the ambient credential.
+    const sandboxCredential = credential !== undefined &&
+        runCredentialControlsSandbox(credential, ambientSandboxAuth)
+      ? credential
+      : undefined;
+    const authToken = getSandboxAuthOverride();
     const sandbox = await Sandbox.create(
-      credential
+      sandboxCredential
         ? {
-          apiUrl: credential.apiUrl,
-          authToken: credential.authToken,
+          apiUrl: sandboxCredential.apiUrl,
+          authToken: sandboxCredential.authToken,
           getAuthToken: () => requireVerifiedSkillScriptExecutionCredential().authToken,
-          projectReference: credential.projectId,
+          projectReference: sandboxCredential.projectId,
           signal: input.abortSignal,
         }
         : {
-          projectReference: input.projectId,
+          projectReference: credential?.projectId ?? input.projectId,
           signal: input.abortSignal,
           ...(authToken ? { authToken } : {}),
         },
