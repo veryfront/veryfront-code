@@ -52,6 +52,7 @@ import {
   planKnowledgeSourceParts,
 } from "./source-parts.ts";
 import {
+  guardQueuedPart,
   type ObsoleteKnowledgePart,
   readPublishedKnowledgeResource,
   retireObsoleteKnowledgeParts,
@@ -1478,6 +1479,18 @@ export async function ingestResolvedSources(
       }
       let remotePath = derivedRemotePath;
       let uploaded: PublishedFileReceipt | undefined;
+      const deleteDocument = deps.deleteRemoteKnowledgeFile;
+      const publication = document && document.part > 1 && findSource && deleteDocument &&
+          firstPublication
+        ? {
+          rootPath,
+          resource: parserFields.resource,
+          legacySource: sourceReference,
+          sourceKey: parserFields.sourceKey,
+          findSource,
+          firstPublication,
+        }
+        : undefined;
       const absenceConflicts = new Map<string, unknown>();
       for (let attempt = 1; !uploaded; attempt += 1) {
         let claimed: { remotePath: string; expected?: RemoteFileWriteExpectation };
@@ -1509,6 +1522,7 @@ export async function ingestResolvedSources(
           ? { remotePath: claimed.remotePath, expected: { absent: true as const } }
           : claimed;
         remotePath = claim.remotePath;
+        if (publication) await guardQueuedPart(publication);
         try {
           uploaded = await deps.uploadKnowledgeFile(
             remotePath,
@@ -1528,6 +1542,9 @@ export async function ingestResolvedSources(
           }
           absenceConflicts.set(remotePath, error);
         }
+      }
+      if (publication && createOnly && deleteDocument) {
+        await guardQueuedPart(publication, { receipt: uploaded, deleteRemoteFile: deleteDocument });
       }
       if (remotePath !== parserRemotePath) {
         parser = { ...parser, slug: basename(remotePath).replace(/\.md$/i, "") };

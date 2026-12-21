@@ -144,6 +144,45 @@ export async function planObsoleteKnowledgeParts(
   return obsolete;
 }
 
+interface SourcePublication {
+  rootPath: string;
+  resource: string;
+  legacySource: string;
+  sourceKey: string;
+  findSource: FindKnowledgeIngestSource;
+  firstPublication: PublishedFileReceipt;
+}
+
+async function isCurrentPublication(input: SourcePublication): Promise<boolean> {
+  const { path, version_id } = input.firstPublication;
+  const current = await input.findSource(input);
+  return Boolean(version_id) && current?.path === path && current.versionId === version_id;
+}
+
+/**
+ * Check after claiming the target, before each write. An update requires the
+ * claimed version, so it cannot recreate a part removed by another run. A
+ * create can land after cleanup passed an absent position. Check it again
+ * before indexing and undo only this write, never a subsequent replacement.
+ */
+export async function guardQueuedPart(
+  input: SourcePublication,
+  created?: {
+    receipt: PublishedFileReceipt;
+    deleteRemoteFile: (path: string, expected: { versionId: string }) => Promise<void>;
+  },
+): Promise<void> {
+  if (await isCurrentPublication(input)) return;
+  if (created) {
+    const { path, version_id } = created.receipt;
+    if (!version_id) throw new Error(`Cannot remove superseded part ${path} without a version.`);
+    await created.deleteRemoteFile(path, { versionId: version_id });
+  }
+  throw new Error(
+    `Stopped publishing parts of ${input.firstPublication.path}: the published source is no longer current.`,
+  );
+}
+
 /**
  * Retires the part documents this source no longer needs, last position first.
  *
@@ -177,9 +216,8 @@ export async function retireObsoleteKnowledgeParts(
   // all candidate versions, or discovery could adopt a newer run's own parts.
   // Subsequent replacements are protected by the conditional deletes below.
   input.signal?.throwIfAborted();
-  const currentSource = await input.findSource(input);
-  const { path, version_id } = input.firstPublication;
-  if (!version_id || currentSource?.path !== path || currentSource.versionId !== version_id) {
+  if (!await isCurrentPublication(input)) {
+    const { path } = input.firstPublication;
     throw new Error(
       `Refused to retire parts of ${path}: the published source is no longer current.`,
     );

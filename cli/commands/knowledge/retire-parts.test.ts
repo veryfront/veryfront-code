@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  guardQueuedPart,
   planObsoleteKnowledgeParts,
   readPublishedKnowledgeResource,
   retireObsoleteKnowledgeParts,
@@ -186,6 +187,46 @@ describe("planObsoleteKnowledgeParts", () => {
   it("leaves a matched document that does not parse as canonical knowledge", async () => {
     const scope = createScope(new Map([[1, buildPartDocument(1)], [2, "no frontmatter here\n"]]));
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), []);
+  });
+});
+
+describe("guardQueuedPart", () => {
+  it("cannot delete a newer replacement for a superseded create", async () => {
+    const scope = createScope(createParts([1, 2, 3]));
+    const publication = {
+      ...scope.input,
+      firstPublication: { path: partPath(1), version_id: "old" },
+    };
+    const attempted: string[] = [];
+    await assertRejects(
+      () =>
+        guardQueuedPart(publication, {
+          receipt: { path: partPath(3), version_id: "just-created" },
+          deleteRemoteFile: async (path, expected) => {
+            attempted.push(expected.versionId);
+            if (expected.versionId !== "v3") throw new Error("Version conflict");
+            await scope.input.deleteRemoteFile(path, expected);
+          },
+        }),
+      Error,
+      "Version conflict",
+    );
+    assertEquals(attempted, ["just-created"]);
+    assertEquals(scope.deleted, []);
+  });
+
+  it("never undoes a create without its acknowledged version", async () => {
+    const scope = createScope(createParts([1, 2]));
+    await assertRejects(
+      () =>
+        guardQueuedPart(
+          { ...scope.input, firstPublication: { path: partPath(1), version_id: "old" } },
+          { receipt: { path: partPath(2) }, deleteRemoteFile: scope.input.deleteRemoteFile },
+        ),
+      Error,
+      "without a version",
+    );
+    assertEquals(scope.deleteGuards, []);
   });
 });
 

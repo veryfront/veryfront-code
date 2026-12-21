@@ -9775,6 +9775,45 @@ describe("ingestResolvedSources obsolete part retirement", () => {
     );
   }
 
+  for (const timing of ["after part 2", "during part 3 upload"]) {
+    it(`stops a superseded split publication (${timing})`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-superseded-" });
+      try {
+        const scope = createRemoteKnowledgeScope();
+        const localPath = join(tempDir, "moby-dick.md");
+        const indexed: string[] = [];
+        const attempted: string[] = [];
+        const shorten = async () => {
+          await Deno.writeTextFile(localPath, "# New edition\n\nOnly the current text.");
+          const newer = await ingestInto(scope, join(tempDir, "newer"), localPath);
+          assertEquals(newer.failed, []);
+          assertEquals([...scope.byPath.keys()], partPaths(1));
+        };
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(320));
+        const older = await ingestInto(scope, join(tempDir, "older"), localPath, {
+          indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) => {
+            indexed.push(input.published.path);
+            const receipt = await scope.deps.indexKnowledgeDocument(input);
+            if (timing === "after part 2" && indexed.length === 2) await shorten();
+            return receipt;
+          },
+          uploadKnowledgeFile: async (path: string, local: string) => {
+            attempted.push(path);
+            if (timing === "during part 3 upload" && attempted.length === 3) await shorten();
+            return await scope.deps.uploadKnowledgeFile(path, local);
+          },
+        });
+        assertEquals([...scope.byPath.keys()], partPaths(1));
+        assertStringIncludes(scope.byPath.get("knowledge/moby-dick.md")!, "Only the current text.");
+        assertEquals(attempted, partPaths(timing === "after part 2" ? 2 : 3));
+        assertEquals(indexed, partPaths(2));
+        assertEquals(older.failed.map((entry) => entry.reason), ["upload_error"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+  }
+
   for (const timing of ["first ingest", "previous split", "during discovery", "split to split"]) {
     it(`preserves a concurrent longer publication (${timing})`, async () => {
       const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-overlap-" });
@@ -9817,7 +9856,7 @@ describe("ingestResolvedSources obsolete part retirement", () => {
         assert(current.length > 1);
         if (bothSplit) assert(older.ingested.length >= 1);
         assertEquals(scope.deleted, []);
-        assertEquals([...scope.byPath.keys()].sort(), current.sort());
+        assertEquals([...scope.byPath.keys()].sort(), current.toSorted());
         assertEquals(older.failed.map((entry) => entry.reason), ["retire_error"]);
       } finally {
         await Deno.remove(tempDir, { recursive: true });

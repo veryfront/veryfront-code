@@ -55,6 +55,13 @@ version to protect later updates. A conflict or failed delete fails that
 source's ingest. Published documents stay in place. Ingest the source again
 to retry.
 
+Before writing each later part, ingest checks that the first document still
+belongs to this run. If another run replaced it, ingest stops the older
+publication and reports an upload error. If a new part was already being
+created, ingest checks again before indexing and removes only the version
+it just created. Updates require the previous part to still exist at the
+expected version.
+
 For a local source, later ingests keep the resource recorded in its canonical
 document, including when you change whether originals are uploaded. Part
 identities stay stable, so a shorter version can retire the previous parts.
