@@ -51,7 +51,7 @@ export function resolveAgentListed(config: { listed?: boolean }): boolean {
  * The result is validated and frozen, so no later read can see another value.
  */
 export function readOwnAgentVisibility(
-  config: object,
+  config: Pick<AgentConfig, "visibility" | "listed">,
   agentId: string | undefined,
 ): Readonly<{ visibility?: AgentVisibility; listed?: boolean }> {
   const own = (key: "visibility" | "listed"): unknown => {

@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { lockAgentSharing } from "#veryfront/agent/agent-visibility.ts";
+import { lockAgentSharing, readOwnAgentVisibility } from "#veryfront/agent/agent-visibility.ts";
 import { agent } from "#veryfront/agent/factory.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -20,9 +20,20 @@ function withPrototypeFields<T>(fields: Record<string, unknown>, run: () => T): 
 }
 
 describe("agent sharing with a polluted Object.prototype", () => {
+  it("ignores enumerable inherited fields when taking the snapshot", () => {
+    const snapshot = withPrototypeFields(
+      { visibility: "project", listed: false },
+      () => readOwnAgentVisibility({}, undefined),
+    );
+    assertEquals(snapshot.visibility, undefined);
+    assertEquals(snapshot.listed, undefined);
+    assertEquals(Object.isFrozen(snapshot), true);
+  });
+
   it("keeps omitted fields hidden and ignores inherited values", () => {
     const config = withPrototypeFields({ visibility: "project", listed: false }, () => {
-      const polluted = agent({ id: "vis-polluted-agent", system: "Help." });
+      // Keep tool schema construction out of this prototype mutation.
+      const polluted = agent({ id: "vis-polluted-agent", system: "Help.", tools: false });
       assertEquals(polluted.config.visibility, undefined);
       assertEquals(polluted.config.listed, undefined);
       return polluted.config;
