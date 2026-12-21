@@ -10,17 +10,23 @@ import {
   type ExecutorMetricSample,
   getExecutorMetricsSink,
 } from "#veryfront/metrics/executor-sink.ts";
-import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
+import type {
+  ExecutorOperation,
+  ExecutorOperationContext,
+} from "#veryfront/agent/executor/channel.ts";
 import {
   _resetShimForTests,
   type MetricsAPI,
   setGlobalMetricsAPI,
 } from "#veryfront/observability/tracing/api-shim.ts";
-import { createExecutorMetricsBroker, recordProjectMetric } from "./executor-metrics-bridge.ts";
+import {
+  createExecutorMetricsBroker,
+  recordProjectMetric,
+} from "#veryfront/agent/hosted/executor-metrics-bridge.ts";
 import {
   EXECUTOR_METRICS_OPERATION,
   installExecutorMetricsExporter,
-} from "./executor-metrics-exporter.ts";
+} from "#veryfront/agent/hosted/executor-metrics-exporter.ts";
 
 const binding = { allocationId: "alloc-1", generation: 1, invocationId: "inv-1" };
 
@@ -87,7 +93,12 @@ describe("executor metrics bridge", () => {
     installExecutorMetricsExporter({
       signal: lifetime.signal,
       flushDelayMs: 1,
-      channel: { request: () => (sent++, Promise.resolve({})) },
+      channel: {
+        request: () => {
+          sent++;
+          return Promise.resolve({});
+        },
+      },
     });
     metrics.counter("vf_orders_total", 1);
     metrics.counter("ai_gateway_calls", 1);
@@ -101,7 +112,12 @@ describe("executor metrics bridge", () => {
     installExecutorMetricsExporter({
       signal: lifetime.signal,
       flushDelayMs: 1,
-      channel: { request: () => (calls++, Promise.reject(new Error("no such operation"))) },
+      channel: {
+        request: () => {
+          calls++;
+          return Promise.reject(new Error("no such operation"));
+        },
+      },
     });
     metrics.counter("orders_total", 1);
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -126,7 +142,12 @@ describe("executor metrics bridge", () => {
     installExecutorMetricsExporter({
       signal: lifetime.signal,
       flushDelayMs: 60_000,
-      channel: { request: (_name, payload) => (sent.push(payload), Promise.resolve({})) },
+      channel: {
+        request: (_name, payload) => {
+          sent.push(payload);
+          return Promise.resolve({});
+        },
+      },
     });
     metrics.counter("orders_total", 1);
     assertEquals(sent.length, 0);
@@ -158,7 +179,12 @@ describe("executor metrics bridge", () => {
     installExecutorMetricsExporter({
       signal: lifetime.signal,
       flushDelayMs: 60_000,
-      channel: { request: (_name, payload) => (sent.push(payload), Promise.resolve({})) },
+      channel: {
+        request: (_name, payload) => {
+          sent.push(payload);
+          return Promise.resolve({});
+        },
+      },
     });
     let exported = 0;
     await withEnv({
@@ -167,7 +193,10 @@ describe("executor metrics bridge", () => {
       VERYFRONT_API_INTERNAL_USER: "u",
       VERYFRONT_API_INTERNAL_PASS: "p",
     }, async () => {
-      await withMockFetch(() => (exported++, Promise.resolve(new Response("{}"))), async () => {
+      await withMockFetch(() => {
+        exported++;
+        return Promise.resolve(new Response("{}"));
+      }, async () => {
         metrics.counter("orders_total", 1);
         await metrics.__flushForTests();
         await drainExecutorMetrics();
@@ -175,6 +204,51 @@ describe("executor metrics bridge", () => {
     });
     assertEquals(exported, 0);
     assertEquals(sent.length, 1);
+  });
+
+  it("exports broker samples with the admitted project's host-owned token", async () => {
+    const requests: RequestInit[] = [];
+    await withEnv({
+      OTEL_METRICS_ENABLED: "true",
+      VERYFRONT_API_BASE_URL: "http://api.invalid",
+      VERYFRONT_API_INTERNAL_USER: "internal-user",
+      VERYFRONT_API_INTERNAL_PASS: "internal-pass",
+    }, async () => {
+      await withMockFetch((_url, init) => {
+        requests.push(init ?? {});
+        return Promise.resolve(new Response("{}"));
+      }, async () => {
+        const operations = createExecutorMetricsBroker({
+          expectedBinding: binding,
+          projectId: "project-a",
+          projectToken: "admitted-project-token",
+        });
+        const operation = operations.get(EXECUTOR_METRICS_OPERATION)!;
+        await runWithRequestContext(
+          { projectSlug: "other", projectId: "project-b", token: "other-token" },
+          async () => {
+            await operation.handle({
+              samples: [{
+                kind: "counter",
+                name: "orders_total",
+                value: 1,
+                attributes: { project_id: "project-b" },
+              }],
+            }, context());
+          },
+        );
+        await metrics.__flushForTests();
+      });
+    });
+    assertEquals(requests.length, 1);
+    assertEquals(new Headers(requests[0]!.headers).get("x-token"), "admitted-project-token");
+    const point = JSON.parse(String(requests[0]!.body)).resourceMetrics[0]
+      .scopeMetrics[0].metrics[0].sum.dataPoints[0];
+    assert(
+      point.attributes.some((attribute: { key: string; value: { stringValue?: string } }) =>
+        attribute.key === "project_id" && attribute.value.stringValue === "project-a"
+      ),
+    );
   });
 
   it("files a host-recorded sample under the admitted project despite an ambient request context", async () => {
@@ -232,7 +306,12 @@ describe("executor metrics bridge", () => {
 
   it("counts differently typed label values as different series", async () => {
     const { operation, recorded } = wire();
-    const samples = [
+    const samples: Array<{
+      kind: "counter";
+      name: string;
+      value: number;
+      attributes: Record<string, string | number>;
+    }> = [
       { kind: "counter", name: "m", value: 1, attributes: { a: 1 } },
       { kind: "counter", name: "m", value: 1, attributes: { a: "1" } },
     ];

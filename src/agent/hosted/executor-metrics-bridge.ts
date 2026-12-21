@@ -46,7 +46,7 @@ function parse<T>(schema: Schema<T>, value: unknown): T {
 
 // Typed, ordered pairs: `{a: 1}` and `{a: "1"}` are different series, as they are in the metrics module.
 function seriesKey(sample: ExecutorMetricSample): string {
-  const keys = Object.keys(sample.attributes).sort();
+  const keys = Object.keys(sample.attributes).sort((left, right) => left.localeCompare(right));
   return JSON.stringify([sample.name, keys.map((key) => [key, sample.attributes[key]])]);
 }
 
@@ -55,11 +55,15 @@ function seriesKey(sample: ExecutorMetricSample): string {
  * project label the sample carries. The metrics module strips those labels,
  * refuses reserved names and applies its name, label, series and sample limits.
  */
-export function recordProjectMetric(projectId: string, sample: ExecutorMetricSample): void {
+export function recordProjectMetric(
+  projectId: string,
+  sample: ExecutorMetricSample,
+  projectToken = "",
+): void {
   // The admitted project replaces any ambient request identity, which the metrics module prefers.
   runWithoutRequestContext(() =>
     runWithRuntimeRequestContext(
-      { projectSlug: "", projectId, token: "", productionMode: true },
+      { projectSlug: "", projectId, token: projectToken, productionMode: true },
       () =>
         runWithTrustedProjectEnv({}, { projectId }, () => {
           metrics[sample.kind](sample.name, sample.value, sample.attributes);
@@ -72,6 +76,8 @@ export interface ExecutorMetricsBrokerOptions {
   expectedBinding: ExecutorBinding;
   /** The admitted run's project, fixed by the host, never taken from the executor. */
   projectId: string;
+  /** Host-owned credential of the admitted project, never supplied by a sample. */
+  projectToken?: string;
   record?: (projectId: string, sample: ExecutorMetricSample) => void;
   now?: () => number;
 }
@@ -81,7 +87,10 @@ export function createExecutorMetricsBroker(
 ): ReadonlyMap<string, ExecutorOperation> {
   const expected = Object.freeze(getExecutorBindingSchema().parse(options.expectedBinding));
   const projectId = options.projectId;
-  const record = options.record ?? recordProjectMetric;
+  const projectToken = options.projectToken ?? "";
+  const record = options.record ??
+    ((projectId: string, sample: ExecutorMetricSample) =>
+      recordProjectMetric(projectId, sample, projectToken));
   const now = options.now ?? Date.now;
   const series = new Set<string>();
   let tokens = RUN_BURST_SAMPLES;

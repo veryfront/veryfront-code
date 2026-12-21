@@ -79,6 +79,8 @@ export interface HostedExecutorSessionOptions {
     operations: ReadonlyMap<string, ExecutorOperation>;
     revoke(): void;
   };
+  /** Host-only project metrics credential. Never serialized into allocator or executor data. */
+  readMetricsProjectToken?(): string | undefined;
   preparationSignal?: AbortSignal;
   /** Service/session ownership that always survives acceptance. */
   ownerSignal?: AbortSignal;
@@ -151,6 +153,7 @@ export function createHostedExecutorSession(
 
 class Session implements HostedExecutorSession {
   readonly #request: HostedExecutorAllocationRequest;
+  readonly #metricsProjectToken: string | undefined;
   readonly #expectedBroker: string;
   readonly #expectedImage: string;
   readonly #allocator: HostedExecutorAllocatorClient;
@@ -205,6 +208,7 @@ class Session implements HostedExecutorSession {
       owner: Object.freeze(request.owner),
       source: Object.freeze(request.source),
     });
+    this.#metricsProjectToken = options.readMetricsProjectToken?.();
     this.#expectedBroker = options.expectedBrokerInstanceId;
     this.#expectedImage = parseHostedExecutorData(
       getHostedExecutorImageSchema(),
@@ -569,6 +573,7 @@ class Session implements HostedExecutorSession {
         const [name, operation] of createExecutorMetricsBroker({
           expectedBinding: binding,
           projectId: owner.projectId,
+          projectToken: this.#metricsProjectToken,
         })
       ) {
         if (operations.has(name)) throw new TypeError("Executor operation collision");

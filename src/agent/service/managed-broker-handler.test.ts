@@ -1907,6 +1907,7 @@ describe("managed broker handler", () => {
         const response = await managed.handle(first.request);
         assertEquals(response.status, 202, await response.clone().text());
         assert(started);
+        assertEquals(started.session.readMetricsProjectToken?.(), "source-only-token");
         const gate = getHostedToolApprovalCapability(started, "run-1");
         if (!canonicalMapping) {
           assertEquals(gate, undefined);
