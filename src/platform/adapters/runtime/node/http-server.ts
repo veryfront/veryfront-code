@@ -7,6 +7,7 @@ import {
 import type { NodeHttpServer, WSWebSocket, WSWebSocketServer } from "./types.ts";
 import { DEFAULT_PORT } from "../../../compat/constants.ts";
 import { scopeTransportListener } from "../../../compat/http/request-async-scope.ts";
+import { createClientDisconnectedError } from "../../../compat/http/client-disconnect.ts";
 import { isErrorAcrossRealms } from "../../../compat/error-introspection.ts";
 import { TIMEOUT_ERROR } from "#veryfront/errors/error-registry/general.ts";
 import {
@@ -253,7 +254,7 @@ export function rejectWebSocketUpgrade(requestId: string, error: Error): boolean
 }
 
 function clientDisconnectedError(): DOMException {
-  return new DOMException("HTTP client disconnected", "AbortError");
+  return createClientDisconnectedError();
 }
 
 function logContainedNodeRuntimeError(message: string, error: unknown): void {

@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import {
   assertEquals,
   assertRejects,
@@ -308,6 +309,25 @@ describe("routing/api/route-executor", () => {
       );
 
       assertEquals(response.status, 500);
+    });
+
+    it("answers 499 when the HTTP client disconnected", async () => {
+      const handler = {
+        GET: () => {
+          throw createClientDisconnectedError();
+        },
+      };
+
+      const request = new Request("http://localhost/api/test", { method: "GET" });
+      const response = await executeAppRoute(
+        handler,
+        request,
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+
+      assertEquals(response.status, 499);
     });
 
     it("should return error response when handler returns non-Response", async () => {
