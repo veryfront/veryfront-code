@@ -170,30 +170,48 @@ export async function waitForDelegatedApproval(
   // A card never keeps the wait past the API's own lifetime, so the tool ends
   // before the run's tool cap above.
   const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
-  const capDecisionEnd = (ms: number | undefined) =>
-    ms === undefined ? undefined : Math.min(ms, latestDecisionEndsAtMs);
-  let decisionEndsAtMs = capDecisionEnd(expiresAtMs) ?? latestDecisionEndsAtMs;
+  let decisionEndsAtMs = capDecisionEnd(expiresAtMs, latestDecisionEndsAtMs);
   let approvedAtMs: number | undefined;
   let delayMs = APPROVAL_POLL_FIRST_MS;
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
     const step = classifyApprovalRead(await readApprovalOnce(read, abortSignal));
-    if (step.kind === "settled") return step.outcome;
-    if (step.kind === "lost") return { status: "lost", approved: approvedAtMs !== undefined };
-    if (step.kind === "rate_limited") delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
-    if (step.kind === "open") {
-      if (step.approved) approvedAtMs ??= clock.now();
-      decisionEndsAtMs = capDecisionEnd(step.expiresAtMs) ?? decisionEndsAtMs;
+    switch (step.kind) {
+      case "settled":
+        return step.outcome;
+      case "lost":
+        return { status: "lost", approved: approvedAtMs !== undefined };
+      case "rate_limited":
+        delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
+        break;
+      case "open":
+        approvedAtMs ??= step.approved ? clock.now() : undefined;
+        decisionEndsAtMs = capDecisionEnd(
+          step.expiresAtMs ?? decisionEndsAtMs,
+          latestDecisionEndsAtMs,
+        );
+        break;
+      case "retry":
+        break;
     }
     const now = clock.now();
-    // Once approved, the execution allowance runs from the approval, not the card's expiry.
-    const waitEndsAtMs = approvedAtMs === undefined
-      ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
-      : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
+    const waitEndsAtMs = approvalWaitEndsAtMs(approvedAtMs, decisionEndsAtMs);
     if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
     delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
   }
+}
+
+/** The card's own end, never past the API's longest card. */
+function capDecisionEnd(expiresAtMs: number | undefined, latestMs: number): number {
+  return expiresAtMs === undefined ? latestMs : Math.min(expiresAtMs, latestMs);
+}
+
+/** Once approved, the execution allowance runs from the approval, not the card's expiry. */
+function approvalWaitEndsAtMs(approvedAtMs: number | undefined, decisionEndsAtMs: number): number {
+  return approvedAtMs === undefined
+    ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
+    : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
 }
 
 /** One status read; a read that failed is tried again, unless the wait was cancelled. */
