@@ -1625,103 +1625,105 @@ describe("ragStore", () => {
     const runDocumentLifecycle = async (branch?: string): Promise<string[]> => {
       const selectors: string[] = [];
       const fileChunks = new Map<string, Array<{ id: string; index: number; content: string }>>();
-      const ragDocuments = new Map<string, {
-        id: string;
-        title: string;
-        source: string;
-        type: string;
-        created_at: string;
-        metadata?: Record<string, unknown>;
-      }>();
+      const ragDocuments = new Map<string, { id: string; title: string; created_at: string }>();
+
+      const serveRetrievalDocument = async (
+        request: Request,
+        documentId: string | null,
+      ): Promise<Response> => {
+        if (request.method === "GET") {
+          return Response.json({
+            data: [...ragDocuments.values()].map((document) => ({
+              ...document,
+              source: "",
+              type: "txt",
+              metadata: {},
+              updated_at: document.created_at,
+              revision: "a".repeat(64),
+            })),
+            page_info: { next: null },
+          });
+        }
+        if (request.method === "POST") {
+          const body = await request.json() as { id: string; title: string };
+          ragDocuments.set(body.id, {
+            id: body.id,
+            title: body.title,
+            created_at: new Date().toISOString(),
+          });
+          return Response.json({ id: body.id }, { status: 201 });
+        }
+        if (request.method === "DELETE" && documentId) {
+          ragDocuments.delete(documentId);
+          return Response.json({ id: documentId, status: "deleted" });
+        }
+        // PUT keeps the record as it stands: only the selector it carried matters.
+        return Response.json({ id: documentId });
+      };
+
+      const serveFileChunks = async (request: Request, filePath: string): Promise<Response> => {
+        if (request.method === "DELETE") {
+          fileChunks.delete(filePath);
+          return Response.json({ deleted: 1 });
+        }
+        if (request.method === "POST") {
+          const body = await request.json() as {
+            chunks: Array<{ chunk_index: number; content: string }>;
+          };
+          const stored = body.chunks.map((chunk) => ({
+            id: `${filePath}:${chunk.chunk_index}`,
+            index: chunk.chunk_index,
+            content: chunk.content,
+          }));
+          fileChunks.set(filePath, stored);
+          return Response.json({ chunks: stored.map(({ id, index }) => ({ id, index })) });
+        }
+        const chunks = fileChunks.get(filePath);
+        return chunks
+          ? Response.json({ data: chunks, page_info: { next: null } })
+          : new Response("Not found", { status: 404 });
+      };
 
       await withMockFetch(
-        async (input: string | URL | Request, init?: RequestInit) => {
+        (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
           const path = url.pathname;
 
-          const ragDocMatch = path.match(
+          const documentMatch = path.match(
             /^\/projects\/[^/]+\/knowledge\/retrieval-documents(?:\/(.+))?$/,
           );
-          if (ragDocMatch !== null) {
-            const docId = ragDocMatch[1] ? decodeURIComponent(ragDocMatch[1]) : null;
+          if (documentMatch) {
             // Record the selector every route carried, so a missing one is as
             // visible as a wrong one.
             selectors.push(`${request.method} branch=${url.searchParams.get("branch") ?? ""}`);
-
-            if (request.method === "GET" && !docId) {
-              return Response.json({
-                data: [...ragDocuments.values()].map((document) => ({
-                  ...document,
-                  revision: "a".repeat(64),
-                })),
-                page_info: { next: null },
-              });
-            }
-
-            if (request.method === "POST" && !docId) {
-              const body = await request.json() as { id: string; title: string };
-              ragDocuments.set(body.id, {
-                id: body.id,
-                title: body.title,
-                source: "",
-                type: "txt",
-                created_at: new Date().toISOString(),
-              });
-              return Response.json({ id: body.id }, { status: 201 });
-            }
-
-            if (request.method === "PUT" && docId) {
-              const existing = ragDocuments.get(docId);
-              if (existing) ragDocuments.set(docId, { ...existing });
-              return Response.json({ id: docId });
-            }
-
-            if (request.method === "DELETE" && docId) {
-              ragDocuments.delete(docId);
-              return Response.json({ id: docId, status: "deleted" });
-            }
+            return serveRetrievalDocument(
+              request,
+              documentMatch[1] ? decodeURIComponent(documentMatch[1]) : null,
+            );
           }
 
-          if (request.method === "GET" && path.endsWith("/files")) {
-            return Response.json({
+          const chunkMatch = path.match(
+            /^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/,
+          );
+          if (chunkMatch) {
+            return serveFileChunks(request, decodeURIComponent(chunkMatch[1]!));
+          }
+
+          if (path.endsWith("/files")) {
+            return Promise.resolve(Response.json({
               data: [...fileChunks.keys()].map((filePath) => ({ path: filePath })),
               page_info: { next: null },
-            });
+            }));
           }
 
-          const fileMatch = path.match(/^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/);
-          const filePath = fileMatch ? decodeURIComponent(fileMatch[1]!) : null;
-          if (filePath) {
-            if (request.method === "GET") {
-              const chunks = fileChunks.get(filePath);
-              return chunks
-                ? Response.json({ data: chunks, page_info: { next: null } })
-                : new Response("Not found", { status: 404 });
-            }
-            if (request.method === "DELETE") {
-              fileChunks.delete(filePath);
-              return Response.json({ deleted: 1 });
-            }
-            if (request.method === "POST") {
-              const body = await request.json() as {
-                chunks: Array<{ chunk_index: number; content: string }>;
-              };
-              const stored = body.chunks.map((chunk) => ({
-                id: `${filePath}:${chunk.chunk_index}`,
-                index: chunk.chunk_index,
-                content: chunk.content,
-              }));
-              fileChunks.set(filePath, stored);
-              return Response.json({ chunks: stored.map(({ id, index }) => ({ id, index })) });
-            }
+          if (path.endsWith("/embeddings")) {
+            return Promise.resolve(Response.json({ created: 0, updated: 0 }));
           }
 
-          if (request.method === "POST" && path.endsWith("/embeddings")) {
-            return Response.json({ created: 0, updated: 0 });
-          }
-
-          return new Response(`Unhandled ${request.method} ${path}`, { status: 404 });
+          return Promise.resolve(
+            new Response(`Unhandled ${request.method} ${path}`, { status: 404 }),
+          );
         },
         async () => {
           const store = createVeryfrontCloudRagStore({ model: "test/demo", branch });
@@ -1737,29 +1739,20 @@ describe("ragStore", () => {
       return selectors;
     };
 
-    // The lifecycle walks create, list, update and delete in that order.
-    assertEquals(await runDocumentLifecycle("preview"), [
-      "POST branch=preview",
-      "GET branch=preview",
-      "GET branch=preview",
-      "PUT branch=preview",
-      "GET branch=preview",
-      "DELETE branch=preview",
-      "GET branch=preview",
-    ]);
+    // The lifecycle walks create, list, update and delete in that order: the
+    // create, the listing, refresh's read and write, removal's read and delete,
+    // then the closing listing.
+    const lifecycleSelectors = (selector: string): string[] =>
+      ["POST", "GET", "GET", "PUT", "GET", "DELETE", "GET"].map((method) =>
+        `${method} branch=${selector}`
+      );
+
+    assertEquals(await runDocumentLifecycle("preview"), lifecycleSelectors("preview"));
 
     // Main carries no selector, so a project that never branches keeps the
     // project-wide scope it has today.
     for (const mainBranch of [undefined, "main"]) {
-      assertEquals(await runDocumentLifecycle(mainBranch), [
-        "POST branch=",
-        "GET branch=",
-        "GET branch=",
-        "PUT branch=",
-        "GET branch=",
-        "DELETE branch=",
-        "GET branch=",
-      ]);
+      assertEquals(await runDocumentLifecycle(mainBranch), lifecycleSelectors(""));
     }
 
     // An empty branch addresses main on the file routes, so it must address the
