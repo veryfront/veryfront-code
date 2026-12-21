@@ -21,6 +21,8 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "baseUrl": "../..",
     "paths": {
+      "veryfront/extensions": ["./npm/esm/src/extensions/index.d.ts"],
+      "veryfront/extensions/llm": ["./npm/esm/src/extensions/llm/index.d.ts"],
       "veryfront": ["./npm/esm/src/index.d.ts"],
       "react": ["./storybook/node_modules/@types/react"],
       "react/jsx-runtime": ["./storybook/node_modules/@types/react/jsx-runtime"],
@@ -37,6 +39,9 @@
       "veryfront/schedule": ["./npm/esm/src/schedule/index.d.ts"],
       "veryfront/trigger": ["./npm/esm/src/trigger/index.d.ts"],
       "veryfront/webhook": ["./npm/esm/src/webhook/index.d.ts"],
+      "@veryfront/ext-llm-anthropic": ["./npm/extensions/ext-llm-anthropic/esm/index.d.ts"],
+      "@veryfront/ext-llm-google": ["./npm/extensions/ext-llm-google/esm/index.d.ts"],
+      "@veryfront/ext-llm-openai": ["./npm/extensions/ext-llm-openai/esm/extensions/ext-llm-openai/src/index.d.ts"],
       "@veryfront/ext-observability-sentry/node": [
         "./npm/extensions/ext-observability-sentry/esm/node.d.ts"
       ]
