@@ -373,7 +373,7 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string().nullable().optional(),
     avatar_url: v.string().url().nullable().optional(),
-    /** Authored `visibility`; absent means the `"account"` default. */
+    /** @deprecated Ignored. The account publication controls availability. */
     visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
     /** Authored `listed`; absent means `true`. `false` marks a sub-agent. */
     listed: v.boolean().optional(),

@@ -1,12 +1,7 @@
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type { AgentConfig } from "./types.ts";
 
-/**
- * Where an agent is offered once it is deployed to production.
- *
- * - `"account"` (the default): every member the agent is shared with can pick it.
- * - `"project"`: only the source project offers it.
- */
+/** @deprecated Preserved for compatibility. The account publication controls availability. */
 export type AgentVisibility = NonNullable<AgentConfig["visibility"]>;
 
 /** The visibility an agent has when its definition does not set one. */
@@ -34,7 +29,7 @@ export function parseAgentListed(value: unknown, agentId: string | undefined): b
   });
 }
 
-/** Resolve an agent's visibility, applying the `"account"` default. */
+/** Read the deprecated field for compatibility, applying the `"account"` default. */
 export function resolveAgentVisibility(config: { visibility?: AgentVisibility }): AgentVisibility {
   return config.visibility ?? DEFAULT_AGENT_VISIBILITY;
 }
