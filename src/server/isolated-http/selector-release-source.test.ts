@@ -7,6 +7,10 @@ import {
   createSelectorReleaseReader,
 } from "./selector-release-source.ts";
 
+import { createAdmittedSelectorCheck } from "./admitted-selector.ts";
+import { agent } from "#veryfront/agent/factory.ts";
+import { createRuntimeAgentDefinitionFromAgent } from "#veryfront/agent/project/agent-runtime.ts";
+
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 const origin = "https://api.example.test";
 const entrypoint = "agents/report.ts",
@@ -150,6 +154,38 @@ Deno.test("selector source contains transport failures and cancels stalled body 
 });
 
 Deno.test("pinned selector binds the installed image and the exact credential before reading", async () => {
+  const { sdkRevision, image, input } = setup();
+  const requests: string[] = [];
+  const resolve = (changed: boolean) =>
+    createPinnedSelectorCheck(origin, {
+      sdkRevision,
+      async resolvePins(selection) {
+        assertEquals(Object.hasOwn(selection, "sourceAuthToken"), false);
+        return {
+          selection: changed ? { ...selection, image: image + "1" } : selection,
+          sdkRevision,
+          exportName: "default",
+          manifestHash: manifest.hash,
+          entrypointHash: digest(source),
+        };
+      },
+    }, async (_url, init) => {
+      requests.push(new Headers(init?.headers).get("authorization")!);
+      return Response.json(wire);
+    });
+  assertThrows(() => resolve(false)(undefined));
+  await assertRejects(() => resolve(true)(token)(input));
+  assertEquals(requests, []);
+  const createCheck = resolve(false);
+
+  const checks = await Promise.all(
+    ["first", "second"].map((runId) => createCheck(runId)({ ...input, runId })),
+  );
+  for (const verify of checks) assertThrows(() => verify({ id: "reader", knowledge: true }));
+  assertEquals(requests.toSorted(), ["Bearer first", "Bearer second"]);
+});
+
+function setup() {
   const sdkRevision = "d".repeat(40);
   const image = "example.org/project@sha256:" + "e".repeat(64);
   const values = {
@@ -179,32 +215,128 @@ Deno.test("pinned selector binds the installed image and the exact credential be
     signal,
     prepareDeadlineAt: Date.now() + 30000,
   };
-  const requests: string[] = [];
-  const resolve = (changed: boolean) =>
-    createPinnedSelectorCheck(origin, {
-      sdkRevision,
-      async resolvePins(selection) {
-        assertEquals(Object.hasOwn(selection, "sourceAuthToken"), false);
-        return {
-          selection: changed ? { ...selection, image: image + "1" } : selection,
-          sdkRevision,
-          exportName: "default",
-          manifestHash: manifest.hash,
-          entrypointHash: digest(source),
-        };
-      },
-    }, async (_url, init) => {
-      requests.push(new Headers(init?.headers).get("authorization")!);
-      return Response.json(wire);
-    });
-  assertThrows(() => resolve(false)(undefined));
-  await assertRejects(() => resolve(true)(token)(input));
-  assertEquals(requests, []);
-  const createCheck = resolve(false);
+  return { sdkRevision, image, input };
+}
 
-  const checks = await Promise.all(
-    ["first", "second"].map((runId) => createCheck(runId)({ ...input, runId })),
+Deno.test("admitted selector matches independent deployment pins before source and redeems once before overrides", async () => {
+  const { sdkRevision, input } = setup();
+  const canonicalRunId = crypto.randomUUID();
+  const terminalAuthToken = "header." +
+    btoa(
+      JSON.stringify({
+        runId: input.runId,
+        canonicalRunId,
+        tokenUse: "run_event_writer",
+        writerPurpose: "current_run_terminal",
+        dispatchNonce: crypto.randomUUID(),
+      }),
+    ) + ".signature";
+  const authority = {
+    authToken: "synthetic.api",
+    terminalAuthToken,
+    sourceAuthToken: token,
+    canonicalRunId,
+    readBrokerCredential: () => Promise.resolve("synthetic.workload.token"),
+  };
+  const nonce = crypto.randomUUID();
+  const definition = JSON.parse(
+    JSON.stringify(
+      await createRuntimeAgentDefinitionFromAgent(
+        agent({ id: "reader", system: "Synthetic", model: "openai/synthetic", knowledge: false }),
+      ),
+    ),
   );
-  for (const verify of checks) assertThrows(() => verify({ id: "reader", knowledge: true }));
-  assertEquals(requests.toSorted(), ["Bearer first", "Bearer second"]);
+  let reads = 0, redemptions = 0;
+  let swapped = false;
+  const lost = new AbortController();
+  let fingerprint = {
+    project_id: projectId,
+    release_id: releaseId,
+    entrypoint,
+    manifest_hash: manifest.hash,
+    entrypoint_hash: digest(source),
+  };
+  const check = createAdmittedSelectorCheck(origin, {
+    sdkRevision,
+    async resolvePins(selection) {
+      const pins = {
+        selection,
+        sdkRevision,
+        exportName: "default" as const,
+        manifestHash: manifest.hash,
+        entrypointHash: digest(source),
+      };
+      if (swapped) {
+        Object.defineProperty(pins, "manifestHash", {
+          enumerable: true,
+          get() {
+            if (!swapped) return manifest.hash;
+            swapped = false;
+            return "0".repeat(64);
+          },
+        });
+      }
+      return pins;
+    },
+    async redeem(proof, budget) {
+      if (redemptions === 2) {
+        lost.abort();
+        assertEquals(budget.aborted, true);
+        return true;
+      }
+      assertEquals(proof.challenge.nonce, nonce);
+      assertEquals(proof.selection.runId, input.runId);
+      assertEquals(proof.selector, { includeAll: false, includes: [], excludes: [] });
+      assertEquals(JSON.stringify(proof).includes("synthetic."), false);
+      redemptions++;
+      return redemptions === 1;
+    },
+  }, async (url, init) => {
+    const headers = new Headers(init?.headers);
+    if (String(url).endsWith("/selector-challenges")) {
+      assertEquals(headers.get("authorization"), "Bearer synthetic.api");
+      return Response.json({
+        version: 2,
+        nonce,
+        binding_sha256: "f".repeat(64),
+        source_fingerprint: fingerprint,
+      });
+    }
+    reads++;
+    assertEquals(headers.get("authorization"), "Bearer " + token);
+    return Response.json(wire);
+  });
+  const original = fingerprint;
+  for (
+    const patch of [
+      { project_id: crypto.randomUUID() },
+      { release_id: crypto.randomUUID() },
+      { entrypoint: "agents/other.ts" },
+      { manifest_hash: "0".repeat(64) },
+      { entrypoint_hash: "1".repeat(64) },
+    ]
+  ) {
+    fingerprint = { ...original, ...patch };
+    await assertRejects(() => check(authority, input));
+  }
+  assertEquals(reads, 0);
+  swapped = true;
+  fingerprint = { ...original, manifest_hash: "0".repeat(64) };
+  await assertRejects(() => check(authority, input));
+  assertEquals(reads, 0);
+  swapped = false;
+  fingerprint = original;
+  const mismatch = await check(authority, input);
+  await assertRejects(() => mismatch({ ...definition, knowledge: true }));
+  assertEquals(redemptions, 0);
+  const verify = await check(authority, input);
+  await verify(definition);
+  await assertRejects(() => verify(definition));
+  assertEquals(redemptions, 1);
+  const denied = await check(authority, input);
+  await assertRejects(() => denied(definition));
+  assertEquals(redemptions, 2);
+  const stale = await check(authority, input);
+  await assertRejects(() => stale(definition, lost.signal));
+  assertEquals(lost.signal.aborted, true);
 });
