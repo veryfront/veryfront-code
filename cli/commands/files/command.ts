@@ -279,15 +279,16 @@ export async function deleteRemoteFile(
   expected?: { versionId: string },
 ): Promise<void> {
   const url = buildRemoteFileUrl(projectSlug, remotePath, destination);
+  if (!expected) {
+    await client.delete(url);
+    return;
+  }
   // The content API guards a delete with expected_version_id and answers 409
   // when the file has moved on, so a caller that read the file first never
   // deletes a write that landed after its read.
-  const guarded = expected
-    ? `${url}${url.includes("?") ? "&" : "?"}${new URLSearchParams({
-      expected_version_id: expected.versionId,
-    })}`
-    : url;
-  await client.delete(guarded);
+  const separator = url.includes("?") ? "&" : "?";
+  const guard = new URLSearchParams({ expected_version_id: expected.versionId });
+  await client.delete(`${url}${separator}${guard}`);
 }
 
 export async function filesCommand(args: ParsedArgs): Promise<void> {
