@@ -116,6 +116,33 @@ Deno.test("installed canonical service rejects writer authority before API admis
     await service.settled;
   }
 });
+Deno.test("installed model receipts require an explicit deployment opt-in captured at startup", async () => {
+  for (const enabled of [false, true]) {
+    const options = {
+      ...fixture("unused").input,
+      ...(enabled ? { modelCallCaptureReceipts: true as const } : {}),
+    };
+    const service = createInstalledCanonicalAgentService(options);
+    try {
+      options.modelCallCaptureReceipts = enabled ? undefined : true;
+      assertEquals(service.modelCallCaptureReceiptsConfigured, enabled);
+    } finally {
+      await service.close();
+    }
+  }
+  for (const invalid of [false, "true", 1, null]) {
+    assertThrows(
+      () =>
+        createInstalledCanonicalAgentService({
+          ...fixture("unused").input,
+          modelCallCaptureReceipts: invalid as true,
+        }),
+      TypeError,
+      "Invalid installed model receipt option",
+    );
+  }
+});
+
 Deno.test("installed service confirms a configured broker reader without reading credentials at startup", async () => {
   for (const enabled of [false, true]) {
     const f = fixture("unused");
