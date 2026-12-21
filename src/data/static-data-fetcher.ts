@@ -170,7 +170,7 @@ export class StaticDataFetcher {
       throwIfAborted(context.signal);
       return validateDataResult(result, "getStaticData");
     } catch (error) {
-      throwIfAborted(context.signal);
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       // `throw notFound()` / `throw redirect(...)`: treat a thrown control
       // result exactly like a returned one. Normalising at the one place every
       // path runs the handler covers the cached path as well as the preview
@@ -206,7 +206,7 @@ export class StaticDataFetcher {
         `getStaticData for ${pathname}`,
       );
     } catch (error) {
-      throwIfAborted(context.signal);
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       const durationMs = Math.round(performance.now() - start);
 
       if (error instanceof TimeoutError) {
@@ -247,7 +247,10 @@ export class StaticDataFetcher {
           context,
           DATA_FETCH_TIMEOUT_MS,
           `getStaticData for ${pathname}`,
-        ), { isNeutralError: () => context.signal?.aborted === true });
+        ), {
+        isNeutralError: () =>
+          context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
+      });
 
       throwIfAborted(context.signal);
       await withSpan(
@@ -261,7 +264,7 @@ export class StaticDataFetcher {
 
       return result;
     } catch (error) {
-      throwIfAborted(context.signal);
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       const durationMs = Math.round(performance.now() - start);
 
       if (error instanceof CircuitBreakerOpen) {

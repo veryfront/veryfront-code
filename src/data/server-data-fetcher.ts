@@ -329,7 +329,10 @@ export class ServerDataFetcher {
               if (isDataControlResult(error)) return toDataControlResult(error);
               throw error;
             }
-          }, { isNeutralError: () => context.signal?.aborted === true });
+          }, {
+            isNeutralError: () =>
+              context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
+          });
 
           throwIfAborted(context.signal);
           const validated = validateDataResult(result, "getServerData");
@@ -337,7 +340,8 @@ export class ServerDataFetcher {
 
           return { ...validated, props: validated.props ?? {} };
         } catch (error) {
-          throwIfAborted(context.signal);
+          // A render deadline is a project failure; only disconnects bypass logging.
+          if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
           const durationMs = Math.round(performance.now() - start);
 
           if (error instanceof CircuitBreakerOpen) {

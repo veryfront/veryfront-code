@@ -88,7 +88,8 @@ The `DataContext` provides:
 Pass `context.signal` to cancellable operations such as
 `fetch(url, { signal: context.signal })`. Both `getServerData` and
 `getStaticData` receive this signal. Script pages can use `context.signal`
-in their render and metadata functions.
+in their render and metadata functions. Script rendering has a 20-second
+deadline. RSC content-component module loading has a 40-second deadline.
 
 On a disconnect or deadline, Veryfront stops waiting for the result.
 Host code that ignores the signal can keep running. In an isolated worker,
