@@ -1617,6 +1617,9 @@ describe("ragStore", () => {
     assertEquals(fetchCalls, 0);
   });
 
+  const RETRIEVAL_DOCUMENT_ROUTE = /^\/projects\/[^/]+\/knowledge\/retrieval-documents(?:\/(.+))?$/;
+  const FILE_CHUNKS_ROUTE = /^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/;
+
   it("selects the active branch on the cloud retrieval-document routes", async () => {
     setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
     setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
@@ -1685,14 +1688,12 @@ describe("ragStore", () => {
       };
 
       await withMockFetch(
-        (input: string | URL | Request, init?: RequestInit) => {
+        (input, init) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
           const path = url.pathname;
 
-          const documentMatch = path.match(
-            /^\/projects\/[^/]+\/knowledge\/retrieval-documents(?:\/(.+))?$/,
-          );
+          const documentMatch = RETRIEVAL_DOCUMENT_ROUTE.exec(path);
           if (documentMatch) {
             // Record the selector every route carried, so a missing one is as
             // visible as a wrong one.
@@ -1703,9 +1704,7 @@ describe("ragStore", () => {
             );
           }
 
-          const chunkMatch = path.match(
-            /^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/,
-          );
+          const chunkMatch = FILE_CHUNKS_ROUTE.exec(path);
           if (chunkMatch) {
             return serveFileChunks(request, decodeURIComponent(chunkMatch[1]!));
           }
@@ -1760,7 +1759,7 @@ describe("ragStore", () => {
     // routes interpolate the branch raw and cannot serve an empty segment.
     const emptyBranchSelectors: Array<string | null> = [];
     await withMockFetch(
-      (input: string | URL | Request, init?: RequestInit) => {
+      (input, init) => {
         const request = input instanceof Request ? input : new Request(input, init);
         const url = new URL(request.url);
         emptyBranchSelectors.push(url.searchParams.get("branch"));
