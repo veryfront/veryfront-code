@@ -641,30 +641,30 @@ import type { ChatDataPart, ChatDynamicToolPart, ChatFilePart } from "veryfront/
 
 #### Types
 
-| Name                       | Description                                                             | Source                                                                               |
-| -------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `ChatDataPart`             | Public API contract for chat data part.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatDynamicToolPart`      | Public API contract for chat dynamic tool part.                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatFilePart`             | Chat message part that carries an uploaded file or image attachment.    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatFinishReason`         | Public API contract for chat finish reason.                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatMessage`              | Message shape for chat.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatMessageMetadata`      | Public API contract for chat message metadata.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatMessageMetadataUsage` | Public API contract for chat message metadata usage.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatMessagePart`          | Public API contract for chat message part.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatPartState`            | Canonical chat message and stream protocol for Veryfront chat surfaces. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatReasoningPart`        | Chat message part that carries reasoning text.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatSourceDocumentPart`   | Chat message part that carries a document citation source.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatSourceUrlPart`        | Chat message part that carries a URL citation source.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatStepPart`             | Public API contract for chat step part.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatStreamEvent`          | Event emitted for chat stream.                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatTextPart`             | Chat message part that carries text.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatToolPart`             | Public API contract for chat tool part.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatToolResultPart`       | Chat message part that carries a tool result.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatToolState`            | State for chat tool.                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChatUiMessageChunk`       | Public API contract for chat UI message chunk.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChildRunAudit`            | Public API contract for child run audit.                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChildRunAuditToolCall`    | Public API contract for child run audit tool call.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
-| `ChildRunAuditToolResult`  | Result returned from child run audit tool.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| Name                       | Description                                                          | Source                                                                               |
+| -------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `ChatDataPart`             | Public API contract for chat data part.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatDynamicToolPart`      | Public API contract for chat dynamic tool part.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatFilePart`             | Chat message part that carries an uploaded file or image attachment. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatFinishReason`         | Public API contract for chat finish reason.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatMessage`              | Message shape for chat.                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatMessageMetadata`      | Public API contract for chat message metadata.                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatMessageMetadataUsage` | Public API contract for chat message metadata usage.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatMessagePart`          | Public API contract for chat message part.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatPartState`            |                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatReasoningPart`        | Chat message part that carries reasoning text.                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatSourceDocumentPart`   | Chat message part that carries a document citation source.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatSourceUrlPart`        | Chat message part that carries a URL citation source.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatStepPart`             | Public API contract for chat step part.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatStreamEvent`          | Event emitted for chat stream.                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatTextPart`             | Chat message part that carries text.                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatToolPart`             | Public API contract for chat tool part.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatToolResultPart`       | Chat message part that carries a tool result.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatToolState`            | State for chat tool.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChatUiMessageChunk`       | Public API contract for chat UI message chunk.                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChildRunAudit`            | Public API contract for child run audit.                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChildRunAuditToolCall`    | Public API contract for child run audit tool call.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
+| `ChildRunAuditToolResult`  | Result returned from child run audit tool.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
 
 ### `veryfront/chat/types`
 
