@@ -1,4 +1,5 @@
 import { markProjectToolApprovalRequest } from "./project-tool-approval.ts";
+import { markProjectPersonActionRequest } from "./project-person-action.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -66,6 +67,8 @@ export interface ExecutorToolCapability {
   readonly projectContext?: "skill";
   /** Project-only request/decision handshake; contains no host credential or approval authority. */
   readonly toolApproval?: true;
+  /** Project-only person action handshake; the host keeps every credential. */
+  readonly personActions?: true;
 }
 
 /**
@@ -117,6 +120,7 @@ export function createExecutorToolBroker(options: {
 
     projectContext: "skill" | undefined;
     toolApproval: boolean;
+    personActions: boolean;
   }>();
   let allowedTools = 0;
   let sourceCount = 0;
@@ -141,6 +145,13 @@ export function createExecutorToolBroker(options: {
         (approvalGrant.value !== undefined && approvalGrant.value !== true))
     ) {
       throw new TypeError("Invalid executor project approval capability");
+    }
+    const personActionGrant = getOwnPropertyDescriptor(capability, "personActions");
+    if (
+      personActionGrant && (!hasOwn(personActionGrant, "value") ||
+        (personActionGrant.value !== undefined && personActionGrant.value !== true))
+    ) {
+      throw new TypeError("Invalid executor project person action capability");
     }
     if (
       ++sourceCount > limits.maxSources || sources.has(id) || !capability.context ||
@@ -170,6 +181,7 @@ export function createExecutorToolBroker(options: {
 
       projectContext,
       toolApproval: approvalGrant?.value === true,
+      personActions: personActionGrant?.value === true,
     });
   }
   let calls = 0;
@@ -244,6 +256,9 @@ export function createExecutorToolBroker(options: {
         if (call?.toolApproval !== undefined && !capability.toolApproval) {
           throw new TypeError("Executor project approval protocol is unavailable");
         }
+        if (call?.personActions !== undefined && !capability.personActions) {
+          throw new TypeError("Executor project person action protocol is unavailable");
+        }
         return capability;
       };
       const capability = resolveCapability();
@@ -266,6 +281,9 @@ export function createExecutorToolBroker(options: {
           try {
             if (call?.toolApproval === 1 && capability.toolApproval) {
               markProjectToolApprovalRequest(context);
+            }
+            if (call?.personActions === 1 && capability.personActions) {
+              markProjectPersonActionRequest(context);
             }
             let receipt;
             if (call && admitToolCall) {

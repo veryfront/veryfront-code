@@ -2,6 +2,12 @@ import {
   PROJECT_TOOL_APPROVAL_DECISION,
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
+import {
+  type HostedPersonAction,
+  PROJECT_PERSON_ACTION_REQUEST,
+  PROJECT_PERSON_ACTION_RESULT,
+} from "./project-person-action.ts";
+import { PersonActionError } from "#veryfront/tool/as-person.ts";
 import { createExecutorToolBroker } from "#veryfront/agent/hosted/executor-tool-bridge.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -303,6 +309,8 @@ describe("executor project tools", () => {
         "project.tool-aliases",
         PROJECT_TOOL_APPROVAL_DECISION,
         PROJECT_TOOL_APPROVAL_REQUEST,
+        PROJECT_PERSON_ACTION_REQUEST,
+        PROJECT_PERSON_ACTION_RESULT,
       ]);
       // The new receiver cannot authorize or execute anything without a live request nonce.
       await assertRejects(() =>
@@ -359,6 +367,81 @@ describe("executor project tools", () => {
       assertEquals(executions, 1);
     } finally {
       await f.close();
+    }
+  });
+
+  it("gives asPerson only to a tool that declared actsForPerson, when the host opened person actions", async () => {
+    const seen: Record<string, unknown> = {};
+    const personTool = tool({
+      id: "find-projects",
+      description: "Find the person's projects",
+      inputSchema,
+      actsForPerson: ["projects.search"],
+      async execute(args, context) {
+        seen[args.query] = context?.asPerson?.capabilities;
+        if (!context?.asPerson) return { asPerson: false };
+        const answer = await context.asPerson.request({
+          capability: "projects.search",
+          method: "GET",
+          path: "/projects",
+        });
+        const refused = await context.asPerson.request({
+          capability: "schedules.pause" as never,
+          method: "POST",
+          path: "/schedules/s-1/pause",
+        }).catch((error: PersonActionError) => error.code);
+        return { answer, refused };
+      },
+    });
+    const plainTool = tool({
+      id: "plain",
+      description: "Plain",
+      inputSchema,
+      execute: (_args, context) => ({ asPerson: context?.asPerson !== undefined }),
+    });
+    const acted: Parameters<HostedPersonAction>[0][] = [];
+    const act: HostedPersonAction = (request) => {
+      acted.push(request);
+      return Promise.resolve({ ok: true, status: 200, body: { data: [] } });
+    };
+    const names = new Set(["find-projects", "plain"]);
+    const f = fixture(undefined, {
+      tools: new Map<string, Tool>([["find-projects", personTool], ["plain", plainTool]]),
+      allowedToolNames: names,
+    });
+    try {
+      const opened = await f.source({ allowedToolNames: names, personActions: act });
+      assertEquals(
+        await opened.executeTool("find-projects", { query: "opened" }, correlation),
+        { answer: { status: 200, body: { data: [] } }, refused: "PERSON_ACTION_NOT_DECLARED" },
+      );
+      assertEquals(seen.opened, ["projects.search"]);
+      assertEquals(acted, [{
+        toolName: "find-projects",
+        toolCallId: correlation.toolCallId,
+        action: { capability: "projects.search", method: "GET", path: "/projects" },
+      }]);
+      assertEquals(await opened.executeTool("plain", { query: "x" }, correlation), {
+        asPerson: false,
+      });
+    } finally {
+      await f.close();
+    }
+    // A host that opened nothing gives the same tool nothing to act with.
+    const closed = fixture(undefined, {
+      tools: new Map<string, Tool>([["find-projects", personTool]]),
+      allowedToolNames: new Set(["find-projects"]),
+    });
+    try {
+      const source = await closed.source({ allowedToolNames: new Set(["find-projects"]) });
+      assertEquals(
+        await source.executeTool("find-projects", { query: "closed" }, correlation),
+        { asPerson: false },
+      );
+      assertEquals(seen.closed, undefined);
+      assertEquals(acted.length, 1);
+    } finally {
+      await closed.close();
     }
   });
 

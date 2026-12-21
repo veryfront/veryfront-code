@@ -128,6 +128,7 @@ export const getExecutorToolCallSchema = defineSchema((v) =>
     projectContext: getExecutorProjectCallContextSchema().optional(),
     occurrenceId: v.string().uuid().optional(),
     toolApproval: v.literal(1).optional(),
+    personActions: v.literal(1).optional(),
     ...correlationShape(v),
   }).strict()
 );

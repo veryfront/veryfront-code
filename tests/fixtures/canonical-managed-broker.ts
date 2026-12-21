@@ -52,6 +52,8 @@ function recordBrokerCredentialPath(paths: string[], url: URL, init?: RequestIni
 
 export async function fixture(input: {
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
+  /** Record tool-call admissions, as person actions need. */
+  toolCallAdmissions?: boolean;
   /** Leave the broker without its publication opt-in. */
   publicationsOff?: boolean;
   /** Replace or omit (`false`) the signed publication binding. */
@@ -177,6 +179,7 @@ export async function fixture(input: {
   const credentialPaths: string[] = [];
   const handler = createCanonicalManagedBrokerHandler({
     readBrokerCredential: input.readBrokerCredential,
+    ...(input.toolCallAdmissions ? { toolCallAdmissions: true as const } : {}),
     clock: { now: () => now },
     apiUrl: "https://api.example.test",
     ...(input.approvalOverride

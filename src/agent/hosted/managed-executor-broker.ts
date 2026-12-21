@@ -1,3 +1,4 @@
+import { getHostedPersonActionCapability } from "#veryfront/agent/service/person-action-broker.ts";
 import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
 import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
 import {
@@ -540,6 +541,8 @@ export function createManagedExecutorBroker(
       }
       if (trusted) {
         activateHostedAgentPauseCapability(input, session.signal);
+        // Opened by the broker only for a bound publication run; keyed by its admission writer.
+        const personActions = getHostedPersonActionCapability(operationInput.tools.admitToolCall);
         const runtimeOptions: Parameters<TrustedManagedRuntimeFactory>[0] = {
           binding: channelBinding,
           defaultTimeoutMs: Math.max(1, request.hardDeadlineAt - clock.now()),
@@ -550,6 +553,7 @@ export function createManagedExecutorBroker(
           toolLimits: operationInput.tools.limits,
           sourceIntegrationPolicy: trusted.sourceIntegrationPolicy,
           hostedKnowledgeContext: trusted.hostedKnowledgeContext,
+          ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
             const approvalGate = installation.grant.execution.kind === "canonical"
               ? getHostedToolApprovalCapability(input, installation.grant.execution.runId)

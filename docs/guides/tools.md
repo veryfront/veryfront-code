@@ -126,8 +126,8 @@ The declaration and callback never contain authentication tokens.
 
 ## Acting for people (preview)
 
-> **Preview, not yet active.** These declarations are validated and kept with
-> the agent, but nothing uses them yet. They grant no access on their own.
+> **Preview.** Only the managed executor acts on these declarations, and it is
+> not available yet. A declaration grants no access on its own.
 
 An agent that will act for the person using it declares which delegated
 capabilities it needs in `actsForPeople`, grouped by tier. Each tool that acts
@@ -178,6 +178,70 @@ A tool selected by name, or through `tools: true`, is checked against the
 agent when the agent is published. An `agent.md` file declares the same field
 in its frontmatter as `actsForPeople` (or `acts-for-people`). Like
 `delegatedPlatformTools`, a tool's list is frozen when the tool is created.
+
+### Act for the person with `context.asPerson`
+
+A tool that declares `actsForPerson` receives `context.asPerson` when it runs in
+the managed executor, in a published agent's chat. Use `request` to call one
+Veryfront API route for the person, under one of the tool's declared
+capabilities:
+
+```ts
+import { tool } from "veryfront/tool";
+
+export default tool({
+  id: "pause-schedule",
+  description: "Pause one of the person's schedules",
+  inputSchema: {
+    type: "object",
+    properties: {
+      project: { type: "string" },
+      schedule: { type: "string" },
+    },
+    required: ["project", "schedule"],
+    additionalProperties: false,
+  },
+  actsForPerson: ["schedules.pause"],
+  async execute({ project, schedule }, context) {
+    if (!context?.asPerson) {
+      return { error: "This runtime cannot act for the person." };
+    }
+    const response = await context.asPerson.request({
+      capability: "schedules.pause",
+      method: "PATCH",
+      path: `/projects/${encodeURIComponent(project)}/schedules/${encodeURIComponent(schedule)}`,
+      body: { status: "paused" },
+    });
+    return { status: response.status, schedule: response.body };
+  },
+});
+```
+
+`request` takes the `capability`, the `method` (`GET`, `POST`, `PATCH`, `PUT`
+or `DELETE`), the route `path` without a query, an optional `query` without its
+leading `?`, and a JSON `body` for `POST`, `PATCH` and `PUT`. It resolves with
+the route's own `status` and `body`, so a route that refuses the person answers
+with its error status rather than an exception.
+
+The tool never holds a credential. The managed executor's host sends the
+request to Veryfront with credentials only it holds, and refuses a capability
+the tool did not declare. Veryfront then checks the request against the
+agent's published declaration, the account's allowance and the person's
+consent, and a sensitive capability still opens the person's approval card.
+
+`request` rejects with a `PersonActionError` when the request does not reach
+its route. Its `code` is one of:
+
+| Code                         | Meaning                                                                 |
+| ---------------------------- | ----------------------------------------------------------------------- |
+| `PERSON_ACTION_INVALID`      | The request is malformed.                                               |
+| `PERSON_ACTION_NOT_DECLARED` | The tool did not declare the capability in `actsForPerson`.             |
+| `PERSON_ACTION_REFUSED`      | Veryfront refused to act for the person. `status` holds the API status. |
+| `PERSON_ACTION_UNAVAILABLE`  | Veryfront could not be reached, or the tool call has ended.             |
+
+`context.asPerson` is absent in every other runtime, including the shared
+runtime, project runs, connected local runtimes and workers, and for a tool
+that declares no `actsForPerson`. Check for it before you use it.
 
 ## Try a tool directly
 
