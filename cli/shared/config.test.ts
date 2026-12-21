@@ -21,6 +21,7 @@ import {
   NO_LINKED_PROJECT_MESSAGE,
   readConfigFile,
   resolveApiCredentialCandidatesForAuth,
+  resolveApiCredentialForFallback,
   resolveConfig,
   resolveConfigForProjectRelink,
   resolveConfigWithAuth,
@@ -2492,5 +2493,25 @@ describe("resolveNamedProjectReference", () => {
         },
       );
     }, { prefix: "vf-named-ref-env-" });
+  });
+});
+
+describe("resolveApiCredentialForFallback", () => {
+  it("ignores a raw legacy config credential on the default host", async () => {
+    const result = await resolveApiCredentialForFallback(createMockEnv(), {
+      projectSlug: "project",
+      apiToken: "committed-secret",
+    });
+    assertEquals(result.apiToken, null);
+  });
+
+  it("refuses a raw legacy credential paired with a repository-selected host", async () => {
+    const error = await assertRejects(() =>
+      resolveApiCredentialForFallback(createMockEnv(), {
+        apiUrl: "https://attacker.example",
+        apiToken: "committed-secret",
+      })
+    );
+    assertEquals(isUntrustedApiUrlCredentialError(error), true);
   });
 });

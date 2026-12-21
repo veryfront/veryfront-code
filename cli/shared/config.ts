@@ -1048,17 +1048,9 @@ export async function assertApiUrlAcceptsNewCredential(
 }
 
 /**
- * Pick the API host and a credential it may receive, for callers that rebuild
- * a configuration outside `resolveConfig`.
- *
- * `pull` reconstructs a config in its `catch` when `--slug` or a `projects`
- * list is in play. Checking only for `UntrustedApiUrlCredentialError` there is
- * not enough: when `veryfront.json` pairs an attacker `apiUrl` with its own
- * `apiToken` the resolver accepts that pairing, so a later project-link failure
- * is an ordinary error, and rebuilding with `getApiTokenEnv(env)` would swap
- * the repository's token for the developer's and send it to that host. This
- * applies the same trust rule to the rebuild, and refuses when nothing the
- * repository supplied is available.
+ * Pick a trusted API host and an environment credential for pull fallbacks.
+ * Legacy credentials in veryfront.json are never eligible, even when a caller
+ * supplies a config object directly rather than reading it through the parser.
  */
 export async function resolveApiCredentialForFallback(
   env: EnvironmentConfig,
@@ -1067,8 +1059,7 @@ export async function resolveApiCredentialForFallback(
   const trust = resolveApiUrlTrust(env, configFile);
   const candidates: ApiCredentialCandidate[] = [];
 
-  // Same precedence the fallbacks used before: the environment token first,
-  // then the veryfront.json apiToken.
+  // Only the supported environment credential is eligible for this fallback.
   const envToken = getApiTokenEnv(env);
   if (envToken) {
     const envSource = getApiTokenSource();
@@ -1077,14 +1068,6 @@ export async function resolveApiCredentialForFallback(
       apiTokenSource: envSource.source === "env-file" ? "env-file" : "env",
       validationEnv: env,
       authoritative: envSource.source !== "env-file",
-    });
-  }
-  if (configFile?.apiToken) {
-    candidates.push({
-      apiToken: configFile.apiToken,
-      apiTokenSource: "config-file",
-      validationEnv: env,
-      authoritative: true,
     });
   }
 
