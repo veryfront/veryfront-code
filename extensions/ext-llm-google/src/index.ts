@@ -13,14 +13,16 @@ import { GoogleProvider } from "./google-provider.ts";
 const trustedGoogleProvider = new GoogleProvider();
 
 /** @internal Framework-owned factory captured before project code can replace provider methods. */
-export const createGoogleProviderModel = trustedGoogleProvider.createModel.bind(
-  trustedGoogleProvider,
-);
+export const createGoogleProviderModel: GoogleProvider["createModel"] = trustedGoogleProvider
+  .createModel.bind(
+    trustedGoogleProvider,
+  );
 
 /** @internal Framework-owned embedding factory captured before project extensions run. */
-export const createGoogleProviderEmbedding = trustedGoogleProvider.createEmbedding.bind(
-  trustedGoogleProvider,
-);
+export const createGoogleProviderEmbedding: GoogleProvider["createEmbedding"] =
+  trustedGoogleProvider.createEmbedding.bind(
+    trustedGoogleProvider,
+  );
 
 const extGoogle: ExtensionFactory = () => {
   const provider = new GoogleProvider();
