@@ -833,33 +833,7 @@ export class RenderPipeline {
           () =>
             withDeadlineSignal(
               (signal) =>
-                Promise.all(
-                  dataJobs.map(async (job) => {
-                    try {
-                      const jobPath = (job as LoadedModule & { path?: string }).path;
-                      const fetchOptions: FetchDataOptions = {
-                        modulePath: jobPath,
-                        projectDir: this.config.projectDir,
-                        ...dataWorkerIdentity,
-                      };
-                      const result = await this.dataFetcher
-                        .fetchData(
-                          job.mod as PageWithData,
-                          { ...dataContext, signal },
-                          this.config.mode,
-                          fetchOptions,
-                        );
-                      return {
-                        ...job,
-                        result,
-                        error: null as Error | null,
-                        serverData: selectsServerData(job.mod as PageWithData, this.config.mode),
-                      };
-                    } catch (error) {
-                      return { ...job, result: null, error: error as Error };
-                    }
-                  }),
-                ),
+                this.fetchHostModuleData(dataJobs, dataContext, signal, dataWorkerIdentity),
               DATA_FETCH_TIMEOUT_MS,
               `Data fetch for ${slug}`,
               dataContext.signal,
@@ -887,6 +861,43 @@ export class RenderPipeline {
    * at a time, and they share one `DATA_FETCH_TIMEOUT_MS` budget, the same
    * deadline the host path applies, enforced by terminating the worker.
    */
+  /**
+   * Run each loaded module's data function on the host under `signal`, the
+   * signal the render owns. A module that throws keeps its error for
+   * {@link applyFetchedDataResults} to decide the render.
+   */
+  private fetchHostModuleData(
+    dataJobs: LoadedModule[],
+    dataContext: DataContext,
+    signal: AbortSignal,
+    identity: DataWorkerIdentity,
+  ): Promise<FetchedDataResult[]> {
+    return Promise.all(dataJobs.map(async (job) => {
+      try {
+        const jobPath = (job as LoadedModule & { path?: string }).path;
+        const fetchOptions: FetchDataOptions = {
+          modulePath: jobPath,
+          projectDir: this.config.projectDir,
+          ...identity,
+        };
+        const result = await this.dataFetcher.fetchData(
+          job.mod as PageWithData,
+          { ...dataContext, signal },
+          this.config.mode,
+          fetchOptions,
+        );
+        return {
+          ...job,
+          result,
+          error: null as Error | null,
+          serverData: selectsServerData(job.mod as PageWithData, this.config.mode),
+        };
+      } catch (error) {
+        return { ...job, result: null, error: error as Error };
+      }
+    }));
+  }
+
   private async fetchIsolatedModuleData(
     modulesToLoad: ReadonlyArray<{ type: "page" | "layout"; id: string; path: string }>,
     dataContext: DataContext,
