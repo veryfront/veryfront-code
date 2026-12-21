@@ -4,7 +4,7 @@ import {
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
-import { readOwnAgentVisibility } from "./agent-visibility.ts";
+import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
   AgentConfig,
@@ -651,30 +651,12 @@ export function readAgentSelectorObservation(agent: Agent): ObservedSelector {
   }
 }
 
-/** Replace `visibility` and `listed` with the validated own values, read-only. */
-function lockAgentSharing<T extends object>(
-  target: T,
-  sharing: ReturnType<typeof readOwnAgentVisibility>,
-): T {
-  for (const key of ["visibility", "listed"] as const) {
-    delete (target as Record<string, unknown>)[key];
-    // An omitted field is still pinned (hidden, read-only), so neither a later
-    // assignment nor a polluted Object.prototype can supply a value.
-    Object.defineProperty(target, key, {
-      value: sharing[key],
-      enumerable: sharing[key] !== undefined,
-    });
-  }
-  return target;
-}
-
 function createAgent<TOutput = never>(
   authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
 ): Agent<TOutput> {
-  // The runtime reads only the startup fields, so resolve eagerSkills,
-  // eagerTools and optionalEagerTools before anything else reads the config.
-  // Sharing fields first: normalization spreads the config, which would run getters.
+  // Read sharing fields before eager-loading normalization spreads the config
+  // and runs any enumerable getters.
   const sharing = readOwnAgentVisibility(
     authoredConfig,
     typeof authoredConfig.id === "string" ? authoredConfig.id : undefined,

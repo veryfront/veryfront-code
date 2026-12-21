@@ -58,8 +58,9 @@ export function readOwnAgentVisibility(
     const descriptor = Object.getOwnPropertyDescriptor(config, key);
     if (!descriptor?.enumerable) return undefined;
     if (!Object.hasOwn(descriptor, "value")) {
+      const label = agentId ? `Agent "${agentId}"` : "Agent";
       throw CONFIG_INVALID.create({
-        detail: `Agent${agentId ? ` "${agentId}"` : ""} "${key}" must be a plain value.`,
+        detail: `${label} "${key}" must be a plain value.`,
       });
     }
     return descriptor.value;
@@ -72,4 +73,24 @@ export function readOwnAgentVisibility(
   snapshot.visibility = visibility;
   snapshot.listed = listed;
   return Object.freeze(snapshot);
+}
+
+/** Replace `visibility` and `listed` with the validated own values, read-only. */
+export function lockAgentSharing<T extends object>(
+  target: T,
+  sharing: ReturnType<typeof readOwnAgentVisibility>,
+): T {
+  for (const key of ["visibility", "listed"] as const) {
+    // Descriptors also read inherited flags. Pin both flags even when the
+    // spread already created a writable field, and keep omitted fields hidden.
+    const descriptor = {
+      __proto__: null,
+      value: sharing[key],
+      enumerable: sharing[key] !== undefined,
+      writable: false,
+      configurable: false,
+    };
+    Object.defineProperty(target, key, descriptor);
+  }
+  return target;
 }
