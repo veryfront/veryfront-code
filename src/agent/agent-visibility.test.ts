@@ -95,4 +95,38 @@ describe("agent visibility and listed", () => {
       'Agent "vis-bad-listed-agent" "listed" must be true or false.',
     );
   });
+  it("ignores an inherited visibility or listed and freezes the own values", () => {
+    const inherited = Object.create({ visibility: "project", listed: false });
+    Object.assign(inherited, { id: "vis-inherited-agent", system: "Help." });
+    const inheritedAgent = agent(inherited);
+    assertEquals(inheritedAgent.config.visibility, undefined);
+    assertEquals(inheritedAgent.config.listed, undefined);
+    assertEquals(resolveAgentVisibility(inheritedAgent.config), "account");
+
+    const ownAgent = agent({
+      id: "vis-frozen-agent",
+      system: "Help.",
+      visibility: "project",
+      listed: false,
+    });
+    const config = ownAgent.config as { visibility?: string; listed?: boolean };
+    assertThrows(() => {
+      config.visibility = "account";
+    }, TypeError);
+    assertThrows(() => {
+      config.listed = true;
+    }, TypeError);
+    assertEquals(ownAgent.config.visibility, "project");
+  });
+
+  it("rejects a visibility getter instead of running it", () => {
+    let reads = 0;
+    const config = { id: "vis-getter-agent", system: "Help." };
+    Object.defineProperty(config, "visibility", {
+      enumerable: true,
+      get: () => (reads++, "account"),
+    });
+    assertThrows(() => agent(config), Error, '"visibility" must be a plain value.');
+    assertEquals(reads, 0);
+  });
 });

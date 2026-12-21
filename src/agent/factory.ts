@@ -4,7 +4,7 @@ import {
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
-import { parseAgentListed, parseAgentVisibility } from "./agent-visibility.ts";
+import { readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
   AgentConfig,
@@ -674,9 +674,8 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  // Validation gate only: the config keeps the authored values as they are.
-  parseAgentVisibility(config.visibility, id);
-  parseAgentListed(config.listed, id);
+  // Own properties only, validated; the public config gets them frozen below.
+  const sharing = readOwnAgentVisibility(config, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
@@ -716,6 +715,12 @@ function createAgent<TOutput = never>(
     model: resolveConfiguredAgentModel(config.model),
     ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
+  for (const key of ["visibility", "listed"] as const) {
+    delete publicConfig[key];
+    if (sharing[key] !== undefined) {
+      Object.defineProperty(publicConfig, key, { value: sharing[key], enumerable: true });
+    }
+  }
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
