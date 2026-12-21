@@ -67,7 +67,11 @@ const auth = { ...realAuth,
 let knowledgeReads = 0, apiResumes = 0, pauseReads = 0;
 let completeApiTool;
 let allocations = 0, executions = 0, modelCalls = 0, cursor = 0, wire = "";
-const events = [];
+const events = [], admissions = [], personActions = [];
+let asPersonSeen;
+// A publication broker records each tool call's admission; a project broker does not.
+const publications = !data.projectBroker;
+const personTool = data.personAction || data.projectBroker;
 let currentRequest, peer, peerCleanup = Promise.resolve();
 const view = (phase = "ready", reason) => ({ binding: { allocationId: currentRequest.allocationId, invocationId: currentRequest.invocationId, owner: currentRequest.owner, source: currentRequest.source, executionProfile: currentRequest.executionProfile, generation: 1, brokerInstanceId: "broker-test" }, phase, expiresAt: Math.min(Date.now() + 60000, currentRequest.hardDeadlineAt), ...(reason ? { reason } : {}), ...(phase === "ready" ? { endpoint: { address: "192.0.2.10", port: 8081, podUid: "pod-test", nodeName: "node-test", image, channelAuthenticated: false } } : {}) });
 const allocator = { allocate: async request => { allocations++; currentRequest = request; return view(); }, observe: async () => view(), renew: async () => view(), release: async (_binding, reason) => view("released", reason) };
@@ -75,7 +79,9 @@ const connectTransport = async ({ binding }) => {
  const outbound = new TransformStream({ transform(chunk, controller) { wire += new TextDecoder().decode(chunk); controller.enqueue(chunk); } });
  const inbound = new TransformStream();
  const installation = createExecutorRuntimeInstallation({ mode: "project-tools", binding, artifact: { version: 1, owner, source, root: "project" }, async install(input, signal, context) {
-  const inspect = tool({ id: "inspect", description: "Inspect a claim", inputSchema: defineSchema(v => v.object({ query: v.string() }))(), execute: (args, call) => { executions++; assertEquals(args, { query: "approved" }); assertEquals(call.projectId, projectId); assertEquals(call.userId, userId); assertEquals(call.runId, "run-1"); if (data.branchScope) assertEquals(call.branch, branchId); return { ok: true }; } });
+  const inspect = tool({ id: "inspect", description: "Inspect a claim", inputSchema: defineSchema(v => v.object({ query: v.string() }))(), ...(personTool ? { actsForPerson: ["projects.search"] } : {}), execute: async (args, call) => { executions++; assertEquals(args, { query: "approved" }); assertEquals(call.projectId, projectId); assertEquals(call.userId, userId); assertEquals(call.runId, "run-1"); if (data.branchScope) assertEquals(call.branch, branchId);
+   if (personTool) { asPersonSeen = call.asPerson !== undefined; if (call.asPerson) return await call.asPerson.request({ capability: "projects.search", method: "GET", path: "/projects" }); }
+   return { ok: true }; } });
   const discovery = createExecutorDiscovery({ binding, source, projectDir: "/synthetic-project", defaultAgentId: input.context.agentId, agentEntrypoint: input.agentEntrypoint, signal, backend: { load: async () => ({ agents: new Map([["builder", agent({ id: "builder", model: "veryfront-cloud/openai/synthetic", system: "Use inspect then answer", tools: data.disableTools ? false : { inspect: true, ...(data.denyApiTool ? { api_review: false } : {}) }, skills: false, ...(data.knowledge ? { knowledge: true } : {}), ...(data.explicitMcp ? { mcpServers: [{ kind: "veryfront-api", id: "unneeded" }] } : data.disableTools ? {} : { mcpServers: [] }) })]]), tools: new Map([["inspect", inspect]]), skills: new Map(), prompts: new Map(), resources: new Map(), workflows: new Map(), tasks: new Map(), schedules: new Map(), webhooks: new Map(), evals: new Map(), errors: [], sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" } }), cleanup: async () => {} } });
   return await createExecutorProjectToolRuntime({ input, discovery, signal, deadline: context.deadline });
  } });
@@ -101,9 +107,18 @@ const rest = async (value, init) => {
  assertStringIncludes(url.pathname, "/runs/" + canonicalId);
  if (url.pathname.endsWith("/runtime/admission")) return Response.json({ version: 1, accepted: true, identity: { project_id: projectId, canonical_run_id: canonicalId, public_run_id: "run-1" }, generation: { worker_id: "worker", dispatch_nonce: "33333333-3333-4333-8333-333333333333", transport_recovery_attempt: 0 }, lease_remaining_ms: 5000, acknowledged_event_id: 0, acknowledged_external_sequence: 0 });
  if (request.method === "GET") return Response.json({ id: canonicalId, status: "running" });
- if (url.pathname.endsWith("/events")) { const body = await request.json(); events.push(...body.events); cursor += body.events.length;
+ if (url.pathname.endsWith("/delegated-actions")) {
+  assertEquals(request.headers.get("authorization"), "Bearer " + data.token);
+  assertEquals(request.headers.get("x-veryfront-managed-executor-broker-credential"), "broker.synthetic.credential");
+  personActions.push(await request.json());
+  return Response.json({ status: 200, body: { data: [{ id: "p-1" }] } });
+ }
+ if (url.pathname.endsWith("/events")) { const body = await request.json(); events.push(...body.events);
+ const starts = body.tool_call_starts ?? [];
+ const receipts = starts.map(start => { const event = body.events[start.event_index]; const id = cursor + start.event_index + 1; return { occurrence_id: start.occurrence_id, project_id: projectId, run_id: canonicalId, tool_call_id: event.toolCallId, public_tool_call_id: "public-" + event.toolCallId, admission_event_id: String(id + 1000), start_event_id: String(id) }; });
+ admissions.push(...receipts); cursor += body.events.length;
  const encoded = JSON.stringify(body.events);
- if (data.apiTools && !apiResumes && encoded.includes('"api-call"') && (encoded.includes('"TOOL_CALL_END"') || encoded.includes('"ToolCallEnd"'))) await completeApiTool(); return Response.json({ run_id: canonicalId, latest_event_id: cursor, latest_external_event_sequence: 0, appended_count: body.events.length }); }
+ if (data.apiTools && !apiResumes && encoded.includes('"api-call"') && (encoded.includes('"TOOL_CALL_END"') || encoded.includes('"ToolCallEnd"'))) await completeApiTool(); return Response.json({ run_id: canonicalId, latest_event_id: cursor, latest_external_event_sequence: 0, appended_count: body.events.length, ...(starts.length ? { tool_call_admissions: receipts } : {}) }); }
  throw new Error("Unexpected canonical API operation: " + url.pathname);
 };
 const transport = async (value, init) => {
@@ -132,7 +147,7 @@ const transport = async (value, init) => {
  return new Response(chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\\n\\n").join("") + "data: [DONE]\\n\\n", { headers: { "content-type": "text/event-stream" } });
 };
 await __runWithOutboundFetchTransportForTests({ fetch: transport, pinnedFetch: (url, _addresses, init) => transport(url, init), resolveHost: async () => ["93.184.216.34"] }, async () => {
- const service = createInstalledCanonicalAgentService({ accountAgentPublications: true, source: { installations: [{ image, configuration: { projectId: sourceId, projectSlug: "private-source", environmentId, environmentName: "production", releaseId: "release-1", configurationId: "config-1", variables: { PRIVATE: "never-forward" } } }], expectedBrokerInstanceId: "broker-test", allocator, connectTransport }, ingress: { publicKeyPem: signed.publicKeyPem, audience: "private-source", projectId: sourceId, expectedSurface: "studio" }, auth, apiUrl: data.trailingApiBaseUrl ? apiUrl + "/" : apiUrl, inferenceApiBaseUrl, apiMcpUrl: apiUrl + "/mcp", modelLimits: { maxCalls: 10, maxConcurrentCalls: 1, maxOutputTokens: 4096, maxSteps: 10 }, toolLimits: { maxCalls: 20, maxConcurrent: 2 }, maxActive: 1, fetch: rest, resolveProvider: () => "openai", createRemoteToolSource: () => { throw new Error("Tool-free execution must not construct MCP sources"); }, onExecutionError: error => console.error("COMPOSITION_ERROR", error) });
+ const service = createInstalledCanonicalAgentService({ ...(publications ? { accountAgentPublications: true } : {}), ...(personTool ? { readBrokerCredential: async () => "broker.synthetic.credential" } : {}), source: { installations: [{ image, configuration: { projectId: sourceId, projectSlug: "private-source", environmentId, environmentName: "production", releaseId: "release-1", configurationId: "config-1", variables: { PRIVATE: "never-forward" } } }], expectedBrokerInstanceId: "broker-test", allocator, connectTransport }, ingress: { publicKeyPem: signed.publicKeyPem, audience: "private-source", projectId: sourceId, expectedSurface: "studio" }, auth, apiUrl: data.trailingApiBaseUrl ? apiUrl + "/" : apiUrl, inferenceApiBaseUrl, apiMcpUrl: apiUrl + "/mcp", modelLimits: { maxCalls: 10, maxConcurrentCalls: 1, maxOutputTokens: 4096, maxSteps: 10 }, toolLimits: { maxCalls: 20, maxConcurrent: 2 }, maxActive: 1, fetch: rest, resolveProvider: () => "openai", createRemoteToolSource: () => { throw new Error("Tool-free execution must not construct MCP sources"); }, onExecutionError: error => console.error("COMPOSITION_ERROR", error) });
  completeApiTool = async () => {
   apiResumes++;
   const request = sealIngressCredentials(new Request("https://broker.test/api/control-plane/runs/run-1/resume", { method: "POST", headers: { authorization: "Bearer control-token", "content-type": "application/json" }, body: JSON.stringify({ type: "tool_result", toolCallId: "api-call", result: "api-approved", isError: false }) }));
@@ -150,8 +165,20 @@ await __runWithOutboundFetchTransportForTests({ fetch: transport, pinnedFetch: (
   assertEquals(modelCalls, data.emptyTools || data.disableTools ? 1 : 2);
   assert(events.length > 0);
   if (data.pauseControl) assertEquals(pauseReads > 0, true);
+  // Every tool call the model starts is admitted on a publication broker, and only there.
+  const toolStarts = events.filter(event => event.type === "TOOL_CALL_START" || event.type === "ToolCallStart").length;
+  assertEquals(admissions.length, publications ? toolStarts : 0);
+  if (data.personAction) {
+   assertEquals(asPersonSeen, true);
+   assertEquals(personActions.length, 1);
+   const { tool_call_admission: receipt, ...action } = personActions[0];
+   assertEquals(action, { capability: "projects.search", method: "GET", path: "/projects" });
+   assertEquals(receipt, admissions.find(admission => admission.tool_call_id === "inspect-call"));
+   assertStringIncludes(text, "p-1");
+  }
+  if (data.projectBroker) { assertEquals(asPersonSeen, false); assertEquals(personActions.length, 0); }
   if (data.branchScope) { assertStringIncludes(wire, JSON.stringify({ branch: branchId }).slice(1,-1)); }
-  for (const secret of ["private-stop-token", "api-auth-token", "source-read-token", "inference-token", "never-forward", data.token]) assertEquals(wire.includes(secret), false);
+  for (const secret of ["private-stop-token", "api-auth-token", "source-read-token", "inference-token", "never-forward", "broker.synthetic.credential", data.token]) assertEquals(wire.includes(secret), false);
  } finally { await service.close(); await service.settled; await peerCleanup; }
 }, { allowedResolvedAddresses: ["93.184.216.34", "93.184.216.35", "93.184.216.36"] });
 console.log("installed-canonical-execution-qualified");
@@ -175,6 +202,14 @@ for (
       name:
         "installed canonical service executes the selected code agent and native tool with one source allocation",
       input: {},
+    },
+    {
+      name: "a publication broker admits the tool call and lets a declared tool act for the person",
+      input: { personAction: true },
+    },
+    {
+      name: "a project broker records no tool-call admissions and gives tools no asPerson",
+      input: { projectBroker: true, omitEntrypoint: true },
     },
     {
       name: "oversized output overrides execute within the served model limit",

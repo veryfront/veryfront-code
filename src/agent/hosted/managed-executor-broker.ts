@@ -430,7 +430,7 @@ export function createManagedExecutorBroker(
     const canonicalRunId = runtimeObservationWriter?.canonicalRunId ??
       getRunIdentity(operationInput.model.runEventSink);
     assertExecutorObservationWriter(installation, runtimeObservationWriter);
-    assertExecutorToolAdmission(installation, operationInput, trusted !== undefined);
+    assertExecutorToolAdmission(installation, operationInput);
     assertExecutorSessionWorkBinder(installation, operationInput, bindSessionOwnedWork);
     const skillObservation = createExecutorSkillObservation();
     // Validate every trusted capability before reserving pool admission.
@@ -778,14 +778,15 @@ function assertExecutorObservationWriter(
 function assertExecutorToolAdmission(
   installation: ExecutorRuntimeInstall,
   operationInput: ManagedExecutorOperationInput,
-  trusted: boolean,
 ): void {
+  // A trusted runtime runs its agent loop in the broker but still dispatches each
+  // tool call through the broker's tool gate, so the same admission applies.
   if (
     operationInput.tools.admitToolCall &&
     (installation.grant.execution.kind !== "canonical" ||
-      installation.grant.execution.projectId === null || trusted)
+      installation.grant.execution.projectId === null)
   ) {
-    throw new TypeError("Tool-call admissions require a project-bound remote canonical runtime");
+    throw new TypeError("Tool-call admissions require a project-bound canonical runtime");
   }
   if (operationInput.tools.admitToolCall) {
     const owner = getToolCallAdmissionOwner(operationInput.tools.admitToolCall);
