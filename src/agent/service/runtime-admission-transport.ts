@@ -17,6 +17,7 @@ export function runtimeAdmissionEndpoint(
   operation:
     | "admission"
     | "selector-challenges"
+    | "selector-receipts"
     | "project-admission"
     | "project-admission/observe",
 ): string {

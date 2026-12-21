@@ -158,6 +158,24 @@ async function postSelectorChallenge<T extends { nonce: string }>(
   body: string,
   schema: { parse(value: unknown): T },
 ): Promise<T> {
+  const { generation, ...transport } = selectorTransport(input, "selector-challenges");
+  return await postRuntimeAdmission({
+    ...transport,
+    body,
+    validate(value) {
+      const challenge = schema.parse(value);
+      if (challenge.nonce === generation) {
+        throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+      }
+      return challenge;
+    },
+  });
+}
+
+function selectorTransport(
+  input: SelectorRequest,
+  operation: "selector-challenges" | "selector-receipts",
+) {
   const { readBrokerCredential, authToken, terminalAuthToken, canonicalRunId, runId } = input;
   const terminal = terminalRoute(terminalAuthToken, runId);
   if (
@@ -166,20 +184,47 @@ async function postSelectorChallenge<T extends { nonce: string }>(
   ) {
     throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
   }
-  return await postRuntimeAdmission({
-    url: runtimeAdmissionEndpoint(input.apiUrl, terminal.id, "selector-challenges"),
+  return {
+    generation: terminal.generation,
+    url: runtimeAdmissionEndpoint(input.apiUrl, terminal.id, operation),
     readBrokerCredential,
     headers: pairedHeaders(authToken, terminalAuthToken),
-    body,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
     fetch: input.fetch,
+  };
+}
+
+const getSignedSelector = defineSchema((v) =>
+  v.object({
+    payload: v.string().min(1).max(16384),
+    signature: v.string().regex(/^[A-Za-z0-9_-]{86}$/),
+  }).strict()
+);
+
+const getRedeemedSelector = defineSchema((v) =>
+  v.object({
+    version: v.literal(1),
+    selector_sha256: v.string().regex(/^[a-f0-9]{64}$/),
+  }).strict()
+);
+
+/** @internal Submit once with the host's paired credentials. The API independently
+ * verifies the signer and consumes the challenge before returning the projection. */
+export async function redeemManagedSelectorReceipt(
+  input: SelectorRequest,
+  signed: unknown,
+  expected: string,
+) {
+  const receipt = getSignedSelector().safeParse(signed);
+  if (!receipt.success) throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
+  await postRuntimeAdmission({
+    ...selectorTransport(input, "selector-receipts"),
+    body: privateJsonStringify(receipt.data),
     validate(value) {
-      const challenge = schema.parse(value);
-      if (challenge.nonce === terminal.generation) {
+      if (getRedeemedSelector().parse(value).selector_sha256 !== expected) {
         throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
       }
-      return challenge;
     },
   });
 }
