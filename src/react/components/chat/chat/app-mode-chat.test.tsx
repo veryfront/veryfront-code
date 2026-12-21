@@ -25,7 +25,11 @@ import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import type * as React from "react";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
@@ -87,13 +91,12 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
     assertStringIncludes(html, 'aria-busy="true"');
   });
 
-  it("renders without throwing when agentId is omitted entirely", () => {
+  it("renders the initializing skeleton when agentId is omitted entirely", () => {
+    // Changed with the app-agent resolution: without an `agentId`, app mode
+    // resolves the app's agent from `GET /api/agents` first, so the skeleton
+    // covers that load instead of a composer that cannot name an agent yet.
     const html = renderToString(<ConversationBoundChat api="/api/ag-ui" />);
-    assertStringIncludes(html, "Type a message...", "composer renders when agentId is omitted");
-    assert(
-      !html.includes('aria-busy="true"'),
-      "no initializing skeleton without an agentId to resolve",
-    );
+    assertStringIncludes(html, 'aria-busy="true"');
   });
 
   it("renders a composer even while agent metadata is still resolving", () => {
@@ -284,5 +287,178 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
       { metadata: () => new Response("<h1>Not found</h1>", { status: 404 }) },
       assertUsable,
     );
+  });
+});
+
+describe("ConversationBoundChat — app mode without an agentId", () => {
+  /** One request the chat made. */
+  interface RecordedRequest {
+    url: string;
+    method: string;
+    body: Record<string, unknown> | null;
+  }
+
+  /**
+   * Answer `GET /api/agents` with `agents`, and `GET /api/agents/:id` with the
+   * matching entry. The AG-UI route answers the agent check as a route with no
+   * agent, so the unavailable path is reachable. Every request is recorded.
+   */
+  function installAgentsFetch(
+    agents: Array<{ id: string; name: string }>,
+  ): { requests: RecordedRequest[]; restore: () => void } {
+    const requests: RecordedRequest[] = [];
+    installMockFetch((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = typeof init?.body === "string"
+          ? JSON.parse(init.body) as Record<string, unknown>
+          : null;
+      } catch {
+        body = null;
+      }
+      requests.push({ url, method: init?.method ?? "GET", body });
+      const wire = agents.map((agent) => ({ ...agent, description: null, avatar_url: null }));
+      const notFound = () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "Agent not found" }), { status: 404 }),
+        );
+      if (url === "/api/agents") {
+        return Promise.resolve(new Response(JSON.stringify({ agents: wire })));
+      }
+      if (url === "/api/ag-ui" && agents.length) {
+        return Promise.resolve(
+          new Response(null, {
+            status: 204,
+            headers: { "x-agent-id": encodeURIComponent(agents[0]!.id) },
+          }),
+        );
+      }
+      if (url === "/api/support" || url === "/api/other") {
+        return Promise.resolve(
+          new Response(null, {
+            status: 204,
+            headers: url === "/api/other" ? { "x-agent-id": "private-agent" } : {},
+          }),
+        );
+      }
+      if (!url.startsWith("/api/agents/")) return notFound();
+      const id = decodeURIComponent(url.slice("/api/agents/".length));
+      const agent = wire.find((candidate) => candidate.id === id);
+      return agent ? Promise.resolve(new Response(JSON.stringify({ agent }))) : notFound();
+    });
+    return { requests, restore: restoreMockFetch };
+  }
+
+  async function renderChat(
+    agents: Array<{ id: string; name: string }>,
+    element: React.ReactElement,
+    inspect?: (root: HTMLElement) => void,
+  ): Promise<{ text: string; requests: RecordedRequest[]; urls: string[] }> {
+    const restoreDom = installDom();
+    const fetchStub = installAgentsFetch(agents);
+    let root: ReturnType<typeof createRoot> | undefined;
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "root element exists");
+      const createdRoot = createRoot(rootElement);
+      root = createdRoot;
+      flushSync(() => createdRoot.render(element));
+      // Twice: the agents list, then the route check it can lead to.
+      await settle();
+      await settle();
+      inspect?.(rootElement);
+      return {
+        text: rootElement.textContent ?? "",
+        requests: fetchStub.requests,
+        urls: fetchStub.requests.map((request) => request.url),
+      };
+    } finally {
+      if (root) await unmountReactRoot(root);
+      fetchStub.restore();
+      restoreDom();
+    }
+  }
+
+  it("chats with the project's only agent whatever its id", async () => {
+    const { text, urls } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat />,
+    );
+
+    assertStringIncludes(text, "House Sitter Helper");
+    assert(urls.includes("/api/agents"), "resolves the app's agent from the agents list");
+    assert(
+      !urls.includes("/api/agents/house_sitter_helper"),
+      `the list already carries the agent's metadata, got ${urls.join(", ")}`,
+    );
+  });
+
+  it("leaves identity unset when a custom route does not confirm the listed agent", async () => {
+    // A legacy or inline route can answer as a different agent. Without an
+    // identity attestation, a listed agent is no proof of who answers.
+    const { text, urls } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat api="/api/support" />,
+    );
+
+    assert(!text.includes("House Sitter Helper"), "an unrelated listed agent is never shown");
+    assertEquals(urls.filter((url) => url === "/api/support").length, 1);
+  });
+
+  it("never borrows listed metadata for a route bound to an unlisted agent", async () => {
+    const { text } = await renderChat(
+      [{ id: "house_sitter_helper", name: "House Sitter Helper" }],
+      <ConversationBoundChat api="/api/other" />,
+    );
+    assert(!text.includes("House Sitter Helper"));
+  });
+
+  it("shows no identity and no switcher when the app exposes several agents", async () => {
+    // Several agents are a choice, not a resolution. Guessing one would show
+    // an identity the route need not answer as, so the chat shows none and the
+    // composer still works — exactly as it did before resolution existed.
+    const { text } = await renderChat(
+      [{ id: "book-club", name: "Book Club" }, { id: "house-sitter", name: "House Sitter" }],
+      <ConversationBoundChat />,
+      (root) => {
+        assert(
+          !(root.textContent ?? "").includes("Book Club"),
+          "no agent identity is claimed when the app offers several",
+        );
+        assert(
+          root.querySelector("textarea"),
+          "the composer still accepts input",
+        );
+      },
+    );
+
+    assert(!text.includes("House Sitter"), "no switcher is rendered");
+  });
+
+  it("says the chat is unavailable when the app exposes no agent", async () => {
+    // `agents/` is empty and the route confirms it has no agent: say so rather
+    // than offer a composer whose every submission answers 404.
+    const warn = captureWarnings();
+    try {
+      const { text, requests } = await renderChat([], <ConversationBoundChat />);
+
+      assertStringIncludes(text, UNAVAILABLE);
+      const checks = requests.filter((request) => request.url === "/api/ag-ui");
+      assertEquals(checks.length, 1, "the route is asked once whether it has an agent");
+      assertEquals(checks[0]?.method, "POST");
+    } finally {
+      warn.restore();
+    }
+  });
+
+  it("keeps an explicit agentId and skips resolution", async () => {
+    const { text, urls } = await renderChat(
+      [{ id: "book-club", name: "Book Club" }, { id: "house-sitter", name: "House Sitter" }],
+      <ConversationBoundChat agentId="house-sitter" />,
+    );
+
+    assertStringIncludes(text, "House Sitter");
+    assert(!urls.includes("/api/agents"), "an explicit agentId needs no agents list");
   });
 });

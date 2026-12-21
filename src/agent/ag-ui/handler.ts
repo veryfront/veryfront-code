@@ -58,7 +58,12 @@ import {
   normalizeAgUiMessages,
   parseAgUiRequestOrError,
 } from "./host-support.ts";
-import { createAgUiSchemaValidationErrorResponse, extractRequest } from "./request-shared.ts";
+import {
+  createAgUiSchemaValidationErrorResponse,
+  extractRequest,
+  parseAgUiJsonBody,
+} from "./request-shared.ts";
+import { resolveAppAgent } from "./app-agent.ts";
 import { type AgUiResumeValue, buildMergedAgUiTools } from "./tool-shared.ts";
 import {
   type AgUiRuntimeRestrictions,
@@ -67,7 +72,7 @@ import {
 } from "./runtime-restrictions.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
 import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
-import { isAgentCheckRequest } from "./agent-check.ts";
+import { AGENT_CHECK_ID_HEADER, isAgentCheckRequest } from "./agent-check.ts";
 
 export {
   type AgUiRuntimeRestrictions,
@@ -1162,7 +1167,7 @@ function mergeConfig(
  * refused instead of running without them.
  */
 async function handOffAgUiRequestToHost(
-  agentId: string,
+  agentId: string | undefined,
   request: Request,
   options: AgUiHandlerOptions | undefined,
 ): Promise<Response> {
@@ -1219,6 +1224,48 @@ const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
   "beforeStream, onComplete, runtimeRestrictions and injected tools are not supported " +
   "for an agent referenced by id from an isolated API route";
 
+/**
+ * Read the agent id an AG-UI request names, from a clone so the handler still
+ * parses the body itself. A body this cannot read is left to the schema parse,
+ * which answers with the request's own validation error.
+ */
+async function readRequestedAgentId(request: Request): Promise<string | undefined> {
+  let body: unknown;
+  try {
+    body = await parseAgUiJsonBody(request);
+  } catch {
+    return undefined;
+  }
+  if (typeof body !== "object" || body === null) return undefined;
+  const agentId = (body as Record<string, unknown>).agentId;
+  return typeof agentId === "string" && agentId.length > 0 ? agentId : undefined;
+}
+
+/**
+ * Resolve the agent for a route that named none: the app's own agent, or the
+ * one the request names as long as the app offers it.
+ */
+async function resolveAppAgentForRequest(
+  applicationRequest: Request,
+  options: AgUiHandlerOptions | undefined,
+): Promise<{ agent: Agent } | { response: Response }> {
+  const requestedAgentId = await readRequestedAgentId(applicationRequest.clone());
+  const resolution = resolveAppAgent(requestedAgentId);
+
+  if (resolution.kind === "agent") return { agent: resolution.agent };
+
+  if (resolution.kind === "unresolved" && isHostAgentHandoffEnabled()) {
+    // A project API worker holds no agent registry. The handoff names no
+    // agent, so the host resolves the app's agent for this request from its
+    // own registry and refuses an id the app does not offer.
+    return { response: await handOffAgUiRequestToHost(undefined, applicationRequest, options) };
+  }
+
+  // A refused id answers as an unknown one: an agent the app does not offer is
+  // not a public agent, so the response does not say that it exists.
+  return { response: Response.json({ error: "Agent not found" }, { status: 404 }) };
+}
+
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   agentId: string,
@@ -1231,9 +1278,23 @@ export function createAgUiHandler(
 ): (requestOrCtx: unknown) => Promise<Response>;
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
-  agentIdOrConfig: string | AgUiHandlerConfigWithAgent,
+  options?: AgUiHandlerOptions,
+): (requestOrCtx: unknown) => Promise<Response>;
+/** Handler for create AG-UI. */
+export function createAgUiHandler(
+  agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
   options?: AgUiHandlerOptions,
 ) {
+  // `createAgUiHandler(options)`: an object without an `agent` names no agent,
+  // so it is the options, and the route resolves its agent per request.
+  if (
+    typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
+    !("agent" in agentIdOrConfig)
+  ) {
+    options = { ...agentIdOrConfig, ...options };
+    agentIdOrConfig = undefined;
+  }
+
   return async function POST(requestOrCtx: unknown): Promise<Response> {
     const request = extractRequest(requestOrCtx);
     const applicationRequest = createApplicationRequest(request);
@@ -1245,11 +1306,11 @@ export function createAgUiHandler(
       agentIdOrConfig !== null &&
       "agent" in agentIdOrConfig
     ) {
-      const config = mergeConfig(agentIdOrConfig, options);
+      const config = mergeConfig(agentIdOrConfig as AgUiHandlerConfigWithAgent, options);
       agent = config.agent;
       options = config;
-    } else {
-      const agentId = agentIdOrConfig as string;
+    } else if (typeof agentIdOrConfig === "string") {
+      const agentId = agentIdOrConfig;
       try {
         agent = getAgent(agentId);
       } catch {
@@ -1258,12 +1319,22 @@ export function createAgUiHandler(
       if (!agent && isHostAgentHandoffEnabled()) {
         return await handOffAgUiRequestToHost(agentId, applicationRequest, options);
       }
+    } else {
+      // The route names no agent: resolve the app's agent for this request.
+      const resolved = await resolveAppAgentForRequest(applicationRequest, options);
+      if ("response" in resolved) return resolved.response;
+      agent = resolved.agent;
     }
 
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
-    if (isAgentCheckRequest(applicationRequest)) return new Response(null, { status: 204 });
+    if (isAgentCheckRequest(applicationRequest)) {
+      return new Response(null, {
+        status: 204,
+        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+      });
+    }
 
     try {
       const parsed = await parseAgUiRequestOrError(applicationRequest);

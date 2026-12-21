@@ -439,6 +439,13 @@ export {
 } from "#veryfront/agent/react/use-agents.ts";
 
 export {
+  pickAppAgent,
+  useAppAgent,
+  type UseAppAgentOptions,
+  type UseAppAgentResult,
+} from "#veryfront/agent/react/use-app-agent.ts";
+
+export {
   buildChatStreamChunkMessageMetadata,
   type BuildChatStreamChunkMessageMetadataInput,
   dedupeChatUiMessageChunks,
