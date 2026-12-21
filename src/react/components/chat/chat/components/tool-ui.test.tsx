@@ -1395,6 +1395,27 @@ describe("approval lifecycle cards", () => {
       // Saved: a second press would find nothing waiting, so the buttons stay off until the card updates.
       assert(buttons().every((button) => (button as HTMLButtonElement).disabled));
       assertStringIncludes(host.textContent ?? "", "Decision saved.");
+
+      // A host tool can open a second approval for the same call; its buttons start fresh.
+      const nextUrl = "/_veryfront/dev/tool-approvals/9a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+      const next = {
+        ...devOpen,
+        data: {
+          ...devOpen.data,
+          inputRequest: {
+            ...devOpen.data.inputRequest,
+            id: "approval-2",
+            metadata: { dev_decision_url: nextUrl },
+          },
+        },
+      };
+      flushSync(() => {
+        root.render(
+          <Message message={{ id: "a", role: "assistant", parts: [tool, devOpen, next] }} />,
+        );
+      });
+      assertEquals(buttons().length, 2);
+      assert(buttons().every((button) => !(button as HTMLButtonElement).disabled));
     } finally {
       await unmountReactRoot(root);
       restore();

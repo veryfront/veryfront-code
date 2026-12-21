@@ -907,7 +907,10 @@ function ToolCallRoot(
               Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
             </p>
           )}
-          {approval.devDecisionUrl && <DevApprovalButtons url={approval.devDecisionUrl} />}
+          {approval.devDecisionUrl && (
+            // One set of buttons per approval: a later approval for the same call starts fresh.
+            <DevApprovalButtons key={approval.devDecisionUrl} url={approval.devDecisionUrl} />
+          )}
           {
             /* The arguments say what is being approved, so a reader sees them
               even on a deployed page. The result and error stay behind the
