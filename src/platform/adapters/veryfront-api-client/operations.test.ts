@@ -21,6 +21,7 @@ import {
   type TransportRequestInit,
 } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 import { VeryfrontAPIOperations } from "./operations.ts";
+import { runWithAmbientAbortSignal, runWithoutAmbientAbortSignal } from "./ambient-abort.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 
 function createOps(
@@ -1996,5 +1997,63 @@ describe("VeryfrontAPIOperations", () => {
         );
       });
     }
+  });
+
+  describe("ambient abort signal", () => {
+    afterEach(() => restoreMockFetch());
+
+    function installHangingFetch(seen: Array<AbortSignal | null | undefined>): void {
+      installMockFetch(
+        ((_input: RequestInfo | URL, init?: RequestInit) => {
+          seen.push(init?.signal);
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+              once: true,
+            });
+          });
+        }) as typeof fetch,
+      );
+    }
+
+    it("aborts an in-flight release file list when the ambient signal aborts", async () => {
+      const seen: Array<AbortSignal | null | undefined> = [];
+      installHangingFetch(seen);
+      const controller = new AbortController();
+      const pending = runWithAmbientAbortSignal(
+        controller.signal,
+        () => createOps().listReleaseFiles("proj", "rel"),
+      );
+      const settled = assertRejects(() => pending);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assertEquals(seen.length, 1);
+      controller.abort(new DOMException("deadline", "TimeoutError"));
+      await settled;
+      assertEquals(seen.length, 1, "an aborted request must not be retried");
+    });
+
+    it("does not apply the ambient signal inside a shared-flight scope", async () => {
+      const seen: Array<AbortSignal | null | undefined> = [];
+      installMockFetch(
+        ((_input: RequestInfo | URL, init?: RequestInit) => {
+          seen.push(init?.signal);
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ data: [], page_info: {}, release_id: "r", release_version: "1" }),
+              {
+                status: 200,
+                headers: { "Content-Type": "application/json" },
+              },
+            ),
+          );
+        }) as typeof fetch,
+      );
+      const controller = new AbortController();
+      controller.abort();
+      await runWithAmbientAbortSignal(
+        controller.signal,
+        () => runWithoutAmbientAbortSignal(() => createOps().listReleaseFiles("proj", "rel")),
+      );
+      assertEquals(seen.length, 1);
+    });
   });
 });
