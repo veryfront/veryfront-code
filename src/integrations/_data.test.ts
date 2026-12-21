@@ -1602,7 +1602,7 @@ describe("integration endpoint specs", () => {
   it("adds static endpoint specs for the next configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["drive", 9],
-      ["docs-google", 5],
+      ["docs-google", 6],
       ["sheets", 16],
       ["onedrive", 7],
       ["sharepoint", 7],
@@ -2160,11 +2160,12 @@ describe("integration endpoint specs", () => {
     assertEquals(googleDocs.auth.scopes, [
       "https://www.googleapis.com/auth/documents",
       "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
     ]);
     assertEquals(googleDocs.setupGuide?.title, "Google Docs setup");
     assertEquals(
       googleDocs.setupGuide?.notes?.[0]?.startsWith(
-        "The connection requests https://www.googleapis.com/auth/documents and https://www.googleapis.com/auth/drive.readonly.",
+        "The connection requests https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file.",
       ),
       true,
     );
@@ -2173,6 +2174,16 @@ describe("integration endpoint specs", () => {
       "https://docs.googleapis.com/v1/documents",
     );
     assertEquals(docsCreateDocument.endpoint?.body?.title?.required, true);
+
+    const docsTrashDocument = getTool("docs-google", "trash_document");
+    assertEquals(docsTrashDocument.requiresWrite, true);
+    assertEquals(docsTrashDocument.endpoint?.method, "PATCH");
+    assertEquals(
+      docsTrashDocument.endpoint?.url,
+      "https://www.googleapis.com/drive/v3/files/{documentId}",
+    );
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.default, true);
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.fixed, true);
 
     const sheetsReadRange = getTool("sheets", "read_range");
     assertEquals(sheetsReadRange.endpoint?.params?.spreadsheetId?.in, "path");

@@ -77,7 +77,7 @@ GOOGLE_CLIENT_SECRET=your-client-secret
 | Gmail    | `gmail.modify` (read, drafts, send, labels, and reversible Trash) |
 | Calendar | `calendar.readonly`, `calendar.events`                                                                                           |
 | Drive    | `drive.readonly`, `drive.file`                                                                                                   |
-| Docs     | `documents`, `drive.readonly`                                                                                                    |
+| Docs     | `documents`, `drive.readonly`, `drive.file`                                                                                      |
 | Sheets   | `spreadsheets`, `drive.readonly`, `drive.file` |
 
 ---
