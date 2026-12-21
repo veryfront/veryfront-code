@@ -1729,7 +1729,7 @@ describe("ragStore", () => {
 
           const id = await store.ingest("Branch Doc", "Hello branch world", { type: "txt" });
           assertEquals((await store.listDocuments()).map((document) => document.id), [id]);
-          await store.refreshDocument(id, "Hello refreshed branch world");
+          await store.refreshDocument!(id, "Hello refreshed branch world");
           await store.removeDocument(id);
           assertEquals(await store.listDocuments(), []);
         },
