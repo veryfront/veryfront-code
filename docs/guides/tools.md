@@ -40,6 +40,51 @@ export default tool({
 
 The filename becomes the tool's ID. `tools/get-weather.ts` registers as `getWeather`.
 
+## Tool step labels
+
+Declare public state labels beside a tool's implementation with `display`:
+
+```ts
+import { tool } from "veryfront/tool";
+
+export const searchBook = tool({
+  id: "search_book",
+  description: "Find passages in a book",
+  display: {
+    running: "Searching the book",
+    done: "Searched the book",
+    failed: "Could not search the book",
+  },
+  inputSchema: { type: "object", properties: {} },
+  execute: () => ({ passages: [] }),
+});
+```
+
+Both `tool()` and `dynamicTool()` retain a snapshot of these labels. Each label
+is optional. You can also declare `waiting` and `stopped`. Use public wording
+without inputs, results, or private paths. Labels must contain 1 to 512 characters.
+
+When you compose a chat tool row, pass the definition's display metadata with
+the message part:
+
+```tsx
+import { ToolCall } from "veryfront/chat";
+import type { ChatDynamicToolPart } from "veryfront/agent/react";
+import type { ToolDisplay } from "veryfront/tool";
+
+export function BookToolRow(
+  { part, display }: { part: ChatDynamicToolPart; display: ToolDisplay },
+) {
+  return <ToolCall tool={{ ...part, display }} />;
+}
+```
+
+The individual and combined rows use the label for the call's current phase.
+Missing labels use the existing readable verb fallback. An absent stopped or
+waiting label never uses the done label. Use `ToolCall` children or
+`Message.Part` composition to replace a tool's renderer, and the chat theme's
+CSS variables to set its colors.
+
 ## Platform and project tool names
 
 For project agents running in Veryfront Cloud, select platform tools with the

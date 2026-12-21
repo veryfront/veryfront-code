@@ -1,3 +1,4 @@
+import { normalizeToolDisplay } from "./display.ts";
 import {
   askToolCallApproval,
   type ResolvedToolApproval,
@@ -367,6 +368,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
+  const display = normalizeToolDisplay(config.display);
   const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
   const output = approval
     ? withToolApprovalRefusalOutput(outputSchema as Schema<TOutput> | undefined, outputSchemaJson)
@@ -394,6 +396,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     type: "function" as const,
     description: config.description,
     ...(discovery ? { discovery } : {}),
+    ...(display ? { display } : {}),
     ...(delegatedIntegrationTools ? { delegatedIntegrationTools } : {}),
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
     ...(actsForPerson ? { actsForPerson } : {}),
@@ -469,6 +472,8 @@ export interface DynamicToolConfig {
   description: string;
   /** Catalog navigation hints for `veryfront__tool_search`, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: ToolConfig["display"];
   inputSchema: unknown;
   inputSchemaJson?: JsonSchema;
   /** Declared result contract; metadata only, without local result validation. */
@@ -507,6 +512,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
   }
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
+  const display = normalizeToolDisplay(config.display);
 
   const delegatedPlatformTools = config.delegatedPlatformTools
     ? [...config.delegatedPlatformTools]
@@ -520,6 +526,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     ...(actsForPerson ? { actsForPerson } : {}),
     description: config.description,
     ...(discovery ? { discovery } : {}),
+    ...(display ? { display } : {}),
     inputSchema: inputSchema as Schema<unknown>,
     inputSchemaJson,
     ...(outputSchemaJson ? { outputSchemaJson } : {}),

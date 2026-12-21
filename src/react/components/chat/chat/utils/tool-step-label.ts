@@ -1,5 +1,5 @@
 /**
- * Plain-words label for a tool call, read from the tool's name.
+ * Plain-words label for a tool call, from its display metadata or name.
  *
  * A deployed chat shows each tool call as one line a reader understands
  * ("Searched knowledge"), not the tool's id and its JSON. The verb table and
@@ -8,6 +8,8 @@
  *
  * @module react/components/chat/utils/tool-step-label
  */
+
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 
 /**
  * Where a tool call is: paused on the user's approval, running, finished,
@@ -115,7 +117,13 @@ function capitalize(text: string): string {
  * lookup order"), so the words alone say where the call is. A call paused on
  * the user reads "… needs approval" whatever the tool.
  */
-export function getToolStepLabel(toolName: string, phase: ToolStepPhase): string {
+export function getToolStepLabel(
+  toolName: string,
+  phase: ToolStepPhase,
+  display?: Readonly<ToolDisplay>,
+): string {
+  const declared = display?.[phase];
+  if (typeof declared === "string" && declared.trim()) return declared;
   const action = getActionName(toolName);
   const verb = TOOL_STEP_VERBS.find((candidate) => action.startsWith(candidate.prefix));
   const resource = verb ? toWords(action.slice(verb.prefix.length)) : "";
@@ -164,6 +172,7 @@ export function getToolStepPhase({ state, errorText }: ToolStepState): ToolStepP
 /** A tool call as the combined row reads it. */
 export interface ToolStepCall extends ToolStepState {
   toolName: string;
+  display?: Readonly<ToolDisplay>;
 }
 
 function lowerFirst(text: string): string {
@@ -196,41 +205,49 @@ export function getToolGroupStep(
   // row says so ahead of anything still running.
   const waitingIndex = phases.indexOf("waiting");
   if (waitingIndex !== -1) {
-    const waiting = getToolStepLabel(calls[waitingIndex]!.toolName, "waiting");
+    const waiting = getToolStepLabel(
+      calls[waitingIndex]!.toolName,
+      "waiting",
+      calls[waitingIndex]!.display,
+    );
     return { label: `${waiting} · ${done} of ${calls.length}${failedSuffix}`, phase: "waiting" };
   }
 
   const runningIndex = phases.lastIndexOf("running");
   if (runningIndex !== -1) {
-    const running = getToolStepLabel(calls[runningIndex]!.toolName, "running");
+    const running = getToolStepLabel(
+      calls[runningIndex]!.toolName,
+      "running",
+      calls[runningIndex]!.display,
+    );
     return { label: `${running} · ${done} of ${calls.length}${failedSuffix}`, phase: "running" };
   }
 
   // Each line names only calls in the phase it reports, so a failed or
   // denied call is never announced as done.
-  const namesIn = (phase: ToolStepPhase) => [
-    ...new Set(calls.filter((_, index) => phases[index] === phase).map((call) => call.toolName)),
+  const labelsIn = (phase: ToolStepPhase) => [
+    ...new Set(
+      calls.filter((_, index) => phases[index] === phase).map((call) =>
+        getToolStepLabel(call.toolName, phase, call.display)
+      ),
+    ),
   ];
 
   if (done === 0 && failed > 0) {
     return {
-      label: `${getToolStepLabel(namesIn("failed")[0]!, "failed")} · ${failed}`,
+      label: `${labelsIn("failed")[0]!} · ${failed}`,
       phase: "failed",
     };
   }
   if (done === 0) {
     return {
-      label: `${getToolStepLabel(namesIn("stopped")[0]!, "stopped")} · ${stopped}`,
+      label: `${labelsIn("stopped")[0]!} · ${stopped}`,
       phase: "stopped",
     };
   }
 
-  const kinds = namesIn("done");
-  const sentence = kinds
-    .map((name, position) => {
-      const label = getToolStepLabel(name, "done");
-      return position === 0 ? label : lowerFirst(label);
-    })
+  const sentence = labelsIn("done")
+    .map((label, position) => position === 0 ? label : lowerFirst(label))
     .join(", ");
   const stoppedSuffix = stopped > 0 ? ` · ${stopped} stopped` : "";
   return { label: `${sentence} · ${done}${failedSuffix}${stoppedSuffix}`, phase: "done" };

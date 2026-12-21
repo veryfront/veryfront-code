@@ -2,6 +2,7 @@
  * Tool type definitions
  */
 
+import type { ToolDisplay } from "./display.ts";
 import type {
   ToolApproval,
   ToolApprovalGate,
@@ -27,6 +28,8 @@ export interface ToolConfig<TInput = any, TOutput = any> {
 
   /** Catalog navigation hints for `veryfront__tool_search`, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
 
   /**
    * Native integration tools this local wrapper may call through the platform.
@@ -208,6 +211,8 @@ export interface Tool<TInput = any, TOutput = any> {
 
   /** Catalog navigation hints, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
 
   /** Native integration tools this local wrapper may call through the platform. */
   delegatedIntegrationTools?: readonly string[];
@@ -287,6 +292,8 @@ export interface ToolDefinition {
   outputSchema?: JsonSchema;
   /** Catalog navigation hints, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
   title?: string;
   annotations?: ToolAnnotations;
   /**
