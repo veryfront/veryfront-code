@@ -25,6 +25,7 @@ const SKILL_ENV_KEYS = [
   "SANDBOX_AUTH_TOKEN",
   "VERYFRONT_API_TOKEN",
   "VERYFRONT_API_URL",
+  "VERYFRONT_API_BASE_URL",
   "VERYFRONT_API_USER",
   "TENANT_PROJECT_ID",
 ] as const;
@@ -620,7 +621,7 @@ describe("src/skill/executor", () => {
       // `veryfront dev` binds a run credential whose scopes omit sandbox
       // control, so creating the sandbox with it is denied by the API.
       setEnv("VERYFRONT_API_TOKEN", "developer-api-key");
-      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      setEnv("VERYFRONT_API_BASE_URL", "https://api.test.com");
       const runCredential = unsignedTokenWithScopes(["runs:write", "events:write"]);
       const materializedRoot = await makeTempDir({ prefix: "vf-sandbox-command-" });
       const sandboxPathMap = new Map<string, string>();
@@ -667,6 +668,7 @@ describe("src/skill/executor", () => {
         stderr: "",
         exitCode: 0,
       });
+      assertEquals(fetchCalls[0]!.url, "https://api.test.com/sandboxes");
       // The sandbox API calls carry the developer credential, which holds
       // project.sandboxes.manage; the run credential never reaches them.
       assertEquals(

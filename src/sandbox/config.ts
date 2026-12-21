@@ -59,16 +59,21 @@ export function fetchSandboxRuntimeUrl(url: string, init?: RequestInit): Promise
   return createHostInternalOriginBoundOutboundFetch(url)(url, init);
 }
 
+function sandboxApiUrlEnvironmentKey(): "VERYFRONT_API_URL" | "VERYFRONT_API_BASE_URL" {
+  return getHostEnv("VERYFRONT_API_URL") ? "VERYFRONT_API_URL" : "VERYFRONT_API_BASE_URL";
+}
+
 export function resolveSandboxApiUrl(options: SandboxClientOptions = {}): string {
   const url = options.apiUrl || getCurrentVeryfrontCloudContext()?.apiBaseUrl ||
-    getHostEnv("VERYFRONT_API_URL");
+    getHostEnv(sandboxApiUrlEnvironmentKey());
   if (url) return applyIntrinsic(stringReplace, url, [/(?<!\/)\/+$/, ""]) as string;
 
   // Fail closed: never silently default to the production API while attaching an
-  // ambient auth token — a missing VERYFRONT_API_URL in staging/CI would
+  // ambient auth token — missing API URL configuration in staging/CI would
   // otherwise send credentialed traffic to prod. Require an explicit value.
   throw CONFIG_INVALID.create({
-    detail: "Sandbox API URL not configured. Set VERYFRONT_API_URL or pass apiUrl explicitly.",
+    detail:
+      "Sandbox API URL not configured. Set VERYFRONT_API_URL or VERYFRONT_API_BASE_URL, or pass apiUrl explicitly.",
   });
 }
 
@@ -110,7 +115,7 @@ function resolveEnvironmentSandboxAuthToken(
         });
       }
       const tokenFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_TOKEN");
-      const urlFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_URL");
+      const urlFromEnvFile = hasEnvFileValueSource(sandboxApiUrlEnvironmentKey());
       if (tokenFromEnvFile === urlFromEnvFile) return environmentToken;
       throw CONFIG_INVALID.create({
         detail: "Sandbox API URL and auth token must come from matching environment sources.",
