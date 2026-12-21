@@ -103,12 +103,61 @@ const getSelectorChallenge = defineSchema((v) =>
   }).strict()
 );
 
+const getSelectorSourceChallenge = defineSchema((v) =>
+  v.object({
+    version: v.literal(2),
+    nonce: v.string().uuid(),
+    binding_sha256: v.string().regex(/^[a-f0-9]{64}$/),
+    source_fingerprint: v.object({
+      project_id: v.string().uuid(),
+      release_id: v.string().uuid(),
+      entrypoint: v.string().min(1).max(1024),
+      manifest_hash: v.string().regex(/^[a-f0-9]{64}$/),
+      entrypoint_hash: v.string().regex(/^[a-f0-9]{64}$/),
+    }).strict(),
+  }).strict()
+);
+
+type SelectorRequest = ManagedBrokerRequest & { readBrokerCredential: ReadBrokerCredential };
+
 /** Host only, after admission. The API binds the challenge to the live dispatch.
  * Neither the nonce nor the opaque digest is proof of selector authority.
  */
 export async function requestManagedSelectorChallenge(
-  input: ManagedBrokerRequest & { readBrokerCredential: ReadBrokerCredential },
+  input: SelectorRequest,
 ): Promise<Readonly<{ nonce: string; bindingSha256: string }>> {
+  const challenge = await postSelectorChallenge(input, "{}", getSelectorChallenge());
+  return { nonce: challenge.nonce, bindingSha256: challenge.binding_sha256 };
+}
+
+/** @internal Host only. Read the API's retained release pins before checking source.
+ * A fingerprint alone never authorizes knowledge access.
+ */
+export async function requestManagedSelectorSourceChallenge(input: SelectorRequest) {
+  const challenge = await postSelectorChallenge(
+    input,
+    privateJsonStringify({ include_source_fingerprint: true }),
+    getSelectorSourceChallenge(),
+  );
+  const source = challenge.source_fingerprint;
+  return {
+    nonce: challenge.nonce,
+    bindingSha256: challenge.binding_sha256,
+    sourceFingerprint: {
+      projectId: source.project_id,
+      releaseId: source.release_id,
+      entrypoint: source.entrypoint,
+      manifestHash: source.manifest_hash,
+      entrypointHash: source.entrypoint_hash,
+    },
+  } as const;
+}
+
+async function postSelectorChallenge<T extends { nonce: string }>(
+  input: SelectorRequest,
+  body: string,
+  schema: { parse(value: unknown): T },
+): Promise<T> {
   const { readBrokerCredential, authToken, terminalAuthToken, canonicalRunId, runId } = input;
   const terminal = terminalRoute(terminalAuthToken, runId);
   if (
@@ -121,16 +170,16 @@ export async function requestManagedSelectorChallenge(
     url: runtimeAdmissionEndpoint(input.apiUrl, terminal.id, "selector-challenges"),
     readBrokerCredential,
     headers: pairedHeaders(authToken, terminalAuthToken),
-    body: "{}",
+    body,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
     fetch: input.fetch,
     validate(value) {
-      const challenge = getSelectorChallenge().parse(value);
+      const challenge = schema.parse(value);
       if (challenge.nonce === terminal.generation) {
         throw new BrokerIngressError(403, "BROKER_INGRESS_SCOPE_DENIED");
       }
-      return { nonce: challenge.nonce, bindingSha256: challenge.binding_sha256 };
+      return challenge;
     },
   });
 }

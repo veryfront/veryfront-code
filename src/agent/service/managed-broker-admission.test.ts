@@ -10,6 +10,7 @@ import { BrokerIngressError } from "./broker-ingress.ts";
 import {
   claimManagedBrokerAdmission,
   requestManagedSelectorChallenge,
+  requestManagedSelectorSourceChallenge,
 } from "./managed-broker-admission.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111",
@@ -261,6 +262,94 @@ describe("managed selector challenge", () => {
   const request = () => ({
     ...input(),
     readBrokerCredential: () => Promise.resolve("broker.synthetic.token"),
+  });
+  const source = {
+    project_id: crypto.randomUUID(),
+    release_id: crypto.randomUUID(),
+    entrypoint: "agents/synthetic.ts",
+    manifest_hash: "b".repeat(64),
+    entrypoint_hash: "c".repeat(64),
+  };
+  const fingerprinted = { ...challenge, version: 2, source_fingerprint: source };
+
+  it("requests only the retained source fingerprint through the paired broker", async () => {
+    const value = await requestManagedSelectorSourceChallenge({
+      ...request(),
+      fetch: (url, init) => {
+        assertEquals(
+          String(url),
+          `https://api.example.test/runs/${canonicalRunId}/runtime/selector-challenges`,
+        );
+        assertEquals(JSON.parse(String(init?.body)), { include_source_fingerprint: true });
+        const headers = new Headers(init?.headers);
+        assertEquals(headers.get("authorization")?.split(" ")[1], input().authToken);
+        assertEquals(headers.get("x-veryfront-run-terminal-token"), terminal);
+        assertEquals(headers.get(credentialHeader), "broker.synthetic.token");
+        return Promise.resolve(Response.json(fingerprinted));
+      },
+    });
+    assertEquals(value, {
+      nonce: challenge.nonce,
+      bindingSha256: challenge.binding_sha256,
+      sourceFingerprint: {
+        projectId: source.project_id,
+        releaseId: source.release_id,
+        entrypoint: source.entrypoint,
+        manifestHash: source.manifest_hash,
+        entrypointHash: source.entrypoint_hash,
+      },
+    });
+  });
+  it("rejects version substitution and malformed or expanded fingerprints without fallback", async () => {
+    await assertRejects(() =>
+      requestManagedSelectorChallenge({
+        ...request(),
+        fetch: () => Promise.resolve(Response.json(fingerprinted)),
+      }), BrokerIngressError);
+    for (
+      const body of [
+        challenge,
+        { ...fingerprinted, nonce },
+        { ...fingerprinted, binding_sha256: "A".repeat(64) },
+        { ...fingerprinted, selector: true },
+        { ...fingerprinted, source_fingerprint: undefined },
+        ...[
+          { project_id: "bad" },
+          { release_id: "bad" },
+          { entrypoint: "" },
+          { entrypoint: "x".repeat(1025) },
+          { manifest_hash: "D".repeat(64) },
+          { entrypoint_hash: "a".repeat(63) },
+          { content: "private" },
+        ].map((patch) => ({ ...fingerprinted, source_fingerprint: { ...source, ...patch } })),
+      ]
+    ) {
+      let calls = 0;
+      const error = await assertRejects(() =>
+        requestManagedSelectorSourceChallenge({
+          ...request(),
+          fetch: () => {
+            calls++;
+            return Promise.resolve(Response.json(body));
+          },
+        }), BrokerIngressError);
+      assert(error instanceof BrokerIngressError);
+      assertEquals(error.cause, undefined);
+      assertEquals(calls, 1);
+    }
+  });
+  it("requires the workload credential before requesting a fingerprint", async () => {
+    let calls = 0;
+    await assertRejects(() =>
+      requestManagedSelectorSourceChallenge({
+        ...request(),
+        readBrokerCredential: undefined as never,
+        fetch: () => {
+          calls++;
+          return Promise.resolve(Response.json(fingerprinted));
+        },
+      }), BrokerIngressError);
+    assertEquals(calls, 0);
   });
   it("uses the paired run and workload credentials without forwarding caller claims", async () => {
     let calls = 0;
