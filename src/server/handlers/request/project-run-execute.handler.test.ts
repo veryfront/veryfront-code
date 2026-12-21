@@ -3231,6 +3231,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               headers: { "Content-Type": "application/octet-stream" },
             });
           }
+          // The source publishes one document, so the retirement probe of its
+          // next part position finds nothing to retire.
+          if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+            return Response.json({ status: "absent" });
+          }
           assertStringIncludes(url, "/projects/demo-project/files/knowledge%2Fguide.md");
           uploads.push({ url, body: requestJsonBody(init) ?? {} });
           return await canonicalKnowledgePublicationResponse(
@@ -4333,6 +4338,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               headers: { "Content-Type": "Application/Octet-Stream ; charset=binary" },
             });
           }
+          // The source publishes one document, so the retirement probe of its
+          // next part position finds nothing to retire.
+          if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+            return Response.json({ status: "absent" });
+          }
           assertStringIncludes(url, "/projects/demo-project/files/knowledge%2Fguide.md");
           uploads.push({ url, body: requestJsonBody(init) ?? {} });
           return await canonicalKnowledgePublicationResponse(
@@ -4404,6 +4414,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           assertEquals(new URL(url).searchParams.get("branch_id"), "branch-retained");
           const request = requestJsonBody(init);
           const resource = request?.resource;
+          // Each source publishes one document here, so the retirement probe of
+          // its next part position finds nothing to retire.
+          if (typeof resource === "string" && resource.includes("#part-")) {
+            return Response.json({ status: "absent" });
+          }
           const name = sources.find((source) => resource === `uploads/${source}.md`);
           assertExists(name);
           assertEquals(request?.source_key, JSON.stringify(["upload", `uploads/${name}.md`]));
