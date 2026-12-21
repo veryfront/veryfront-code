@@ -119,6 +119,24 @@ describe("agent visibility and listed", () => {
     assertEquals(ownAgent.config.visibility, "project");
   });
 
+  it("ignores a polluted Object.prototype for omitted fields", () => {
+    const proto = Object.prototype as { visibility?: string; listed?: boolean };
+    proto.visibility = "project";
+    proto.listed = false;
+    try {
+      const polluted = agent({ id: "vis-polluted-agent", system: "Help." });
+      assertEquals(
+        Object.getOwnPropertyDescriptor(polluted.config, "visibility")?.value,
+        undefined,
+      );
+      assertEquals(Object.keys(polluted.config).includes("visibility"), false);
+      assertEquals(Object.keys(polluted.config).includes("listed"), false);
+    } finally {
+      delete proto.visibility;
+      delete proto.listed;
+    }
+  });
+
   it("pins omitted fields and ignores non-enumerable ones", () => {
     const hidden = { id: "vis-hidden-agent", system: "Help." };
     Object.defineProperty(hidden, "listed", { value: false });
@@ -132,9 +150,14 @@ describe("agent visibility and listed", () => {
   });
 
   it("rejects a visibility getter next to an eager-loading option", () => {
+    let reads = 0;
     const config = { id: "vis-eager-getter-agent", system: "Help.", eagerTools: [] };
-    Object.defineProperty(config, "visibility", { enumerable: true, get: () => "account" });
+    Object.defineProperty(config, "visibility", {
+      enumerable: true,
+      get: () => (reads++, "account"),
+    });
     assertThrows(() => agent(config), Error, '"visibility" must be a plain value.');
+    assertEquals(reads, 0);
   });
 
   it("rejects a visibility getter instead of running it", () => {

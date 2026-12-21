@@ -674,6 +674,11 @@ function createAgent<TOutput = never>(
 ): Agent<TOutput> {
   // The runtime reads only the startup fields, so resolve eagerSkills,
   // eagerTools and optionalEagerTools before anything else reads the config.
+  // Sharing fields first: normalization spreads the config, which would run getters.
+  const sharing = readOwnAgentVisibility(
+    authoredConfig,
+    typeof authoredConfig.id === "string" ? authoredConfig.id : undefined,
+  );
   const config = normalizeEagerLoadingConfig(authoredConfig);
   if (
     typeof config.id === "string" &&
@@ -688,8 +693,6 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  // Read from the authored config: eager-loading normalization spreads it and would run getters.
-  const sharing = readOwnAgentVisibility(authoredConfig, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined

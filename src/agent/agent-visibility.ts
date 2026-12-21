@@ -66,8 +66,10 @@ export function readOwnAgentVisibility(
   };
   const visibility = parseAgentVisibility(own("visibility"), agentId);
   const listed = parseAgentListed(own("listed"), agentId);
-  return Object.freeze({
-    ...(visibility === undefined ? {} : { visibility }),
-    ...(listed === undefined ? {} : { listed }),
-  });
+  // Null prototype, both keys explicit: a polluted Object.prototype cannot
+  // supply a value for an omitted field.
+  const snapshot = Object.create(null) as { visibility?: AgentVisibility; listed?: boolean };
+  snapshot.visibility = visibility;
+  snapshot.listed = listed;
+  return Object.freeze(snapshot);
 }
