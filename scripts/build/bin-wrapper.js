@@ -122,6 +122,7 @@ function selectedProjectDirectory() {
     "no-ssg",
     "no-sync",
     "no-tui",
+    "no-upload-original",
     "okf-bundle",
     "open",
     "overwrite-local",
