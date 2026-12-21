@@ -76,7 +76,8 @@ const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
 // A URL runs to the next whitespace: query values may hold any other character.
 // Deno names the destination host again, in parentheses, right after the URL.
 const URL_IN_MESSAGE = /\bhttps?:\/\/\S+(?:\s+\([^()\s]+\))?/g;
-const IP_ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d+)?/g;
+const IPV4_ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g;
+const IPV6_ADDRESS = /\[[0-9a-fA-F:]+\](?::\d+)?/g;
 
 /**
  * A cause message fit to log. A fetch failure's message names the request URL,
@@ -86,7 +87,8 @@ const IP_ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\[[0-9a-fA-F:]+\](?::\d
  * reason comes last, so an overlong message keeps its tail.
  */
 function boundCauseMessage(message: string): string {
-  const redacted = message.replace(URL_IN_MESSAGE, "<url>").replace(IP_ADDRESS, "<address>");
+  const redacted = message.replace(URL_IN_MESSAGE, "<url>").replace(IPV4_ADDRESS, "<address>")
+    .replace(IPV6_ADDRESS, "<address>");
   return redacted.length <= MAX_LOGGED_CAUSE_MESSAGE_LENGTH
     ? redacted
     : `…${redacted.slice(-(MAX_LOGGED_CAUSE_MESSAGE_LENGTH - 1))}`;
