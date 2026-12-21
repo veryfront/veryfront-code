@@ -48,10 +48,12 @@ document is reported as `Retired knowledge/<name>-part-3.md (source now needs 2
 parts)`, and in `--json` output under `retired` on the source's last entry. A
 document is retired only when it carries the part's own resource and source key,
 so a file you wrote by hand that happens to be named `<name>-part-3.md` is left
-alone, and each delete carries the version the document was read at, so a part
-another ingest republished in the meantime is refused rather than removed. A
-delete that fails fails that source's ingest and leaves the parts the run
-published in place; ingest the source again to retry.
+alone. After finding all obsolete parts, ingest checks that the first document
+still matches the version it published. If another run replaced that document,
+cleanup stops before deleting any parts. Each delete also checks the part's
+version to protect later updates. A conflict or failed delete fails that
+source's ingest. Published documents stay in place. Ingest the source again
+to retry.
 
 For a local source, later ingests keep the resource recorded in its canonical
 document, including when you change whether originals are uploaded. Part

@@ -1,5 +1,6 @@
 import { inspectOkfDocument } from "veryfront/knowledge";
 import { getErrorMessage } from "veryfront/errors";
+import type { PublishedFileReceipt } from "../files/command.ts";
 import { readKnowledgeIngestSourceKey } from "./command-helpers.ts";
 import { buildPartResource, buildPartSourceKey, MAX_SOURCE_PARTS } from "./source-parts.ts";
 
@@ -164,11 +165,26 @@ export async function planObsoleteKnowledgeParts(
  */
 export async function retireObsoleteKnowledgeParts(
   input: ObsoleteKnowledgePartsInput & {
+    firstPublication: PublishedFileReceipt;
     deleteRemoteFile: (remotePath: string, expected: { versionId: string }) => Promise<void>;
     onRetired?: (retired: ObsoleteKnowledgePart) => void;
   },
 ): Promise<ObsoleteKnowledgePart[]> {
   const obsolete = await planObsoleteKnowledgeParts(input);
+  if (!obsolete.length) return [];
+
+  // Every ingest writes part 1 before any later part. Check it *after* collecting
+  // all candidate versions, or discovery could adopt a newer run's own parts.
+  // Subsequent replacements are protected by the conditional deletes below.
+  input.signal?.throwIfAborted();
+  const currentSource = await input.findSource(input);
+  const { path, version_id } = input.firstPublication;
+  if (!version_id || currentSource?.path !== path || currentSource.versionId !== version_id) {
+    throw new Error(
+      `Refused to retire parts of ${path}: the published source is no longer current.`,
+    );
+  }
+
   const retired: ObsoleteKnowledgePart[] = [];
   for (let index = obsolete.length - 1; index >= 0; index--) {
     const part = obsolete[index]!;

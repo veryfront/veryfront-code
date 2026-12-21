@@ -9702,6 +9702,7 @@ describe("ingestResolvedSources obsolete part retirement", () => {
    */
   function createRemoteKnowledgeScope() {
     const byPath = new Map<string, string>();
+    const versions = new Map<string, string>();
     const deleted: string[] = [];
     const deleteGuards: string[] = [];
     return {
@@ -9713,7 +9714,7 @@ describe("ingestResolvedSources obsolete part retirement", () => {
           for (const [path, content] of byPath) {
             const metadata = inspectOkfDocument(path, content).metadata;
             if (readKnowledgeIngestSourceKey(metadata) === lookup.sourceKey) {
-              return { path, versionId: `v-${path}` };
+              return { path, versionId: versions.get(path)! };
             }
           }
           return undefined;
@@ -9722,7 +9723,9 @@ describe("ingestResolvedSources obsolete part retirement", () => {
           new Set([...byPath.keys()].filter((path) => path.startsWith(`${stem}-`))),
         readRemoteKnowledgeFile: async (remotePath: string) => {
           const content = byPath.get(remotePath);
-          return content === undefined ? undefined : { content };
+          return content === undefined
+            ? undefined
+            : { content, versionId: versions.get(remotePath) };
         },
         deleteRemoteKnowledgeFile: (remotePath: string, expected: { versionId: string }) => {
           deleteGuards.push(expected.versionId);
@@ -9732,7 +9735,10 @@ describe("ingestResolvedSources obsolete part retirement", () => {
         },
         uploadKnowledgeFile: async (remotePath: string, localPath: string) => {
           byPath.set(remotePath, await Deno.readTextFile(localPath));
-          return { path: remotePath };
+          const version = versions.get(remotePath) ?? remotePath;
+          const version_id = `v-${version}`;
+          versions.set(remotePath, version_id);
+          return { path: remotePath, version_id };
         },
         indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) =>
           createIndexReceipt(input.published.path),
@@ -9767,6 +9773,56 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       (_, index) =>
         index === 0 ? "knowledge/moby-dick.md" : `knowledge/moby-dick-part-${index + 1}.md`,
     );
+  }
+
+  for (const timing of ["first ingest", "previous split", "during discovery", "split to split"]) {
+    it(`preserves a concurrent longer publication (${timing})`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-overlap-" });
+      try {
+        const scope = createRemoteKnowledgeScope();
+        const localPath = join(tempDir, "moby-dick.md");
+        const outputDir = join(tempDir, "older");
+        if (timing === "previous split") {
+          await Deno.writeTextFile(localPath, buildOversizedMarkdown(120));
+          const previous = await ingestInto(scope, outputDir, localPath);
+          assertEquals(previous.failed, []);
+          assert(previous.ingested.length > 1);
+        }
+        const bothSplit = timing === "split to split";
+        let current: string[] = [];
+        const publishLonger = async () => {
+          await Deno.writeTextFile(localPath, buildOversizedMarkdown(bothSplit ? 320 : 160));
+          const newer = await ingestInto(scope, join(tempDir, "newer"), localPath);
+          assertEquals(newer.failed, []);
+          current = newer.ingested.map((entry) => entry.remotePath);
+        };
+        const duringDiscovery = timing === "during discovery";
+        const pages = timing === "previous split" ? 80 : 1;
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(bothSplit ? 160 : pages));
+        const older = await ingestInto(scope, outputDir, localPath, {
+          indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) => {
+            const receipt = await scope.deps.indexKnowledgeDocument(input);
+            const path = input.published.path;
+            const { part, part_count } = inspectOkfDocument(path, scope.byPath.get(path)!).metadata;
+            if (!duringDiscovery && part === part_count) await publishLonger();
+            return receipt;
+          },
+          findRemoteKnowledgeSource: async (lookup: { sourceKey: string }) => {
+            if (duringDiscovery && !current.length && lookup.sourceKey.includes("#part-")) {
+              await publishLonger();
+            }
+            return await scope.deps.findRemoteKnowledgeSource(lookup);
+          },
+        });
+        assert(current.length > 1);
+        if (bothSplit) assert(older.ingested.length >= 1);
+        assertEquals(scope.deleted, []);
+        assertEquals([...scope.byPath.keys()].sort(), current.sort());
+        assertEquals(older.failed.map((entry) => entry.reason), ["retire_error"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
   }
 
   it("retires every part a shorter version of the source no longer needs", async () => {

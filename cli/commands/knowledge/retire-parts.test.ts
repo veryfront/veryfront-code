@@ -55,6 +55,7 @@ function createScope(documents: Map<number, string>) {
     deleted,
     deleteGuards,
     input: {
+      firstPublication: { path: partPath(1), version_id: "v1" },
       rootPath: ROOT_PATH,
       resource: RESOURCE,
       legacySource: RESOURCE,
@@ -215,6 +216,20 @@ describe("retireObsoleteKnowledgeParts", () => {
       { remotePath: "knowledge/moby-dick-part-2.md", versionId: "v2" },
     ]);
     assertEquals(await planObsoleteKnowledgeParts({ ...scope.input, partCount: 1 }), []);
+  });
+
+  it("does not delete without a verifiable first publication", async () => {
+    const scope = createScope(createParts([1, 2]));
+    for (
+      const firstPublication of [{ path: partPath(1) }, { path: "other.md", version_id: "v1" }]
+    ) {
+      await assertRejects(
+        () => retireObsoleteKnowledgeParts({ ...scope.input, firstPublication, partCount: 1 }),
+        Error,
+        "Refused to retire parts",
+      );
+    }
+    assertEquals(scope.deleteGuards, []);
   });
 
   it("reports the failed path and keeps the parts it could not reach", async () => {

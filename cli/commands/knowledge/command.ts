@@ -1194,6 +1194,7 @@ export async function ingestResolvedSources(
    * nothing: it has no remote scope to find a previous split in.
    */
   const retireKnowledgeParts = async (input: {
+    firstPublication: PublishedFileReceipt;
     rootPath: string;
     /** The source's own identity. A part's fragment names a part, not the source. */
     parserFields: ReturnType<typeof parserSourceFields>;
@@ -1207,6 +1208,7 @@ export async function ingestResolvedSources(
     const deleteDocument = deps.deleteRemoteKnowledgeFile;
     if (!findSource || !readRemoteFile || !deleteDocument) return [];
     return await retireObsoleteKnowledgeParts({
+      firstPublication: input.firstPublication,
       rootPath: input.rootPath,
       resource: input.parserFields.resource,
       legacySource: input.parserFields.sourceReference,
@@ -1256,6 +1258,8 @@ export async function ingestResolvedSources(
     queue.splice(position + 1, next - position - 1);
   };
 
+  // Parts are contiguous in the queue. Every source starts with a new part 1.
+  let firstPublication: PublishedFileReceipt | undefined;
   for (let position = 0; position < queue.length; position++) {
     const { source, index } = queue[position]!;
     // Set once a source turns out to need parts, so that part 1 reports its own position too.
@@ -1529,6 +1533,7 @@ export async function ingestResolvedSources(
         parser = { ...parser, slug: basename(remotePath).replace(/\.md$/i, "") };
       }
       published = uploaded;
+      if (!document || document.part === 1) firstPublication = uploaded;
       deps.signal?.throwIfAborted();
 
       let canonicalIndex: CanonicalKnowledgeIndexReceipt | undefined;
@@ -1584,7 +1589,9 @@ export async function ingestResolvedSources(
       const partCount = document?.partCount ?? 1;
       if (splitsIntoParts(source, parser.storage_kind) && (document?.part ?? 1) === partCount) {
         failureReason = "retire_error";
+        if (!firstPublication) throw new Error("Missing first knowledge publication");
         retired = await retireKnowledgeParts({
+          firstPublication,
           rootPath,
           parserFields,
           partCount,
