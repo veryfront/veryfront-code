@@ -60,6 +60,10 @@ import { SpanKind } from "#veryfront/observability";
 import { setActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  createStreamFirstTokenTiming,
+  type StreamFirstTokenTiming,
+} from "./stream-first-token-timing.ts";
 import { withToolInputStatusTransitions } from "#veryfront/provider/runtime-loader/tool-input-status.ts";
 import {
   applyLifecycleSnapshotToChatStreamState,
@@ -843,6 +847,7 @@ async function processActiveStream(
   textPartId: string | undefined,
   callbacks: ChatStreamCallbacks | undefined,
   abortSignal: AbortSignal | undefined,
+  firstTokenTiming: StreamFirstTokenTiming,
 ): Promise<void> {
   const baseAdapter = createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
@@ -901,6 +906,13 @@ async function processActiveStream(
   let streamOutcome!: StreamOutcome;
   try {
     for await (const frame of getPrivateAsyncIterator(run.frames)) {
+      firstTokenTiming.noteChunk();
+      if (
+        frame.class === "semantic" &&
+        (frame.event.type === "text_content" || frame.event.type === "reasoning_content")
+      ) {
+        firstTokenTiming.noteToken();
+      }
       if (frame.class === "semantic" && frame.event.type === "text_content") {
         callbacks?.onChunk?.(frame.event.delta);
       }
@@ -1012,6 +1024,9 @@ export function processStreamInternal(
     ...(callbacks?.traceAttributes ?? {}),
   };
   const traceSpanName = callbacks?.traceSpanName ?? "agent.runtime.processStream";
+  // Started before the stream is opened, so the timing covers the request head
+  // as well as the model's own generation delay.
+  const firstTokenTiming = createStreamFirstTokenTiming();
 
   if (callbacks?.streamLifecycleMode === "active") {
     if (!isRuntimeStreamSource(resultOrSource)) {
@@ -1030,6 +1045,7 @@ export function processStreamInternal(
           textPartId,
           callbacks,
           abortSignal,
+          firstTokenTiming,
         ),
       traceAttributes,
       { kind: SpanKind.CLIENT },
@@ -1535,6 +1551,7 @@ export function processStreamInternal(
           shadowLifecycle = null;
         }
         eventCount++;
+        firstTokenTiming.noteChunk();
 
         if (!isRecord(part) || typeof part.type !== "string") {
           continue;
@@ -1555,7 +1572,10 @@ export function processStreamInternal(
             closeReasoningSegment();
             openTextSegment();
             state.accumulatedText += typedPart.text;
-            if (typedPart.text.length > 0) noteSemanticProgress();
+            if (typedPart.text.length > 0) {
+              noteSemanticProgress();
+              firstTokenTiming.noteToken();
+            }
             sendSSE(
               controller,
               encoder,
@@ -1580,6 +1600,11 @@ export function processStreamInternal(
             const reasoningId = normalizeReasoningId(typedPart);
             openReasoningSegment(reasoningId);
             const reasoningPart = reasoningParts.get(reasoningId);
+            // A reasoning token is a generated token the caller waits for, so
+            // it opens the time to first token even when no text follows.
+            if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {
+              firstTokenTiming.noteToken();
+            }
             if (reasoningPart) {
               reasoningPart.text += typeof typedPart.delta === "string" ? typedPart.delta : "";
               if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {

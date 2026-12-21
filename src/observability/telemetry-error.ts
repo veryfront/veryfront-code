@@ -194,9 +194,28 @@ export type TelemetryAttributeValue =
 const SEMANTIC_TOKEN_COUNT_ATTRIBUTE =
   /(?:^|[._-])(?:input|output|total|prompt|completion)[._-]?tokens?$/i;
 
-function isNumericSemanticTokenCount(key: string, value: TelemetryAttributeValue): boolean {
+/**
+ * GenAI latency measures whose names end in "token" but carry a duration rather
+ * than a credential: time to first token and time per output token. Without
+ * them a conventional `gen_ai.server.time_to_first_token` reaches the exporter
+ * as the redaction marker, so no span can carry a time to first token.
+ */
+const SEMANTIC_TOKEN_LATENCY_ATTRIBUTE =
+  /(?:^|[._-])time[._-](?:to[._-]first|per[._-]output)[._-]tokens?$/i;
+
+/** A key whose "token" is a counted or timed measure, not a credential. */
+function isSemanticTokenMeasureKey(key: string): boolean {
+  return SEMANTIC_TOKEN_COUNT_ATTRIBUTE.test(key) ||
+    SEMANTIC_TOKEN_LATENCY_ATTRIBUTE.test(key);
+}
+
+/**
+ * A finite number on such a key. The numeric requirement is what keeps the
+ * allowance safe: a credential is a string, so it can never pass here.
+ */
+function isNumericSemanticTokenMeasure(key: string, value: TelemetryAttributeValue): boolean {
   return typeof value === "number" && Number.isFinite(value) &&
-    SEMANTIC_TOKEN_COUNT_ATTRIBUTE.test(key);
+    isSemanticTokenMeasureKey(key);
 }
 
 /** Redact and bound text before retaining it or handing it to a provider. */
@@ -224,7 +243,7 @@ export function sanitizeTelemetryAttributeValue(
   key: string,
   value: TelemetryAttributeValue,
 ): TelemetryAttributeValue {
-  if (isSensitiveKey(key) && !isNumericSemanticTokenCount(key, value)) return REDACTED;
+  if (isSensitiveKey(key) && !isNumericSemanticTokenMeasure(key, value)) return REDACTED;
   if (typeof value === "string") {
     return sanitizeTelemetryText(value, MAX_TRACE_ATTRIBUTE_VALUE_SIZE);
   }
@@ -278,7 +297,7 @@ export function sanitizeTelemetryAttributes<
     if (!boundedKey || retainedKeys.has(boundedKey)) continue;
 
     let value: TelemetryAttributeValue = REDACTED;
-    if (!isSensitiveKey(key) || SEMANTIC_TOKEN_COUNT_ATTRIBUTE.test(key)) {
+    if (!isSensitiveKey(key) || isSemanticTokenMeasureKey(key)) {
       try {
         value = sanitizeTelemetryAttributeValue(key, attributes[key]);
       } catch (_) {
