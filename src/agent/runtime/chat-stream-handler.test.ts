@@ -5367,4 +5367,74 @@ describe("stream first-token timing", () => {
     assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
     assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
   });
+
+  it("records the first chunk of an active stream that yields no frame", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    // A provider error settles the outcome without yielding a lifecycle frame,
+    // so the measurement has to come from the raw provider part.
+    await assertRejects(() =>
+      processStream(
+        createRuntimeStreamSource(() =>
+          createMockResult([
+            { type: "error", error: new Error("provider refused the stream") },
+          ])
+        ),
+        createStreamState(),
+        controller,
+        encoder,
+        "text-1",
+        { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+      )
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty active-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty legacy-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "reasoning-delta", id: "r1", delta: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
 });

@@ -864,6 +864,11 @@ async function processActiveStream(
   const adapter: typeof baseAdapter = {
     ...baseAdapter,
     decode(part, snapshot) {
+      // The raw provider-part boundary. Lifecycle frames come after decoding,
+      // and parts such as response metadata or an error that settles the
+      // outcome yield no frame at all, so the first chunk has to be taken here
+      // to keep the attribute's meaning the same as in legacy mode.
+      firstTokenTiming.noteChunk();
       try {
         return baseAdapter.decode(part, snapshot);
       } catch (error) {
@@ -906,10 +911,12 @@ async function processActiveStream(
   let streamOutcome!: StreamOutcome;
   try {
     for await (const frame of getPrivateAsyncIterator(run.frames)) {
-      firstTokenTiming.noteChunk();
+      // An empty delta is not a generated token, matching both legacy branches
+      // and the reducer's own semantic-progress check.
       if (
         frame.class === "semantic" &&
-        (frame.event.type === "text_content" || frame.event.type === "reasoning_content")
+        (frame.event.type === "text_content" || frame.event.type === "reasoning_content") &&
+        frame.event.delta.length > 0
       ) {
         firstTokenTiming.noteToken();
       }
