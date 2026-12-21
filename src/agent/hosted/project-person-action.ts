@@ -67,9 +67,11 @@ const { freeze, getOwnPropertyDescriptor, hasOwn } = Object;
 const isArray = Array.isArray;
 const takesBody = (method: string) => method === "POST" || method === "PATCH" || method === "PUT";
 
-/** A route path as the API route map dispatches on it: no empty, `.` or `..` segment. */
+/**
+ * A route path as the API route map dispatches on it: no empty, `.` or `..` segment. The path
+ * pattern beside it requires the leading `/`, so the segments start after it.
+ */
 function canonicalPath(path: string): boolean {
-  if (path[0] !== "/") return false;
   let start = 1;
   for (let index = 1; index <= path.length; index++) {
     if (index < path.length && path[index] !== "/") continue;
