@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
   assertExists,
-  assertNotEquals,
+  assertNotStrictEquals,
   assertRejects,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -37,7 +37,7 @@ describe("cold adapter initialization cancellation", () => {
       const rejected = assertRejects(() => pending);
       await started.promise;
       assertExists(physicalSignal);
-      assertNotEquals(physicalSignal, caller.signal);
+      assertNotStrictEquals(physicalSignal, caller.signal);
       assertEquals(physicalSignal.aborted, false);
       caller.abort(new Error("resolution ended"));
       await rejected;

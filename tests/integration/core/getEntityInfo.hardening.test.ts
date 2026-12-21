@@ -1,7 +1,4 @@
-import {
-  resolveRequestSignal,
-  runWithAmbientAbortSignal,
-} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
+import { resolveRequestSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { join } from "#veryfront/compat/path";
