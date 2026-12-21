@@ -52,20 +52,20 @@ export interface PersonActions {
 
 /** Why a person action did not reach its route. */
 export type PersonActionErrorCode =
-  /** The request is malformed. */
+  /** The request is malformed, or repeats a change this tool call already sent. */
   | "PERSON_ACTION_INVALID"
   /** The tool did not declare the capability in `actsForPerson`. */
   | "PERSON_ACTION_NOT_DECLARED"
   /** Veryfront refused to act for the person, for example without the person's consent. */
   | "PERSON_ACTION_REFUSED"
-  /** The host could not reach Veryfront, or the tool call has ended. */
+  /** Veryfront is busy or unreachable, or the tool call has ended. Worth trying again later. */
   | "PERSON_ACTION_UNAVAILABLE";
 
 /** A person action that did not reach its route. */
 export class PersonActionError extends Error {
   /** Why the request did not reach its route. */
   readonly code: PersonActionErrorCode;
-  /** The Veryfront API status of a refusal. */
+  /** The Veryfront API status of a refusal, or of a busy (429) or failing (5xx) API. */
   readonly status?: number;
 
   constructor(code: PersonActionErrorCode, message: string, status?: number) {

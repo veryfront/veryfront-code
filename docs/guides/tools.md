@@ -218,26 +218,33 @@ export default tool({
 ```
 
 `request` takes the `capability`, the `method` (`GET`, `POST`, `PATCH`, `PUT`
-or `DELETE`), the route `path` without a query, an optional `query` without its
-leading `?`, and a JSON `body` for `POST`, `PATCH` and `PUT`. It resolves with
-the route's own `status` and `body`, so a route that refuses the person answers
-with its error status rather than an exception.
+or `DELETE`), the route `path` without a query or any empty, `.` or `..`
+segment, an optional `query` without its leading `?`, and a JSON `body` for
+`POST`, `PATCH` and `PUT`. It resolves with the route's own `status` and
+`body`, so a route that refuses the person answers with its error status rather
+than an exception.
+
+One tool call can read as often as it needs, but sends each change (a method
+other than `GET` on one path) once. Veryfront keys a change by the tool call,
+the method and the path, so a retry of the same change is never applied twice.
 
 The tool never holds a credential. The managed executor's host sends the
 request to Veryfront with credentials only it holds, and refuses a capability
 the tool did not declare. Veryfront then checks the request against the
 agent's published declaration, the account's allowance and the person's
-consent, and a sensitive capability still opens the person's approval card.
+consent. A sensitive capability opens the person's approval card and does not
+act yet: `request` rejects with `PERSON_ACTION_REFUSED` and status `403`. A tool
+cannot wait for that decision yet.
 
 `request` rejects with a `PersonActionError` when the request does not reach
 its route. Its `code` is one of:
 
-| Code                         | Meaning                                                                 |
-| ---------------------------- | ----------------------------------------------------------------------- |
-| `PERSON_ACTION_INVALID`      | The request is malformed.                                               |
-| `PERSON_ACTION_NOT_DECLARED` | The tool did not declare the capability in `actsForPerson`.             |
-| `PERSON_ACTION_REFUSED`      | Veryfront refused to act for the person. `status` holds the API status. |
-| `PERSON_ACTION_UNAVAILABLE`  | Veryfront could not be reached, or the tool call has ended.             |
+| Code                         | Meaning                                                                                                                |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `PERSON_ACTION_INVALID`      | The request is malformed, or repeats a change this tool call already sent.                                             |
+| `PERSON_ACTION_NOT_DECLARED` | The tool did not declare the capability in `actsForPerson`.                                                            |
+| `PERSON_ACTION_REFUSED`      | Veryfront refused to act for the person. `status` holds the API status.                                                |
+| `PERSON_ACTION_UNAVAILABLE`  | Veryfront is busy or unreachable (`status` set for 429 and 5xx), or the tool call has ended. Worth trying again later. |
 
 `context.asPerson` is absent in every other runtime, including the shared
 runtime, project runs, connected local runtimes and workers, and for a tool

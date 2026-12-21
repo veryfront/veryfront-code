@@ -3,6 +3,7 @@ import {
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
 import {
+  PROJECT_PERSON_ACTION_DECLARATIONS,
   PROJECT_PERSON_ACTION_REQUEST,
   PROJECT_PERSON_ACTION_RESULT,
 } from "./project-person-action.ts";
@@ -120,6 +121,7 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
         [PROJECT_TOOL_APPROVAL_REQUEST, "unary"] as const,
         [PROJECT_PERSON_ACTION_REQUEST, "unary"] as const,
         [PROJECT_PERSON_ACTION_RESULT, "unary"] as const,
+        [PROJECT_PERSON_ACTION_DECLARATIONS, "unary"] as const,
       ]
       : []),
   ];

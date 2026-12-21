@@ -15,7 +15,7 @@ import {
 
 const canonicalRunId = "30000000-3000-4000-8000-300000000001";
 const projectId = "00000000-0000-4000-8000-000000000001";
-const credential = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJicm9rZXIifQ.c2lnbmF0dXJl";
+const credential = "broker.synthetic.credential";
 const receipt: AgentRunToolCallAdmissionReceipt = {
   occurrenceId: "40000000-4000-4000-8000-400000000001",
   admissionEventId: "41",
@@ -146,6 +146,17 @@ describe("managed broker person actions", () => {
         "Veryfront refused to act for the person (403): The person has not let this agent act for them",
     });
   });
+
+  for (const status of [429, 502, 503]) {
+    it(`reports ${status} as unavailable, not as a refusal`, async () => {
+      const f = fixture({ respond: () => new Response(null, { status }) });
+      const outcome = await f.admitted();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], [
+        "unavailable",
+        status,
+      ]);
+    });
+  }
 
   it("answers unavailable without the credential, and on a malformed answer", async () => {
     const noCredential = fixture({

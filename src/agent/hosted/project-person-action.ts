@@ -55,6 +55,8 @@ export function hasProjectPersonActionRequest(context: ToolExecutionContext): bo
 const REQUEST_EVENT = "veryfront.person-action.request.v1";
 export const PROJECT_PERSON_ACTION_REQUEST = "project.person-action-request";
 export const PROJECT_PERSON_ACTION_RESULT = "project.person-action-result";
+/** Read once by a host that can act for the person; an executor without it opens nothing. */
+export const PROJECT_PERSON_ACTION_DECLARATIONS = "project.person-action-declarations";
 /** A refusal reason the tool sees is bounded and never carries a credential. */
 export const PERSON_ACTION_MAX_REASON_LENGTH = 1024;
 /** The route's answer must fit one channel frame with its envelope. */
@@ -67,13 +69,29 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const hasOwn = Object.hasOwn;
 const takesBody = (method: string) => method === "POST" || method === "PATCH" || method === "PUT";
 
+/** A route path as the API route map dispatches on it: no empty, `.` or `..` segment. */
+function canonicalPath(path: string): boolean {
+  if (path[0] !== "/") return false;
+  let start = 1;
+  for (let index = 1; index <= path.length; index++) {
+    if (index < path.length && path[index] !== "/") continue;
+    const length = index - start;
+    if (
+      length === 0 ||
+      (path[start] === "." && (length === 1 || (length === 2 && path[start + 1] === ".")))
+    ) return false;
+    start = index + 1;
+  }
+  return true;
+}
+
 const getActionSchema = defineSchema((v) =>
   v.object({
     capability: getExecutorToolIdSchema(),
     method: v.enum(PERSON_ACTION_METHODS),
-    // The API route map dispatches on the path alone: no origin, query, fragment or whitespace.
-    path: v.string().min(2).max(2048).regex(/^\/[^?#\s]*$/),
-    query: v.string().max(2048).regex(/^[^#\s]*$/).optional(),
+    // No origin, query, fragment or whitespace, and no segment a router would normalize away.
+    path: v.string().min(2).max(2048).regex(/^\/[^?#\s]*$/).refine(canonicalPath),
+    query: v.string().max(2048).regex(/^(?:[^?#\s][^#\s]*)?$/).optional(),
     body: getJsonValueSchema().optional(),
   }).strict().refine(
     (action) => action.body === undefined || takesBody(action.method),
@@ -112,7 +130,7 @@ const getOutcomeSchema = defineSchema((v) =>
     }).strict(),
     v.object({
       ok: v.literal(false),
-      code: v.enum(["not_declared", "refused", "unavailable"]),
+      code: v.enum(["invalid", "not_declared", "refused", "unavailable"]),
       status: v.number().int().min(100).max(599).optional(),
       reason: v.string().max(PERSON_ACTION_MAX_REASON_LENGTH).optional(),
     }).strict(),
@@ -128,6 +146,27 @@ const getResultSchema = defineSchema((v) =>
   }).strict()
 );
 const getAcknowledgementSchema = defineSchema((v) => v.object({ ok: v.literal(true) }).strict());
+const getDeclarationsSchema = defineSchema((v) =>
+  v.object({
+    tools: v.array(
+      v.object({
+        name: getExecutorToolIdSchema(),
+        capabilities: v.array(getExecutorToolIdSchema()).min(1).max(64),
+      }).strict(),
+    ).max(EXECUTOR_TOOL_LIMITS.maxToolsPerSource),
+  }).strict()
+);
+/** What each project tool declared in `actsForPerson`, as the executor reports it. */
+export type ProjectPersonActionDeclarations = InferSchema<
+  ReturnType<typeof getDeclarationsSchema>
+>;
+
+/** Check the declarations frame on either side of the channel. */
+export function parseProjectPersonActionDeclarations(
+  value: unknown,
+): ProjectPersonActionDeclarations {
+  return parseExecutorToolData(getDeclarationsSchema(), value);
+}
 
 /** Materialize protocol schemas before loading project modules. */
 export function warmProjectPersonActionSchemas(): void {
@@ -138,11 +177,7 @@ export function warmProjectPersonActionSchemas(): void {
   getOutcomeSchema();
   getResultSchema();
   getAcknowledgementSchema();
-}
-
-/** Check a project outcome locally before it reaches the channel. */
-export function parsePersonActionOutcome(value: unknown): PersonActionOutcome {
-  return parseExecutorToolData(getOutcomeSchema(), value);
+  getDeclarationsSchema();
 }
 
 function invalid(message: string): never {
@@ -170,7 +205,9 @@ function readAction(
   if (typeof capability !== "string" || !capabilities.has(capability)) {
     throw new PersonActionError(
       "PERSON_ACTION_NOT_DECLARED",
-      `Tool "${toolName}" did not declare "${String(capability)}" in actsForPerson.`,
+      typeof capability === "string"
+        ? `Tool "${toolName}" did not declare "${capability}" in actsForPerson.`
+        : "asPerson.request needs a capability the tool declared in actsForPerson.",
     );
   }
   const body = read("body");
@@ -193,7 +230,8 @@ function readAction(
   if (!getActionSchema().safeParse(action).success) {
     invalid(
       "asPerson.request needs a method of GET, POST, PATCH, PUT or DELETE, a path that starts " +
-        "with / and has no query, and a body only for POST, PATCH or PUT.",
+        "with / and has no query or empty, . or .. segment, a query without its leading ?, and " +
+        "a body only for POST, PATCH or PUT.",
     );
   }
   return action as PersonActionWireRequest;
@@ -202,6 +240,9 @@ function readAction(
 /** Turn the host's answer into what the tool sees. */
 function settleOutcome(outcome: PersonActionOutcome): PersonActionResponse {
   if (outcome.ok) return freeze({ status: outcome.status, body: outcome.body });
+  if (outcome.code === "invalid") {
+    invalid(outcome.reason ?? "Veryfront cannot send this request for the person.");
+  }
   if (outcome.code === "not_declared") {
     throw new PersonActionError(
       "PERSON_ACTION_NOT_DECLARED",
@@ -218,6 +259,7 @@ function settleOutcome(outcome: PersonActionOutcome): PersonActionResponse {
   throw new PersonActionError(
     "PERSON_ACTION_UNAVAILABLE",
     outcome.reason ?? "Acting for the person is unavailable.",
+    outcome.status,
   );
 }
 
@@ -376,6 +418,11 @@ export async function handleProjectPersonAction(event: ToolExecutionDataEvent, i
   /** The capabilities the tool declared, as the host recorded them before the call. */
   declared: ReadonlySet<string> | undefined;
   act: HostedPersonAction | undefined;
+  /**
+   * The changes this tool call already sent. The API derives one idempotency key per tool call,
+   * method and path, so a second change to the same path in one call is refused here.
+   */
+  sentChanges: Set<string>;
   signal: AbortSignal;
 }): Promise<boolean> {
   if (event.type !== REQUEST_EVENT) return false;
@@ -397,18 +444,29 @@ export async function handleProjectPersonAction(event: ToolExecutionDataEvent, i
     request.toolName !== input.toolName || request.toolCallId !== input.toolCallId
   ) throw new TypeError("Project person action request changed");
   input.signal.throwIfAborted();
-  const capability = request.action.capability;
-  let outcome: PersonActionOutcome = input.declared?.has(capability)
-    ? await input.act({
-      toolName: input.toolName,
-      toolCallId: input.toolCallId,
-      action: request.action,
-    }, input.signal)
-    : {
+  const { capability, method, path } = request.action;
+  const change = method === "GET" ? undefined : `${method} ${path}`;
+  let outcome: PersonActionOutcome;
+  if (!input.declared?.has(capability)) {
+    outcome = {
       ok: false,
       code: "not_declared",
       reason: `Tool "${input.toolName}" did not declare "${capability}" in actsForPerson.`,
     };
+  } else if (change !== undefined && input.sentChanges.has(change)) {
+    outcome = {
+      ok: false,
+      code: "invalid",
+      reason: `This tool call already sent ${change}. A tool call can send each change once.`,
+    };
+  } else {
+    if (change !== undefined) input.sentChanges.add(change);
+    outcome = await input.act({
+      toolName: input.toolName,
+      toolCallId: input.toolCallId,
+      action: request.action,
+    }, input.signal);
+  }
   input.signal.throwIfAborted();
   try {
     outcome = parseExecutorToolData(

@@ -59,6 +59,7 @@ function fixture(input: {
   const hostDeclared = input.hostDeclared === null
     ? undefined
     : new Set(input.hostDeclared ?? declared);
+  const sentChanges = new Set<string>();
   const context: ToolExecutionContext = {
     toolCallId: "call-1",
     publishDataEvent: async (event) => {
@@ -68,6 +69,7 @@ function fixture(input: {
         toolCallId: "call-1",
         declared: hostDeclared,
         act,
+        sentChanges,
         signal: lifetime.signal,
         channel: {
           request: async (operation, value, options) => {
@@ -149,6 +151,10 @@ describe("project person actions", () => {
       ["a body on GET", { method: "GET", path: "/projects", body: { a: 1 } }],
       ["a path with a query", { method: "GET", path: "/projects?q=1" }],
       ["a relative path", { method: "GET", path: "projects" }],
+      ["a dot-dot segment", { method: "GET", path: "/projects/../accounts" }],
+      ["a dot segment", { method: "GET", path: "/projects/./p-1" }],
+      ["an empty segment", { method: "GET", path: "/projects//p-1" }],
+      ["a query with its leading ?", { method: "GET", path: "/projects", query: "?q=1" }],
       ["an unknown method", { method: "TRACE", path: "/projects" }],
       ["a non-JSON body", { method: "POST", path: "/projects", body: () => 1 }],
     ] as const
@@ -162,6 +168,35 @@ describe("project person actions", () => {
       assertEquals(f.published, []);
     });
   }
+
+  it("sends each change once per tool call, while reads may repeat", async () => {
+    const f = fixture({ declared: ["projects.search", "projects.create"] });
+    const read = { capability: "projects.search", method: "GET", path: "/projects" } as const;
+    const create = {
+      capability: "projects.create",
+      method: "POST",
+      path: "/projects",
+      body: { name: "Docs" },
+    } as const;
+    await f.call!.client.request(read);
+    await f.call!.client.request(read);
+    await f.call!.client.request(create);
+    const error = await failure(() =>
+      f.call!.client.request({ ...create, body: { name: "Other" } })
+    );
+    assertEquals(error.code, "PERSON_ACTION_INVALID");
+    assertEquals(f.acted.map(({ action }) => action.method), ["GET", "GET", "POST"]);
+  });
+
+  it("reports a busy API as unavailable with its status", async () => {
+    const f = fixture({
+      act: () => Promise.resolve({ ok: false, code: "unavailable", status: 503 }),
+    });
+    const error = await failure(() =>
+      f.call!.client.request({ capability: "projects.search", method: "GET", path: "/p" })
+    );
+    assertEquals([error.code, error.status], ["PERSON_ACTION_UNAVAILABLE", 503]);
+  });
 
   it("reports a refusal with its API status", async () => {
     const f = fixture({
@@ -195,6 +230,7 @@ describe("project person actions", () => {
       toolName: "find-projects",
       toolCallId: "call-1",
       declared: new Set(["projects.search"]),
+      sentChanges: new Set<string>(),
       signal: new AbortController().signal,
       channel: {
         request: () => {

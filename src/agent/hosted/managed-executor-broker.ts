@@ -1,4 +1,4 @@
-import { getHostedPersonActionCapability } from "#veryfront/agent/service/person-action-broker.ts";
+import { getHostedPersonActionCapability } from "./person-action-capability.ts";
 import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
 import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
 import {

@@ -15,6 +15,8 @@ import {
   hasProjectPersonActionRequest,
   type HostedPersonAction,
   markProjectPersonActionRequest,
+  parseProjectPersonActionDeclarations,
+  PROJECT_PERSON_ACTION_DECLARATIONS,
   PROJECT_PERSON_ACTION_REQUEST,
   PROJECT_PERSON_ACTION_RESULT,
   warmProjectPersonActionSchemas,
@@ -135,13 +137,6 @@ const getAliasesSchema = defineSchema((v) =>
     aliases: v.array(
       v.object({ name: getExecutorToolIdSchema(), shortName: getExecutorToolIdSchema() }).strict(),
     ).max(EXECUTOR_TOOL_LIMITS.maxToolsPerSource),
-    // Sent only when a tool declares one, so a host without person actions still reads the frame.
-    actsForPerson: v.array(
-      v.object({
-        name: getExecutorToolIdSchema(),
-        capabilities: v.array(getExecutorToolIdSchema()).min(1).max(64),
-      }).strict(),
-    ).min(1).max(EXECUTOR_TOOL_LIMITS.maxToolsPerSource).optional(),
   }).strict()
 );
 
@@ -396,11 +391,28 @@ export function createExecutorProjectToolOperations(
         throw new TypeError("Project tool metadata is unavailable");
       }
       described = true;
-      return parseExecutorToolData(getAliasesSchema(), {
-        agentId: fixed.agentId,
-        aliases,
-        ...(declarations.length > 0 ? { actsForPerson: declarations } : {}),
-      });
+      return parseExecutorToolData(getAliasesSchema(), { agentId: fixed.agentId, aliases });
+    },
+  });
+  // A separate operation, so a host or executor one version apart never sees an unknown field.
+  let declared = false;
+  operations.set(PROJECT_PERSON_ACTION_DECLARATIONS, {
+    mode: "unary",
+    handle(value, context) {
+      parseExecutorToolData(getExecutorToolEmptySchema(), value);
+      assertActive();
+      signal.throwIfAborted();
+      context.signal.throwIfAborted();
+      if (
+        declared || context.deadline <= Date.now() ||
+        binding.allocationId !== context.binding.allocationId ||
+        binding.invocationId !== context.binding.invocationId ||
+        binding.generation !== context.binding.generation
+      ) {
+        throw new TypeError("Project person action declarations are unavailable");
+      }
+      declared = true;
+      return parseProjectPersonActionDeclarations({ tools: declarations });
     },
   });
   operations.set(PROJECT_TOOL_APPROVAL_DECISION, approvalReceiver.operation);
@@ -511,12 +523,25 @@ export async function createExecutorProjectToolSource(
     aliases.set(entry.shortName, entry.name);
   }
   // What each tool declared, recorded before any call. The API checks the release's own record.
+  // Read only by a host that can act for the person, on a channel with room for the handshake.
   const declared = createPrivateMap<string, Set<string>>();
-  const declarations = metadata.actsForPerson ?? [];
-  for (let index = 0; index < declarations.length; index++) {
-    const entry = declarations[index]!;
-    if (declared.has(entry.name) || !catalog.has(entry.name)) continue;
-    declared.set(entry.name, createPrivateSet(entry.capabilities));
+  if (options.personActions && admission.supportsPersonActions) {
+    let reported: unknown;
+    try {
+      reported = await channel.request(PROJECT_PERSON_ACTION_DECLARATIONS, {}, { signal });
+    } catch {
+      // An executor without person actions has no such operation: its tools get no asPerson.
+      reported = { tools: [] };
+    }
+    check();
+    const declarations = parseProjectPersonActionDeclarations(reported).tools;
+    for (let index = 0; index < declarations.length; index++) {
+      const entry = declarations[index]!;
+      if (declared.has(entry.name) || !catalog.has(entry.name)) {
+        throw new TypeError("Invalid project person action declarations");
+      }
+      declared.set(entry.name, createPrivateSet(entry.capabilities));
+    }
   }
   return freeze({
     id: EXECUTOR_PROJECT_TOOL_SOURCE_ID,
@@ -553,6 +578,7 @@ export async function createExecutorProjectToolSource(
       }
       const toolDeclared = declared.get(name);
       const act = personActions && toolDeclared ? personActions : undefined;
+      const sentChanges = createPrivateSet<string>();
       const callSignal = joinPrivateAbortSignals(
         signal,
         call.abortSignal
@@ -577,6 +603,7 @@ export async function createExecutorProjectToolSource(
                 toolCallId: call.toolCallId,
                 declared: toolDeclared,
                 act,
+                sentChanges,
                 signal: callSignal,
               })
             ) return;

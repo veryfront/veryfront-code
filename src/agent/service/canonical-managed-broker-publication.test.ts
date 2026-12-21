@@ -12,8 +12,8 @@ import {
 
 type Result = Awaited<ReturnType<typeof fixture>>;
 
-/** A compact JWS standing in for the broker pod's projected service account token. */
-const brokerCredential = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJicm9rZXItY3JlZGVudGlhbCJ9.c2lnbmVk";
+/** A stand-in for the broker pod's projected service account token. */
+const brokerCredential = "publication.broker.credential";
 const readBrokerCredential = () => Promise.resolve(brokerCredential);
 
 /** A refused run never reads the API, claims admission or prepares an executor. */

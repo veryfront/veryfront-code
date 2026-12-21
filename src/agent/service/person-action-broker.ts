@@ -8,10 +8,14 @@
  *
  * @module
  */
+import {
+  bindHostedPersonActionCapability,
+  getHostedPersonActionCapability,
+  hasHostedPersonActionCapability,
+} from "#veryfront/agent/hosted/person-action-capability.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
-import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
 import { readResponseBytesPrefix } from "#veryfront/utils/response-body.ts";
 import {
@@ -34,8 +38,6 @@ export const MANAGED_EXECUTOR_BROKER_CREDENTIAL_HEADER =
 /** Synchronous target routes answer within this; the API enforces its own limits as well. */
 const PERSON_ACTION_TIMEOUT_MS = 60_000;
 
-const capabilities = createPrivateWeakStore<AdmitExecutorToolCall, HostedPersonAction>();
-const freeze = Object.freeze;
 const encode = encodeURIComponent;
 
 const getAnswerSchema = defineSchema((v) =>
@@ -81,7 +83,9 @@ export function registerHostedPersonActionCapability(
   if (!owner || !input.writerToken || typeof input.readBrokerCredential !== "function") {
     throw new TypeError("Person actions need a bound admission writer and broker credential");
   }
-  if (capabilities.get(admitToolCall)) throw new TypeError("Person actions are already bound");
+  if (hasHostedPersonActionCapability(admitToolCall)) {
+    throw new TypeError("Person actions are already bound");
+  }
   const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
   let base = apiUrl;
   while (base.endsWith("/")) base = base.slice(0, -1);
@@ -167,13 +171,18 @@ export function registerHostedPersonActionCapability(
           value = null;
         }
       }
-      if (response.status !== 200) {
+      const status = response.status;
+      // Busy or failing: worth another try later, unlike a refusal.
+      if (status === 429 || status >= 500) {
         return {
           ok: false,
-          code: "refused",
-          status: response.status,
-          reason: refusalReason(response.status, value),
+          code: "unavailable",
+          status,
+          reason: `Veryfront could not act for the person right now (${status}).`,
         };
+      }
+      if (status !== 200) {
+        return { ok: false, code: "refused", status, reason: refusalReason(status, value) };
       }
       const answer = getAnswerSchema().safeParse(value);
       if (!answer.success) return unavailable("The Veryfront API answer was malformed.");
@@ -190,12 +199,7 @@ export function registerHostedPersonActionCapability(
       }
     }
   };
-  capabilities.set(admitToolCall, freeze(act));
+  bindHostedPersonActionCapability(admitToolCall, act);
 }
 
-/** The person-action capability of this admission writer, if the broker opened one. */
-export function getHostedPersonActionCapability(
-  admitToolCall: AdmitExecutorToolCall | undefined,
-): HostedPersonAction | undefined {
-  return admitToolCall ? capabilities.get(admitToolCall) : undefined;
-}
+export { getHostedPersonActionCapability };

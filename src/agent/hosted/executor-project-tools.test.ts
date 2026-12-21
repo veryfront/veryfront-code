@@ -4,10 +4,19 @@ import {
 } from "./project-tool-approval.ts";
 import {
   type HostedPersonAction,
+  PROJECT_PERSON_ACTION_DECLARATIONS,
   PROJECT_PERSON_ACTION_REQUEST,
   PROJECT_PERSON_ACTION_RESULT,
 } from "./project-person-action.ts";
 import { PersonActionError } from "#veryfront/tool/as-person.ts";
+import {
+  type AdmitExecutorToolCall,
+  bindToolCallAdmissionOwner,
+} from "#veryfront/runtime/tool-call-admission-dispatch.ts";
+import {
+  getHostedPersonActionCapability,
+  registerHostedPersonActionCapability,
+} from "#veryfront/agent/service/person-action-broker.ts";
 import { createExecutorToolBroker } from "#veryfront/agent/hosted/executor-tool-bridge.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
@@ -307,6 +316,7 @@ describe("executor project tools", () => {
         "tool.list",
         "tool.execute",
         "project.tool-aliases",
+        PROJECT_PERSON_ACTION_DECLARATIONS,
         PROJECT_TOOL_APPROVAL_DECISION,
         PROJECT_TOOL_APPROVAL_REQUEST,
         PROJECT_PERSON_ACTION_REQUEST,
@@ -442,6 +452,164 @@ describe("executor project tools", () => {
       assertEquals(acted.length, 1);
     } finally {
       await closed.close();
+    }
+  });
+
+  it("acts for the person inside the admitted tool call, from the broker's tool stream to the API", async () => {
+    const canonicalRunId = "30000000-3000-4000-8000-300000000001";
+    const receiptProjectId = "00000000-0000-4000-8000-000000000001";
+    const occurrenceId = "40000000-4000-4000-8000-400000000001";
+    const admitted: { occurrenceId: string; toolCallId: string }[] = [];
+    const writer: AdmitExecutorToolCall = (call) => {
+      admitted.push(call);
+      return Promise.resolve({
+        occurrenceId: call.occurrenceId,
+        admissionEventId: "41",
+        startEventId: "40",
+        toolCallId: call.toolCallId,
+        publicToolCallId: "public-call-1",
+        projectId: receiptProjectId,
+        runId: canonicalRunId,
+      });
+    };
+    bindToolCallAdmissionOwner(writer, {
+      runId: fixed.runId,
+      canonicalRunId,
+      projectId: receiptProjectId,
+    });
+    const requests: { url: string; init: RequestInit }[] = [];
+    const lifetime = new AbortController();
+    registerHostedPersonActionCapability(writer, {
+      apiUrl: "https://api.example.test",
+      writerToken: "synthetic-writer-token",
+      readBrokerCredential: () => Promise.resolve("broker.synthetic.credential"),
+      signal: lifetime.signal,
+      fetch: (url, init) => {
+        requests.push({ url: String(url), init: init ?? {} });
+        return Promise.resolve(Response.json({ status: 200, body: { data: [{ id: "p-1" }] } }));
+      },
+    });
+    const personTool = tool({
+      id: "find-projects",
+      description: "Find the person's projects",
+      inputSchema,
+      actsForPerson: ["projects.search"],
+      execute: (_args, context) =>
+        context!.asPerson!.request({
+          capability: "projects.search",
+          method: "GET",
+          path: "/projects",
+        }),
+    });
+    const names = new Set(["find-projects"]);
+    const f = fixture(undefined, {
+      tools: new Map<string, Tool>([["find-projects", personTool]]),
+      allowedToolNames: names,
+    });
+    try {
+      const projectTools = await f.source({
+        allowedToolNames: names,
+        personActions: getHostedPersonActionCapability(writer),
+      });
+      // The broker's own tool gate: it admits the call and runs it under the receipt.
+      const gate = createExecutorToolBroker({
+        scope: { binding, signal: lifetime.signal, assertActive() {} },
+        sources: new Map([["project", {
+          source: projectTools,
+          allowedToolNames: names,
+          context: { ...fixed },
+        }]]),
+        maxCalls: 4,
+        maxConcurrent: 2,
+        admitToolCall: writer,
+      });
+      const execute = gate.get("tool.execute");
+      if (execute?.mode !== "stream") throw new Error("Expected the tool stream");
+      const frames = await Array.fromAsync(execute.handle({
+        sourceId: "project",
+        toolName: "find-projects",
+        args: { query: "docs" },
+        toolCallId: "call-1",
+        occurrenceId,
+      }, { binding, signal: lifetime.signal, deadline: Date.now() + 30_000 }));
+      assertEquals(frames.at(-1), {
+        type: "result",
+        result: { status: 200, body: { data: [{ id: "p-1" }] } },
+      });
+      assertEquals(admitted, [{ occurrenceId, toolCallId: "call-1" }]);
+      assertEquals(requests.length, 1);
+      assertEquals(
+        requests[0]!.url,
+        `https://api.example.test/runs/${canonicalRunId}/delegated-actions`,
+      );
+      assertEquals(JSON.parse(String(requests[0]!.init.body)).tool_call_admission, {
+        occurrence_id: occurrenceId,
+        admission_event_id: "41",
+        start_event_id: "40",
+        tool_call_id: "call-1",
+        public_tool_call_id: "public-call-1",
+        run_id: canonicalRunId,
+        project_id: receiptProjectId,
+      });
+      // Nothing the broker sends the API crosses the project channel.
+      for (const secret of ["synthetic-writer-token", "broker.synthetic.credential"]) {
+        assertEquals(f.wire.join("").includes(secret), false, secret);
+      }
+    } finally {
+      lifetime.abort();
+      await f.close();
+    }
+  });
+
+  it("leaves asPerson absent on a channel without room for it, or an executor without person actions", async () => {
+    const personTool = tool({
+      id: "find-projects",
+      description: "Find the person's projects",
+      inputSchema,
+      actsForPerson: ["projects.search"],
+      execute: (_args, context) => ({ asPerson: context?.asPerson !== undefined }),
+    });
+    const names = new Set(["find-projects"]);
+    const act: HostedPersonAction = () => Promise.resolve({ ok: true, status: 200, body: null });
+    const overrides = {
+      tools: new Map<string, Tool>([["find-projects", personTool]]),
+      allowedToolNames: names,
+    };
+    // One project channel can carry a single call: the tool's own stream.
+    const narrowTools = fixture(undefined, overrides);
+    const forward = new TransformStream<Uint8Array, Uint8Array>();
+    const backward = new TransformStream<Uint8Array, Uint8Array>();
+    const narrow = createExecutorChannel({
+      binding,
+      maxConcurrentCalls: 1,
+      transport: { readable: backward.readable, writable: forward.writable },
+    });
+    const narrowProject = createExecutorChannel({
+      binding,
+      operations: narrowTools.operations,
+      transport: { readable: forward.readable, writable: backward.writable },
+    });
+    // An executor from before person actions has no declarations operation.
+    const olderTools = fixture(undefined, overrides);
+    const older = pair(
+      new Map(
+        [...olderTools.operations].filter(([name]) => name !== PROJECT_PERSON_ACTION_DECLARATIONS),
+      ),
+    );
+    try {
+      for (const [f, channel] of [[narrowTools, narrow], [olderTools, older.trusted]] as const) {
+        const source = await f.source({ channel, allowedToolNames: names, personActions: act });
+        assertEquals(
+          await source.executeTool("find-projects", { query: "x" }, correlation),
+          { asPerson: false },
+        );
+      }
+    } finally {
+      narrow.close();
+      await Promise.all([narrow.settled, narrowProject.settled]);
+      await older.close();
+      await narrowTools.close();
+      await olderTools.close();
     }
   });
 
