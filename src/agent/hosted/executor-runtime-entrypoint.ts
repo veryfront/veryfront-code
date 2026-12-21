@@ -326,6 +326,11 @@ export async function startExecutorRuntimeEntrypoint(
       signal,
     });
     void bootstrap.ready.then(channel.resolve, channel.reject);
+    // Project code records metrics here; the host files them under the run's project.
+    void bootstrap.ready.then(async (connected) => {
+      const { installExecutorMetricsExporter } = await import("./executor-metrics-bridge.ts");
+      installExecutorMetricsExporter({ channel: connected, signal });
+    }).catch(() => {});
     void bootstrap.ready.then(async (connected) => {
       await connected.closed;
       lifetime.abort();

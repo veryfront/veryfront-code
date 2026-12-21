@@ -1,0 +1,233 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { metrics } from "#veryfront/metrics/index.ts";
+import {
+  type ExecutorMetricSample,
+  getExecutorMetricsSink,
+} from "#veryfront/metrics/executor-sink.ts";
+import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
+import {
+  _resetShimForTests,
+  type MetricsAPI,
+  setGlobalMetricsAPI,
+} from "#veryfront/observability/tracing/api-shim.ts";
+import {
+  createExecutorMetricsBroker,
+  EXECUTOR_METRICS_OPERATION,
+  installExecutorMetricsExporter,
+  recordProjectMetric,
+} from "./executor-metrics-bridge.ts";
+
+const binding = { allocationId: "alloc-1", generation: 1, invocationId: "inv-1" };
+
+function context(overrides: Partial<ExecutorOperationContext> = {}): ExecutorOperationContext {
+  return {
+    binding,
+    signal: new AbortController().signal,
+    deadline: Date.now() + 60_000,
+    ...overrides,
+  } as ExecutorOperationContext;
+}
+
+function wire(options: { projectId?: string; now?: () => number } = {}) {
+  const recorded: Array<{ projectId: string; sample: ExecutorMetricSample }> = [];
+  const operations = createExecutorMetricsBroker({
+    expectedBinding: binding,
+    projectId: options.projectId ?? "project-a",
+    record: (projectId, sample) => recorded.push({ projectId, sample }),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  const operation = operations.get(EXECUTOR_METRICS_OPERATION) as ExecutorOperation & {
+    mode: "unary";
+  };
+  return { recorded, operation };
+}
+
+describe("executor metrics bridge", () => {
+  const stops: Array<() => void> = [];
+  afterEach(() => {
+    while (stops.length) stops.pop()!();
+    metrics.__resetForTests();
+  });
+
+  it("carries a counter recorded by executor project code to the host under the run's project", async () => {
+    const { recorded, operation } = wire();
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 1,
+      channel: {
+        request: (name, payload) => {
+          assertEquals(name, EXECUTOR_METRICS_OPERATION);
+          return Promise.resolve(operation.handle(payload, context()));
+        },
+      },
+    });
+
+    // Project code carries its own project_id label; it must not choose the project.
+    metrics.counter("orders_total", 2, { status: "ok", project_id: "someone-else" });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assertEquals(recorded.length, 1);
+    assertEquals(recorded[0]!.projectId, "project-a");
+    assertEquals(recorded[0]!.sample.name, "orders_total");
+    assertEquals(recorded[0]!.sample.value, 2);
+    assertEquals(recorded[0]!.sample.attributes, { status: "ok" });
+  });
+
+  it("refuses reserved names in the executor, so they never reach the channel", () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    let sent = 0;
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 1,
+      channel: { request: () => (sent++, Promise.resolve({})) },
+    });
+    metrics.counter("vf_orders_total", 1);
+    metrics.counter("ai_gateway_calls", 1);
+    assertEquals(sent, 0);
+  });
+
+  it("drops a batch with one warning when the channel refuses it, never exporting directly", async () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    let calls = 0;
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      flushDelayMs: 1,
+      channel: { request: () => (calls++, Promise.reject(new Error("no such operation"))) },
+    });
+    metrics.counter("orders_total", 1);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assertEquals(calls, 1);
+  });
+
+  it("removes the sink when the run ends", () => {
+    const lifetime = new AbortController();
+    installExecutorMetricsExporter({
+      signal: lifetime.signal,
+      channel: { request: () => Promise.resolve({}) },
+    });
+    assert(getExecutorMetricsSink() !== undefined);
+    lifetime.abort();
+    assertEquals(getExecutorMetricsSink(), undefined);
+  });
+
+  it("refuses a second sink", () => {
+    const lifetime = new AbortController();
+    stops.push(() => lifetime.abort());
+    const channel = { request: () => Promise.resolve({}) };
+    installExecutorMetricsExporter({ signal: lifetime.signal, channel });
+    let threw = false;
+    try {
+      installExecutorMetricsExporter({ signal: lifetime.signal, channel });
+    } catch {
+      threw = true;
+    }
+    assert(threw);
+  });
+
+  it("files a host-recorded sample under the admitted project, refusing reserved names", () => {
+    const calls: Array<{ name: string; value: number; attributes?: Record<string, unknown> }> = [];
+    setGlobalMetricsAPI({
+      getMeter: () => ({
+        createCounter: (name: string) => ({
+          add: (value: number, attributes?: Record<string, unknown>) =>
+            calls.push({ name, value, attributes }),
+        }),
+        createHistogram: () => ({ record() {} }),
+        createUpDownCounter: () => ({ add() {} }),
+        createObservableGauge: () => ({ addCallback() {} }),
+      }),
+    } as unknown as MetricsAPI);
+    try {
+      recordProjectMetric("project-a", {
+        kind: "counter",
+        name: "orders_total",
+        value: 3,
+        attributes: { project_id: "someone-else", status: "ok" },
+      });
+      recordProjectMetric("project-a", {
+        kind: "counter",
+        name: "vf_orders_total",
+        value: 1,
+        attributes: {},
+      });
+      assertEquals(calls.length, 1);
+      assertEquals(calls[0]!.attributes?.project_id, "project-a");
+      assertEquals(calls[0]!.attributes?.status, "ok");
+    } finally {
+      _resetShimForTests();
+    }
+  });
+
+  describe("host broker", () => {
+    const sample = { kind: "counter", name: "orders_total", value: 1, attributes: {} };
+
+    it("rejects a call from another binding", async () => {
+      const { operation, recorded } = wire();
+      await assertRejects(async () =>
+        await operation.handle(
+          { samples: [sample] },
+          context({ binding: { ...binding, invocationId: "inv-2" } }),
+        )
+      );
+      assertEquals(recorded.length, 0);
+    });
+
+    it("rejects unknown fields and oversized batches", async () => {
+      const { operation, recorded } = wire();
+      await assertRejects(async () =>
+        await operation.handle({ samples: [{ ...sample, projectId: "x" }] }, context())
+      );
+      await assertRejects(async () =>
+        await operation.handle({ samples: Array.from({ length: 101 }, () => sample) }, context())
+      );
+      assertEquals(recorded.length, 0);
+    });
+
+    it("drops samples with an invalid name or too many labels", async () => {
+      const { operation, recorded } = wire();
+      const tooMany = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, "v"]));
+      const result = await operation.handle({
+        samples: [
+          { ...sample, name: "bad name" },
+          { ...sample, attributes: tooMany },
+          sample,
+        ],
+      }, context());
+      assertEquals(result, { accepted: 1, dropped: 2 });
+      assertEquals(recorded.length, 1);
+    });
+
+    it("bounds samples per run and series per run", async () => {
+      let clock = 0;
+      const { operation, recorded } = wire({ now: () => clock });
+      // 500-sample burst, then nothing until time passes.
+      for (let batch = 0; batch < 6; batch++) {
+        await operation.handle({
+          samples: Array.from({ length: 100 }, () => sample),
+        }, context());
+      }
+      assertEquals(recorded.length, 500);
+      clock += 1_000;
+      await operation.handle({ samples: [sample] }, context());
+      assertEquals(recorded.length, 501);
+
+      // A new series beyond the per-run budget is dropped; known series keep flowing.
+      const fresh = wire({ now: () => 0 });
+      for (let batch = 0; batch < 3; batch++) {
+        await fresh.operation.handle({
+          samples: Array.from({ length: 100 }, (_, i) => ({
+            ...sample,
+            name: `series_${batch * 100 + i}`,
+          })),
+        }, context());
+      }
+      assertEquals(fresh.recorded.length, 200);
+    });
+  });
+});
