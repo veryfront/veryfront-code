@@ -64,6 +64,28 @@ describe("discovery/import-rewriter", () => {
     }
   });
 
+  it("keeps unresolved Deno imports intact while rewriting adjacent literal imports", async () => {
+    const source = [
+      "import 'veryfront/unknown';",
+      "import 'veryfront/tool';",
+      "const load = import( /* lazy */ 'zod' );",
+      "const sample = `import 'veryfront/tool';`;",
+    ];
+    const output = await rewriteForDeno(source.join("\n"), "/project/evals", {
+      compiled: false,
+      resolveSpecifier(specifier) {
+        if (specifier === "veryfront/unknown") throw new Error("unknown export");
+        return import.meta.resolve(specifier);
+      },
+    });
+    assertEquals(output.split("\n"), [
+      source[0],
+      `import "${import.meta.resolve("veryfront/tool")}";`,
+      'const load = import( /* lazy */ "npm:zod" );',
+      source[3],
+    ]);
+  });
+
   it("rewrites veryfront public imports for Deno temp module imports", async () => {
     const transformed = await rewriteForDeno(
       [

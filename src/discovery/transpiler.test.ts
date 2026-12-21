@@ -37,7 +37,7 @@ import { DEPENDENCY_MISSING, VeryfrontError } from "#veryfront/errors";
 import { EMBEDDED_NPM_CONSTRAINTS } from "./embedded-npm-packages.generated.ts";
 import { isFrameworkProvidedPackage } from "./project-npm-imports.ts";
 import { type PluginBuild, stop as stopEsbuild } from "veryfront/extensions/bundler";
-import { reset, tryResolve } from "#veryfront/extensions/contracts.ts";
+import { register, reset, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import * as embeddingMod from "#veryfront/embedding/index.ts";
 import * as knowledgeMod from "#veryfront/knowledge";
 
@@ -268,6 +268,34 @@ describe("discovery/transpiler", { sanitizeOps: false, sanitizeResources: false 
       );
       assertEquals(checks, 1);
       assertEquals((globalThis as Record<string, unknown>)[marker], undefined);
+    });
+
+    it("classifies lexer failures with the project-relative eval path", async () => {
+      const previous = tryResolve("ModuleLexer");
+      register("ModuleLexer", {
+        parse() {
+          throw new Error("Cannot parse bundle");
+        },
+      });
+      try {
+        const path = "/project/evals/broken.eval.ts";
+        const error = await assertRejects(
+          () =>
+            importModule(`file://${path}`, {
+              platform: "node",
+              fsAdapter: createMockAdapter({ [path]: "export default 1;" }),
+              baseDir: "/project",
+            }),
+          Error,
+          "Failed to transpile evals/broken.eval.ts",
+        );
+        assert(error instanceof VeryfrontError);
+        assertEquals(error.slug, "compilation-error");
+        assertStringIncludes(error.message, "Cannot parse bundle");
+      } finally {
+        if (previous === undefined) unregister("ModuleLexer");
+        else register("ModuleLexer", previous);
+      }
     });
 
     it("preserves the source of a tool seeded by an eval", async () => {

@@ -127,6 +127,19 @@ function isNotFoundError(error: unknown): boolean {
   return (error as NodeJS.ErrnoException)?.code === "ENOENT";
 }
 
+function resolveRuntimeSpecifierToFileUrl(
+  specifier: string,
+  resolve: (specifier: string) => string,
+): string | null {
+  try {
+    const resolved = resolve(specifier);
+    return resolved && resolved !== specifier ? resolved : null;
+  } catch {
+    // Leave unknown exports for the runtime to diagnose.
+    return null;
+  }
+}
+
 /**
  * Rewrite imports for Deno runtime
  * - Converts npm package imports to npm: specifier format
@@ -139,25 +152,18 @@ export async function rewriteForDeno(
   options: DenoRewriteOptions = {},
 ): Promise<string> {
   const compiled = options.compiled ?? isDenoCompiled;
-  const resolve = options.resolveSpecifier ??
-    ((specifier: string) => import.meta.resolve(specifier));
+  const resolve = options.resolveSpecifier ?? resolveDiscoveryRuntimeImport;
   const edits: SourceSpanReplacement[] = [];
   for (const entry of await discoveryImports(code)) {
     const specifier = entry.n;
     if (specifier.startsWith("../")) {
       edits.push(specifierEdit(entry, `file://${pathHelper.resolve(fileDir, specifier)}`));
+    } else if (compiled && isVeryfrontSpecifier(specifier)) {
+      const edit = compiledBinding(code, entry);
+      if (edit) edits.push(edit);
     } else if (isVeryfrontSpecifier(specifier)) {
-      if (compiled) {
-        const edit = compiledBinding(code, entry);
-        if (edit) edits.push(edit);
-      } else {
-        try {
-          const resolved = resolve(specifier);
-          if (resolved) edits.push(specifierEdit(entry, resolved));
-        } catch (_) {
-          /* expected: leave unresolved framework imports for the runtime */
-        }
-      }
+      const resolved = resolveRuntimeSpecifierToFileUrl(specifier, resolve);
+      if (resolved) edits.push(specifierEdit(entry, resolved));
     } else if (isUnprefixedNpmSpecifier(specifier)) {
       edits.push(specifierEdit(entry, `npm:${specifier}`));
     }
@@ -293,15 +299,6 @@ export async function rewriteDiscoveryImports(
 
     const resolveSpecifier = options.resolveSpecifier ?? resolveDiscoveryRuntimeImport;
 
-    const resolveRuntimeSpecifierToFileUrl = (specifier: string): string | null => {
-      try {
-        const resolved = resolveSpecifier(specifier);
-        return resolved && resolved !== specifier ? resolved : null;
-      } catch (_) {
-        return null;
-      }
-    };
-
     type VeryfrontExportSource =
       | { kind: "absent" }
       | { kind: "present"; packagePath: string; exportsMap: unknown };
@@ -391,7 +388,7 @@ export async function rewriteDiscoveryImports(
     for (const specifier of veryfrontSpecifiers) {
       if (veryfrontExportSource.kind === "absent") continue;
 
-      const runtimeUrl = resolveRuntimeSpecifierToFileUrl(specifier);
+      const runtimeUrl = resolveRuntimeSpecifierToFileUrl(specifier, resolveSpecifier);
       const runningPackageUrl = runtimeUrl === null
         ? null
         : getInstalledVeryfrontPackageUrl(runtimeUrl);
@@ -412,7 +409,7 @@ export async function rewriteDiscoveryImports(
 
     if (veryfrontExportSource.kind === "absent") {
       for (const specifier of veryfrontSpecifiers) {
-        const resolvedUrl = resolveRuntimeSpecifierToFileUrl(specifier);
+        const resolvedUrl = resolveRuntimeSpecifierToFileUrl(specifier, resolveSpecifier);
         if (resolvedUrl) {
           targets.set(specifier, resolvedUrl);
         }

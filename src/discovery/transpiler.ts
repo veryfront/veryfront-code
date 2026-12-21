@@ -2930,16 +2930,20 @@ export async function importModule(
   const js = result.outputFiles?.[0]?.text ?? "export {}";
 
   const localFs = createFileSystem();
-  const tempDir = await localFs.makeTempDir({ prefix: "vf-discovery-" });
-  const tempFile = pathHelper.join(tempDir, "module.mjs");
-
-  const transformedCode = isDeno
-    ? await rewriteForDeno(js, fileDir)
-    : await rewriteDiscoveryImports(js, context.baseDir ?? ".", localFs, fileDir);
-
-  await localFs.writeTextFile(tempFile, transformedCode);
-
+  let transformedCode: string;
   try {
+    transformedCode = isDeno
+      ? await rewriteForDeno(js, fileDir)
+      : await rewriteDiscoveryImports(js, context.baseDir ?? ".", localFs, fileDir);
+  } catch (error) {
+    throw classifyBundleFailure(error, paths, missingDependencies);
+  }
+
+  const tempDir = await localFs.makeTempDir({ prefix: "vf-discovery-" });
+  try {
+    const tempFile = pathHelper.join(tempDir, "module.mjs");
+    await localFs.writeTextFile(tempFile, transformedCode);
+
     // Hash dependencies before project module initialization can replace shared built-ins.
     const deps = await Promise.all(
       bundledDeps.map(async ({ path, content }) => ({ path, hash: await computeHash(content) })),
