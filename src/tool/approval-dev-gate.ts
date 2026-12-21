@@ -56,7 +56,8 @@ export function installDevApprovalGate(): () => void {
   installed = pending;
   return () => {
     if (installed === pending) installed = undefined;
-    for (const call of [...pending.values()]) call.settle("deny");
+    // Settling removes the call from the map; a Map keeps iterating safely past deleted entries.
+    for (const call of pending.values()) call.settle("deny");
     pending.clear();
   };
 }
@@ -118,6 +119,10 @@ function waitForDeveloper(
     const publish = request.publishDataEvent;
     if (!publish) return;
     const now = new Date().toISOString();
+    // `dev_decision_url` is what tells the local chat it may decide this call itself.
+    let metadata: Record<string, string> | null = null;
+    if (status === "open") metadata = { dev_decision_url: `${DEV_TOOL_APPROVAL_PATH_PREFIX}${id}` };
+    else if (decision) metadata = { decision };
     try {
       void Promise.resolve(publish(buildInputRequestLifecycleDataEvent({
         action: status === "open" ? "created" : "updated",
@@ -133,12 +138,7 @@ function waitForDeveloper(
           description: null,
           fields: DECISION_FIELDS,
           recommendations: null,
-          // `dev_decision_url` is what tells the local chat it may decide this call itself.
-          metadata: status === "open"
-            ? { dev_decision_url: `${DEV_TOOL_APPROVAL_PATH_PREFIX}${id}` }
-            : decision
-            ? { decision }
-            : null,
+          metadata,
           createdAt: createdAt.toISOString(),
           expiresAt: expiresAt.toISOString(),
           submittedAt: status === "submitted" ? now : null,
