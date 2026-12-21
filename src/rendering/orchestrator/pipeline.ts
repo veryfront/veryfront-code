@@ -23,6 +23,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  */
 
 import { rendererLogger as logger } from "#veryfront/utils";
+import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
@@ -1129,20 +1130,24 @@ export class RenderPipeline {
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
 
       const isolatedRender = isSSRIsolationEnabled();
+      const isolatedRenderSupport = {
+        pageInfo,
+        nestedLayouts: layoutResult.nestedLayouts,
+        layoutBundle: layoutResult.layoutBundle,
+        projectDir: this.config.projectDir,
+        adapter: this.config.adapter,
+        config: this.config.config,
+        options,
+        hasClientPageIsland: async () =>
+          (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
+            null,
+      };
       if (isolatedRender) {
         // Refuse a page this worker render cannot serve before its data runs.
-        await assertIsolatedRenderSupported({
-          pageInfo,
-          nestedLayouts: layoutResult.nestedLayouts,
-          layoutBundle: layoutResult.layoutBundle,
-          projectDir: this.config.projectDir,
-          adapter: this.config.adapter,
-          config: this.config.config,
-          options,
-          hasClientPageIsland: async () =>
-            (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
-              null,
-        });
+        await assertIsolatedRenderSupported(isolatedRenderSupport);
+      } else {
+        // Measure, without waiting, what isolated rendering would refuse on this page.
+        void noteIsolatedRenderReadiness(isolatedRenderSupport);
       }
 
       // Preloading imports layout modules on the host.
