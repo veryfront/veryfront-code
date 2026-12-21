@@ -53,8 +53,13 @@ another ingest republished in the meantime is refused rather than removed. A
 delete that fails fails that source's ingest and leaves the parts the run
 published in place; ingest the source again to retry.
 
+For a local source, later ingests keep the resource recorded in its canonical
+document, including when you change whether originals are uploaded. Part
+identities stay stable, so a shorter version can retire the previous parts.
+
 Finding the parts to retire relies on a split having no hole in it, so a part
-that fails to publish or index stops that source at that position: its later
+whose original upload, publication or indexing fails stops that source at that
+position: its later
 parts are not published, the source is reported as failed, and the other sources
 of the run are ingested as usual. Without that, a part published past the failed
 one would be invisible to the next, shorter ingest, which stops looking at the

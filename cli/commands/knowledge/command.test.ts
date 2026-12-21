@@ -9866,6 +9866,53 @@ describe("ingestResolvedSources obsolete part retirement", () => {
     }
   });
 
+  for (const initialMode of [true, false]) {
+    it(`keeps local part identities when original uploads change from ${initialMode}`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-local-mode-" });
+      try {
+        const localPath = join(tempDir, "moby-dick.md");
+        const outputDir = join(tempDir, "output");
+        const scope = createRemoteKnowledgeScope();
+        const run = (uploadOriginal: boolean) =>
+          ingestResolvedSources(
+            [createLocalSource(localPath)],
+            { ...createKnowledgeCommandArgs(), uploadOriginal },
+            {
+              client: createMockClient(),
+              projectSlug: "my-project",
+              outputDir,
+              runParser: runKnowledgeParser,
+              ...scope.deps,
+              uploadOriginalFile: async () => {},
+            },
+          );
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+        const split = await run(initialMode);
+        assertEquals(split.failed, []);
+        assert((split.ingested[0]?.partCount ?? 1) >= 3);
+        const resource =
+          inspectOkfDocument("knowledge/moby-dick.md", scope.byPath.get("knowledge/moby-dick.md")!)
+            .metadata.resource;
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(200));
+        const shorter = await run(!initialMode);
+        assertEquals(shorter.failed, []);
+        assert(shorter.ingested.length < split.ingested.length);
+        assertEquals([...scope.byPath.keys()].sort(), partPaths(shorter.ingested.length).sort());
+        assertEquals(
+          inspectOkfDocument("knowledge/moby-dick.md", scope.byPath.get("knowledge/moby-dick.md")!)
+            .metadata.resource,
+          resource,
+        );
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+        const single = await run(!initialMode);
+        assertEquals(single.failed, []);
+        assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+  }
+
   it("keeps a document that holds a part name without the part's ingest identity", async () => {
     const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-retire-byhand-" });
     try {
@@ -9999,6 +10046,87 @@ describe("ingestResolvedSources obsolete part retirement", () => {
       // the shortened source publishes one document and retires nothing.
       await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
       const single = await ingestInto(scope, outputDir, localPath);
+
+      assertEquals(single.failed, []);
+      assertEquals(single.ingested.map((entry) => entry.remotePath), ["knowledge/moby-dick.md"]);
+      assertEquals(single.ingested[0]?.retired, undefined);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("stops queued parts when uploading a local original fails", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-hole-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const peerPath = join(tempDir, "whale.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+      // Long enough to need parts behind the one that fails below.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1200));
+      await Deno.writeTextFile(peerPath, "# Whale\n\nA short note that fits one document.\n");
+
+      let originalUploads = 0;
+      const attempted: string[] = [];
+      const upload = scope.deps.uploadKnowledgeFile;
+      const split = await ingestResolvedSources(
+        [
+          createLocalSource(localPath),
+          createUploadSource("uploads/whale.md", peerPath),
+        ],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir,
+          runParser: runKnowledgeParser,
+          ...scope.deps,
+          uploadOriginalFile: async () => {
+            if (++originalUploads === 2) throw new Error("503 Service Unavailable");
+          },
+          uploadKnowledgeFile: (remotePath: string, localSourcePath: string) => {
+            attempted.push(remotePath);
+            return upload(remotePath, localSourcePath);
+          },
+        },
+      );
+
+      // Part 1 reports how many parts the source needs, so the run had parts
+      // behind the one that failed.
+      const splitCount = split.ingested[0]?.partCount ?? 1;
+      assert(splitCount >= 3, `expected a split of at least three parts, got ${splitCount}`);
+      // Parts 3 and up are never attempted, though the source needs them. A hole
+      // at position 2 would hide every part behind it from the retirement probe,
+      // which stops at the first position this source has no document for.
+      assertEquals(attempted, [
+        "knowledge/moby-dick.md",
+        // Dropping the parts behind the hole drops this source's parts only:
+        // the next source of the run is ingested as usual.
+        "knowledge/whale.md",
+      ]);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+      assertEquals(split.ingested.map((entry) => entry.remotePath), [
+        "knowledge/moby-dick.md",
+        "knowledge/whale.md",
+      ]);
+      assertEquals(split.failed.length, 1);
+      assertEquals(split.failed[0]?.reason, "upload_error");
+      assertStringIncludes(split.failed[0]?.message ?? "", "503 Service Unavailable");
+
+      // The next ingest therefore sees a contiguous run and finds nothing stale:
+      // the shortened source publishes one document and retires nothing.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const single = await ingestResolvedSources([createLocalSource(localPath)], {
+        ...createKnowledgeCommandArgs(),
+        uploadOriginal: false,
+      }, {
+        client: createMockClient(),
+        projectSlug: "my-project",
+        outputDir,
+        runParser: runKnowledgeParser,
+        ...scope.deps,
+      });
 
       assertEquals(single.failed, []);
       assertEquals(single.ingested.map((entry) => entry.remotePath), ["knowledge/moby-dick.md"]);

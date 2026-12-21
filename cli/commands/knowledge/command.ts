@@ -51,7 +51,11 @@ import {
   type KnowledgeSourcePart,
   planKnowledgeSourceParts,
 } from "./source-parts.ts";
-import { type ObsoleteKnowledgePart, retireObsoleteKnowledgeParts } from "./retire-parts.ts";
+import {
+  type ObsoleteKnowledgePart,
+  readPublishedKnowledgeResource,
+  retireObsoleteKnowledgeParts,
+} from "./retire-parts.ts";
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import {
   isOkfTextCompanion,
@@ -1110,12 +1114,13 @@ export async function ingestResolvedSources(
   }
   // Local originals stored in project uploads; only `resource` changes, the source key stays.
   const originalResources = new Map<KnowledgeSource, string>();
+  const publishedResources = new Map<KnowledgeSource, string>();
   const parserSourceFields = (source: KnowledgeSource) => {
     const identity = commandHelpers.buildKnowledgeIngestIdentity(source);
     return {
       slug: options.slug,
       sourceName: commandHelpers.buildKnowledgeSourceFileName(source),
-      resource: originalResources.get(source) ??
+      resource: publishedResources.get(source) ?? originalResources.get(source) ??
         (canonicalRoot ? identity.resource : commandHelpers.buildKnowledgeResource(source)),
       sourceKey: identity.sourceKey,
       sourceKind: source.kind,
@@ -1273,6 +1278,38 @@ export async function ingestResolvedSources(
           `Could not upload the original to ${uploadPath}: ${getErrorMessage(error)}`,
           "upload_error",
         );
+        dropRemainingParts(position, index);
+        continue;
+      }
+    }
+    // Part keys derive from the resource, so keep a local source's established
+    // resource even when this invocation changes whether it uploads originals.
+    if (
+      !document && canonicalRoot && source.kind === "local" && !options.okfBundle &&
+      deps.findRemoteKnowledgeSource && deps.readRemoteKnowledgeFile
+    ) {
+      try {
+        const fields = parserSourceFields(source);
+        const previousResource = await readPublishedKnowledgeResource({
+          rootPath,
+          resource: fields.resource,
+          legacySource: fields.sourceReference,
+          sourceKey: fields.sourceKey,
+          findSource: deps.findRemoteKnowledgeSource,
+          readRemoteFile: deps.readRemoteKnowledgeFile,
+          signal: deps.signal,
+        });
+        if (previousResource) publishedResources.set(source, previousResource);
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        recordSourceFailure(
+          source,
+          buildSourceReference(source),
+          index,
+          getErrorMessage(error),
+          "retire_error",
+        );
+        dropRemainingParts(position, index);
         continue;
       }
     }

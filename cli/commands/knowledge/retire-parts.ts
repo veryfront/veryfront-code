@@ -40,6 +40,27 @@ export interface ObsoleteKnowledgePartsInput {
   signal?: AbortSignal;
 }
 
+/** Reads the established resource only from the source's own canonical document. */
+export async function readPublishedKnowledgeResource(
+  input: Omit<ObsoleteKnowledgePartsInput, "partCount">,
+): Promise<string | undefined> {
+  const found = await input.findSource(input);
+  if (!found) return undefined;
+  if (
+    !found.path.startsWith(`${input.rootPath}/`) ||
+    found.path.split("/").some((segment) => segment === "." || segment === "..") ||
+    found.path.includes("\\") || !found.path.endsWith(".md")
+  ) throw new Error("Source lookup returned a path outside the requested Markdown scope");
+  const document = await input.readRemoteFile(found.path);
+  input.signal?.throwIfAborted();
+  if (!document) return undefined;
+  const metadata = inspectOkfDocument(found.path, document.content).metadata;
+  return readKnowledgeIngestSourceKey(metadata) === input.sourceKey &&
+      typeof metadata.resource === "string" && metadata.resource.length > 0
+    ? metadata.resource
+    : undefined;
+}
+
 /**
  * The identity one part of this source carries, or `undefined` when the source
  * has no canonical key to derive one from.

@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { planObsoleteKnowledgeParts, retireObsoleteKnowledgeParts } from "./retire-parts.ts";
+import {
+  planObsoleteKnowledgeParts,
+  readPublishedKnowledgeResource,
+  retireObsoleteKnowledgeParts,
+} from "./retire-parts.ts";
 import { buildPartResource, buildPartSourceKey } from "./source-parts.ts";
 
 const ROOT_PATH = "knowledge";
@@ -78,6 +82,52 @@ function createScope(documents: Map<number, string>) {
 function createParts(parts: number[]): Map<number, string> {
   return new Map(parts.map((part) => [part, buildPartDocument(part)]));
 }
+
+describe("readPublishedKnowledgeResource", () => {
+  it("keeps only a resource verified against the source key", async () => {
+    const scope = createScope(createParts([1]));
+    assertEquals(await readPublishedKnowledgeResource(scope.input), RESOURCE);
+    assertEquals(
+      await readPublishedKnowledgeResource({
+        ...scope.input,
+        sourceKey: JSON.stringify(["local", "/another/source.md"]),
+      }),
+      undefined,
+    );
+    assertEquals(
+      await readPublishedKnowledgeResource({
+        ...scope.input,
+        findSource: async () => undefined,
+      }),
+      undefined,
+    );
+    assertEquals(
+      await readPublishedKnowledgeResource({
+        ...scope.input,
+        readRemoteFile: async () => undefined,
+      }),
+      undefined,
+    );
+  });
+
+  it("refuses lookup paths outside the canonical scope before reading", async () => {
+    const scope = createScope(createParts([1]));
+    for (const path of ["uploads/source.md", "knowledge/../source.md", "knowledge/source.txt"]) {
+      await assertRejects(
+        () =>
+          readPublishedKnowledgeResource({
+            ...scope.input,
+            findSource: async () => ({ path, versionId: "v1" }),
+            readRemoteFile: () => {
+              throw new Error("must not read an untrusted path");
+            },
+          }),
+        Error,
+        "outside the requested Markdown scope",
+      );
+    }
+  });
+});
 
 describe("planObsoleteKnowledgeParts", () => {
   it("finds every part beyond the ones the source needs now", async () => {
