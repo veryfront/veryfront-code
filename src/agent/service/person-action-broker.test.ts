@@ -212,12 +212,14 @@ describe("managed broker person actions", () => {
       });
     /** The action answers approval-required; each status read answers the next of `reads`. */
     function waiting(reads: Array<() => Response>) {
-      let read = 0;
+      const remaining = [...reads];
       return fixture({
-        respond: (call) =>
-          call.url === statusUrl
-            ? (reads[Math.min(read++, reads.length - 1)]!)()
-            : approvalRequired(),
+        respond: (call) => {
+          if (call.url !== statusUrl) return approvalRequired();
+          // The last answer repeats once the others are used.
+          const next = remaining.length > 1 ? remaining.shift() : remaining[0];
+          return next!();
+        },
       });
     }
     const status = (value: string, result: unknown = null) => () =>
