@@ -658,9 +658,12 @@ function lockAgentSharing<T extends object>(
 ): T {
   for (const key of ["visibility", "listed"] as const) {
     delete (target as Record<string, unknown>)[key];
-    if (sharing[key] !== undefined) {
-      Object.defineProperty(target, key, { value: sharing[key], enumerable: true });
-    }
+    // An omitted field is still pinned (hidden, read-only), so neither a later
+    // assignment nor a polluted Object.prototype can supply a value.
+    Object.defineProperty(target, key, {
+      value: sharing[key],
+      enumerable: sharing[key] !== undefined,
+    });
   }
   return target;
 }
@@ -685,8 +688,8 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  // Own properties only, validated; the public config gets them frozen below.
-  const sharing = readOwnAgentVisibility(config, id);
+  // Read from the authored config: eager-loading normalization spreads it and would run getters.
+  const sharing = readOwnAgentVisibility(authoredConfig, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined

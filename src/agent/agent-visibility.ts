@@ -47,7 +47,7 @@ export function resolveAgentListed(config: { listed?: boolean }): boolean {
 /**
  * Read `visibility` and `listed` from a definition's own data properties only.
  * An inherited value (a polluted prototype), a getter or a non-enumerable field
- * is never trusted: an inherited value is ignored, an accessor is rejected.
+ * is never trusted: an inherited or non-enumerable value is ignored, an accessor is rejected.
  * The result is validated and frozen, so no later read can see another value.
  */
 export function readOwnAgentVisibility(
@@ -56,7 +56,7 @@ export function readOwnAgentVisibility(
 ): Readonly<{ visibility?: AgentVisibility; listed?: boolean }> {
   const own = (key: "visibility" | "listed"): unknown => {
     const descriptor = Object.getOwnPropertyDescriptor(config, key);
-    if (!descriptor) return undefined;
+    if (!descriptor?.enumerable) return undefined;
     if (!Object.hasOwn(descriptor, "value")) {
       throw CONFIG_INVALID.create({
         detail: `Agent${agentId ? ` "${agentId}"` : ""} "${key}" must be a plain value.`,

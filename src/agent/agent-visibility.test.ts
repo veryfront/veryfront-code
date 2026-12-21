@@ -119,6 +119,24 @@ describe("agent visibility and listed", () => {
     assertEquals(ownAgent.config.visibility, "project");
   });
 
+  it("pins omitted fields and ignores non-enumerable ones", () => {
+    const hidden = { id: "vis-hidden-agent", system: "Help." };
+    Object.defineProperty(hidden, "listed", { value: false });
+    const hiddenAgent = agent(hidden);
+    assertEquals(hiddenAgent.config.listed, undefined);
+    const config = hiddenAgent.config as { visibility?: string };
+    assertThrows(() => {
+      config.visibility = "project";
+    }, TypeError);
+    assertEquals(Object.keys(hiddenAgent.config).includes("listed"), false);
+  });
+
+  it("rejects a visibility getter next to an eager-loading option", () => {
+    const config = { id: "vis-eager-getter-agent", system: "Help.", eagerTools: [] };
+    Object.defineProperty(config, "visibility", { enumerable: true, get: () => "account" });
+    assertThrows(() => agent(config), Error, '"visibility" must be a plain value.');
+  });
+
   it("rejects a visibility getter instead of running it", () => {
     let reads = 0;
     const config = { id: "vis-getter-agent", system: "Help." };
