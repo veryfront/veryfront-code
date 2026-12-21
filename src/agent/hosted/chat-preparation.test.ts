@@ -3487,11 +3487,95 @@ Deno.test("prepareHostedChatRuntimeCreationOptions uses the exact selector snaps
   assertEquals(result.steering.skills, []);
 });
 
-// A chat without a project has no route to sign an upload: veryfront-api only
-// serves `GET /projects/{project}/uploads/{upload}/url`. The attachment must
-// degrade to a visible note without a request to the missing `/uploads/...`
-// route (veryfront/veryfront-issue-inbox#4939).
-Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable in a projectless chat without calling the API", async () => {
+describe("hosted attachment ownership", () => {
+  function attachment(url: string, filename = "notes.txt") {
+    return { type: "file" as const, mediaType: "text/plain", filename, uploadId: "upload-1", url };
+  }
+
+  const options = { apiUrl: "https://api.example.com", authToken: "token-1", projectId: null };
+
+  it("reads a projectless attachment as the caller and isolates denied copies by project", async () => {
+    const requests: Array<[string, string | null]> = [];
+    await withMockFetch((input, init) => {
+      const url = input.toString();
+      requests.push([url, new Headers(observeFetchRequestInit(init).headers).get("authorization")]);
+      if (url === "https://signed.example.com/notes.txt") {
+        return Promise.resolve(new Response("Order #4587"));
+      }
+      if (url === "https://api.example.com/projects/owner/uploads/upload-1/url") {
+        return Promise.resolve(
+          Response.json({ signed_url: "https://signed.example.com/notes.txt" }),
+        );
+      }
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      const messages = await prepareHostedChatRuntimeMessages([{
+        ...userMessage,
+        parts: [
+          attachment("/api/projects/denied/uploads/upload-1", "denied.txt"),
+          attachment("/api/projects/owner/uploads/upload-1"),
+        ],
+      }], options);
+
+      assertEquals(requests, [
+        ["https://api.example.com/projects/denied/uploads/upload-1/url", "Bearer token-1"],
+        ["https://api.example.com/projects/owner/uploads/upload-1/url", "Bearer token-1"],
+        ["https://signed.example.com/notes.txt", null],
+      ]);
+      const parts = messages[0]!.parts;
+      assertEquals(
+        parts.some((part) => isRuntimeTextPart(part) && part.text.includes("Order #4587")),
+        true,
+      );
+      assertEquals(
+        parts.some((part) =>
+          isRuntimeTextPart(part) && part.text === "[attachment unavailable: denied.txt]"
+        ),
+        true,
+      );
+    });
+  });
+
+  it("keeps the run project authoritative", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      requests.push(input.toString());
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      await prepareHostedChatRuntimeMessages([{
+        ...userMessage,
+        parts: [attachment("/api/projects/other/uploads/upload-1")],
+      }], { ...options, projectId: "run" });
+    });
+    assertEquals(requests, ["https://api.example.com/projects/run/uploads/upload-1/url"]);
+  });
+
+  it("never signs a mismatched, external or malformed proxy reference", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      requests.push(input.toString());
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      for (
+        const url of [
+          "/api/projects/owner/uploads/another",
+          "https://example.com/api/projects/owner/uploads/upload-1",
+          "/api/projects/../uploads/upload-1",
+          "/api/projects/a%2Fb/uploads/upload-1",
+          "/api/uploads/upload-1",
+        ]
+      ) {
+        await prepareHostedChatRuntimeMessages([{
+          ...userMessage,
+          parts: [attachment(url)],
+        }], options);
+      }
+    });
+    assertEquals(requests, []);
+  });
+});
+
+Deno.test("prepareHostedChatRuntimeMessages marks an upload without an owner unavailable without calling the API", async () => {
   const requestedUrls: string[] = [];
   const unresolvable: Array<{ uploadId: string; errorKind: string }> = [];
   await withMockFetch((input): Promise<Response> => {
@@ -3530,7 +3614,7 @@ Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable i
     assertEquals(
       parsedRequests.filter((url) => url.origin === apiOrigin).map((url) => url.pathname),
       [],
-      "a projectless chat must not ask the API for a signed upload URL",
+      "an ownerless part must not trigger a signing request",
     );
     assertEquals(
       parsedRequests.filter((url) => url.pathname === "/uploads/upload-1/url"),
