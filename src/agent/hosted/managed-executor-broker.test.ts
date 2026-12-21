@@ -29,6 +29,10 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  type AdmitExecutorToolCall,
+  bindToolCallAdmissionOwner,
+} from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import { createExecutorChannel, type ExecutorOperation } from "../executor/channel.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -2619,6 +2623,31 @@ describe("broker-local trusted runtime", () => {
       }
     });
   }
+  it("checks a trusted runtime's tool-call admission writer against its grant before allocation", async () => {
+    const unbound: AdmitExecutorToolCall = () => Promise.reject(new Error("not admitted"));
+    const otherRun: AdmitExecutorToolCall = () => Promise.reject(new Error("not admitted"));
+    bindToolCallAdmissionOwner(otherRun, {
+      runId: "another-run",
+      canonicalRunId: canonicalTestRunId,
+      projectId: owner.projectId,
+    });
+    for (const admitToolCall of [unbound, otherRun]) {
+      const f = trustedFixture();
+      f.input.tools.admitToolCall = admitToolCall;
+      const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+      try {
+        await assertRejects(
+          () => broker.start(f.input),
+          TypeError,
+          "Tool-call admission writer does not match its execution grant",
+        );
+        assertEquals(f.calls, []);
+      } finally {
+        await broker.shutdown();
+        await broker.settled;
+      }
+    }
+  });
   it("rejects project tool authority outside the normalized grant before allocation", async () => {
     const f = trustedFixture();
     Object.assign(f.input, {

@@ -878,7 +878,7 @@ admission plus the signed binding. An API that only speaks version 2 does not
 select the broker. Enable the option only once the API signs the binding into
 publication dispatches. The option also turns on tool-call admissions, so with
 `readBrokerCredential` a publication run's declared tools get `asPerson`.
-Without it, the service records no tool-call admissions.
+Without the option, the service records no tool-call admissions.
 
 Configure each direct
 adapter's owner in trusted service configuration; project owners reject requests
