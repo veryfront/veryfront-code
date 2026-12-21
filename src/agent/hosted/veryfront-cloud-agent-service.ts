@@ -138,6 +138,11 @@ export type NodeVeryfrontCloudAgentServiceOptions = {
    * host that grants a privileged transport must match only exact endpoints
    * captured from immutable deployment configuration and use
    * `createRemoteMCPToolSource` for every other source.
+   *
+   * Build the service's platform sources with the factory from
+   * `claimPlatformRemoteMCPToolSourceFactory`, claimed before the service
+   * starts. Only platform sources send the run's writer token and the tool
+   * call's admission receipt to the Veryfront API MCP endpoint.
    */
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];

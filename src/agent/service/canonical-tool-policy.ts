@@ -15,6 +15,8 @@ import { getServerResolvedProjectToolNames } from "../runtime/server-resolved-pr
 import type { ExecutorToolCapability } from "../hosted/executor-tool-bridge.ts";
 import { executorToolDefinition, executorToolLimits } from "../hosted/executor-tool-schema.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
+import { runDeploymentPlatformSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   hasTrustedPlatformSource,
   inheritTrustedPlatformSource,
@@ -137,7 +139,11 @@ export async function prepareCanonicalBrokerTools(input: {
       getProjectId: () => identity.projectId,
       defaultProjectId: () => identity.projectId,
       conversationId: run.conversationId,
-      createRemoteToolSource: input.createRemoteToolSource,
+      // These are the host's first-party presets, so their sources are platform sources.
+      createRemoteToolSource: input.createRemoteToolSource
+        ? (config, server) =>
+          runDeploymentPlatformSourceFactory(() => input.createRemoteToolSource!(config, server))
+        : createPlatformRemoteMCPToolSource,
     });
     const limits = executorToolLimits();
     const allowTool = (name: string) =>
