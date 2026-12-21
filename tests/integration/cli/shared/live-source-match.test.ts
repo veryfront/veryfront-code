@@ -35,6 +35,7 @@ async function publish(options: {
   /** The source the API stores for the branch; defaults to the pushed source. */
   packageJson?: string;
   pinnedPackageJson?: string;
+  dependencyPreimages?: Array<Readonly<Record<string, string>>>;
   noPage?: boolean;
   ensurePushed?: boolean;
   storedSource?: Array<{ path: string; content: string }>;
@@ -42,6 +43,8 @@ async function publish(options: {
   redirect?: string;
   /** The control plane never answers the branch read. */
   branchReadHangs?: boolean;
+  /** Model an API write landing after the initial branch read. */
+  onFirstProbe?: (controlPlane: InMemoryDeployControlPlane) => void;
 }) {
   const { projectDir, files } = await createPushedProject(
     options.packageJson === undefined
@@ -61,13 +64,15 @@ async function publish(options: {
         ? { ...file, content: options.pinnedPackageJson }
         : file
     );
-  controlPlane.dependencyPreimages = [{ react: "^19.2.4" }, { react: "19.3.1" }];
+  controlPlane.dependencyPreimages = options.dependencyPreimages ??
+    [{ react: "^19.2.4" }, { react: "19.3.1" }];
   /** Branch reads seen before the first probe, so ordering is observable. */
   let branchReadsBeforeFirstProbe: number | undefined;
   let attempts = 0;
   try {
     const outcome = await withFetchStub(() => {
       branchReadsBeforeFirstProbe ??= controlPlane.branchSourceSnapshotRequests.length;
+      if (attempts === 0) options.onFirstProbe?.(controlPlane);
       const served = options.served(attempts++);
       const headers: Record<string, string> = served === null
         ? {}
@@ -116,6 +121,7 @@ describe("veryfront up source match", () => {
       assertEquals(result.urlVerification, "responded");
       assertEquals(result.sourceMatch, "confirmed");
       assertEquals(controlPlane.branchSourceSnapshotRequests, [
+        { projectId: PROJECT_ID, branch: "main" },
         { projectId: PROJECT_ID, branch: "main" },
       ]);
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
@@ -190,6 +196,77 @@ describe("veryfront up source match", () => {
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
+  it("confirms API pins that land after the initial branch read", async () => {
+    await withDeployEnv(async () => {
+      const pinned = JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n";
+      const { result } = await publish({
+        protected: true,
+        ensurePushed: true,
+        expected: PREVIOUS,
+        served: () => PUSHED,
+        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
+        onFirstProbe(controlPlane) {
+          controlPlane.branchSourceSnapshot = PUSHED;
+          controlPlane.releaseFiles = controlPlane.releaseFiles.map((file) =>
+            file.path === "package.json" ? { ...file, content: pinned } : file
+          );
+        },
+      });
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("confirms pins when their provenance becomes visible after the initial read", async () => {
+    await withDeployEnv(async () => {
+      const { result } = await publish({
+        protected: true,
+        ensurePushed: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
+        pinnedPackageJson: JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n",
+        dependencyPreimages: [],
+        onFirstProbe(controlPlane) {
+          controlPlane.dependencyPreimages = [{ react: "^19.2.4" }];
+        },
+      });
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm a foreign edit that lands after the initial branch read", async () => {
+    await withDeployEnv(async () => {
+      const { result } = await publish({
+        protected: true,
+        expected: PREVIOUS,
+        served: () => PUSHED,
+        onFirstProbe(controlPlane) {
+          controlPlane.branchSourceSnapshot = PUSHED;
+          controlPlane.releaseFiles = controlPlane.releaseFiles.map((file) =>
+            file.path === "app/page.tsx"
+              ? { ...file, content: APP_ROUTE_CONTENT + "// foreign push" }
+              : file
+          );
+        },
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("bounds a branch reconciliation that never answers", async () => {
+    await withDeployEnv(async () => {
+      const { result } = await publish({
+        protected: true,
+        expected: PREVIOUS,
+        served: () => PUSHED,
+        onFirstProbe(controlPlane) {
+          controlPlane.branchSourceSnapshotHangs = true;
+        },
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
   it("does not confirm another developer's source when up reuses its receipt", async () => {
     await withDeployEnv(async () => {
       const { result } = await publish({
@@ -230,6 +307,7 @@ describe("veryfront up source match", () => {
 
       assertEquals(branchReadsBeforeFirstProbe, 1);
       assertEquals(controlPlane.branchSourceSnapshotRequests, [
+        { projectId: PROJECT_ID, branch: "main" },
         { projectId: PROJECT_ID, branch: "main" },
       ]);
       assertEquals(result.sourceMatch, "unconfirmed");

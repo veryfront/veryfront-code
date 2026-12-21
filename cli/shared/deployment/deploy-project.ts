@@ -1978,6 +1978,7 @@ async function captureBranchSourceSnapshot(input: {
  */
 async function confirmLiveSource(input: {
   expectedSnapshot: string | null | undefined;
+  refreshExpectedSnapshot: (timeoutMs: number) => Promise<string | null | undefined>;
   readiness: EnvironmentReadiness;
   target: EnvironmentReadinessTarget;
   pollIntervalMs?: number;
@@ -1989,12 +1990,12 @@ async function confirmLiveSource(input: {
   ) {
     return "unavailable";
   }
-  if (input.expectedSnapshot === null) return "unconfirmed";
   // A budget the branch read already spent leaves no poll to answer with.
   if (input.timeoutMs !== undefined && input.timeoutMs <= 0) return "unconfirmed";
   return await waitForServedSource(input.target, input.expectedSnapshot, {
     pollIntervalMs: input.pollIntervalMs,
     timeoutMs: finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS),
+    refreshExpectedSnapshot: input.refreshExpectedSnapshot,
   });
 }
 
@@ -2017,8 +2018,12 @@ function findSourceProbe(
  */
 export async function waitForServedSource(
   target: EnvironmentReadinessTarget,
-  expected: string,
-  options: { pollIntervalMs?: number; timeoutMs?: number } = {},
+  expected: string | null,
+  options: {
+    pollIntervalMs?: number;
+    timeoutMs?: number;
+    refreshExpectedSnapshot?: (timeoutMs: number) => Promise<string | null | undefined>;
+  } = {},
 ): Promise<SourceMatch> {
   const probe = findSourceProbe(target);
   if (!probe) return "unavailable";
@@ -2033,6 +2038,7 @@ export async function waitForServedSource(
     Cookie: `authToken=${target.environmentAccessToken ?? target.apiToken}`,
   });
 
+  const reconciledSnapshots = new Set<string>();
   for (;;) {
     try {
       const response = await fetch(probe.url, {
@@ -2045,7 +2051,21 @@ export async function waitForServedSource(
       const answered = response.status >= 200 && response.status < 400;
       await cancelResponseBody(response);
       if (answered && served === null) return "unavailable";
-      if (answered && served === expected) return "confirmed";
+      if (
+        answered && served !== null && served !== expected &&
+        !reconciledSnapshots.has(served) && options.refreshExpectedSnapshot
+      ) {
+        // The API can pin dependencies after the initial branch read. Only a
+        // fresh branch that still validates against the receipt may replace
+        // that expectation; a served header alone never proves provenance.
+        // Reconcile each observed fingerprint once: an older response can
+        // arrive before the pin write, followed by the pinned source.
+        reconciledSnapshots.add(served);
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) return "unconfirmed";
+        expected = await options.refreshExpectedSnapshot(remainingMs) ?? null;
+      }
+      if (answered && served === expected && Date.now() <= deadline) return "confirmed";
     } catch {
       // A dropped poll is retried until the deadline like a stale answer.
     }
@@ -2643,6 +2663,15 @@ export function createDeployProject(options: {
         );
         const sourceMatch = await confirmLiveSource({
           expectedSnapshot,
+          refreshExpectedSnapshot: (timeoutMs) =>
+            captureBranchSourceSnapshot({
+              controlPlane,
+              project: project!,
+              branch,
+              sourceDigest: source.sourceDigest,
+              projectDir: request.projectDir,
+              timeoutMs,
+            }),
           readiness,
           target: {
             projectSlug: project!.slug,
