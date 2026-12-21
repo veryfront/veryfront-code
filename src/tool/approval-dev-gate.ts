@@ -47,6 +47,8 @@ export type DevApprovalAnswer = "approve" | "deny";
 
 interface Pending {
   settle: (answer: DevApprovalAnswer) => void;
+  /** Nobody answered: the dev server is stopping. */
+  withdraw: () => void;
 }
 
 let installed: Map<string, Pending> | undefined;
@@ -62,8 +64,8 @@ export function installDevApprovalGate(): () => void {
   return () => {
     stopCarrying();
     if (installed === pending) installed = undefined;
-    // Settling removes the call from the map; a Map keeps iterating safely past deleted entries.
-    for (const call of pending.values()) call.settle("deny");
+    // Withdrawing removes the call from the map; a Map keeps iterating safely past deleted entries.
+    for (const call of pending.values()) call.withdraw();
     pending.clear();
   };
 }
@@ -91,7 +93,11 @@ export function devApprovalGateFor(
   const conversationId = run.threadId && UUID.test(run.threadId.toLowerCase())
     ? run.threadId.toLowerCase()
     : crypto.randomUUID();
-  return (request, signal) => waitForDeveloper(pending, request, run.runId, conversationId, signal);
+  return (request, signal) =>
+    // The dev server stopped after this run took the gate: nobody can answer any more.
+    installed === pending
+      ? waitForDeveloper(pending, request, run.runId, conversationId, signal)
+      : Promise.resolve({ approved: false, outcome: "withdrawn" });
 }
 
 /**
@@ -192,6 +198,7 @@ function waitForDeveloper(
     }
     signal?.addEventListener("abort", onAbort, { once: true });
     pending.set(id, {
+      withdraw: onAbort,
       settle: (answer) => {
         const approved = answer === "approve";
         announce("submitted", approved ? "approved" : "denied");

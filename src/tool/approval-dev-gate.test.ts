@@ -168,7 +168,14 @@ describe("dev tool approval gate", () => {
     await settle();
     dispose();
     dispose = undefined;
-    assertEquals((await waiting).approved, false);
+    // Nobody answered, so the call is withdrawn, not denied by the developer.
+    const stopped = await waiting;
+    assertEquals(stopped.outcome, "withdrawn");
+    assertEquals(stopped.checker, undefined);
+    assertEquals(lastRequest(events).status, "cancelled");
+
+    // A run that took the gate before the stop and reaches its next gated call after it.
+    assertEquals((await gate(call(events))).outcome, "withdrawn");
   });
 
   it("expires when nobody answers in time", async () => {

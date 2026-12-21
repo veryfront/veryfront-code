@@ -1171,11 +1171,12 @@ export const ToolCall = Object.assign(ToolCallRoot, {
 });
 
 /**
- * Approve and Deny for a call waiting under `veryfront dev`, where the developer decides their own calls
- * . The card updates when the stream announces the decision.
+ * Approve and Deny for a call waiting under `veryfront dev`, where the developer decides their own
+ * calls. The card updates when the stream announces the decision; until then the buttons stay off once
+ * the decision is saved, because the call can be decided only once.
  */
 function DevApprovalButtons({ url }: { url: string }) {
-  const [state, setState] = React.useState<"idle" | "sending" | "failed">("idle");
+  const [state, setState] = React.useState<"idle" | "sending" | "sent" | "failed">("idle");
   const decide = async (decision: "approve" | "deny") => {
     setState("sending");
     try {
@@ -1185,20 +1186,21 @@ function DevApprovalButtons({ url }: { url: string }) {
         body: JSON.stringify({ decision }),
         credentials: "same-origin",
       });
-      setState(response.ok ? "idle" : "failed");
+      setState(response.ok ? "sent" : "failed");
     } catch {
       setState("failed");
     }
   };
+  const busy = state === "sending" || state === "sent";
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
-      <Button size="sm" disabled={state === "sending"} onClick={() => void decide("approve")}>
+      <Button size="sm" disabled={busy} onClick={() => void decide("approve")}>
         Approve
       </Button>
       <Button
         size="sm"
         variant="outline"
-        disabled={state === "sending"}
+        disabled={busy}
         onClick={() => void decide("deny")}
       >
         Deny
@@ -1206,6 +1208,8 @@ function DevApprovalButtons({ url }: { url: string }) {
       <span className="text-xs">
         {state === "failed"
           ? "The decision was not saved. Try again."
+          : state === "sent"
+          ? "Decision saved."
           : "Local development: you approve your own calls."}
       </span>
     </div>

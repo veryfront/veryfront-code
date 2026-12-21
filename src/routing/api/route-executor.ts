@@ -82,7 +82,10 @@ import {
   isExplicitlyLocalProject,
   readOwnDataProperty,
 } from "#veryfront/security/project-locality.ts";
-import { isInfrastructureOnlyRequestHeader } from "#veryfront/security/http/application-request.ts";
+import {
+  inheritLocalAdmission,
+  isInfrastructureOnlyRequestHeader,
+} from "#veryfront/security/http/application-request.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -1019,6 +1022,8 @@ async function runAgentHandoffOnHost(
   const handler = snapshot.agentId === undefined
     ? createAgUiHandler(options)
     : createAgUiHandler(snapshot.agentId, options);
+  // The host rebuilt this request from the worker's fields; it answers for the client request.
+  inheritLocalAdmission(clientRequest, snapshot.request);
   return await handler(snapshot.request);
 }
 

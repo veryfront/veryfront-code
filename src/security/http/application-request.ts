@@ -265,6 +265,17 @@ export function carryLocalAdmission(isAdmitted: (request: Request) => boolean): 
   };
 }
 
+/**
+ * @internal Record that `derived` was built by the host from `source`, so it inherits the
+ * local-control verdict on `source`. For a request the host rebuilds itself, such as an agent
+ * handoff from the isolated route worker.
+ */
+export function inheritLocalAdmission(source: Request, derived: Request): void {
+  if (localAdmission && (wasAdmittedLocally(source) || localAdmission(source))) {
+    apply(weakSetAdd, locallyAdmittedRequests, [derived]);
+  }
+}
+
 /** @internal Whether `request` was derived from a request admitted as local control. */
 export function wasAdmittedLocally(request: Request): boolean {
   return apply(weakSetHas, locallyAdmittedRequests, [request]) as boolean;
@@ -293,8 +304,6 @@ export function createApplicationRequest(
   // Bun clones this intermediate body, whereas other runtimes transfer it.
   // Release the remaining unlocked branch so cancellation reaches the source.
   cancelUnusedRequestBody(cloned);
-  if (localAdmission && (wasAdmittedLocally(request) || localAdmission(request))) {
-    apply(weakSetAdd, locallyAdmittedRequests, [applicationRequest]);
-  }
+  inheritLocalAdmission(request, applicationRequest);
   return applicationRequest;
 }

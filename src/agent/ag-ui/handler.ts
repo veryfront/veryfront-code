@@ -1,3 +1,4 @@
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { devApprovalGateFor } from "#veryfront/tool/approval-dev-gate.ts";
 import {
   ConnectedLocalAdmissionError,
@@ -815,6 +816,24 @@ async function getRequiredPrivateApplicationInferenceRuntime(
   throw new Error("Application inference admission was cancelled");
 }
 
+/**
+ * Under `veryfront dev`, a chat request straight from the developer's machine may approve its own
+ * gated calls in the chat. A host that brings its own approval channel keeps it.
+ */
+function devApprovalContext(
+  context: Record<string, unknown>,
+  request: Request,
+  effectiveRunId: unknown,
+  threadId: string,
+): { requestToolApproval?: ToolApprovalGate } {
+  if (typeof context.requestToolApproval === "function") return {};
+  const gate = devApprovalGateFor(request, {
+    runId: String(context.runId ?? effectiveRunId),
+    threadId,
+  });
+  return gate ? { requestToolApproval: gate } : {};
+}
+
 async function createAgUiDirectStreamResponse(
   agent: Agent,
   request: AgUiRequest,
@@ -823,7 +842,6 @@ async function createAgUiDirectStreamResponse(
   beforeStream?: AgUiBeforeStream,
   onComplete?: AgUiOnComplete,
   restrictions?: AgUiRuntimeRestrictions,
-  peerRequest: Request = rawRequest,
 ): Promise<Response> {
   const threadId = request.threadId ?? crypto.randomUUID();
   const runId = request.runId ?? generateRunId();
@@ -868,19 +886,10 @@ async function createAgUiDirectStreamResponse(
 
     const toolDataEvents = createToolDataEventBridge();
     let completedResponse: AgentResponse | null = null;
-    // Under `veryfront dev`, a request straight from the developer's machine may approve its own gated
-    // calls in the chat. A host that brings its own channel keeps it.
-    const devApprovalGate = typeof prepared.context.requestToolApproval === "function"
-      ? undefined
-      // The original request: the application copy no longer records that it came from this machine.
-      : devApprovalGateFor(peerRequest, {
-        runId: String(prepared.context.runId ?? prepared.effectiveRunId),
-        threadId,
-      });
     const streamContext = {
       ...prepared.context,
       publishDataEvent: toolDataEvents.publishDataEvent,
-      ...(devApprovalGate ? { requestToolApproval: devApprovalGate } : {}),
+      ...devApprovalContext(prepared.context, rawRequest, prepared.effectiveRunId, threadId),
     };
     const onFinish = (response: AgentResponse) => {
       completedResponse = response;
@@ -1063,6 +1072,7 @@ async function createAgUiInjectedToolsStreamResponse(
       const streamContext = {
         ...prepared.context,
         publishDataEvent: toolDataEvents.publishDataEvent,
+        ...devApprovalContext(prepared.context, rawRequest, effectiveRunId, threadId),
       };
       const dispatch = () =>
         streamRun(
@@ -1388,7 +1398,6 @@ export function createAgUiHandler(
         options?.beforeStream,
         options?.onComplete,
         options?.runtimeRestrictions,
-        request,
       );
     } catch (error) {
       return createAgUiRequestErrorResponse(error);
