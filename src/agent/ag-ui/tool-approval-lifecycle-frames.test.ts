@@ -118,9 +118,11 @@ function summarize(lifecycles: Lifecycle[]) {
   ]);
 }
 
-/** The chat learns the decision only: never who decided or what they wrote. */
+/** The chat learns the declared summary and decision, never who decided or what they wrote. */
 const EXPECTED = [
-  ["created", INPUT_REQUEST_ID, TOOL_CALL_ID, "open", null, null, null],
+  ["created", INPUT_REQUEST_ID, TOOL_CALL_ID, "open", null, null, {
+    approval_summary: "Transfer 9 EUR to acme",
+  }],
   [
     "updated",
     INPUT_REQUEST_ID,
@@ -128,11 +130,11 @@ const EXPECTED = [
     "submitted",
     "2099-01-01T00:01:00.000Z",
     null,
-    { decision: "approved" },
+    { approval_summary: "Transfer 9 EUR to acme", decision: "approved" },
   ],
 ];
 
-function assertDecisionOnly(lifecycles: Lifecycle[]) {
+function assertSummaryAndDecision(lifecycles: Lifecycle[]) {
   assertEquals(summarize(lifecycles), EXPECTED);
   const wire = JSON.stringify(lifecycles);
   for (const secret of ["checker-7", "Checked the invoice", "actor"]) {
@@ -188,7 +190,7 @@ describe("tool approval lifecycle on the chat streams", () => {
       const payload = JSON.parse(data) as { inputRequest: Lifecycle["inputRequest"] };
       lifecycles.push({ action: actions[event]!, inputRequest: payload.inputRequest });
     }
-    assertDecisionOnly(lifecycles);
+    assertSummaryAndDecision(lifecycles);
   });
 
   it("the hosted chat stream carries the approval request created and then decided", async () => {
@@ -211,6 +213,6 @@ describe("tool approval lifecycle on the chat streams", () => {
         lifecycles.push((chunk as { data: Lifecycle }).data);
       }
     }
-    assertDecisionOnly(lifecycles);
+    assertSummaryAndDecision(lifecycles);
   });
 });
