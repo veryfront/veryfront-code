@@ -206,5 +206,5 @@ Deno.test("pinned selector binds the installed image and the exact credential be
     ["first", "second"].map((runId) => createCheck(runId)({ ...input, runId })),
   );
   for (const verify of checks) assertThrows(() => verify({ id: "reader", knowledge: true }));
-  assertEquals(requests.sort(), ["Bearer first", "Bearer second"]);
+  assertEquals(requests.toSorted(), ["Bearer first", "Bearer second"]);
 });
