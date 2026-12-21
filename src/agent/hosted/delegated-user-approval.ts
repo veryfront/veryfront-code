@@ -178,32 +178,13 @@ export async function waitForDelegatedApproval(
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
-    let answer: { status: number; body: unknown } | undefined;
-    try {
-      answer = await read(abortSignal);
-    } catch (error) {
-      if (abortSignal?.aborted) throw error;
-      // A failed read is tried again until the wait runs out.
-      answer = undefined;
-    }
-    if (answer !== undefined && answer.status >= 200 && answer.status <= 299) {
-      const status = ownValue(answer.body, "status");
-      if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
-        return {
-          status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
-          result: ownValue(answer.body, "result"),
-        };
-      }
-      if (typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status)) {
-        approvedAtMs ??= clock.now();
-      }
-      decisionEndsAtMs = capDecisionEnd(parseInstantMs(ownValue(answer.body, "expires_at"))) ??
-        decisionEndsAtMs;
-    } else if (answer?.status === 429) {
-      delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
-    } else if (answer !== undefined && answer.status >= 400 && answer.status <= 499) {
-      // The grant ended, lost approvals.read, or the approval is not this run's.
-      return { status: "lost", approved: approvedAtMs !== undefined };
+    const step = classifyApprovalRead(await readApprovalOnce(read, abortSignal));
+    if (step.kind === "settled") return step.outcome;
+    if (step.kind === "lost") return { status: "lost", approved: approvedAtMs !== undefined };
+    if (step.kind === "rate_limited") delayMs = APPROVAL_POLL_RATE_LIMITED_MS;
+    if (step.kind === "open") {
+      if (step.approved) approvedAtMs ??= clock.now();
+      decisionEndsAtMs = capDecisionEnd(step.expiresAtMs) ?? decisionEndsAtMs;
     }
     const now = clock.now();
     // Once approved, the execution allowance runs from the approval, not the card's expiry.
@@ -213,6 +194,52 @@ export async function waitForDelegatedApproval(
     if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
     delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
   }
+}
+
+/** One status read; a read that failed is tried again, unless the wait was cancelled. */
+async function readApprovalOnce(
+  read: DelegatedApprovalStatusRead,
+  abortSignal: AbortSignal | undefined,
+): Promise<{ status: number; body: unknown } | undefined> {
+  try {
+    return await read(abortSignal);
+  } catch (error) {
+    if (abortSignal?.aborted) throw error;
+    return undefined;
+  }
+}
+
+/** What one status read says about the wait. */
+type ApprovalReadStep =
+  | { kind: "settled"; outcome: DelegatedApprovalOutcome }
+  | { kind: "open"; approved: boolean; expiresAtMs: number | undefined }
+  | { kind: "rate_limited" }
+  /** The grant ended, lost approvals.read, or the approval is not this run's. */
+  | { kind: "lost" }
+  | { kind: "retry" };
+
+function classifyApprovalRead(
+  answer: { status: number; body: unknown } | undefined,
+): ApprovalReadStep {
+  if (answer === undefined) return { kind: "retry" };
+  if (answer.status === 429) return { kind: "rate_limited" };
+  if (answer.status >= 400 && answer.status <= 499) return { kind: "lost" };
+  if (answer.status < 200 || answer.status > 299) return { kind: "retry" };
+  const status = ownValue(answer.body, "status");
+  if (typeof status === "string" && APPROVAL_FINAL_STATUSES.has(status)) {
+    return {
+      kind: "settled",
+      outcome: {
+        status: status as "denied" | "expired" | "executed" | "failed" | "unknown",
+        result: ownValue(answer.body, "result"),
+      },
+    };
+  }
+  return {
+    kind: "open",
+    approved: typeof status === "string" && APPROVAL_APPROVED_STATUSES.has(status),
+    expiresAtMs: parseInstantMs(ownValue(answer.body, "expires_at")),
+  };
 }
 
 /** A change the API may hold for the person's approval card. */
