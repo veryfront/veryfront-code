@@ -2178,6 +2178,8 @@ jobs:
             exit 1
           fi
           public_release_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/veryfront/veryfront/releases/tags/${TAG}")
           case "$public_release_status" in
             200)
