@@ -192,6 +192,103 @@ function approvalToolOutcome(outcome: DelegatedApprovalOutcome): PersonActionOut
 
 type PersonActionResultBody = Extract<PersonActionOutcome, { ok: true }>["body"];
 
+const DEFAULT_APPROVAL_CLOCK: DelegatedApprovalClock = {
+  now: Date.now,
+  sleep: (ms, signal) => sleep(ms, signal),
+};
+
+/** What reading this run's approvals needs: the action's own endpoint and credentials. */
+type ApprovalReadScope = {
+  endpoint: string;
+  writerToken: string;
+  read: ReadBrokerCredential;
+  transport: typeof globalThis.fetch;
+  lifetime: AbortSignal;
+  clock: DelegatedApprovalClock;
+};
+
+/**
+ * Read an approval this run's customer agent opened, with the same credentials as the
+ * action itself, on the broker's own status route.
+ */
+function approvalReader(
+  scope: ApprovalReadScope,
+  approvalId: string,
+  waitSignal: AbortSignal,
+): DelegatedApprovalStatusRead {
+  const statusUrl = `${scope.endpoint}/approvals/${encode(approvalId)}`;
+  return async () => {
+    const signal = AbortSignal.any([waitSignal, AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS)]);
+    const credential = await brokerCredential(scope.read, signal);
+    const response = await scope.transport(statusUrl, {
+      method: "GET",
+      redirect: "error",
+      signal,
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${scope.writerToken}`,
+        [MANAGED_EXECUTOR_BROKER_CREDENTIAL_HEADER]: credential,
+      },
+    });
+    try {
+      return await readApprovalStatus(response, signal);
+    } finally {
+      discardBody(response);
+    }
+  };
+}
+
+async function readApprovalStatus(
+  response: Response,
+  signal: AbortSignal,
+): Promise<{ status: number; body: unknown } | undefined> {
+  if (response.status < 200 || response.status > 299) {
+    return { status: response.status, body: undefined };
+  }
+  const content = await readResponseBytesPrefix(response, PERSON_ACTION_MAX_RESULT_BYTES, signal);
+  if (content.truncated) return undefined;
+  return {
+    status: response.status,
+    body: privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes)),
+  };
+}
+
+function discardBody(response: Response): void {
+  if (!response.body || response.bodyUsed) return;
+  void Promise.resolve().then(() => response.body?.cancel()).catch(() => undefined);
+}
+
+/**
+ * A sensitive request opens the person's approval card and runs nothing yet. Wait, as the
+ * built-in agent does, until the person decides and the approved request ran, or the card
+ * lapses; only then does the tool get its answer.
+ */
+async function settleApproval(
+  scope: ApprovalReadScope,
+  outcome: PersonActionOutcome,
+  callSignal: AbortSignal,
+): Promise<PersonActionOutcome> {
+  const approval = openedApproval(outcome);
+  if (!approval) return outcome;
+  const waitSignal = AbortSignal.any([scope.lifetime, callSignal]);
+  try {
+    return approvalToolOutcome(
+      await waitForDelegatedApproval(
+        approvalReader(scope, approval.approvalId, waitSignal),
+        approval.expiresAtMs,
+        waitSignal,
+        scope.clock,
+      ),
+    );
+  } catch {
+    callSignal.throwIfAborted();
+    scope.lifetime.throwIfAborted();
+    return unavailable(
+      `Veryfront can no longer follow the approval of this request. ${CHECK_FIRST}`,
+    );
+  }
+}
+
 /**
  * Host only, after admission. Nothing is added to executor data: the writer token and the
  * credential reader stay in this closure, keyed by the admission writer's private identity.
@@ -230,82 +327,8 @@ export function registerHostedPersonActionCapability(
   const lifetime = input.signal;
   const transport = input.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
   const timeoutMs = Math.min(input.timeoutMs ?? PERSON_ACTION_TIMEOUT_MS, PERSON_ACTION_TIMEOUT_MS);
-  const clock: DelegatedApprovalClock = input.clock ??
-    { now: Date.now, sleep: (ms, signal) => sleep(ms, signal) };
-
-  /**
-   * Read an approval this run's customer agent opened, with the same credentials as the
-   * action itself, on the broker's own status route.
-   */
-  const approvalReader = (
-    approvalId: string,
-    waitSignal: AbortSignal,
-  ): DelegatedApprovalStatusRead => {
-    const statusUrl = `${endpoint}/approvals/${encode(approvalId)}`;
-    return async () => {
-      const signal = AbortSignal.any([waitSignal, AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS)]);
-      const credential = await brokerCredential(read, signal);
-      const response = await transport(statusUrl, {
-        method: "GET",
-        redirect: "error",
-        signal,
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${writerToken}`,
-          [MANAGED_EXECUTOR_BROKER_CREDENTIAL_HEADER]: credential,
-        },
-      });
-      try {
-        if (response.status < 200 || response.status > 299) {
-          return { status: response.status, body: undefined };
-        }
-        const content = await readResponseBytesPrefix(
-          response,
-          PERSON_ACTION_MAX_RESULT_BYTES,
-          signal,
-        );
-        if (content.truncated) return undefined;
-        return {
-          status: response.status,
-          body: privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes)),
-        };
-      } finally {
-        if (response.body && !response.bodyUsed) {
-          void Promise.resolve().then(() => response.body?.cancel()).catch(() => {});
-        }
-      }
-    };
-  };
-
-  /**
-   * A sensitive request opens the person's approval card and runs nothing yet. Wait, as the
-   * built-in agent does, until the person decides and the approved request ran, or the card
-   * lapses; only then does the tool get its answer.
-   */
-  const settleApproval = async (
-    outcome: PersonActionOutcome,
-    callSignal: AbortSignal,
-  ): Promise<PersonActionOutcome> => {
-    const approval = openedApproval(outcome);
-    if (!approval) return outcome;
-    const waitSignal = AbortSignal.any([lifetime, callSignal]);
-    try {
-      return approvalToolOutcome(
-        await waitForDelegatedApproval(
-          approvalReader(approval.approvalId, waitSignal),
-          approval.expiresAtMs,
-          waitSignal,
-          clock,
-        ),
-      );
-    } catch {
-      callSignal.throwIfAborted();
-      lifetime.throwIfAborted();
-      return unavailable(
-        `Veryfront can no longer follow the approval of this request. ${CHECK_FIRST}`,
-      );
-    }
-  };
+  const clock: DelegatedApprovalClock = input.clock ?? DEFAULT_APPROVAL_CLOCK;
+  const approvals: ApprovalReadScope = { endpoint, writerToken, read, transport, lifetime, clock };
 
   const act: HostedPersonAction = async ({ toolCallId, action }, callSignal) => {
     // The receipt of the tool call asking, as this run's own admission writer recorded it.
@@ -364,7 +387,7 @@ export function registerHostedPersonActionCapability(
       });
       const outcome = await readOutcome(response, signal);
       clearTimeout(timer);
-      return await settleApproval(outcome, callSignal);
+      return await settleApproval(approvals, outcome, callSignal);
     } catch {
       // A transport error can quote the request; only a fixed reason reaches the tool.
       callSignal.throwIfAborted();
