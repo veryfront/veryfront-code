@@ -60,7 +60,9 @@ const assistantMessage: ChatUiMessage = {
   parts: [{ type: "text", text: "Hi" }],
 };
 
-function fetchInputUrl(input: string | URL | Request): string {
+type FetchInput = string | URL | Request;
+
+function fetchInputUrl(input: FetchInput): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.href;
   return input.url;
