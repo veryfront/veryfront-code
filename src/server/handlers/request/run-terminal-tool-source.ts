@@ -16,8 +16,11 @@ import {
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
   terminalToolCallIdHeaderValue,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import type { RemoteMCPToolSourceConfig } from "#veryfront/tool";
-import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
+import type {
+  RemoteMCPToolSourceConfig,
+  RemoteToolSource,
+  ToolExecutionContext,
+} from "#veryfront/tool";
 import {
   createPlatformRemoteMCPToolSourceFactoryWithTransport,
   shareRemoteMCPProtocolState,

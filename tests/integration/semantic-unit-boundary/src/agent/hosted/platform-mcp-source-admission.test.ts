@@ -173,13 +173,14 @@ describe("platform MCP source admission", () => {
         }],
       });
     };
+    const createSourceFor = createTransportSource
+      ? createTransportSource((_url, init) => Promise.resolve(respondToMcp(init)))
+      : createSource;
     await withMockFetch(async (_url, init) => respondToMcp(init), async () => {
       const persistence = managedPersistenceFixture(fetch);
       const f = toolFixture({
         admitToolCall: persistence.admitToolCall,
-        source: (createTransportSource?.((_url, init) =>
-          Promise.resolve(respondToMcp(init))
-        ) ?? createSource)({
+        source: createSourceFor({
           endpoint,
           headers: { Authorization: "Bearer synthetic-application-token" },
         }),
@@ -208,10 +209,10 @@ describe("platform MCP source admission", () => {
   function assertPlatformCall(calls: McpCall[]) {
     assertEquals(calls.length, 1);
     assertEquals(calls[0]!.writerToken, "synthetic-append-token");
-    assertEquals(
-      (calls[0]!.meta?.tool_call_admission as Record<string, unknown>).admission_event_id,
-      receipt.admissionEventId,
-    );
+    const admission = calls[0]!.meta?.tool_call_admission as
+      | Record<string, unknown>
+      | undefined;
+    assertEquals(admission?.admission_event_id, receipt.admissionEventId);
   }
 
   it("never sends the writer token or receipt from a source customer code builds", async () => {

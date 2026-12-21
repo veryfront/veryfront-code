@@ -1,4 +1,3 @@
-import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import { initializeServiceRuntimeIdentity } from "../service/runtime-identity.ts";
 /** Agent-config resolution, context creation, and project-steering accessor for the cloud agent service. */
 import { AGENT_NOT_FOUND, CONFIG_INVALID, INITIALIZATION_ERROR } from "#veryfront/errors";
@@ -25,7 +24,10 @@ import type { SkillDocumentParserProvider } from "#veryfront/extensions/parser/s
 import { getDefaultSkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-defaults.ts";
 import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
 import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
-import { runDeploymentPlatformSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
+import {
+  runDeploymentPlatformSourceFactory,
+  sealPlatformRemoteMCPToolSourceFactory,
+} from "#veryfront/tool/platform-source-claim.ts";
 import {
   resolveBaseDir,
   resolveDefaultProcessTarget,
