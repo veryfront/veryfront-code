@@ -1,0 +1,25 @@
+name: Knowledge ingest quality diagnostic
+on:
+  pull_request:
+    types: [synchronize]
+permissions:
+  contents: read
+jobs:
+  locate-finding:
+    if: github.event.pull_request.number == 6006 && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install the pinned analyzer
+        run: scripts/ci/install-qlty.sh
+      - name: Show changed-line findings for the knowledge ingest fix
+        env:
+          UPSTREAM: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]]
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check
