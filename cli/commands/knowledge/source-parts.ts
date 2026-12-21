@@ -1,9 +1,9 @@
 import { inspectOkfDocument } from "veryfront/knowledge";
 import type { PagedTextChunk } from "veryfront/embedding";
-import { planKnowledgeDocumentChunks } from "./indexing.ts";
+import { MAX_INDEX_BYTES, planKnowledgeDocumentChunks } from "./indexing.ts";
 import { readKnowledgeIngestSourceKey } from "./command-helpers.ts";
 
-/** One part document of a source split to fit the atomic index chunk cap. */
+/** One part document of a source split to fit the atomic index chunk and byte caps. */
 export interface KnowledgeSourcePart {
   /** Position in the split, counted from 1. */
   part: number;
@@ -18,8 +18,7 @@ export interface KnowledgeSourcePart {
 }
 
 /**
- * A split beyond this many parts indexes a source no reader asked for. At the
- * API chunk cap it covers a document of about 20,000 pages of prose.
+ * Bounds the number of canonical documents one source can produce.
  */
 const MAX_SOURCE_PARTS = 100;
 
@@ -75,7 +74,7 @@ function activePageMarker(text: string): string | undefined {
 }
 
 /**
- * The furthest prefix of a body that still indexes within `maxChunks` chunks,
+ * The furthest prefix of a body that still indexes within the atomic index limits,
  * or `undefined` when no chunk boundary does.
  *
  * Counting chunk offsets cannot answer this. Chunks overlap, and the splitter
@@ -93,7 +92,7 @@ async function selectFittingPrefix(
   body: string,
   sourceType: unknown,
   chunks: PagedTextChunk[],
-  maxChunks: number,
+  fits: (chunks: PagedTextChunk[]) => boolean,
 ): Promise<number | undefined> {
   const ends = [...new Set(chunks.map((part) => part.endOffset))]
     .filter((end) => end > 0 && end < body.length)
@@ -105,7 +104,7 @@ async function selectFittingPrefix(
     const middle = (low + high) >> 1;
     const end = ends[middle]!;
     const planned = await planKnowledgeDocumentChunks(body.slice(0, end), sourceType);
-    if (planned.length <= maxChunks) {
+    if (fits(planned)) {
       fitting = end;
       low = middle + 1;
     } else {
@@ -130,9 +129,9 @@ async function selectBodyCut(
   body: string,
   sourceType: unknown,
   chunks: PagedTextChunk[],
-  maxChunks: number,
+  fits: (chunks: PagedTextChunk[]) => boolean,
 ): Promise<{ cut: number; carriedMarker?: string } | undefined> {
-  const cut = await selectFittingPrefix(body, sourceType, chunks, maxChunks);
+  const cut = await selectFittingPrefix(body, sourceType, chunks, fits);
   if (cut === undefined) return undefined;
   if (typeof sourceType !== "string" || sourceType.trim().toLowerCase() !== "pdf") return { cut };
   const head = body.slice(0, cut);
@@ -146,21 +145,21 @@ async function selectBodyCut(
   return { cut, carriedMarker: marker };
 }
 
-/** Splits a body into spans that each index within `maxChunks` chunks. */
+/** Splits a body into spans that each index within the atomic index limits. */
 async function splitBody(
   body: string,
   sourceType: unknown,
-  maxChunks: number,
+  fits: (chunks: PagedTextChunk[]) => boolean,
 ): Promise<string[]> {
   const spans: string[] = [];
   let remainder = body;
   while (spans.length < MAX_SOURCE_PARTS) {
     const chunks = await planKnowledgeDocumentChunks(remainder, sourceType);
-    if (chunks.length <= maxChunks) {
+    if (fits(chunks)) {
       spans.push(remainder);
       return spans;
     }
-    const selected = await selectBodyCut(remainder, sourceType, chunks, maxChunks);
+    const selected = await selectBodyCut(remainder, sourceType, chunks, fits);
     if (!selected) throw new Error("Knowledge source has no chunk boundary to split on.");
     const next = selected.carriedMarker === undefined
       ? remainder.slice(selected.cut)
@@ -228,7 +227,7 @@ function buildPartFrontmatter(input: {
 
 /**
  * Plans the part documents a knowledge source needs to index within the atomic
- * chunk cap, or `undefined` when the source indexes as one document.
+ * chunk and byte caps, or `undefined` when the source indexes as one document.
  *
  * Each part is an ordinary canonical document that holds one span of the
  * source's body and carries the generated page markers of that span unchanged,
@@ -247,13 +246,36 @@ export async function planKnowledgeSourceParts(input: {
   const inspected = inspectOkfDocument(input.path, input.source);
   const sourceType = inspected.metadata.source_type;
   const chunks = await planKnowledgeDocumentChunks(inspected.body, sourceType);
-  if (chunks.length <= input.maxChunks) return undefined;
+  // Reserve the largest supported embedding (4096 dimensions). A JSON number
+  // plus its comma fits in 32 bytes, including full-precision finite doubles.
+  // Planning with zero-vector stubs underestimates real provider payloads.
+  const vectorBytes = 4096 * 32;
+  const encoder = new TextEncoder();
+  // Every indexed chunk repeats the OKF metadata. Doubling also reserves the
+  // rewritten part identity/title/key; 4 KiB covers IDs, offsets and field names.
+  const metadataBytes = 2 * encoder.encode(JSON.stringify({
+        metadata: inspected.metadata,
+        path: input.path,
+        resource: input.resource,
+        sourceKey: input.sourceKey,
+      })).byteLength + 4096;
+  const fits = (planned: PagedTextChunk[]): boolean => {
+    if (planned.length > input.maxChunks) return false;
+    let bytes = 4096; // Request envelope and model identity.
+    for (const chunk of planned) {
+      bytes += vectorBytes + metadataBytes +
+        encoder.encode(JSON.stringify(chunk.content)).byteLength;
+      if (bytes > MAX_INDEX_BYTES) return false;
+    }
+    return bytes <= MAX_INDEX_BYTES;
+  };
+  if (fits(chunks)) return undefined;
 
   const frontmatter = input.source.slice(0, input.source.length - inspected.body.length);
   const title = typeof inspected.metadata.title === "string"
     ? inspected.metadata.title
     : input.path;
-  const spans = await splitBody(inspected.body, sourceType, input.maxChunks);
+  const spans = await splitBody(inspected.body, sourceType, fits);
   const partCount = spans.length;
   return spans.map((span, index) => {
     const part = index + 1;

@@ -51,6 +51,55 @@ async function readPartChunkCount(content: string): Promise<number> {
 }
 
 describe("knowledge/source-parts", () => {
+  it("splits below the chunk cap when full-precision vectors exceed the byte cap", async () => {
+    const source = buildPagedSource(250);
+    const count = await readPartChunkCount(source);
+    assert(count <= 750, `chunk count ${count}`);
+    // Real providers return full-precision numbers, unlike zero-vector stubs.
+    const vector = Array(4096).fill(-0.12345678901234567);
+    assert(
+      new TextEncoder().encode(JSON.stringify(Array(count).fill({ vector }))).length >
+        32 * 1024 * 1024,
+    );
+    const parts = await planKnowledgeSourceParts({
+      path: PATH,
+      source,
+      resource: RESOURCE,
+      sourceKey: SOURCE_KEY,
+      maxChunks: 750,
+    });
+    assert(parts, "expected byte-aware parts below the chunk cap");
+    for (const part of parts) {
+      const inspected = inspectOkfDocument(PATH, part.content);
+      const chunks = await planKnowledgeDocumentChunks(inspected.body, "pdf");
+      const payload = {
+        chunks: chunks.map((chunk, chunk_index) => ({
+          chunk_index,
+          content: chunk.content,
+          vector,
+          start_offset: part.content.length - inspected.body.length + chunk.startOffset,
+          end_offset: part.content.length - inspected.body.length + chunk.endOffset,
+          token_count: Math.max(1, Math.ceil(chunk.content.length / 4)),
+          metadata: {
+            source: PATH,
+            document_id: "a".repeat(36),
+            file_version_id: "b".repeat(36),
+            title: inspected.metadata.title,
+            okf_metadata: inspected.metadata,
+            page: chunk.page,
+          },
+        })),
+        expected_version_id: "b".repeat(36),
+        model: { provider: "google", name: "gemini-embedding-001", dimension: 4096 },
+      };
+      assert(new TextEncoder().encode(JSON.stringify(payload)).length <= 32 * 1024 * 1024);
+    }
+    assertEquals(
+      parts.flatMap((part) => readPageMarkers(inspectOkfDocument(PATH, part.content).body)),
+      readPageMarkers(inspectOkfDocument(PATH, source).body),
+    );
+  });
+
   it("leaves a source that indexes within the cap unsplit", async () => {
     const source = buildPagedSource(4);
     assert(await readPartChunkCount(source) <= 20);

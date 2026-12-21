@@ -19,14 +19,15 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
-Atomic indexing accepts at most 750 chunks (about 650 pages of prose) and a
-32 MiB request. With the default 3,072-dimension model a document near 750 chunks
-can reach the byte limit first; wider embeddings reach it sooner.
+Atomic indexing accepts at most 750 chunks and a 32 MiB request. With the
+default 3,072-dimension model a document near 750 chunks can reach the byte limit first; wider embeddings reach it sooner.
 Content is never truncated to fit the limit.
 
-A source that needs more chunks than one request accepts is ingested as several
-part documents instead of failing. Part 1 keeps the document name the source
-would have taken, and each later part takes a `-part-N` name next to it. Every
+Ingest reserves space for full-precision vectors up to the largest supported
+embedding dimension, text and repeated document metadata. A source that exceeds
+that byte allowance or the chunk cap is ingested as several part documents.
+Smaller embeddings can therefore produce parts below the request limits.
+Part 1 keeps the document name the source would have taken, and each later part takes a `-part-N` name next to it. Every
 part is an ordinary canonical document: it indexes on its own, keeps the page
 markers of its span, and searches like any other knowledge document. Each part
 is reported in the `ingested` list of `--json` output with its `part` and
