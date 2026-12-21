@@ -1,4 +1,8 @@
 import {
+  createPinnedSelectorCheck,
+  type InstalledSelectorPins,
+} from "./selector-release-source.ts";
+import {
   createInstalledSelectorCheck,
   type InstalledSelectorEvidence,
 } from "./installed-agent-selector.ts";
@@ -86,7 +90,7 @@ export function createInstalledCanonicalAgentService(options: {
   /** Deployment-only reader for the managed broker's projected service account token. */
   readBrokerCredential?: ServiceOptions["readBrokerCredential"];
   /** Require an independently observed source before any executor policy preparation. */
-  selectorEvidence?: InstalledSelectorEvidence;
+  selectorEvidence?: InstalledSelectorEvidence | InstalledSelectorPins;
   resolveProvider: ServiceOptions["resolveProvider"];
   createRemoteToolSource?: Parameters<
     typeof prepareCanonicalBrokerTools
@@ -133,10 +137,16 @@ export function createInstalledCanonicalAgentService(options: {
       "Installed selector evidence requires broker admission and captured configuration",
     );
   }
-  const checkSelector = evidence === undefined ? undefined : createInstalledSelectorCheck(evidence);
+
   const ingressOptions = Object.freeze({ ...options.ingress });
   const accountAgentPublications = options.accountAgentPublications === true;
   const apiUrl = normalizeFixedApiBaseUrl(options.apiUrl);
+  const pinnedSelector = evidence && "resolvePins" in evidence
+    ? createPinnedSelectorCheck(apiUrl, evidence, options.fetch)
+    : undefined;
+  const installedSelector = evidence && !("resolvePins" in evidence)
+    ? createInstalledSelectorCheck(evidence)
+    : undefined;
   const inferenceApiBaseUrl = options.inferenceApiBaseUrl;
   requireSecureInferenceApiBaseUrl(inferenceApiBaseUrl);
   const apiMcpUrl = validateFixedMcpEndpoint(options.apiMcpUrl);
@@ -224,6 +234,9 @@ export function createInstalledCanonicalAgentService(options: {
       if (session.runtimeConfiguration && !projectExecutionConfiguration) {
         throw new TypeError("Project execution configuration unavailable");
       }
+      const checkSelector = pinnedSelector
+        ? pinnedSelector(ingress.privateAuthority.sourceAuthToken)
+        : installedSelector;
       const verifySelector = await checkSelector?.({
         reference: session.runtimeConfiguration,
         configuration,
