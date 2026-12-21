@@ -2415,7 +2415,7 @@ export function createProjectDependencyCdnPlugin(
 
         // A bare Node builtin (`crypto`, `fs/promises`) is pinned to its
         // `node:` form here. Left bare it survives into the emitted module,
-        // where `rewriteBareNpmImportsForDeno` turns it into `npm:crypto` --
+        // where `rewriteForDeno` turns it into `npm:crypto` --
         // an unrelated npm shim package no compiled binary carries.
         const builtin = nodeBuiltinSpecifier(args.path);
         if (builtin) return { path: builtin, external: true };
@@ -2934,7 +2934,7 @@ export async function importModule(
   const tempFile = pathHelper.join(tempDir, "module.mjs");
 
   const transformedCode = isDeno
-    ? rewriteForDeno(js, fileDir)
+    ? await rewriteForDeno(js, fileDir)
     : await rewriteDiscoveryImports(js, context.baseDir ?? ".", localFs, fileDir);
 
   await localFs.writeTextFile(tempFile, transformedCode);

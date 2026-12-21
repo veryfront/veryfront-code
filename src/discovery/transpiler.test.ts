@@ -270,6 +270,29 @@ describe("discovery/transpiler", { sanitizeOps: false, sanitizeResources: false 
       assertEquals((globalThis as Record<string, unknown>)[marker], undefined);
     });
 
+    it("preserves the source of a tool seeded by an eval", async () => {
+      const echo = `import { defineSchema } from "veryfront/schemas";
+import { tool } from "veryfront/tool";
+
+export default tool({
+  description: "Echo text back",
+  inputSchema: defineSchema((v) => v.object({ text: v.string().describe("Text to echo") }))(),
+  execute: async ({ text }) => ({ text }),
+});
+`;
+      const path = "/project/evals/create-source.eval.ts";
+      const fsAdapter = createMockAdapter({
+        [path]: `export default { "tools/echo.ts": ${JSON.stringify(echo)} };`,
+      });
+      const mod = await importModule(`file://${path}`, {
+        platform: "node",
+        fsAdapter,
+        baseDir: "/project",
+      }) as { default: Record<string, string> };
+
+      assertEquals(mod.default["tools/echo.ts"], echo);
+    });
+
     it("should transpile a simple module via fsAdapter", async () => {
       const files: Record<string, string> = {
         "/project/agents/assistant.ts": `export default { name: "test-agent" };`,
