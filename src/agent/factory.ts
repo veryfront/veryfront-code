@@ -4,7 +4,7 @@ import {
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
-import { parseAgentListed, parseAgentVisibility } from "./agent-visibility.ts";
+import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
   AgentConfig,
@@ -256,10 +256,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
 
   return {
     id,
-    config: {
-      ...publicConfig,
-      tools: toolsConfig,
-    },
+    config: lockAgentSharing({ ...publicConfig, tools: toolsConfig }, publicConfig),
 
     generate,
 
@@ -658,8 +655,12 @@ function createAgent<TOutput = never>(
   authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
 ): Agent<TOutput> {
-  // The runtime reads only the startup fields, so resolve eagerSkills,
-  // eagerTools and optionalEagerTools before anything else reads the config.
+  // Read sharing fields before eager-loading normalization spreads the config
+  // and runs any enumerable getters.
+  const sharing = readOwnAgentVisibility(
+    authoredConfig,
+    typeof authoredConfig.id === "string" ? authoredConfig.id : undefined,
+  );
   const config = normalizeEagerLoadingConfig(authoredConfig);
   if (
     typeof config.id === "string" &&
@@ -674,9 +675,6 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  // Validation gate only: the config keeps the authored values as they are.
-  parseAgentVisibility(config.visibility, id);
-  parseAgentListed(config.listed, id);
   const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
@@ -716,6 +714,7 @@ function createAgent<TOutput = never>(
     model: resolveConfiguredAgentModel(config.model),
     ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
+  lockAgentSharing(publicConfig, sharing);
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
@@ -801,6 +800,7 @@ function createAgent<TOutput = never>(
     system: augmentedSystem,
     middleware: resolvedMiddleware,
   };
+  lockAgentSharing(runtimeConfig, sharing);
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(runtimeConfig, null);
   const runtime = new AgentRuntime(id, runtimeConfig, options.runtimeOptions);
 
