@@ -22,6 +22,10 @@ import { formatTraceparent } from "#veryfront/observability/tracing/traceparent.
 import type { Span } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger as logger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
@@ -431,6 +435,10 @@ function handleAPIError(
   pathname: string,
   isLocalProject: boolean,
 ): Response {
+  if (isClientDisconnectedError(error)) {
+    logger.info(`API route in ${pathname} stopped: the client disconnected`);
+    return clientClosedRequestResponse();
+  }
   const detached = detachThrowableForBoundary(error);
   logger.error(`API route error in ${pathname}:`, detached);
 
