@@ -428,7 +428,7 @@ Deno.test("DirectoryOperations cancels physical listing when its last waiter abo
     physical = resolveRequestSignal(undefined);
     entered();
     return new Promise<never>((_resolve, reject) => {
-      physical?.addEventListener("abort", () => reject(physical?.reason), { once: true });
+      physical?.addEventListener("abort", () => reject(physical?.reason as Error), { once: true });
     });
   };
   const ops = new DirectoryOperations(

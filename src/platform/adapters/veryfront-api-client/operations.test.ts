@@ -2007,7 +2007,7 @@ describe("VeryfrontAPIOperations", () => {
         ((_input: RequestInfo | URL, init?: RequestInit) => {
           seen.push(init?.signal);
           return new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            init?.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error), {
               once: true,
             });
           });

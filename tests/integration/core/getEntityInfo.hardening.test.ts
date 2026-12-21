@@ -1587,7 +1587,7 @@ for (const cancellation of ["deadline", "caller"] as const) {
           seen = resolveRequestSignal(undefined);
           entered();
           return new Promise((_resolve, reject) => {
-            seen?.addEventListener("abort", () => reject(seen?.reason), { once: true });
+            seen?.addEventListener("abort", () => reject(seen?.reason as Error), { once: true });
           });
         },
       },

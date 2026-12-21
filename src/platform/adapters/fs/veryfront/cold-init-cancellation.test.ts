@@ -22,8 +22,10 @@ describe("cold adapter initialization cancellation", () => {
         physicalSignal = signal;
         started.resolve();
         return new Promise<void>((_resolve, reject) => {
-          if (signal?.aborted) reject(signal.reason);
-          else signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          if (signal?.aborted) reject(signal.reason as Error);
+          else {signal?.addEventListener("abort", () => reject(signal.reason as Error), {
+              once: true,
+            });}
         });
       };
 

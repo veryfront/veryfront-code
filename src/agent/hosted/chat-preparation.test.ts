@@ -1931,7 +1931,11 @@ Deno.test("prepareHostedChatExecution compacts oversized context and appends a d
   const originalFetch = globalThis.fetch;
   const appendedBodies: unknown[] = [];
   globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    if (input.toString().endsWith("/events")) {
+    if (
+      (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).endsWith(
+        "/events",
+      )
+    ) {
       appendedBodies.push(JSON.parse(String(observeFetchRequestInit(init).body ?? "{}")));
       return Promise.resolve(
         new Response(
@@ -2059,7 +2063,11 @@ Deno.test("prepareHostedChatExecution rejects compacted context when durable eve
   const originalFetch = globalThis.fetch;
   let createRuntimeCalls = 0;
   globalThis.fetch = (input): Promise<Response> => {
-    if (input.toString().endsWith("/events")) {
+    if (
+      (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).endsWith(
+        "/events",
+      )
+    ) {
       return Promise.resolve(
         new Response(JSON.stringify({ detail: "append failed" }), {
           status: 500,
@@ -2156,7 +2164,7 @@ Deno.test("prepareHostedChatRuntimeMessages refreshes uploaded file URLs through
   const requestedUrls: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, _init): Promise<Response> => {
-    const url = input.toString();
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     requestedUrls.push(url);
     if (url === "https://signed.example.com/notes.txt") {
       return Promise.resolve(new Response("Remember Order #4587.", { status: 200 }));
@@ -2228,7 +2236,7 @@ Deno.test("prepareHostedChatExecution aborts stalled signed attachment fetch bef
   let cancelPreparationGuard = () => {};
 
   globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = input.toString();
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url === "https://api.example.com/projects/project-1/uploads/upload-1/url") {
       return Promise.resolve(
         new Response(JSON.stringify({ signed_url: "https://signed.example.com/notes.txt" }), {
@@ -2965,7 +2973,9 @@ Deno.test("prepareHostedChatRuntimeMessages does not fetch caller-controlled fil
   const requestedUrls: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, _init): Promise<Response> => {
-    requestedUrls.push(input.toString());
+    requestedUrls.push(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
     return Promise.reject(new Error("unexpected hosted attachment fetch"));
   };
 
@@ -3579,7 +3589,9 @@ Deno.test("prepareHostedChatRuntimeMessages marks an upload without an owner una
   const requestedUrls: string[] = [];
   const unresolvable: Array<{ uploadId: string; errorKind: string }> = [];
   await withMockFetch((input): Promise<Response> => {
-    requestedUrls.push(input.toString());
+    requestedUrls.push(
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+    );
     return Promise.resolve(new Response("Not Found", { status: 404 }));
   }, async () => {
     const messages = await prepareHostedChatRuntimeMessages([
@@ -3640,7 +3652,7 @@ Deno.test("prepareHostedChatExecution keeps customer data out of the unreadable-
   // globalThis.fetch assignment would leave transport-routed code on the real
   // network (scripts/lint/check-testing-front-door.ts).
   await withMockFetch((input): Promise<Response> => {
-    const url = input.toString();
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.includes("/uploads/")) {
       return Promise.resolve(
         new Response("Access denied for patient-records@example.com (account 4587)", {
@@ -4449,7 +4461,10 @@ describe("hosted skill and tool discovery retention", () => {
     ];
     const eventBodies: string[] = [];
     const mockFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      if (!input.toString().endsWith("/events")) {
+      if (
+        !(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+          .endsWith("/events")
+      ) {
         return Promise.resolve(new Response("{}", { status: 404 }));
       }
       eventBodies.push(String(observeFetchRequestInit(init).body ?? "{}"));
