@@ -29,6 +29,9 @@ import {
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import { loadModuleFromSource } from "#veryfront/modules/react-loader/index.ts";
 import { compileContent, extractFrontmatter } from "#veryfront/transforms/mdx/compiler/index.ts";
+import { withDeadlineSignal } from "#veryfront/rendering/utils/stream-utils.ts";
+import { MODULE_LOAD_TIMEOUT_MS } from "#veryfront/rendering/orchestrator/module-collection.ts";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { mdxRenderer } from "#veryfront/transforms/mdx/index.ts";
 import {
   type DependencyPinningSnapshot,
@@ -76,11 +79,16 @@ export class RenderHandler {
     searchParams: URLSearchParams,
     request?: Request,
   ): Promise<Response> {
+    const signal = request?.signal;
+    throwIfAborted(signal);
     // Snapshot failures belong to the transport boundary, not renderer fallback.
     const requestedPinKey = request?.headers.get(RSC_DEPENDENCY_PINNING_HEADER) ?? undefined;
-    const dependencySnapshot = await resolveRequestedDependencyPinningSnapshot(
-      this.moduleOptions.dependencyPinningSource ?? this.projectDir,
-      requestedPinKey,
+    const dependencySnapshot = await awaitAbortable(
+      resolveRequestedDependencyPinningSnapshot(
+        this.moduleOptions.dependencyPinningSource ?? this.projectDir,
+        requestedPinKey,
+      ),
+      signal,
     );
     if (!dependencySnapshot) {
       return new Response(request?.method === "HEAD" ? null : "Unknown dependency snapshot", {
@@ -90,37 +98,54 @@ export class RenderHandler {
     }
     try {
       const adapter = this.moduleOptions.adapter ??
-        await (this.moduleOptions.runtimeAdapter ?? (async () => {
-          const { runtime } = await import("#veryfront/platform/adapters/detect.ts");
-          return await runtime.get();
-        }))();
+        await awaitAbortable(
+          (this.moduleOptions.runtimeAdapter ?? (async () => {
+            const { runtime } = await import("#veryfront/platform/adapters/detect.ts");
+            return await runtime.get();
+          }))(),
+          signal,
+        );
       const reactPeers = (isNode || isBun) && !getRuntimeModuleLoader(adapter)
         ? captureLocalReactPeers()
         : undefined;
-      const reactVersion = await this.moduleOptions.reactVersion?.(dependencySnapshot, reactPeers);
+      const reactVersion = await awaitAbortable(
+        this.moduleOptions.reactVersion?.(dependencySnapshot, reactPeers),
+        signal,
+      );
       const moduleServerOrigin = dependencySnapshot.cacheKey.startsWith("on:") && request
         ? new URL(request.url).origin
         : undefined;
-      const component = await this.loadComponent(
-        pathname,
-        adapter,
-        dependencySnapshot,
-        reactVersion,
-        moduleServerOrigin,
-        reactPeers,
+      const component = await awaitAbortable(
+        this.loadComponent(
+          pathname,
+          adapter,
+          dependencySnapshot,
+          reactVersion,
+          moduleServerOrigin,
+          reactPeers,
+          signal,
+        ),
+        signal,
       );
       const props = this.buildProps(pathname, searchParams);
       const reactRuntime = getRuntimeModuleLoader(adapter) || reactPeers
         ? {
-          react: await getProjectReact(reactVersion, adapter, reactPeers),
-          server: await getReactDOMServer(reactVersion, adapter, reactPeers),
+          react: await awaitAbortable(getProjectReact(reactVersion, adapter, reactPeers), signal),
+          server: await awaitAbortable(
+            getReactDOMServer(reactVersion, adapter, reactPeers),
+            signal,
+          ),
         }
         : undefined;
-      const renderedPayload = await this.renderPayload(
-        component,
-        props,
-        reactVersion,
-        reactRuntime,
+      throwIfAborted(signal);
+      const renderedPayload = await awaitAbortable(
+        this.renderPayload(
+          component,
+          props,
+          reactVersion,
+          reactRuntime,
+        ),
+        signal,
       );
       const payload = dependencySnapshot.cacheKey === "off" ? renderedPayload : {
         ...renderedPayload,
@@ -128,6 +153,7 @@ export class RenderHandler {
       };
       return this.createResponse(payload, request);
     } catch (error) {
+      throwIfAborted(signal);
       if (snapshotVeryfrontError(error)?.slug === DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE.slug) {
         throw error;
       }
@@ -142,6 +168,7 @@ export class RenderHandler {
     reactVersion?: string,
     moduleServerOrigin?: string,
     reactPeers?: LocalReactPeerSnapshot,
+    signal?: AbortSignal,
   ): Promise<React.ComponentType<RenderProps>> {
     const componentPath = await resolveComponentPath(
       pathname,
@@ -149,6 +176,7 @@ export class RenderHandler {
       adapter.fs,
       this.appDir,
     );
+    throwIfAborted(signal);
     if (!componentPath) {
       throw toError(
         createError({
@@ -158,14 +186,19 @@ export class RenderHandler {
       );
     }
 
-    const module = await this.loadComponentModule(
-      componentPath,
-      adapter,
-      dependencySnapshot,
-      reactVersion,
-      moduleServerOrigin,
-      reactPeers,
-    );
+    const load = (owner?: AbortSignal) =>
+      this.loadComponentModule(
+        componentPath,
+        adapter,
+        dependencySnapshot,
+        reactVersion,
+        moduleServerOrigin,
+        reactPeers,
+        owner,
+      );
+    const module = isContentComponent(componentPath)
+      ? await withDeadlineSignal(load, MODULE_LOAD_TIMEOUT_MS, "RSC content module", signal)
+      : await load(signal);
     const Component = (module.default ?? module.Page ?? module) as unknown;
 
     if (typeof Component !== "function") {
@@ -187,23 +220,28 @@ export class RenderHandler {
     reactVersion?: string,
     moduleServerOrigin?: string,
     reactPeers?: LocalReactPeerSnapshot,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const prepared = getRuntimeModuleLoader(adapter);
     if (prepared) return await prepared.importModule({ kind: "source", path: componentPath });
 
     if (isContentComponent(componentPath)) {
-      const source = await adapter.fs.readFile(componentPath);
+      const source = await awaitAbortable(adapter.fs.readFile(componentPath), signal);
       const { body, frontmatter } = extractFrontmatter(source);
-      const compiled = await compileContent(
-        this.mode,
-        this.projectDir,
-        body,
-        frontmatter,
-        componentPath,
-        "server",
+      const compiled = await awaitAbortable(
+        compileContent(
+          this.mode,
+          this.projectDir,
+          body,
+          frontmatter,
+          componentPath,
+          "server",
+        ),
+        signal,
       );
 
       return await mdxRenderer.loadModuleESM(compiled.compiledCode, {
+        signal,
         adapter,
         sourcePath: componentPath,
         projectId: this.moduleOptions.projectId ?? this.projectDir,
