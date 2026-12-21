@@ -1,7 +1,9 @@
 import { recordDependencyArtifactBuild } from "#veryfront/observability/metrics/index.ts";
+import { getReactUrls } from "#veryfront/transforms/esm/react-cdn.ts";
 import { buildEsmShUrl } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import { looksLikeHtmlContent } from "#veryfront/transforms/esm/html-content.ts";
 import { computeHashBytes, serverLogger } from "#veryfront/utils";
+import type { ReleaseAssetHttpDependencyVendor } from "./build-executor.ts";
 import { RELEASE_ASSET_MAX_SIZE_BYTES } from "./constants.ts";
 import type {
   DependencyArtifactBuildResultBody,
@@ -15,6 +17,7 @@ import {
   DependencyArtifactGraphError,
   type DependencyArtifactImportResolution,
   type DependencyArtifactSourceModule,
+  materializeDependencyArtifactEntries,
   materializeDependencyArtifactGraph,
   readDependencyArtifactModuleSpecifiers,
 } from "./dependency-artifact-graph.ts";
@@ -463,16 +466,15 @@ function cancelResponseBody(response: Response, reason?: unknown): void {
 }
 
 async function fetchSourceModules(
-  identity: DependencyArtifactIdentity,
+  entryIds: readonly string[],
+  resolveImport: (
+    specifier: string,
+    parent: DependencyArtifactSourceModule,
+  ) => DependencyArtifactImportResolution,
   fetcher: typeof fetch,
   limits: DependencyArtifactBuildLimits,
   callerSignal?: AbortSignal,
-): Promise<{
-  modules: Map<string, DependencyArtifactSourceModule>;
-  rootId: string;
-}> {
-  const rootId = dependencyArtifactUpstreamUrl(identity);
-  const externals = profileExternals(identity);
+): Promise<Map<string, DependencyArtifactSourceModule>> {
   const modules = new Map<string, DependencyArtifactSourceModule>();
   let totalBytes = 0;
   const deadline = createUpstreamDeadline(limits.timeoutMs, callerSignal);
@@ -481,7 +483,8 @@ async function fetchSourceModules(
     response: Response;
     finalUrl: string;
   }> {
-    let currentUrl = resolveAllowedUpstreamUrl(moduleId, moduleId);
+    const url = moduleId.startsWith("//") ? `https:${moduleId}` : moduleId;
+    let currentUrl = resolveAllowedUpstreamUrl(url, url);
     for (let redirectCount = 0; redirectCount <= MAX_UPSTREAM_REDIRECTS; redirectCount++) {
       callerSignal?.throwIfAborted();
       let response: Response;
@@ -621,7 +624,7 @@ async function fetchSourceModules(
     modules.set(moduleId, module);
     for (const specifier of await readDependencyArtifactModuleSpecifiers(module)) {
       callerSignal?.throwIfAborted();
-      const resolution = resolveUpstreamImport(specifier, finalUrl, externals);
+      const resolution = resolveImport(specifier, module);
       if (resolution.kind === "external") continue;
       if (resolution.kind === "invalid") {
         throw new DependencyArtifactBuildError(
@@ -634,8 +637,8 @@ async function fetchSourceModules(
   }
 
   try {
-    await visit(rootId, 0);
-    return { modules, rootId };
+    for (const id of entryIds) await visit(id, 0);
+    return modules;
   } finally {
     deadline.dispose();
   }
@@ -719,22 +722,66 @@ export async function buildDependencyArtifactGraph(
   remainingExternalImportCount: number;
 }> {
   const limits = mergeLimits(deps.limits);
-  const { modules, rootId } = await fetchSourceModules(
-    identity,
+  const rootId = dependencyArtifactUpstreamUrl(identity);
+  const externals = profileExternals(identity);
+  const resolveImport = (specifier: string, parent: DependencyArtifactSourceModule) =>
+    resolveUpstreamImport(specifier, parent.resolutionBaseId ?? parent.id, externals);
+  const modules = await fetchSourceModules(
+    [rootId],
+    resolveImport,
     deps.fetch ?? fetch,
     limits,
     deps.signal,
   );
   deps.signal?.throwIfAborted();
-  const externals = profileExternals(identity);
   return await materializeDependencyArtifactGraph({
     modules,
     rootId,
     maxAssetBytes: limits.maxAssetBytes,
-    resolveImport: (specifier, parent) =>
-      resolveUpstreamImport(specifier, parent.resolutionBaseId ?? parent.id, externals),
+    resolveImport,
   });
 }
+
+/** Vendor the HTTP roots of a transformed project module under the strict upstream policy. */
+export const vendorHostedHttpImports: ReleaseAssetHttpDependencyVendor = async (code, options) => {
+  const specifiers = await readDependencyArtifactModuleSpecifiers({
+    id: "project",
+    code,
+    contentType: "text/javascript",
+  });
+  const entryIds = [
+    ...new Set(specifiers.filter((specifier) => /^(?:https?:)?\/\//i.test(specifier))),
+  ];
+  if (!entryIds.length) return { code, dependencies: [] };
+
+  // Keep the original URL as the executor's lookup key. It rewrites project
+  // imports after collecting the dependencies of every project module.
+  const reactUrls = getReactUrls(options.reactVersion);
+  const resolveImport = (specifier: string, parent: DependencyArtifactSourceModule) =>
+    resolveUpstreamImport(
+      Object.hasOwn(reactUrls, specifier) ? reactUrls[specifier]! : specifier,
+      parent.resolutionBaseId ?? parent.id,
+      [],
+    );
+  const modules = await fetchSourceModules(entryIds, resolveImport, fetch, DEFAULT_LIMITS);
+  const { assets } = await materializeDependencyArtifactEntries({
+    modules,
+    entryIds,
+    maxAssetBytes: DEFAULT_LIMITS.maxAssetBytes,
+    resolveImport,
+  });
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const dependencies = assets.map(({ sourceId, bytes, contentType }) => {
+    if (contentType !== "text/javascript") {
+      throw new DependencyArtifactBuildError(
+        "invalid_root_content_type",
+        "Hosted dependencies must be JavaScript",
+      );
+    }
+    return { specifier: sourceId, manifestKey: sourceId, code: decoder.decode(bytes) };
+  });
+  return { code, dependencies };
+};
 
 function failureCode(error: unknown): string {
   if (error instanceof DependencyArtifactBuildError) return error.failureCode;
