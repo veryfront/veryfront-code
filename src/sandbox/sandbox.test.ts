@@ -6324,6 +6324,18 @@ describe("Sandbox", () => {
       });
       await assertRejects(() => sandbox.checkReadiness(), Error, "Sandbox request failed: 503");
     });
+    it("rejects an oversized 503 body rather than buffering it as a probe result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "running", reason: "x".repeat(9 * 1024) }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "[truncated]");
+    });
     it("rejects a probe answered with another error status", async () => {
       mockFetch([jsonResponse({ ok: false, status: "running", reason: "Gateway" }, 502)]);
       const sandbox = Sandbox.attach({

@@ -25,7 +25,12 @@ import {
   buildSandboxCreateInput,
 } from "./create-input.ts";
 import { INITIALIZATION_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
-import { createSandboxHttpError, withMissingProjectSelectorHint } from "./http-error.ts";
+import {
+  createSandboxHttpError,
+  readSandboxErrorBody,
+  sandboxHttpErrorFromBody,
+  withMissingProjectSelectorHint,
+} from "./http-error.ts";
 import { LazySandbox, type LazySandboxOptions } from "./lazy-sandbox.ts";
 import { fetchSandboxUrl, resolveSandboxApiUrl, resolveSandboxAuthToken } from "./config.ts";
 import {
@@ -773,21 +778,20 @@ async function requestSandboxProbe(
     headers: { Authorization: `Bearer ${authToken}` },
   });
   if (response.ok) return parseSandboxRuntimeCheck(await response.json());
-  if (response.status === 503) {
-    // Read a copy so an unusable body still shapes the transport error from the original.
-    const check = await readSandboxRuntimeCheck(response.clone());
+  // One bounded read serves both outcomes, so a stalling or oversized error body stays bounded.
+  const body = await readSandboxErrorBody(response);
+  if (response.status === 503 && "text" in body && !body.truncated) {
+    const check = decodeSandboxRuntimeCheck(body.text);
     if (check) return check;
   }
-  throw await createSandboxHttpError(response, "Sandbox request failed");
+  throw sandboxHttpErrorFromBody(response.status, "Sandbox request failed", body);
 }
 
 /** Decode a typed probe body, or report none when the payload is not one. */
-async function readSandboxRuntimeCheck(
-  response: Response,
-): Promise<SandboxRuntimeCheck | undefined> {
+function decodeSandboxRuntimeCheck(text: string): SandboxRuntimeCheck | undefined {
   try {
-    return parseSandboxRuntimeCheck(await response.json());
-  } catch (_) {
+    return parseSandboxRuntimeCheck(JSON.parse(text));
+  } catch {
     /* expected: a 503 without a probe body is a transport failure, not a readiness result */
     return undefined;
   }
