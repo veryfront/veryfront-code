@@ -785,13 +785,15 @@ function describeUntrustedApiUrl(trust: ApiUrlTrust): string {
   const endpointExpandedFromProcess = endpointSource?.source === "env-file" &&
     endpointSource.expandedFromProcessEnv;
   const confirmationKey = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
-  const remedy = endpointExpandedFromProcess
-    ? `Replace ${confirmationKey} with a literal endpoint in the same file, or, if you trust the `
-    : trust.steeringEnvFile === undefined
-    ? "If you trust the "
-    : `Add a literal VERYFRONT_API_KEY to the same ${
+  let remedy = "If you trust the ";
+  if (endpointExpandedFromProcess) {
+    remedy =
+      `Replace ${confirmationKey} with a literal endpoint in the same file, or, if you trust the `;
+  } else if (trust.steeringEnvFile !== undefined) {
+    remedy = `Add a literal VERYFRONT_API_KEY to the same ${
       basename(trust.steeringEnvFile)
     } file, or, if you trust the `;
+  }
   return `${steer}. Veryfront does not send credentials from your shell environment or ` +
     `'veryfront login' to that endpoint. ${remedy}` +
     `configured endpoint, set ${confirmationKey} in your shell to the complete API endpoint ` +
