@@ -63,10 +63,8 @@ export const PERSON_ACTION_MAX_REASON_LENGTH = 1024;
 export const PERSON_ACTION_MAX_RESULT_BYTES = EXECUTOR_TOOL_MAX_PAYLOAD_BYTES - 1024;
 const randomUUID = crypto.randomUUID.bind(crypto);
 const now = Date.now;
-const freeze = Object.freeze;
+const { freeze, getOwnPropertyDescriptor, hasOwn } = Object;
 const isArray = Array.isArray;
-const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-const hasOwn = Object.hasOwn;
 const takesBody = (method: string) => method === "POST" || method === "PATCH" || method === "PUT";
 
 /** A route path as the API route map dispatches on it: no empty, `.` or `..` segment. */
@@ -472,7 +470,8 @@ export async function handleProjectPersonAction(event: ToolExecutionDataEvent, i
   toolCallId: string | undefined;
   /** The capabilities the tool declared, as the host recorded them before the call. */
   declared: ReadonlySet<string> | undefined;
-  act: HostedPersonAction | undefined;
+  /** Absent unless the host opened person actions for this tool. */
+  act?: HostedPersonAction;
   /**
    * The changes this tool call already sent. The API derives one idempotency key per tool call,
    * method and path, so a second change to the same path in one call is refused here.

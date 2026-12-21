@@ -108,7 +108,7 @@ describe("project person actions", () => {
     }]);
     assertEquals(f.call!.client.capabilities, ["projects.search"]);
     // The stream notice carries identifiers only, never the request itself.
-    assertEquals(Object.keys(f.published[0]!).sort(), [
+    assertEquals(Object.keys(f.published[0]!).toSorted(), [
       "personActionRequestId",
       "toolCallId",
       "toolName",
@@ -239,7 +239,7 @@ describe("project person actions", () => {
         },
       },
     };
-    await assertRejects(() => handleProjectPersonAction(event, { ...input, act: undefined }));
+    await assertRejects(() => handleProjectPersonAction(event, input));
     await assertRejects(() =>
       handleProjectPersonAction({ ...event, toolCallId: "call-2" }, {
         ...input,
@@ -248,7 +248,7 @@ describe("project person actions", () => {
     );
     assertEquals(reads, 0);
     assertEquals(
-      await handleProjectPersonAction({ type: "other" }, { ...input, act: undefined }),
+      await handleProjectPersonAction({ type: "other" }, input),
       false,
     );
   });

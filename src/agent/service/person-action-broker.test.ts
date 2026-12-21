@@ -165,7 +165,8 @@ describe("managed broker person actions", () => {
     assertEquals(JSON.stringify(outcome).includes("admission-token"), false);
     assertEquals(noCredential.calls, []);
     const malformed = fixture({ respond: () => Response.json({ status: 200 }) });
-    assertEquals((await malformed.admitted()).ok, false);
+    const malformedOutcome = await malformed.admitted();
+    assertEquals(malformedOutcome.ok, false);
   });
 
   it("is opened once per admission writer, and only for a bound one", () => {
