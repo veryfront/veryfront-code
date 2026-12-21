@@ -5250,12 +5250,9 @@ describe("stream first-token timing", () => {
             contextOrFn?: unknown,
             fn?: (span: Span) => T,
           ): T {
-            const callback = typeof optionsOrFn === "function"
-              ? optionsOrFn
-              : typeof contextOrFn === "function"
-              ? contextOrFn as (span: Span) => T
-              : fn!;
-            return callback(span);
+            if (typeof optionsOrFn === "function") return optionsOrFn(span);
+            if (typeof contextOrFn === "function") return (contextOrFn as (span: Span) => T)(span);
+            return fn!(span);
           },
         };
       },
@@ -5302,7 +5299,6 @@ describe("stream first-token timing", () => {
       encoder,
       "text-1",
       { traceSpanName: "chat openai/gpt-5.4" },
-      undefined,
     );
 
     assertFirstTokenTiming(attributes, "legacy");
@@ -5324,7 +5320,6 @@ describe("stream first-token timing", () => {
       encoder,
       "text-1",
       { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
-      undefined,
     );
 
     assertFirstTokenTiming(attributes, "active");
@@ -5347,7 +5342,6 @@ describe("stream first-token timing", () => {
       encoder,
       "text-1",
       { traceSpanName: "chat openai/gpt-5.4" },
-      undefined,
     );
 
     assertFirstTokenTiming(attributes, "legacy reasoning");
@@ -5368,7 +5362,6 @@ describe("stream first-token timing", () => {
       encoder,
       "text-1",
       { traceSpanName: "chat openai/gpt-5.4" },
-      undefined,
     );
 
     assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
