@@ -5,6 +5,7 @@
  * @module react/components/chat/chat/hooks/use-chat-agent
  */
 import * as React from "react";
+import { csrfMutationHeaders } from "#veryfront/security/csrf/browser-mutation-headers.ts";
 import { AGENT_CHECK_HEADER, isAgentNotFoundResponse } from "#veryfront/agent/ag-ui/agent-check.ts";
 import { type AgentMetadata, useAgentMetadata } from "#veryfront/agent/react/use-agent-metadata.ts";
 import { AGENT_NOT_FOUND } from "#veryfront/errors/error-registry/agent.ts";
@@ -38,7 +39,9 @@ async function chatRouteHasNoAgent(api: string, signal: AbortSignal): Promise<bo
     return await isAgentNotFoundResponse(
       await fetch(api, {
         method: "POST",
-        headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
+        headers: csrfMutationHeaders(api, {
+          headers: { accept: "application/json", [AGENT_CHECK_HEADER]: "1" },
+        }),
         signal,
       }),
     );

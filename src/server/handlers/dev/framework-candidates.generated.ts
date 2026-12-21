@@ -11021,6 +11021,7 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "cryptoProvider?.randomUUID",
   "csp-nonce.ts",
   "csrfMutationHeaders",
+  "csrfMutationHeaders(api,",
   "csrfMutationHeaders(endpoint,",
   "csrfMutationHeaders(target,",
   "csrfMutationHeaders(url,",
