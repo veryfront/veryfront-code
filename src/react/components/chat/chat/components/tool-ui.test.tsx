@@ -161,22 +161,23 @@ describe("ToolCall", () => {
     assertEquals(html.includes("npx veryfront integration connect"), false);
   });
 
-  for (const outcome of ["confirmed", "denied", "superseded"] as const) {
+  for (const outcome of ["confirmed", "denied", "superseded", "updated"] as const) {
     it(`only resumes the current local turn after approval (${outcome})`, async () => {
       const { host, restore } = installDom("http://localhost:3000");
       const root = createRoot(host);
       const consent = Promise.withResolvers<Response>();
       const requests: Request[] = [];
       let reloads = 0;
+      let latestReloads = 0;
       installMockFetch((input, init) => {
         requests.push(new Request(new URL(String(input), document.location.href), init));
         return consent.promise;
       });
       try {
-        const render = (messages: ChatContextValue["messages"]) =>
+        const render = (messages: ChatContextValue["messages"], onReload = () => reloads++) =>
           flushSync(() => {
             root.render(
-              <ChatContextProvider value={chatContext({ messages, onReload: () => reloads++ })}>
+              <ChatContextProvider value={chatContext({ messages, onReload })}>
                 <ToolCall tool={authRequiredTool} />
               </ChatContextProvider>,
             );
@@ -196,6 +197,12 @@ describe("ToolCall", () => {
         assertEquals(request.headers.get("X-Veryfront-Integration"), "salesforce");
         assertEquals(request.headers.get("X-Veryfront-Scope"), "user");
         assertEquals(reloads, 0);
+        if (outcome === "updated") {
+          render(
+            [{ id: "original", role: "assistant", metadata: {}, parts: [authRequiredTool] }],
+            () => latestReloads++,
+          );
+        }
         if (outcome === "superseded") {
           render([{
             id: "new",
@@ -208,6 +215,7 @@ describe("ToolCall", () => {
         consent.resolve(new Response(null, { status: outcome === "denied" ? 409 : 204 }));
         await consent.promise;
         assertEquals(reloads, outcome === "confirmed" ? 1 : 0);
+        assertEquals(latestReloads, outcome === "updated" ? 1 : 0);
         if (outcome === "denied") {
           await waitFor(() => host.textContent?.includes("Connection not confirmed") === true);
           assertStringIncludes(

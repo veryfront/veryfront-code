@@ -763,6 +763,10 @@ function isInLatestMessage(
 function LocalConnectCard({ onRetry, ...props }: IntegrationConnectCardProps): React.ReactElement {
   const [state, setState] = React.useState<"command" | "ready" | "pending" | "failed">("command");
   const pending = React.useRef<AbortController | null>(null);
+  const latestRetry = React.useRef(onRetry);
+  React.useLayoutEffect(() => {
+    latestRetry.current = onRetry;
+  });
   React.useLayoutEffect(() => {
     if (
       !isReaderView() && ["localhost", "127.0.0.1", "[::1]"].includes(document.location.hostname)
@@ -799,7 +803,7 @@ function LocalConnectCard({ onRetry, ...props }: IntegrationConnectCardProps): R
       return;
     }
     setState("ready");
-    onRetry?.();
+    latestRetry.current?.();
   }
 
   return (
