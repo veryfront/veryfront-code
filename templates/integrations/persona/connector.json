@@ -117,5 +117,31 @@
       "category": "compliance"
     }
   ],
-  "suggestedWith": ["sharepoint", "jira", "slack"]
+  "suggestedWith": ["sharepoint", "jira", "slack"],
+  "setupGuide": {
+    "title": "Persona setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Create a Persona API key",
+        "description": "In the Persona Dashboard, open API Keys and create a key for the environment you will use. Start with a sandbox key: it reaches sandbox inquiries only, so a wrong tool call cannot touch a real applicant.",
+        "url": "https://docs.withpersona.com/api-reference"
+      },
+      {
+        "step": 2,
+        "title": "Set the API key",
+        "description": "Set PERSONA_API_KEY on the project. Veryfront sends it as an Authorization: Bearer header on every call, so the key alone decides which Persona account and environment the tools reach."
+      },
+      {
+        "step": 3,
+        "title": "Verify access",
+        "description": "Run List Inquiries (read-only). It returns the account's most recent inquiries without changing them."
+      }
+    ],
+    "notes": [
+      "PERSONA_API_KEY is required; without it every tool fails closed.",
+      "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only."
+    ],
+    "documentation": "https://docs.withpersona.com/api-reference"
+  }
 }
