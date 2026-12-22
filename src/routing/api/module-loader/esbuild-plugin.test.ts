@@ -440,13 +440,28 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
             pluginData: undefined,
             suffix: "",
           };
-          const refusal = locked
-            ? (await loadHandler(args) as { errors: Array<{ detail?: unknown }> }).errors[0]?.detail
-            : await assertRejects(
+          let refusal: unknown;
+          if (locked) {
+            const errors =
+              (await loadHandler(args) as { errors: Array<{ text: string; detail?: unknown }> })
+                .errors;
+            // The fetch succeeded; the validator refused the source. Reporting
+            // "Failed to fetch locked remote module" would leave the user with
+            // neither the reason nor the remedy while the capture is suppressed.
+            assertEquals(
+              errors[0]?.text.includes("Use a Map, or a literal key"),
+              true,
+              errors[0]?.text,
+            );
+            assertEquals(errors[0]?.text.includes("Failed to fetch"), false, errors[0]?.text);
+            refusal = errors[0]?.detail;
+          } else {
+            refusal = await assertRejects(
               async () => await loadHandler!(args),
               Error,
               "Use a Map, or a literal key",
             );
+          }
           assertEquals(isApiImportRejection(refusal), true, `locked=${locked}`);
         }
       } finally {
@@ -772,9 +787,12 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
           pluginData: undefined,
           suffix: "",
         });
-        const errors = (result as { errors?: Array<{ text: string }> }).errors;
+        const errors = (result as { errors?: Array<{ text: string; detail?: unknown }> }).errors;
         assertExists(errors?.[0]);
         assertEquals(errors[0].text.includes("Remote import blocked by allow-list"), true);
+        // A redirect to a host outside the allow-list is a deliberate refusal,
+        // not a server fault, so it must carry the classification too.
+        assertEquals(isApiImportRejection(errors[0].detail), true);
         assertEquals(fetchCalls, 1);
       } finally {
         restoreMockFetch();
