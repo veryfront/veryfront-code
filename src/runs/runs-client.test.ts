@@ -148,6 +148,44 @@ function storedSchedule(overrides: Record<string, unknown> = {}) {
 }
 
 describe("VeryfrontRunsClient", () => {
+  for (const kind of ["task", "workflow", "eval"] as const) {
+    it(`preserves custom ${kind} titles on creation, read and list`, async () => {
+      const title = `Named ${kind} run`;
+      const resource = { ...makeRun({ kind }), title };
+      mockFetch([
+        jsonResponse(resource, 202),
+        jsonResponse(resource),
+        jsonResponse({ data: [resource], page_info: { next: null } }),
+      ]);
+      const client = createTestClient();
+      const input = { projectId, name: title };
+      const created = kind === "task"
+        ? await client.createTaskRun({ ...input, target: "task:sync-data" })
+        : kind === "workflow"
+        ? await client.createWorkflowRun({
+          ...input,
+          workflowId: "content-pipeline",
+          target: "workflow:content-pipeline",
+        })
+        : await client.createEvalRun({ ...input, target: "eval:quality" });
+      assertEquals((jsonBody(0) as { title?: string }).title, title);
+      assert("title" in created.run);
+      assertEquals(created.run.title, title);
+      const read = await client.get(resource.id);
+      assertEquals("title" in read && read.title, title);
+      const listed = await client.list();
+      assertEquals("title" in listed.data[0]! && listed.data[0]!.title, title);
+    });
+  }
+
+  it("preserves an omitted or cleared title on compatibility reads", async () => {
+    for (const title of [undefined, null, ""] as const) {
+      mockFetch([jsonResponse({ ...makeRun(), title })]);
+      const read = await createTestClient().get("11111111-1111-4111-8111-111111111111");
+      assertEquals("title" in read ? read.title : undefined, title);
+    }
+  });
+
   it("preserves canonical credential provenance and historical missing triggers", async () => {
     for (
       const [trigger, expected] of [
