@@ -352,9 +352,12 @@ export async function executeLoopNodeStrategy(
         createdAt: new Date(),
         sourceIntegrationPolicy: captureWorkflowSourceIntegrationPolicy(),
       },
-      resumingIterationNodeStates
-        ? { resumeWaitBoundaryNodeStates: resumingIterationNodeStates }
-        : undefined,
+      {
+        iteration,
+        ...(resumingIterationNodeStates
+          ? { resumeWaitBoundaryNodeStates: resumingIterationNodeStates }
+          : {}),
+      },
     );
     runtime.abortSignal?.throwIfAborted();
 

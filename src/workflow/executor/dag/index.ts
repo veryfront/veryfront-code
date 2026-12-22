@@ -2425,6 +2425,12 @@ export class DAGExecutor {
         "workflow.run_id": scope.rootRunId,
         "workflow.node.id": nodeId,
         "workflow.node.type": node.config.type,
+        ...(scope.traceAttempt === undefined
+          ? {}
+          : { "workflow.node.attempt": scope.traceAttempt }),
+        ...(scope.traceIteration === undefined
+          ? {}
+          : { "workflow.node.iteration": scope.traceIteration }),
       },
       {
         errorStatus: () => new Error(`Node "${nodeId}" failed`),
@@ -2462,11 +2468,13 @@ export class DAGExecutor {
       };
     }
 
-    const scopeForAttempt = (attempt: number): ExecutionScope =>
-      attempt === 1 ? scope : {
-        ...scope,
-        executionPath: [...scope.executionPath, JSON.stringify(["retry", attempt])],
-      };
+    const scopeForAttempt = (attempt: number): ExecutionScope => ({
+      ...scope,
+      ...(config.retry ? { traceAttempt: attempt } : {}),
+      executionPath: attempt === 1
+        ? scope.executionPath
+        : [...scope.executionPath, JSON.stringify(["retry", attempt])],
+    });
 
     switch (config.type) {
       case "step":
@@ -2608,7 +2616,8 @@ export class DAGExecutor {
                     nodes,
                     run,
                     {
-                      ...scope,
+                      ...scopeForAttempt(attempt),
+                      traceIteration: options?.iteration,
                       rootKeyspace: false,
                       executionPath: [
                         ...scopeForAttempt(attempt).executionPath,

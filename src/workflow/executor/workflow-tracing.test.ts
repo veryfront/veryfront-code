@@ -5,7 +5,7 @@ import type { Tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { MemoryBackend } from "../backends/memory.ts";
 import { DAGExecutor } from "./dag/index.ts";
-import { map, parallel, step, subWorkflow, workflow } from "../dsl/index.ts";
+import { loop, map, parallel, step, subWorkflow, workflow } from "../dsl/index.ts";
 import { StepExecutor } from "./step-executor.ts";
 import { WorkflowExecutor } from "./workflow-executor.ts";
 import type { WorkflowNode, WorkflowRun } from "../types.ts";
@@ -634,6 +634,88 @@ describe("workflow/executor tracing", () => {
       assertEquals(retryEvent.attributes?.["workflow.node.attempt"], 1);
       assertEquals(retryEvent.attributes?.["workflow.node.error"], undefined);
       assertEquals(retryEvent.attributes?.["workflow.node.error_type"], "Error");
+    } finally {
+      await tracing.dispose();
+    }
+  });
+
+  for (const succeeds of [false, true]) {
+    it(`identifies composite retry children when retries ${succeeds ? "succeed" : "exhaust"}`, async () => {
+      const tracing = installRealTracing();
+      try {
+        let calls = 0;
+        const secret = "private-retry-payload";
+        const executor = new WorkflowExecutor({
+          backend: new MemoryBackend(),
+          enableLocking: false,
+        });
+        executor.register(
+          workflow({
+            id: "identity-retry",
+            steps: [parallel("fan", [step("body", {
+              tool: createTool("body", () => {
+                calls++;
+                if (!succeeds || calls < 3) throw new Error(secret);
+                return { ok: true };
+              }),
+            })], { retry: { maxAttempts: 3, backoff: "fixed", initialDelay: 1 } })],
+          }).definition,
+        );
+        const handle = await executor.start("identity-retry", {});
+        await handle.settled();
+        await tracing.provider.forceFlush();
+        const spans = tracing.exporter.getFinishedSpans();
+        const children = spans.filter((span) => span.name === "workflow.node fan/body");
+        assertEquals(calls, 3);
+        assertEquals(children.map((span) => span.attributes["workflow.node.attempt"]), [1, 2, 3]);
+        assertEquals(children.map((span) => span.attributes["workflow.node.attempts"]), [1, 1, 1]);
+        assertEquals(children.map((span) => span.status.code), [
+          SpanStatusCode.ERROR,
+          SpanStatusCode.ERROR,
+          succeeds ? SpanStatusCode.UNSET : SpanStatusCode.ERROR,
+        ]);
+        for (const child of children) {
+          assertEquals(child.attributes["workflow.run_id"], handle.runId);
+        }
+        assertSpanDoesNotContain(spans, secret);
+      } finally {
+        await tracing.dispose();
+      }
+    });
+  }
+
+  it("keeps map names and identifies loop iterations without leaking identity to siblings", async () => {
+    const tracing = installRealTracing();
+    try {
+      const executor = new WorkflowExecutor({ backend: new MemoryBackend(), enableLocking: false });
+      const body = () => step("body", { tool: createTool("body", () => ({ ok: true })) });
+      executor.register(
+        workflow({
+          id: "identity-fanout",
+          steps: [
+            map("each", { items: [1, 2, 3], processor: body() }),
+            loop("cycle", { while: (_context, state) => state.iteration < 3, steps: [body()] }),
+            step("after", { tool: createTool("after", () => ({})) }),
+          ],
+        }).definition,
+      );
+      const handle = await executor.start("identity-fanout", {});
+      await handle.settled();
+      await tracing.provider.forceFlush();
+      const spans = tracing.exporter.getFinishedSpans();
+      for (let index = 0; index < 3; index++) {
+        const child = byName(spans, `workflow.node each_${index}`);
+        assertExists(child);
+        assertEquals(child.attributes["workflow.node.index"], undefined);
+        assertEquals(child.attributes["workflow.node.iteration"], undefined);
+        assertEquals(child.attributes["workflow.node.attempt"], undefined);
+      }
+      const iterations = spans.filter((span) => span.name === "workflow.node cycle/body");
+      assertEquals(iterations.map((span) => span.attributes["workflow.node.iteration"]), [0, 1, 2]);
+      const after = byName(spans, "workflow.node after");
+      assertExists(after);
+      assertEquals(after.attributes["workflow.node.iteration"], undefined);
+      assertEquals(after.attributes["workflow.node.attempt"], undefined);
     } finally {
       await tracing.dispose();
     }
