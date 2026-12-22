@@ -122,6 +122,9 @@ const FIRST_PROGRESS_TIMEOUT_CODE = "FIRST_PROGRESS_TIMEOUT";
 const SEMANTIC_IDLE_TIMEOUT_CODE = "SEMANTIC_IDLE_TIMEOUT";
 const FIRST_PROGRESS_TIMEOUT_MESSAGE = "Provider did not produce semantic progress";
 
+/** Data part carrying a tool call's input activity status. */
+const TOOL_CALL_STATUS_PART_TYPE = "data-tool-call-status";
+
 /** Curated public event for a provider stream that never produced output. */
 function resolveProviderFirstProgressTimeout(
   error: unknown,
@@ -134,6 +137,17 @@ function resolveProviderFirstProgressTimeout(
 type TraceAttributePrimitive = string | number | boolean;
 type TraceAttributeValue = TraceAttributePrimitive | readonly TraceAttributePrimitive[];
 
+/**
+ * Tool input activity a `data-tool-call-status` part reports.
+ *
+ * `withToolInputStatusTransitions` injects these parts from `tool-input-start`
+ * and `tool-input-delta`, upstream of this handler's own tool-call tracking.
+ */
+export interface StreamingToolCallInputStatus {
+  toolCallName: string | null;
+  status: "pending_input" | "streaming_input";
+}
+
 export interface StreamingToolCall {
   id: string;
   name: string;
@@ -143,6 +157,8 @@ export interface StreamingToolCall {
   inputAvailable?: boolean;
   providerExecuted?: boolean;
   dynamic?: boolean;
+  /** Latest input status held back until this call's start is announced. */
+  pendingInputStatus?: StreamingToolCallInputStatus;
 }
 
 export interface StreamingToolResult {
@@ -398,6 +414,9 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
  * render. Such a call has no superseding name to wait for: the event that
  * would carry one never arrived, and `inputAvailable` stays false, which is
  * what makes that terminal path reachable at all.
+ *
+ * A tool input status held while the start was withheld is replayed last, so
+ * the status always follows the call it describes.
  */
 export function announceStreamedToolCallInput(
   controller: ReadableStreamDefaultController,
@@ -431,6 +450,53 @@ export function announceStreamedToolCallInput(
   }
 
   toolCall.inputAnnounced = true;
+
+  const heldStatus = toolCall.pendingInputStatus;
+  if (heldStatus) {
+    delete toolCall.pendingInputStatus;
+    sendToolCallInputStatus(controller, encoder, toolCall.id, {
+      ...heldStatus,
+      toolCallName: toolCall.name,
+    });
+  }
+}
+
+/** Send one tool input status to the client as the data part it arrived as. */
+function sendToolCallInputStatus(
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+  toolCallId: string,
+  status: StreamingToolCallInputStatus,
+): void {
+  sendSSE(controller, encoder, {
+    type: TOOL_CALL_STATUS_PART_TYPE,
+    data: {
+      toolCallId,
+      toolCallName: status.toolCallName,
+      status: status.status,
+    },
+  });
+}
+
+/**
+ * Read a `data-tool-call-status` part's payload, or null when it names no call.
+ *
+ * The part is injected upstream of this handler, so its shape is validated here
+ * rather than trusted.
+ */
+function readToolCallInputStatus(
+  part: RuntimeStreamPart,
+): (StreamingToolCallInputStatus & { toolCallId: string }) | null {
+  const data = "data" in part ? part.data : undefined;
+  if (!isRecord(data)) return null;
+  const { toolCallId, toolCallName, status } = data;
+  if (typeof toolCallId !== "string" || toolCallId.length === 0) return null;
+  if (status !== "pending_input" && status !== "streaming_input") return null;
+  return {
+    toolCallId,
+    toolCallName: typeof toolCallName === "string" ? toolCallName : null,
+    status,
+  };
 }
 
 export interface StreamingReasoningPart {
@@ -1566,6 +1632,41 @@ export function processStreamInternal(
 
         const typedPart = part as RuntimeStreamPart;
 
+        // A tool input status names a call whose `tool-input-start` is still
+        // buffered: the start is withheld until the call commits, and a
+        // suppressed call never reaches the client at all. Forwarding the
+        // status regardless made it the only trace of a call the stream then
+        // abandoned — a durable TOOL_CALL_STATUS_CHANGED with no
+        // TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END or TOOL_CALL_RESULT
+        // beside it (veryfront-issue-inbox#5954). Hold it on the call instead
+        // and let `announceStreamedToolCallInput` replay it, so a status never
+        // precedes the call it describes and a call that never surfaces
+        // reports no status either.
+        if (typedPart.type === TOOL_CALL_STATUS_PART_TYPE) {
+          const inputStatus = readToolCallInputStatus(typedPart);
+          if (!inputStatus || suppressedToolCallIds.has(inputStatus.toolCallId)) {
+            continue;
+          }
+          const trackedToolCall = state.toolCalls.get(inputStatus.toolCallId);
+          if (!trackedToolCall) {
+            continue;
+          }
+          if (trackedToolCall.inputAnnounced !== true) {
+            trackedToolCall.pendingInputStatus = {
+              toolCallName: inputStatus.toolCallName,
+              status: inputStatus.status,
+            };
+            continue;
+          }
+          sendToolCallInputStatus(
+            controller,
+            encoder,
+            inputStatus.toolCallId,
+            inputStatus,
+          );
+          continue;
+        }
+
         if (typedPart.type.startsWith("data-")) {
           sendSSE(controller, encoder, {
             type: typedPart.type,
@@ -1774,6 +1875,8 @@ export function processStreamInternal(
               id: toolId,
               name: typedPart.toolName,
               arguments: resolvedArguments,
+              inputDeltas: previous?.inputDeltas ?? [],
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic,
@@ -1831,6 +1934,7 @@ export function processStreamInternal(
               arguments: resolvedArguments,
               inputDeltas: previous?.inputDeltas ?? [],
               inputAnnounced: previous?.inputAnnounced ?? false,
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic: typedPart.dynamic,
