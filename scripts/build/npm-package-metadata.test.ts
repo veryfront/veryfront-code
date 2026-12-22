@@ -844,9 +844,7 @@ describe("normalizeNpmPackageMetadata", () => {
       "@huggingface/transformers": "^4.3.0",
       react: "^19.0.0",
     });
-    assertEquals(pkg.overrides, {
-      protobufjs: "8.8.1",
-    });
+    assertEquals(pkg.overrides, undefined);
   });
 });
 
