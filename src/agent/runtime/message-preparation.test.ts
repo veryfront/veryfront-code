@@ -1061,7 +1061,7 @@ for (
     ["document.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
     ["archive.zip", "application/zip"],
     ["memo.mp3", "audio/mpeg"],
-  ]
+  ] as const
 ) {
   for (const historical of [false, true]) {
     Deno.test(`remote upload reference survives provider serialization: ${filename}, history=${historical}`, async () => {

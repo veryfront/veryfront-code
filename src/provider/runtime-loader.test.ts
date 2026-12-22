@@ -718,7 +718,7 @@ Deno.test("native Chat Completions inline PDF capability normalizes data and fil
     const [filename, expected] of [["/private/reports/document.pdf", "document.pdf"], [
       undefined,
       "document.pdf",
-    ]]
+    ]] as const
   ) {
     const messages = toOpenAICompatibleMessages([{
       role: "user",
