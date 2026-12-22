@@ -2734,6 +2734,93 @@ describe("Renderer release asset cache isolation", () => {
     assertEquals(renderCalls, 1);
   });
 
+  it("cancels an abandoned cacheable render before a later caller can inherit its deadline", async () => {
+    using time = new FakeTime();
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    const caller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const gates = [Promise.withResolvers<RenderResult>(), Promise.withResolvers<RenderResult>()];
+    const signals: AbortSignal[] = [];
+    const requestSignals: AbortSignal[] = [];
+    const availableBefore = renderSemaphore.available;
+    const ctx = makeRenderContext();
+    const activeBefore = projectRenderCounts.get(ctx.projectId) ?? 0;
+    const options = {
+      cacheKey: "abandoned-render",
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: {
+          renderPage: (slug: string, options?: RenderOptions) => Promise<RenderResult>;
+        };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: (_slug, options) => {
+          const gate = gates[signals.length]!;
+          signals.push(options!.abortSignal!);
+          requestSignals.push(options!.request!.signal);
+          options!.abortSignal!.addEventListener("abort", () => {
+            gate.reject(options!.abortSignal!.reason);
+          }, { once: true });
+          started.resolve();
+          return gate.promise;
+        },
+      },
+    });
+
+    const abandoned = renderer.renderPage("/abandoned", ctx, {
+      ...options,
+      request: new Request("https://example.com/abandoned", { signal: caller.signal }),
+    });
+    const reason = new Error("original caller disconnected");
+    const rejected = assertRejects(() => abandoned, Error, reason.message);
+    try {
+      await started.promise;
+      await time.tickAsync(40_000);
+      caller.abort(reason);
+      await rejected;
+      await time.tickAsync(0);
+
+      assertEquals(signals[0]?.aborted, true);
+      assertEquals(signals[0]?.reason, reason);
+      assertEquals(requestSignals[0]?.aborted, true);
+      assertEquals(projectRenderCounts.get(ctx.projectId) ?? 0, activeBefore);
+      assertEquals(renderSemaphore.available, availableBefore);
+
+      const later = renderer.renderPage("/abandoned", ctx, {
+        ...options,
+        request: new Request("https://example.com/abandoned"),
+      });
+      await time.tickAsync(0);
+      assertEquals(signals.length, 2);
+      // Cross the abandoned operation's deadline while the replacement is still live.
+      await time.tickAsync(20_001);
+      assertEquals(signals[1]?.aborted, false);
+      gates[1]!.resolve({
+        html: "<html>replacement</html>",
+        frontmatter: {},
+        headings: [],
+        stream: null,
+      });
+      assertEquals((await later).html, "<html>replacement</html>");
+      assertEquals(projectRenderCounts.get(ctx.projectId) ?? 0, activeBefore);
+      assertEquals(renderSemaphore.available, availableBefore);
+    } finally {
+      for (const gate of gates) {
+        gate.resolve({ html: "", frontmatter: {}, headings: [], stream: null });
+      }
+      await time.tickAsync(0);
+      await abandoned.catch(() => {});
+    }
+  });
+
   it("rebinds the sealed cache nonce to each caller's own response nonce", async () => {
     const projectId = `nonce-project-${crypto.randomUUID()}`;
     const ctx = {

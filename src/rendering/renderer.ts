@@ -86,7 +86,11 @@ import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrat
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
-import { Singleflight, SingleflightFollowerLimitError } from "#veryfront/utils/singleflight.ts";
+import {
+  Singleflight,
+  type SingleflightControl,
+  SingleflightFollowerLimitError,
+} from "#veryfront/utils/singleflight.ts";
 import {
   acquireProjectSlot,
   projectRenderCounts,
@@ -360,7 +364,7 @@ export class Renderer {
    */
   private renderFlight = new Singleflight<CachedRenderData>();
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
-  private renderFlightAdmissions = new Map<string, RenderAdmission>();
+  private renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
@@ -897,11 +901,14 @@ export class Renderer {
     const effectiveKey = cacheKey ?? crypto.randomUUID();
     const flightKey = this.getSingleflightKey(effectiveKey, ctx, options?.colorScheme);
     const isFollower = cacheKey !== null ? this.renderFlight.has(flightKey) : false;
-    const leaderAdmission = isFollower ? this.renderFlightAdmissions.get(flightKey) : admission;
+    const leaderAdmission = isFollower
+      ? this.renderFlightAdmissions.get(flightKey)?.admission
+      : admission;
 
-    const runRender = async () => {
+    const runRender = async (control?: SingleflightControl) => {
+      const flightAdmission = { admission };
       if (cacheKey !== null) {
-        this.renderFlightAdmissions.set(flightKey, admission);
+        this.renderFlightAdmissions.set(flightKey, flightAdmission);
       }
       try {
         return await this.runRenderWithCapacity(
@@ -910,7 +917,7 @@ export class Renderer {
           options,
           startTime,
           cacheKey,
-          callerSignal,
+          control?.signal ?? callerSignal,
           admission,
         );
       } catch (error) {
@@ -925,7 +932,7 @@ export class Renderer {
       } finally {
         if (
           cacheKey !== null &&
-          this.renderFlightAdmissions.get(flightKey) === admission
+          this.renderFlightAdmissions.get(flightKey) === flightAdmission
         ) {
           this.renderFlightAdmissions.delete(flightKey);
         }
@@ -938,6 +945,7 @@ export class Renderer {
         ? await this.renderFlight.do(flightKey, runRender, {
           maxFollowers: RENDER_SINGLEFLIGHT_MAX_FOLLOWERS,
           signal: callerSignal,
+          cancelWhenUnobserved: true,
         })
         : await runRender();
     } catch (error) {
@@ -1067,7 +1075,7 @@ export class Renderer {
     admission: RenderAdmission,
   ): Promise<CachedRenderData> {
     const admissionStartedAt = performance.now();
-    const admissionSignal = cacheKey === null ? callerSignal : undefined;
+    const admissionSignal = callerSignal;
     const waitForCapacity = admission === "foreground";
     const projectAcquired = await acquireProjectSlot(ctx.projectId, {
       wait: waitForCapacity,
@@ -1179,7 +1187,7 @@ export class Renderer {
         RENDER_PIPELINE_TIMEOUT_MS,
         `Render pipeline for ${ctx.projectId}:${slug}`,
         {
-          signal: cacheKey === null ? callerSignal : undefined,
+          signal: callerSignal,
           onAbort: (reason) => renderAbortController.abort(reason),
           onTimeout: (error) => renderAbortController.abort(error),
         },
