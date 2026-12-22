@@ -14,6 +14,7 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { saveSharedProjectAssociation } from "../../../../cli/shared/project-link.ts";
 import { applyRuntimeAuthContext } from "../../../../cli/shared/runtime-auth.ts";
 import { parse } from "#veryfront/compat/std/dotenv.ts";
+import { __resetEnvLoaderForTests, loadAdditionalEnv } from "#veryfront/utils/env-loader.ts";
 
 it("persists only association while preserving existing configuration", async () => {
   const directory = await makeTempDirWithOptions();
@@ -471,3 +472,84 @@ it("keeps an own key direct when a stored Veryfront login exists", async () => {
     await Deno.remove(directory, { recursive: true });
   }
 });
+
+it("persists local mode over a blank service layer in .env", async () => {
+  const directory = await makeTempDirWithOptions();
+  const saved = ["OPENAI_API_KEY", "VERYFRONT_SERVICE_LAYER"].map((name) =>
+    [name, getEnv(name)] as const
+  );
+  try {
+    deleteEnv("VERYFRONT_SERVICE_LAYER");
+    await Deno.writeTextFile(`${directory}/.env`, "VERYFRONT_SERVICE_LAYER=\n");
+    await chooseCloudProject(
+      directory,
+      (question) =>
+        Promise.resolve(
+          question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+        ),
+      {
+        promptForEnvVars: () =>
+          Promise.resolve({
+            envContent: "",
+            envExampleContent: "",
+            values: { OPENAI_API_KEY: "<API_KEY>" },
+          }),
+      },
+    );
+    assertEquals(
+      parse(await Deno.readTextFile(`${directory}/.env`)).VERYFRONT_SERVICE_LAYER,
+      "local",
+    );
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    _resetEnvironmentConfig();
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+for (const origin of ["env-file", "shell"]) {
+  it(`choosing Cloud removes a saved own-key local mode (${origin} value)`, async () => {
+    const previous = getEnv("VERYFRONT_SERVICE_LAYER");
+    try {
+      await withCloudSetup(async (directory) => {
+        await Deno.writeTextFile(
+          `${directory}/.env`,
+          "APP_NAME=demo\nVERYFRONT_SERVICE_LAYER=local\n",
+        );
+        deleteEnv("VERYFRONT_SERVICE_LAYER");
+        if (origin === "env-file") await loadAdditionalEnv({ cwd: directory });
+        else setEnv("VERYFRONT_SERVICE_LAYER", "local");
+        await withMockFetch(
+          (() =>
+            Promise.resolve(Response.json({ id: "cloud-new" }, { status: 201 }))) as typeof fetch,
+          async () => {
+            const answers: Record<string, string> = {
+              "How should your agent get a model?": "cloud",
+              "Choose a cloud project:": "new",
+            };
+            const choice = await chooseCloudProject(
+              directory,
+              (question) => Promise.resolve(answers[question] ?? null),
+              { quiet: true },
+            );
+            assertEquals(choice, "linked");
+          },
+        );
+        assertEquals(await Deno.readTextFile(`${directory}/.env`), "APP_NAME=demo\n");
+        // The file's value is undone now; a value the shell exported stays.
+        assertEquals(
+          getEnv("VERYFRONT_SERVICE_LAYER"),
+          origin === "shell" ? "local" : undefined,
+        );
+      });
+    } finally {
+      if (previous === undefined) deleteEnv("VERYFRONT_SERVICE_LAYER");
+      else setEnv("VERYFRONT_SERVICE_LAYER", previous);
+      deleteEnv("APP_NAME");
+      __resetEnvLoaderForTests();
+    }
+  });
+}

@@ -12,13 +12,50 @@ import { reserveProjectSlug } from "./reserve-slug.ts";
 import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
 import { join } from "veryfront/platform/path";
 import { parse } from "#veryfront/compat/std/dotenv.ts";
-import { getEnv, setEnv } from "#cli/process-env";
+import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
+import { getEnvSource } from "veryfront/utils/env-loader";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { promptForEnvVars } from "../utils/env-prompt.ts";
 import { PROVIDER_KEY_ENV_NAMES } from "./inference-setup.ts";
 import { select } from "../utils/terminal-select.ts";
 
 const SERVICE_LAYER_ENV = "VERYFRONT_SERVICE_LAYER";
+/** The line My own key saves; choosing Cloud later removes exactly this line. */
+const SAVED_LOCAL_SERVICE_LAYER = `${SERVICE_LAYER_ENV}=local`;
+
+/** The project's `.env`; `linked` when it is a symbolic link, which is never written through. */
+async function readProjectEnv(
+  projectDir: string,
+): Promise<{ path: string; content: string; linked: boolean }> {
+  const path = join(projectDir, ".env");
+  try {
+    if ((await lstat(path)).isSymlink) return { path, content: "", linked: true };
+    return { path, content: await readTextFile(path), linked: false };
+  } catch (error) {
+    if (!isNotFoundError(error)) throw error;
+    return { path, content: "", linked: false };
+  }
+}
+
+/**
+ * Undo an earlier My own key choice once the project is linked to Cloud. A
+ * service layer set any other way (the shell or another spelling) is the
+ * developer's explicit override and stays.
+ */
+async function clearSavedLocalServiceLayer(projectDir: string): Promise<void> {
+  const { path, content, linked } = await readProjectEnv(projectDir);
+  if (linked) return;
+  const lines = content.split("\n");
+  const kept = lines.filter((line) => line.trim() !== SAVED_LOCAL_SERVICE_LAYER);
+  if (kept.length === lines.length) return;
+  await writeTextFile(path, kept.join("\n"));
+  if (
+    getEnvSource(SERVICE_LAYER_ENV).source === "env-file" && getEnv(SERVICE_LAYER_ENV) === "local"
+  ) {
+    deleteEnv(SERVICE_LAYER_ENV);
+    refreshEnvironmentConfig();
+  }
+}
 
 /**
  * How the reader answered: linked a project, declined Cloud, or dismissed a
@@ -63,16 +100,8 @@ export async function chooseCloudProject(
       { value: "MISTRAL_API_KEY", label: "Mistral" },
     ], 0);
     if (!name || !PROVIDER_KEY_ENV_NAMES.some((key) => key === name)) return "cancelled";
-    const path = join(projectDir, ".env");
-    let content = "";
-    try {
-      if ((await lstat(path)).isSymlink) {
-        throw new Error("Cannot write a model key through a .env symbolic link.");
-      }
-      content = await readTextFile(path);
-    } catch (error) {
-      if (!isNotFoundError(error)) throw error;
-    }
+    const { path, content, linked } = await readProjectEnv(projectDir);
+    if (linked) throw new Error("Cannot write a model key through a .env symbolic link.");
     const defined = parse(content);
     const existing = defined[name];
     const result = await (options.promptForEnvVars ?? promptForEnvVars)([{
@@ -88,7 +117,7 @@ export async function chooseCloudProject(
     // Quote the key so dotenv never treats its characters as comments or interpolation.
     const lines = [
       ...(existing ? [] : [`${name}=${JSON.stringify(value)}`]),
-      ...(defined[SERVICE_LAYER_ENV] === undefined ? [`${SERVICE_LAYER_ENV}=local`] : []),
+      ...(defined[SERVICE_LAYER_ENV]?.trim() ? [] : [SAVED_LOCAL_SERVICE_LAYER]),
     ];
     if (lines.length) {
       const separator = content && !content.endsWith("\n") ? "\n" : "";
@@ -165,6 +194,7 @@ export async function chooseCloudProject(
   }
   await persistProjectLink(projectDir, config, project);
   await saveSharedProjectAssociation(projectDir, project.slug, config.apiUrl);
+  await clearSavedLocalServiceLayer(projectDir);
   if (!options.quiet) {
     console.log(
       `  ✓ Linked local project to cloud project ${project.slug}. npm run dev syncs source automatically; veryfront push syncs without starting dev.`,
