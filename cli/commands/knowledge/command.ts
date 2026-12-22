@@ -26,6 +26,7 @@ import {
 } from "../uploads/command.ts";
 import { putBinaryKnowledgeAsset } from "./binary-assets.ts";
 import {
+  deleteRemoteFile,
   type PublishedFileReceipt,
   putRemoteFileFromLocal,
   readRemoteFileIfExists,
@@ -50,6 +51,12 @@ import {
   type KnowledgeSourcePart,
   planKnowledgeSourceParts,
 } from "./source-parts.ts";
+import {
+  guardQueuedPart,
+  type ObsoleteKnowledgePart,
+  readPublishedKnowledgeResource,
+  retireObsoleteKnowledgeParts,
+} from "./retire-parts.ts";
 import { classifyKnowledgeDirectoryPath, classifyKnowledgeSourcePath } from "./source-policy.ts";
 import {
   isOkfTextCompanion,
@@ -1063,6 +1070,16 @@ export async function ingestResolvedSources(
     readRemoteKnowledgeFile?: (
       remotePath: string,
     ) => Promise<{ content: string; versionId?: string } | undefined>;
+    /**
+     * Deletes a published knowledge document at an expected version, to retire
+     * a part document a source no longer needs. Writes and deletes travel the
+     * same project file API under the same credential, so retiring widens no
+     * scope, and the expected version keeps it from deleting a newer write.
+     */
+    deleteRemoteKnowledgeFile?: (
+      remotePath: string,
+      expected: { versionId: string },
+    ) => Promise<void>;
     indexKnowledgeDocument?: (
       input: IndexKnowledgeDocumentInput,
     ) => Promise<CanonicalKnowledgeIndexReceipt>;
@@ -1098,12 +1115,13 @@ export async function ingestResolvedSources(
   }
   // Local originals stored in project uploads; only `resource` changes, the source key stays.
   const originalResources = new Map<KnowledgeSource, string>();
+  const publishedResources = new Map<KnowledgeSource, string>();
   const parserSourceFields = (source: KnowledgeSource) => {
     const identity = commandHelpers.buildKnowledgeIngestIdentity(source);
     return {
       slug: options.slug,
       sourceName: commandHelpers.buildKnowledgeSourceFileName(source),
-      resource: originalResources.get(source) ??
+      resource: publishedResources.get(source) ?? originalResources.get(source) ??
         (canonicalRoot ? identity.resource : commandHelpers.buildKnowledgeResource(source)),
       sourceKey: identity.sourceKey,
       sourceKind: source.kind,
@@ -1162,12 +1180,87 @@ export async function ingestResolvedSources(
     });
   };
 
+  /** Whether this run publishes the source as the canonical document it may split. */
+  const splitsIntoParts = (
+    source: KnowledgeSource,
+    storageKind: KnowledgeParserResult["storage_kind"],
+  ): boolean =>
+    canonicalRoot && okfRelativePaths.get(source) === undefined && storageKind !== "binary";
+
+  /**
+   * Retires the part documents an earlier ingest of this source published beyond
+   * the parts it needs now, and reports each one.
+   *
+   * A run whose deps cannot resolve, read or delete remote documents retires
+   * nothing: it has no remote scope to find a previous split in.
+   */
+  const retireKnowledgeParts = async (input: {
+    firstPublication: PublishedFileReceipt;
+    rootPath: string;
+    /** The source's own identity. A part's fragment names a part, not the source. */
+    parserFields: ReturnType<typeof parserSourceFields>;
+    partCount: number;
+    sourceName: string;
+    sourceType: string;
+    index: number;
+  }): Promise<ObsoleteKnowledgePart[]> => {
+    const findSource = deps.findRemoteKnowledgeSource;
+    const readRemoteFile = deps.readRemoteKnowledgeFile;
+    const deleteDocument = deps.deleteRemoteKnowledgeFile;
+    if (!findSource || !readRemoteFile || !deleteDocument) return [];
+    return await retireObsoleteKnowledgeParts({
+      firstPublication: input.firstPublication,
+      rootPath: input.rootPath,
+      resource: input.parserFields.resource,
+      legacySource: input.parserFields.sourceReference,
+      sourceKey: input.parserFields.sourceKey,
+      partCount: input.partCount,
+      findSource,
+      readRemoteFile,
+      deleteRemoteFile: deleteDocument,
+      ...(deps.signal ? { signal: deps.signal } : {}),
+      onRetired: (part) =>
+        deps.eventLogger?.info("Knowledge part retired", {
+          phase: "part_retired",
+          progress_current: input.index + 1,
+          progress_total: sources.length,
+          source_ordinal: input.index + 1,
+          source_count: sources.length,
+          source_type: input.sourceType,
+          source_name: input.sourceName,
+          remote_path: part.remotePath,
+          part: part.part,
+          part_count: input.partCount,
+        }),
+    });
+  };
+
   // A source that needs more chunks than one atomic index request allows is
   // published as several part documents. Each part follows its source in the
   // queue and publishes and indexes on its own.
   const queue: Array<
     { source: KnowledgeSource; index: number; document?: KnowledgeIngestDocument }
   > = sources.map((source, index) => ({ source, index }));
+
+  /**
+   * Drops the parts of this source still queued behind a document that failed.
+   *
+   * Retirement finds a previous split by probing its part positions in order and
+   * stops at the first one this source has no document for, so a hole in the
+   * published parts hides every part behind it from a later, shorter ingest.
+   * Publishing part 3 after part 2 failed opens exactly that hole, and the run
+   * reports success while part 3 keeps answering. Stopping the source at its
+   * first failure leaves a contiguous run instead, which the next ingest of this
+   * source finds whole. The other sources stay queued and are ingested as usual.
+   */
+  const dropRemainingParts = (position: number, index: number): void => {
+    let next = position + 1;
+    while (next < queue.length && queue[next]!.index === index) next++;
+    queue.splice(position + 1, next - position - 1);
+  };
+
+  // Parts are contiguous in the queue. Every source starts with a new part 1.
+  let firstPublication: PublishedFileReceipt | undefined;
   for (let position = 0; position < queue.length; position++) {
     const { source, index } = queue[position]!;
     // Set once a source turns out to need parts, so that part 1 reports its own position too.
@@ -1190,6 +1283,38 @@ export async function ingestResolvedSources(
           `Could not upload the original to ${uploadPath}: ${getErrorMessage(error)}`,
           "upload_error",
         );
+        dropRemainingParts(position, index);
+        continue;
+      }
+    }
+    // Part keys derive from the resource, so keep a local source's established
+    // resource even when this invocation changes whether it uploads originals.
+    if (
+      !document && canonicalRoot && source.kind === "local" && !options.okfBundle &&
+      deps.findRemoteKnowledgeSource && deps.readRemoteKnowledgeFile
+    ) {
+      try {
+        const fields = parserSourceFields(source);
+        const previousResource = await readPublishedKnowledgeResource({
+          rootPath,
+          resource: fields.resource,
+          legacySource: fields.sourceReference,
+          sourceKey: fields.sourceKey,
+          findSource: deps.findRemoteKnowledgeSource,
+          readRemoteFile: deps.readRemoteKnowledgeFile,
+          signal: deps.signal,
+        });
+        if (previousResource) publishedResources.set(source, previousResource);
+      } catch (error) {
+        deps.signal?.throwIfAborted();
+        recordSourceFailure(
+          source,
+          buildSourceReference(source),
+          index,
+          getErrorMessage(error),
+          "retire_error",
+        );
+        dropRemainingParts(position, index);
         continue;
       }
     }
@@ -1265,10 +1390,7 @@ export async function ingestResolvedSources(
       }
       // The chunk cap applies to the canonical Markdown this run indexes. An OKF
       // bundle path and a binary asset keep the exact document they published.
-      if (
-        canonicalRoot && okfRelativePaths.get(source) === undefined &&
-        parser.storage_kind !== "binary"
-      ) {
+      if (splitsIntoParts(source, parser.storage_kind)) {
         try {
           const documents = await planKnowledgeIngestDocuments({
             parser,
@@ -1357,6 +1479,18 @@ export async function ingestResolvedSources(
       }
       let remotePath = derivedRemotePath;
       let uploaded: PublishedFileReceipt | undefined;
+      const deleteDocument = deps.deleteRemoteKnowledgeFile;
+      const publication = document && document.part > 1 && findSource && deleteDocument &&
+          firstPublication
+        ? {
+          rootPath,
+          resource: parserFields.resource,
+          legacySource: sourceReference,
+          sourceKey: parserFields.sourceKey,
+          findSource,
+          firstPublication,
+        }
+        : undefined;
       const absenceConflicts = new Map<string, unknown>();
       for (let attempt = 1; !uploaded; attempt += 1) {
         let claimed: { remotePath: string; expected?: RemoteFileWriteExpectation };
@@ -1388,6 +1522,7 @@ export async function ingestResolvedSources(
           ? { remotePath: claimed.remotePath, expected: { absent: true as const } }
           : claimed;
         remotePath = claim.remotePath;
+        if (publication) await guardQueuedPart(publication);
         try {
           uploaded = await deps.uploadKnowledgeFile(
             remotePath,
@@ -1408,10 +1543,14 @@ export async function ingestResolvedSources(
           absenceConflicts.set(remotePath, error);
         }
       }
+      if (publication && createOnly && deleteDocument) {
+        await guardQueuedPart(publication, { receipt: uploaded, deleteRemoteFile: deleteDocument });
+      }
       if (remotePath !== parserRemotePath) {
         parser = { ...parser, slug: basename(remotePath).replace(/\.md$/i, "") };
       }
       published = uploaded;
+      if (!document || document.part === 1) firstPublication = uploaded;
       deps.signal?.throwIfAborted();
 
       let canonicalIndex: CanonicalKnowledgeIndexReceipt | undefined;
@@ -1460,6 +1599,25 @@ export async function ingestResolvedSources(
         });
       }
 
+      // This run settled how many parts the source needs once its last document
+      // published, so any part beyond that is left over from a longer previous
+      // version and keeps answering from content the source no longer holds.
+      let retired: ObsoleteKnowledgePart[] = [];
+      const partCount = document?.partCount ?? 1;
+      if (splitsIntoParts(source, parser.storage_kind) && (document?.part ?? 1) === partCount) {
+        failureReason = "retire_error";
+        if (!firstPublication) throw new Error("Missing first knowledge publication");
+        retired = await retireKnowledgeParts({
+          firstPublication,
+          rootPath,
+          parserFields,
+          partCount,
+          sourceName,
+          sourceType,
+          index,
+        });
+      }
+
       ingested.push(
         {
           ...createKnowledgeIngestResult({
@@ -1471,12 +1629,17 @@ export async function ingestResolvedSources(
           }),
           ...(canonicalIndex ? { canonicalIndex } : {}),
           ...(document ? { part: document.part, partCount: document.partCount } : {}),
+          // The verified version guards the delete; it is not part of the result.
+          ...(retired.length > 0
+            ? { retired: retired.map(({ part, remotePath }) => ({ part, remotePath })) }
+            : {}),
         },
       );
     } catch (error) {
       deps.signal?.throwIfAborted();
       const message = getErrorMessage(error);
       recordSourceFailure(source, sourceReference, index, message, failureReason, published);
+      dropRemainingParts(position, index);
     }
   }
 
@@ -1584,6 +1747,17 @@ export async function knowledgeCommand(
               readRemoteFileIfExists(client, config.projectSlug, remotePath, {
                 branch: options.branch,
               }),
+            // Retiring a part writes through the same project file API, branch
+            // and credential the run published it with, at the version the run
+            // confirmed the part's identity at.
+            deleteRemoteKnowledgeFile: (remotePath, expected) =>
+              deleteRemoteFile(
+                client,
+                config.projectSlug,
+                remotePath,
+                { branch: options.branch },
+                expected,
+              ),
             eventLogger,
             uploadOriginalFile: async (uploadPath, localPath) => {
               await uploadLocalFileToUploads(client, config.projectSlug, uploadPath, localPath);
