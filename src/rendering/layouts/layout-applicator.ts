@@ -1,3 +1,4 @@
+import { COMPONENT_ERROR } from "#veryfront/errors";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { dirname, join } from "#veryfront/compat/path";
@@ -531,8 +532,11 @@ export class LayoutApplicator {
           return React.createElement(App, { children: pageElement }) as BundledReact.ReactElement;
         } catch (error) {
           throwIfAborted(this.signal);
-          logger.warn("Failed to load App component:", error);
-          return pageElement;
+          throw COMPONENT_ERROR.create({
+            detail: "App component could not be loaded",
+            cause: error,
+            context: { component: "app", phase: "server" },
+          });
         }
       },
       {
@@ -545,55 +549,49 @@ export class LayoutApplicator {
     source: string,
     appPath: string,
   ): Promise<BundledReact.ComponentType<Record<string, unknown>> | null> {
-    try {
-      const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
-      const body = extracted ? extracted.body : source;
+    const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
+    const body = extracted ? extracted.body : source;
 
-      const processor = resolveContract<ContentProcessor>("ContentProcessor");
-      const compiled = await awaitAbortable(
-        processor.compileMdx({
-          projectDir: this.projectDir,
-          content: body,
-          // The YAML block is stripped above, so seed it for body expressions
-          // such as `{frontmatter.title}`.
-          frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
-          filePath: appPath,
-          mode: this.mode,
-          target: "server",
-        }),
-        this.signal,
-      );
+    const processor = resolveContract<ContentProcessor>("ContentProcessor");
+    const compiled = await awaitAbortable(
+      processor.compileMdx({
+        projectDir: this.projectDir,
+        content: body,
+        // The YAML block is stripped above, so seed it for body expressions
+        // such as `{frontmatter.title}`.
+        frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
+        filePath: appPath,
+        mode: this.mode,
+        target: "server",
+      }),
+      this.signal,
+    );
 
-      const loadComponentFromSource = await this.getComponentSourceLoader();
+    const loadComponentFromSource = await this.getComponentSourceLoader();
 
-      return await loadComponentFromSource(
-        compiled.compiledCode,
-        appPath.replace(/\.mdx?$/, ".jsx"),
-        this.projectDir,
-        this.adapter,
-        {
-          projectId: this.projectId ?? this.projectDir,
-          projectSlug: this.projectSlug,
-          dev: this.mode === "development",
-          mode: this.environment,
-          moduleServerUrl: this.config?.dev?.moduleServerUrl,
-          moduleServerOrigin: this.requestUrl?.origin,
-          contentSourceId: this.contentSourceId,
-          reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
-          dependencyPinningCacheKey: this.dependencyPinningCacheKey,
-          dependencyPinningDependencies: this.dependencyPinningDependencies,
-          dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
-          reactPeers: this.reactPeers,
-          dependencyPinningSource: this.dependencyPinningSource,
-          serverExternalPackages: this.config?.build?.serverExternalPackages,
-          signal: this.signal,
-        },
-      );
-    } catch (error) {
-      throwIfAborted(this.signal);
-      logger.error("Failed to compile MDX app component:", error);
-      return null;
-    }
+    return await loadComponentFromSource(
+      compiled.compiledCode,
+      appPath.replace(/\.mdx?$/, ".jsx"),
+      this.projectDir,
+      this.adapter,
+      {
+        projectId: this.projectId ?? this.projectDir,
+        projectSlug: this.projectSlug,
+        dev: this.mode === "development",
+        mode: this.environment,
+        moduleServerUrl: this.config?.dev?.moduleServerUrl,
+        moduleServerOrigin: this.requestUrl?.origin,
+        contentSourceId: this.contentSourceId,
+        reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
+        dependencyPinningCacheKey: this.dependencyPinningCacheKey,
+        dependencyPinningDependencies: this.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
+        reactPeers: this.reactPeers,
+        dependencyPinningSource: this.dependencyPinningSource,
+        serverExternalPackages: this.config?.build?.serverExternalPackages,
+        signal: this.signal,
+      },
+    );
   }
 
   private async wrapWithReservedComponents(
