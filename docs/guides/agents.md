@@ -460,12 +460,14 @@ export default agent({
 Set `toolPolicy.approval` to make a server's tool calls wait for a person to
 approve them: `"always"` gates every tool of the server, and
 `{ tools: ["delete_contact"] }` gates only the named tools. The default,
-`"never"`, gates nothing. `deny` and `allow` still decide first, and listing is
-unchanged.
+`"never"`, gates nothing. A gating `approval` names its approvers in
+`approvalPolicy`; there is no default approver. `deny` and `allow` still decide
+first, and listing is unchanged.
 
 ```ts
 // agents/crm.ts
 import { agent } from "veryfront/agent";
+import { role } from "veryfront/tool";
 
 export default agent({
   id: "crm",
@@ -477,6 +479,7 @@ export default agent({
     toolPolicy: {
       allow: ["search_contacts", "delete_contact"],
       approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
     },
   }],
 });

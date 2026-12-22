@@ -3,6 +3,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   type RemoteToolSource,
+  role,
   type Tool,
   type ToolApprovalRequest,
   type ToolDefinition,
@@ -136,7 +137,10 @@ describe("renamed platform tools in agent tool selection", () => {
     it(`asks under an approval rule that names ${stored}, whichever name of the pair is called`, async () => {
       const calls: string[] = [];
       const source = createLivePlatformMcpSource(platformApi([CURRENT, OTHER], calls));
-      const rules = snapshotAgentToolApprovalRules([{ tools: [`veryfront__${stored}`] }], "agent");
+      const rules = snapshotAgentToolApprovalRules(
+        [{ tools: [`veryfront__${stored}`], approvers: [role("admin")] }],
+        "agent",
+      );
       const asked: ToolApprovalRequest[] = [];
       const deny = (request: ToolApprovalRequest) => {
         asked.push(request);
@@ -186,7 +190,10 @@ describe("renamed platform tools in agent tool selection", () => {
         return Promise.resolve({ ran: name });
       },
     };
-    const rules = snapshotAgentToolApprovalRules([{ tools: [PREVIOUS] }], "agent");
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: [PREVIOUS], approvers: [role("admin")] }],
+      "agent",
+    );
     const asked: ToolApprovalRequest[] = [];
     const result = await executeConfiguredTool(
       CURRENT,
@@ -248,7 +255,10 @@ describe("renamed platform tools in agent tool selection", () => {
         return Promise.resolve({ ran: name });
       },
     };
-    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    const rules = snapshotAgentToolApprovalRules(
+      [{ destructive: true, approvers: [role("admin")] }],
+      "agent",
+    );
     const asked: ToolApprovalRequest[] = [];
     const refused = await executeConfiguredTool(
       CURRENT,

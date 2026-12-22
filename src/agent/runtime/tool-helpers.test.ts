@@ -13,6 +13,7 @@ import {
   createToolsFromRemoteDefinitions,
   dynamicTool,
   type RemoteToolSource,
+  role,
   tool,
   type ToolDefinition,
   toolRegistry,
@@ -272,7 +273,7 @@ describe("tool-helpers", () => {
       const gated = tool({
         id: "move",
         description: "Move money",
-        approval: {},
+        approval: { approvers: [role("admin")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         execute: () => ({ ok: true }),
       });

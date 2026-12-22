@@ -3,7 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
-import type { ToolApprovalRequest } from "./approval.ts";
+import { list, type ToolApprovalRequest } from "./approval.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
@@ -13,7 +13,7 @@ function transferTool(summary: unknown) {
   return tool({
     id: "transfer_funds",
     description: "Move money",
-    approval: { summary } as never,
+    approval: { approvers: [list("finance")], summary } as never,
     inputSchema: defineSchema((v) =>
       v.object({ amount: v.number(), currency: v.string(), recipient: v.string() })
     )(),
@@ -166,7 +166,7 @@ describe("tool approval summary", () => {
         },
       },
     );
-    assertEquals(asked[0]!.policy, { summary: SUMMARY });
+    assertEquals(asked[0]!.policy, { approvers: [list("finance")], summary: SUMMARY });
   });
 
   it("rejects a summary that is not one line of at most 200 characters", () => {

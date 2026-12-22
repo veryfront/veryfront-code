@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
+import { role } from "#veryfront/tool/approval.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import { createHostedChatRuntimeAgentAdapter } from "../hosted/chat-runtime-agent-adapter.ts";
@@ -59,7 +60,7 @@ function approvingGate() {
 const transfer = tool({
   id: "transfer",
   description: "Move money",
-  approval: { summary: "Transfer {amount} EUR to {to}" },
+  approval: { approvers: [role("admin")], summary: "Transfer {amount} EUR to {to}" },
   inputSchema: defineSchema((v) => v.object({ amount: v.number(), to: v.string() }))(),
   execute: () => ({ ok: true }),
 });
