@@ -1,4 +1,8 @@
 import {
+  createApiImportRejection,
+  isApiImportRejection,
+} from "#veryfront/errors/api-import-rejection.ts";
+import {
   computeIntegrity,
   createLockfileManager,
   getLockfileEntryForBuild,
@@ -81,7 +85,7 @@ async function validateRemoteModuleSource(
     analyze,
   });
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw new TypeError(
+    throw createApiImportRejection(
       "[API] handler build failed: a fetched remote module cannot start a local Worker whose graph is outside remote source validation.",
     );
   }
@@ -334,6 +338,9 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
               errors: [
                 {
                   text: `Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
+                  detail: createApiImportRejection(
+                    `Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
+                  ),
                 } as Message,
               ],
             };
@@ -410,6 +417,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
                 text: `Failed to fetch locked remote module ${
                   describeRemoteModuleUrl(lockfileEntry.resolved)
                 }`,
+                detail: isApiImportRejection(error) ? error : undefined,
               } as Message],
             };
           }

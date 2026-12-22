@@ -1,3 +1,4 @@
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -406,6 +407,51 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
         );
       } finally {
         restoreMockFetch();
+      }
+    });
+
+    it("preserves explicit rejection identity for fresh and integrity-verified remote source", async () => {
+      const projectDir = await makeTempDir();
+      const requestUrl = "https://esm.sh/rejected.ts";
+      const source = `export const getServerData = (acc, key) => acc[key];`;
+      const lockfile = createLockfileManager(projectDir);
+      try {
+        installMockFetch((async () => new Response(source)) as typeof fetch);
+        for (const locked of [false, true]) {
+          if (locked) {
+            await lockfile.set(requestUrl, {
+              resolved: requestUrl,
+              integrity: await computeIntegrity(source),
+              fetchedAt: new Date().toISOString(),
+            });
+          }
+          let loadHandler: ((args: OnLoadArgs) => unknown) | undefined;
+          createHTTPPlugin({ allowedHosts: ["https://esm.sh"], ...(locked ? { lockfile } : {}) })
+            .setup(createMockBuild(
+              () => {},
+              (_opts, fn) => {
+                loadHandler = fn;
+              },
+            ));
+          assertExists(loadHandler);
+          const args = {
+            path: requestUrl,
+            namespace: "http-url",
+            pluginData: undefined,
+            suffix: "",
+          };
+          const refusal = locked
+            ? (await loadHandler(args) as { errors: Array<{ detail?: unknown }> }).errors[0]?.detail
+            : await assertRejects(
+              async () => await loadHandler!(args),
+              Error,
+              "Use a Map, or a literal key",
+            );
+          assertEquals(isApiImportRejection(refusal), true, `locked=${locked}`);
+        }
+      } finally {
+        restoreMockFetch();
+        await Deno.remove(projectDir, { recursive: true });
       }
     });
 

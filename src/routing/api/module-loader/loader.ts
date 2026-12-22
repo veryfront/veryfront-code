@@ -1,3 +1,8 @@
+import {
+  createApiImportRejection,
+  isApiImportRejection,
+  wrapApiBuildError,
+} from "#veryfront/errors/api-import-rejection.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import {
   computeCodeHash,
@@ -170,12 +175,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
           `Failed to load API handler ${projectModuleLabel(modulePath, projectDir)}:`,
           { reason: errorMsg },
         );
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to load API handler: ${errorMsg}`,
-          }),
-        );
+        throw wrapApiBuildError(`Failed to load API handler: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -313,12 +313,7 @@ function prepareWorkerModule(
           }: ${errorMsg}`,
           { reason: errorMsg },
         );
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to prepare isolated ${label}: ${errorMsg}`,
-          }),
-        );
+        throw wrapApiBuildError(`Failed to prepare isolated ${label}: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -912,12 +907,7 @@ function inspectDirectMappedTarget(
   // An import map can hide a restricted runtime module behind an ordinary alias.
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(target)) {
     // Walk the mapped target so its graph is validated, but bundle: a direct
@@ -1452,7 +1442,12 @@ function createImportMapPlugin(options: {
           // a mapping onto a restricted runtime module must fail here.
           const restrictedReason = restrictedRuntimeModuleReason(resolvedPath);
           if (restrictedReason !== null) {
-            return { errors: [{ text: restrictedReason }] };
+            return {
+              errors: [{
+                text: restrictedReason,
+                detail: createApiImportRejection(restrictedReason),
+              }],
+            };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1462,7 +1457,7 @@ function createImportMapPlugin(options: {
             validateModuleSpecifierHosts([resolvedPath], allowedHosts);
           } catch (error) {
             const text = error instanceof Error ? error.message : String(error);
-            return { errors: [{ text }] };
+            return { errors: [{ text, detail: isApiImportRejection(error) ? error : undefined }] };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1583,7 +1578,12 @@ function createNamespaceOnLoadHandler(options: {
         `Failed to load ${errorLabel}: ${projectModuleLabel(args.path, projectDir)}`,
         { reason: msg },
       );
-      return { errors: [{ text: `Failed to load: ${msg}` }] };
+      return {
+        errors: [{
+          text: `Failed to load: ${msg}`,
+          detail: isApiImportRejection(error) ? error : undefined,
+        }],
+      };
     }
   });
 }
@@ -1974,12 +1974,8 @@ async function validateBundledLocalWorkerEntries(options: {
     });
   }
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw toError(
-      createError({
-        type: "api",
-        message:
-          "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
-      }),
+    throw createApiImportRejection(
+      "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
     );
   }
 }
@@ -2081,12 +2077,7 @@ function validatedWorkerImportTarget(options: {
   const { originalSpecifier, target, filePath, projectDir, allowedHosts } = options;
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(modulePathOfSpecifier(target))) {
     return resolveContainedLocalModule(projectDir, filePath, target);
@@ -2098,22 +2089,14 @@ function validatedWorkerImportTarget(options: {
 }
 
 function rejectRemoteWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
   );
 }
 
 function rejectUnvalidatedWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
   );
 }
 
@@ -2309,7 +2292,10 @@ function createProjectBoundaryPlugin(
           }
           const message = error instanceof Error ? error.message : String(error);
           return {
-            errors: [{ text: `Failed to read authorized import: ${message}` }],
+            errors: [{
+              text: `Failed to read authorized import: ${message}`,
+              detail: isApiImportRejection(error) ? error : undefined,
+            }],
           };
         }
       });
@@ -2334,6 +2320,7 @@ function testPattern(pattern: RegExp, text: string): boolean {
 }
 
 interface BuildMessage {
+  detail?: unknown;
   text?: string;
   location?: { file?: string; line?: number; column?: number } | null;
 }
@@ -2362,14 +2349,12 @@ export function buildFailure(
       // esbuild columns are zero-based; editors count from one.
       `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
     : "";
-  return toError(
-    createError({
-      type: "api",
-      message: `[API] handler build failed: ${where}${
-        redactFreeText(first?.text || "unknown error")
-      }`,
-    }),
-  );
+  const message = `[API] handler build failed: ${where}${
+    redactFreeText(first?.text || "unknown error")
+  }`;
+  return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
+    ? createApiImportRejection(message)
+    : toError(createError({ type: "api", message }));
 }
 
 async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRoute> {

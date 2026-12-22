@@ -1,3 +1,4 @@
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
@@ -329,6 +330,7 @@ export async function flushApplicationErrors(timeoutMs = 2_000): Promise<boolean
 export function isExpectedApplicationError(error: unknown): boolean {
   try {
     if (error instanceof DOMException && error.name === "AbortError") return true;
+    if (isApiImportRejection(error)) return true;
     // Client-class (4xx) VeryfrontErrors describe caller or tenant content
     // (e.g. a rejected hosted config), not a server fault. They are still
     // logged at their throw sites; reporting them per request would flood the

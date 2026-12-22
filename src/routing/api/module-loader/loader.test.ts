@@ -1,5 +1,6 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { validateHTTPImports } from "./http-validator.ts";
 import {
   assert,
   assertEquals,
@@ -27,7 +28,9 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareDataModule,
   prepareHandlerModule,
+  prepareRenderModule,
   readDenoImportMap,
   resolveEsmUserDependencies,
   rewriteCompiledBinaryUserDependencyImports,
@@ -57,6 +60,10 @@ import {
   LogLevel,
   setLogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { LoadModuleOptions } from "./types.ts";
@@ -771,6 +778,126 @@ describe("TypeScript source execution selection", () => {
     });
   });
 });
+
+describe(
+  "isolated module rejection reporting",
+  { sanitizeResources: false, sanitizeOps: false },
+  () => {
+    afterAll(async () => {
+      await __resetPoolForTests();
+      const { stop } = await import("veryfront/extensions/bundler");
+      await stop();
+    });
+
+    it("captures parser failures and generic or mixed diagnostics despite rejection-like text", async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const refusal = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = (acc, key) => acc[key];`,
+            [],
+          )
+        );
+        const parserFailure = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = 1;`,
+            [],
+            { analyze: () => Promise.resolve(null) },
+          )
+        );
+        const diagnostic = { text: (refusal as Error).message, detail: refusal };
+        const pure = buildFailure([diagnostic], "/project", "/project");
+        captureApplicationError(pure, { boundary: "api.modulePath" });
+        assertEquals(captures, []);
+        const generic = buildFailure([{ text: diagnostic.text }], "/project", "/project");
+        const mixed = buildFailure(
+          [diagnostic, { text: "storage unavailable" }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [parserFailure, generic, mixed]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault));
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          [
+            `export const getServerData = (acc: Record<string, unknown>, key: string) => acc[key];`,
+            `export default function Page() { return null; }`,
+          ].join("\n"),
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () =>
+              prepare({
+                projectDir,
+                modulePath,
+                adapter,
+                config: undefined,
+              }),
+            Error,
+            "Use a Map, or a literal key",
+          );
+          assertEquals((error as Error).name, "VeryfrontError[api]");
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "a deliberate allow-list rejection is a user fault");
+
+          const serverFailure = new Error("storage unavailable");
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile() {
+                throw serverFailure;
+              },
+            },
+          };
+          const fault = await assertRejects(() =>
+            prepare({
+              projectDir,
+              modulePath,
+              adapter: brokenAdapter,
+              config: undefined,
+            })
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+  },
+);
 
 describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, () => {
   afterAll(async () => {
