@@ -3,7 +3,11 @@ import {
   type ExecutorChannel,
   type ExecutorOperation,
 } from "#veryfront/agent/executor/channel.ts";
-import { EXECUTOR_MAX_TIMEOUT_MS } from "#veryfront/agent/executor/protocol.ts";
+import {
+  EXECUTOR_MAX_TIMEOUT_MS,
+  type ExecutorBinding,
+} from "#veryfront/agent/executor/protocol.ts";
+import { createExecutorMetricsBroker } from "./executor-metrics-bridge.ts";
 import { performanceMonotonicClock } from "#veryfront/agent/streaming/lifecycle/clock.ts";
 import type { MonotonicClock } from "#veryfront/agent/streaming/lifecycle/types.ts";
 import {
@@ -75,6 +79,8 @@ export interface HostedExecutorSessionOptions {
     operations: ReadonlyMap<string, ExecutorOperation>;
     revoke(): void;
   };
+  /** Host-only project metrics credential. Never serialized into allocator or executor data. */
+  readMetricsProjectToken?(): string | undefined;
   preparationSignal?: AbortSignal;
   /** Service/session ownership that always survives acceptance. */
   ownerSignal?: AbortSignal;
@@ -147,6 +153,7 @@ export function createHostedExecutorSession(
 
 class Session implements HostedExecutorSession {
   readonly #request: HostedExecutorAllocationRequest;
+  readonly #metricsProjectToken: string | undefined;
   readonly #expectedBroker: string;
   readonly #expectedImage: string;
   readonly #allocator: HostedExecutorAllocatorClient;
@@ -201,6 +208,7 @@ class Session implements HostedExecutorSession {
       owner: Object.freeze(request.owner),
       source: Object.freeze(request.source),
     });
+    this.#metricsProjectToken = options.readMetricsProjectToken?.();
     this.#expectedBroker = options.expectedBrokerInstanceId;
     this.#expectedImage = parseHostedExecutorData(
       getHostedExecutorImageSchema(),
@@ -516,7 +524,10 @@ class Session implements HostedExecutorSession {
       const transport = await awaitAbortable(connection, this.signal);
       this.#assertActive();
       this.#key.fill(0);
-      this.#grant = this.#createOperations(binding, this.signal);
+      this.#grant = this.#withMetricsOperation(
+        this.#createOperations(binding, this.signal),
+        channelBinding,
+      );
       if (this.#stopped) {
         this.#grant.revoke();
         return;
@@ -546,6 +557,32 @@ class Session implements HostedExecutorSession {
       this.#stop("attachment-failed");
     } finally {
       this.#key.fill(0);
+    }
+  }
+
+  /** Project-owned runs may record metrics; the host files them under the owning project. */
+  #withMetricsOperation(
+    grant: ReturnType<HostedExecutorSessionOptions["createOperations"]>,
+    binding: ExecutorBinding,
+  ): ReturnType<HostedExecutorSessionOptions["createOperations"]> {
+    const owner = this.#request.owner;
+    if (owner.scopeKind !== "project") return grant;
+    try {
+      const operations = new Map(grant.operations);
+      for (
+        const [name, operation] of createExecutorMetricsBroker({
+          expectedBinding: binding,
+          projectId: owner.projectId,
+          projectToken: this.#metricsProjectToken,
+        })
+      ) {
+        if (operations.has(name)) throw new TypeError("Executor operation collision");
+        operations.set(name, operation);
+      }
+      return { operations, revoke: () => grant.revoke() };
+    } catch (error) {
+      grant.revoke();
+      throw error;
     }
   }
 

@@ -588,6 +588,7 @@ function createManagedBrokerIngressHandler<TIngress extends ApprovalBrokerIngres
             ...inference.start,
             session: {
               ...prepared.start.session,
+              readMetricsProjectToken: () => brokerOwnedKnowledgeAuthToken(ingress),
               preparationSignal: AbortSignal.any([signal, prepared.executionSignal]),
             },
           },
