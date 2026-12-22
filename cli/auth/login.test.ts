@@ -19,6 +19,10 @@ import {
   it,
 } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
+import {
+  __resetOperatorVeryfrontApiOriginsForTests,
+  __runWithOutboundFetchTransportForTests,
+} from "#cli/outbound-fetch";
 import { VeryfrontError } from "veryfront/errors";
 import { deleteToken, readToken, saveToken } from "./token-store.ts";
 import { makeTempDir, remove } from "#veryfront/platform/compat/fs.ts";
@@ -83,6 +87,36 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
 
   afterAll(async () => {
     await remove(tempDir, { recursive: true });
+  });
+
+  it("starts device sign-in on an operator-selected private API", async () => {
+    const previous = getEnv("VERYFRONT_API_URL");
+    const apiUrl = "https://api.staging.example";
+    const requests: string[] = [];
+    const start: typeof fetch = (input) => {
+      requests.push(String(input));
+      return Promise.resolve(new Response(null, { status: 503 }));
+    };
+    __resetOperatorVeryfrontApiOriginsForTests();
+    try {
+      setEnv("VERYFRONT_API_URL", apiUrl);
+      await __runWithOutboundFetchTransportForTests({
+        fetch: start,
+        pinnedFetch: (url) => start(url),
+        resolveHost: () => Promise.resolve(["10.255.128.3"]),
+      }, async () => {
+        await assertRejects(
+          () => login("device", { ...testEnv, apiUrl }, tempDir),
+          Error,
+          "Device sign-in failed (HTTP 503)",
+        );
+      });
+      assertEquals(requests, [apiUrl + "/auth/device"]);
+    } finally {
+      __resetOperatorVeryfrontApiOriginsForTests();
+      if (previous === undefined) deleteEnv("VERYFRONT_API_URL");
+      else setEnv("VERYFRONT_API_URL", previous);
+    }
   });
 
   describe("Token validation", { sanitizeOps: false, sanitizeResources: false }, () => {
