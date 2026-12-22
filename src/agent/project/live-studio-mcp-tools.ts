@@ -22,6 +22,8 @@ export type LiveStudioMcpToolsOptions = {
   getProjectId: () => string | null | undefined;
   studioMcpUrl?: string | null;
   conversationId?: string;
+  /** The workspace tabs the Studio chat request carried; see `buildStudioMcpHeaders`. */
+  studioTabs?: readonly StudioMcpTab[];
   sourceId?: string;
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   loadRemoteTools?: typeof loadRemoteToolsFromSource;
@@ -62,6 +64,41 @@ function createStudioMcpIdentityContext(
 export const STUDIO_PROJECT_REFERENCES_HEADER = "x-veryfront-project-references";
 const STUDIO_PROJECT_REFERENCES_RESOLVED = "resolved";
 
+/**
+ * The Studio UI snapshot the request was sent from. Studio's MCP server reads it to answer
+ * `studio_current_location`. A header, not a tool argument, for the same reason as the one above:
+ * where the user is, is a fact about the request, so the model cannot claim a different page.
+ */
+export const STUDIO_CONTEXT_HEADER = "x-studio-context";
+
+/** A workspace tab the Studio message was sent from, by its Studio path. */
+export type StudioMcpTab = { href: string; active: boolean };
+
+/**
+ * The tab strip Studio sends: the one on screen and ten others. Studio caps it before the request
+ * and caps it again on receipt; the runtime holds to the same number so a header it builds can
+ * never be the thing that is cut.
+ */
+const MAX_STUDIO_TABS = 11;
+
+/**
+ * The header value, or undefined when there is nothing to say. Each tab is rebuilt field by field,
+ * so a tab that reached the runtime with anything else on it hands that no further.
+ */
+function buildStudioContextHeader(tabs: readonly StudioMcpTab[] | undefined): string | undefined {
+  if (tabs === undefined || tabs.length === 0) return undefined;
+  const layoutTabs = tabs.slice(0, MAX_STUDIO_TABS).map((tab) => ({
+    href: tab.href,
+    active: tab.active === true,
+  }));
+  // HTTP header values are ByteStrings. JSON escapes preserve Unicode paths without
+  // letting native Headers reject the entire Studio MCP request.
+  return JSON.stringify({ layout: { tabs: layoutTabs } }).replace(
+    /[^\x20-\x7e]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
 /** Builds studio MCP headers. */
 export function buildStudioMcpHeaders(
   authToken: string,
@@ -73,6 +110,12 @@ export function buildStudioMcpHeaders(
      * which is a run that holds a delegated user grant.
      */
     projectReferencesResolved?: boolean;
+    /**
+     * The workspace tabs the Studio chat request carried. Left out for a run that did not come
+     * from a Studio workspace, so `studio_current_location` says it does not know rather than
+     * naming a page from an earlier turn.
+     */
+    studioTabs?: readonly StudioMcpTab[];
   },
 ): Record<string, string> {
   const headers: Record<string, string> = {
@@ -87,6 +130,10 @@ export function buildStudioMcpHeaders(
   if (options?.projectReferencesResolved === true) {
     headers[STUDIO_PROJECT_REFERENCES_HEADER] = STUDIO_PROJECT_REFERENCES_RESOLVED;
   }
+  const studioContext = buildStudioContextHeader(options?.studioTabs);
+  if (studioContext !== undefined) {
+    headers[STUDIO_CONTEXT_HEADER] = studioContext;
+  }
   return headers;
 }
 
@@ -94,6 +141,7 @@ async function loadStudioMcpState(input: {
   authToken: string;
   projectId: string | null;
   conversationId?: string;
+  studioTabs?: readonly StudioMcpTab[];
   url: string;
   sourceId: string;
   createRemoteToolSource: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
@@ -117,6 +165,7 @@ async function loadStudioMcpState(input: {
         identity.authToken,
         identity.projectId,
         input.conversationId,
+        { ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}) },
       );
     },
   });
@@ -186,6 +235,7 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
         promise: loadStudioMcpState({
           ...identity,
           conversationId: input.conversationId,
+          ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),
           url: studioMcpUrl,
           sourceId,
           createRemoteToolSource,

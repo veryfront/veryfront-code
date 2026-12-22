@@ -35,6 +35,7 @@ import {
   createAgentServiceRemoteMcpConfig,
   defaultAgentServiceMcpServers,
 } from "../service/mcp-server-config.ts";
+import type { StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 import type { AgentMcpToolPolicy } from "../types.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
@@ -645,6 +646,8 @@ export type CreateHostedProjectRemoteToolSourcesInput =
     conversationId?: string;
     /** Studio may skip its own project lookup: the host resolves references. */
     studioProjectReferencesResolved?: boolean;
+    /** The workspace tabs the Studio chat request carried, for `studio_current_location`. */
+    studioTabs?: readonly StudioMcpTab[];
     createRemoteToolSource?: (
       config: RemoteMCPToolSourceConfig,
       server?: AgentServiceMcpServerConfig,
@@ -810,6 +813,7 @@ export function createHostedProjectRemoteToolSources(
       getProjectId: input.getProjectId,
       conversationId: input.conversationId,
       studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
+      ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),
     });
     if (!remoteConfig) {
       if (
