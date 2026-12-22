@@ -1,7 +1,7 @@
 import { chooseCloudProject } from "../../../../cli/shared/cloud-project.ts";
 import { readProjectLink } from "../../../../cli/shared/project-link.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
+import { deleteEnv, deleteHostSecret, getEnv, setEnv } from "#cli/process-env";
 import {
   _resetEnvironmentConfig,
   getEnvironmentConfig,
@@ -12,6 +12,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { saveSharedProjectAssociation } from "../../../../cli/shared/project-link.ts";
+import { applyRuntimeAuthContext } from "../../../../cli/shared/runtime-auth.ts";
+import { parse } from "#veryfront/compat/std/dotenv.ts";
 
 it("persists only association while preserving existing configuration", async () => {
   const directory = await makeTempDirWithOptions();
@@ -150,14 +152,14 @@ it("creates a cloud project without uploading local source", async () => {
         return Promise.resolve(Response.json({ id: "cloud-new" }, { status: 201 }));
       }) as typeof fetch,
       async () => {
-        const choice = await chooseCloudProject(directory, (_question, _options) =>
-          Promise.resolve(
-            requests.length
-              ? null
-              : _question === "How should your agent get a model?"
-              ? "cloud"
-              : "new",
-          ));
+        const answers: Record<string, string> = {
+          "How should your agent get a model?": "cloud",
+          "Choose a cloud project:": "new",
+        };
+        const choice = await chooseCloudProject(
+          directory,
+          (question) => Promise.resolve(requests.length ? null : answers[question] ?? null),
+        );
         assertEquals(choice, "linked");
       },
     );
@@ -249,14 +251,14 @@ it("keeps the local project unassociated when cloud project selection is cancell
           Response.json({ data: [{ id: "cloud-one", slug: "shared" }], page_info: {} }),
         )) as typeof fetch,
       async () => {
-        const choice = await chooseCloudProject(directory, (question) =>
-          Promise.resolve(
-            question === "How should your agent get a model?"
-              ? "cloud"
-              : question === "Choose a cloud project:"
-              ? "existing"
-              : null,
-          ));
+        const answers: Record<string, string> = {
+          "How should your agent get a model?": "cloud",
+          "Choose a cloud project:": "existing",
+        };
+        const choice = await chooseCloudProject(
+          directory,
+          (question) => Promise.resolve(answers[question] ?? null),
+        );
         assertEquals(choice, "cancelled");
       },
     );
@@ -309,10 +311,12 @@ for (const mode of ["new", "existing"]) {
   });
 }
 
-it("writes an own key without replacing existing environment values or linking Cloud", async () => {
+it("writes an own key and turns Cloud off without replacing existing values or linking", async () => {
   const directory = await makeTempDirWithOptions();
   const previousKey = getEnv("OPENAI_API_KEY");
+  const previousLayer = getEnv("VERYFRONT_SERVICE_LAYER");
   try {
+    deleteEnv("VERYFRONT_SERVICE_LAYER");
     await Deno.writeTextFile(`${directory}/.env`, "# Existing config\nAPP_NAME=demo\n");
     refreshEnvironmentConfig();
     const choice = await chooseCloudProject(directory, (question, options) => {
@@ -333,14 +337,17 @@ it("writes an own key without replacing existing environment values or linking C
     assertEquals(choice, "key");
     assertEquals(
       await Deno.readTextFile(`${directory}/.env`),
-      '# Existing config\nAPP_NAME=demo\nOPENAI_API_KEY="<API_KEY>"\n',
+      '# Existing config\nAPP_NAME=demo\nOPENAI_API_KEY="<API_KEY>"\nVERYFRONT_SERVICE_LAYER=local\n',
     );
     assertEquals(await readProjectLink(directory), null);
     assertEquals(getEnvironmentConfig().openaiApiKey, "<API_KEY>");
+    assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "local");
   } finally {
     _resetEnvironmentConfig();
     if (previousKey === undefined) deleteEnv("OPENAI_API_KEY");
     else setEnv("OPENAI_API_KEY", previousKey);
+    if (previousLayer === undefined) deleteEnv("VERYFRONT_SERVICE_LAYER");
+    else setEnv("VERYFRONT_SERVICE_LAYER", previousLayer);
     await Deno.remove(directory, { recursive: true });
   }
 });
@@ -349,7 +356,7 @@ for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "MI
   it(`preserves an existing ${name} without rewriting .env`, async () => {
     const directory = await makeTempDirWithOptions();
     const previous = getEnv(name);
-    const content = `${name}="<API_KEY>"\nAPP_NAME=demo\n`;
+    const content = `${name}="<API_KEY>"\nVERYFRONT_SERVICE_LAYER=local\nAPP_NAME=demo\n`;
     try {
       await Deno.writeTextFile(`${directory}/.env`, content);
       const choice = await chooseCloudProject(
@@ -415,6 +422,52 @@ it("refuses own-key writes through a .env symbolic link", async () => {
     );
     assertEquals(await Deno.readTextFile(`${directory}/outside`), "APP_NAME=demo\n");
   } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+it("keeps an own key direct when a stored Veryfront login exists", async () => {
+  const directory = await makeTempDirWithOptions();
+  const saved = ["OPENAI_API_KEY", "VERYFRONT_SERVICE_LAYER", "VERYFRONT_API_TOKEN"].map((
+    name,
+  ) => [name, getEnv(name)] as const);
+  try {
+    deleteEnv("VERYFRONT_SERVICE_LAYER");
+    deleteEnv("VERYFRONT_API_TOKEN");
+    await chooseCloudProject(
+      directory,
+      (question) =>
+        Promise.resolve(
+          question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+        ),
+      {
+        promptForEnvVars: () =>
+          Promise.resolve({
+            envContent: "",
+            envExampleContent: "",
+            values: { OPENAI_API_KEY: "<API_KEY>" },
+          }),
+      },
+    );
+    // dev applies the stored login after this prompt; it must not turn Cloud back on.
+    const context = await applyRuntimeAuthContext({
+      apiToken: "stored-login",
+      apiTokenSource: "token-store",
+    });
+    assertEquals(context.serviceLayer, "local");
+    assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "local");
+    // A later start reads the choice back from .env.
+    assertEquals(
+      parse(await Deno.readTextFile(`${directory}/.env`)).VERYFRONT_SERVICE_LAYER,
+      "local",
+    );
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    deleteHostSecret("VERYFRONT_API_TOKEN");
+    _resetEnvironmentConfig();
     await Deno.remove(directory, { recursive: true });
   }
 });

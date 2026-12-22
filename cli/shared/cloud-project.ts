@@ -12,11 +12,13 @@ import { reserveProjectSlug } from "./reserve-slug.ts";
 import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
 import { join } from "veryfront/platform/path";
 import { parse } from "#veryfront/compat/std/dotenv.ts";
-import { setEnv } from "#cli/process-env";
+import { getEnv, setEnv } from "#cli/process-env";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { promptForEnvVars } from "../utils/env-prompt.ts";
 import { PROVIDER_KEY_ENV_NAMES } from "./inference-setup.ts";
 import { select } from "../utils/terminal-select.ts";
+
+const SERVICE_LAYER_ENV = "VERYFRONT_SERVICE_LAYER";
 
 /**
  * How the reader answered: linked a project, declined Cloud, or dismissed a
@@ -71,7 +73,8 @@ export async function chooseCloudProject(
     } catch (error) {
       if (!isNotFoundError(error)) throw error;
     }
-    const existing = parse(content)[name];
+    const defined = parse(content);
+    const existing = defined[name];
     const result = await (options.promptForEnvVars ?? promptForEnvVars)([{
       name,
       description: "Your model provider API key",
@@ -80,17 +83,20 @@ export async function chooseCloudProject(
     }], { prefilledValues: existing ? { [name]: existing } : {} });
     const value = result.values[name]?.trim();
     if (!value) return "declined";
+    // A stored Veryfront login would otherwise route runs through the Cloud
+    // gateway, so choosing a key also turns Cloud off, on this and later starts.
     // Quote the key so dotenv never treats its characters as comments or interpolation.
-    if (!existing) {
-      await writeTextFile(
-        path,
-        `${content}${content && !content.endsWith("\n") ? "\n" : ""}${name}=${
-          JSON.stringify(value)
-        }\n`,
-      );
+    const lines = [
+      ...(existing ? [] : [`${name}=${JSON.stringify(value)}`]),
+      ...(defined[SERVICE_LAYER_ENV] === undefined ? [`${SERVICE_LAYER_ENV}=local`] : []),
+    ];
+    if (lines.length) {
+      const separator = content && !content.endsWith("\n") ? "\n" : "";
+      await writeTextFile(path, `${content}${separator}${lines.join("\n")}\n`);
     }
-    // dev has already loaded .env before this prompt; use the key on this start too.
+    // dev has already loaded .env before this prompt; apply the choice on this start too.
     setEnv(name, value);
+    if (!getEnv(SERVICE_LAYER_ENV)?.trim()) setEnv(SERVICE_LAYER_ENV, "local");
     refreshEnvironmentConfig();
     if (name !== "OPENAI_API_KEY") {
       console.log(`  Set your agent's model to "auto" or "<provider>/<model>" to use this key.`);
