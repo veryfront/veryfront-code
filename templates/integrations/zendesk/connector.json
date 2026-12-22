@@ -221,5 +221,31 @@
       "category": "support"
     }
   ],
-  "suggestedWith": ["salesforce", "slack", "teams"]
+  "suggestedWith": ["salesforce", "slack", "teams"],
+  "setupGuide": {
+    "title": "Zendesk setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Create an API access token",
+        "description": "In Zendesk Admin Center, open Apps and integrations, then Zendesk API, and add an OAuth client or API token for the agent account the tools should act as.",
+        "url": "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/"
+      },
+      {
+        "step": 2,
+        "title": "Set the subdomain and the token",
+        "description": "Set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com, and ZENDESK_ACCESS_TOKEN to the token. Veryfront sends the token as an Authorization: Bearer header."
+      },
+      {
+        "step": 3,
+        "title": "Verify access",
+        "description": "Run List Tickets (read-only). It returns the account's tickets the agent may see, without changing them."
+      }
+    ],
+    "notes": [
+      "ZENDESK_ACCESS_TOKEN is required. ZENDESK_SUBDOMAIN is optional only because a tool call may name the subdomain itself; set it so the tools need no argument.",
+      "Create Ticket and Update Ticket are marked as writes and need write authority; the other tools are read-only."
+    ],
+    "documentation": "https://developer.zendesk.com/api-reference/ticketing/introduction/"
+  }
 }

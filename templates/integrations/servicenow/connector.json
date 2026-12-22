@@ -632,5 +632,36 @@
   "suggestedWith": [
     "slack",
     "jira"
-  ]
+  ],
+  "setupGuide": {
+    "title": "ServiceNow setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Register an OAuth endpoint",
+        "description": "In ServiceNow Setup, open Application Registry and create an OAuth API endpoint for external clients. Keep its client secret; the token you issue from it is what Veryfront sends.",
+        "url": "https://developer.servicenow.com/dev.do"
+      },
+      {
+        "step": 2,
+        "title": "Grant the integration user its roles",
+        "description": "Give the user the token runs as only the roles the tools need: itil for the incident, interaction and request tables, and read access to the Service Catalog and Knowledge tables. ServiceNow's own access control then decides what each tool returns."
+      },
+      {
+        "step": 3,
+        "title": "Set the instance and the token",
+        "description": "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com, and SERVICENOW_ACCESS_TOKEN to the access token. Veryfront sends the token as an Authorization: Bearer header on the Table API and Service Catalog API."
+      },
+      {
+        "step": 4,
+        "title": "Verify access",
+        "description": "Run List Incidents (read-only). It returns the instance's incidents the user may see, without changing them."
+      }
+    ],
+    "notes": [
+      "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
+      "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only."
+    ],
+    "documentation": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html"
+  }
 }

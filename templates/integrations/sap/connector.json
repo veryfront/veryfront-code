@@ -144,5 +144,36 @@
     "sharepoint",
     "gmail",
     "slack"
-  ]
+  ],
+  "setupGuide": {
+    "title": "SAP S/4HANA setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Expose the Supplier Invoice API",
+        "description": "In SAP S/4HANA Cloud, give a communication system access to the API_SUPPLIERINVOICE_PROCESS_SRV OData service and create a communication arrangement for it. Without the arrangement the tenant answers 403 to every call.",
+        "url": "https://api.sap.com/package/SAPS4HANACloud"
+      },
+      {
+        "step": 2,
+        "title": "Set the tenant host",
+        "description": "Set SAP_HOST to the tenant's API host without a scheme, for example mytenant-api.s4hana.cloud.sap. The tools build every request against that host."
+      },
+      {
+        "step": 3,
+        "title": "Set the access token",
+        "description": "Issue an access token for the communication user and set SAP_ACCESS_TOKEN. Veryfront sends it as an Authorization: Bearer header. The token expires on SAP's schedule, so refresh the variable before it lapses."
+      },
+      {
+        "step": 4,
+        "title": "Verify access",
+        "description": "Run List Supplier Invoices (read-only). It returns the tenant's supplier invoices without changing them."
+      }
+    ],
+    "notes": [
+      "SAP_HOST and SAP_ACCESS_TOKEN are both required; a partial set fails closed.",
+      "Release Supplier Invoice is marked as a write and needs write authority; the other tools are read-only."
+    ],
+    "documentation": "https://api.sap.com/package/SAPS4HANACloud"
+  }
 }

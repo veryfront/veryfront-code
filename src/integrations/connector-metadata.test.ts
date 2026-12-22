@@ -60,6 +60,35 @@ describe("connector setup and side-effect metadata", () => {
     assertEquals(withoutGuide, []);
   });
 
+  it("publishes a setup guide for the connectors the catalog once left without one", () => {
+    // These four shipped in the catalog with no setupGuide at all, so the docs and the Studio
+    // readiness surfaces had nothing to show for them (veryfront-issue-inbox#4452).
+    const gaps: string[] = [];
+    for (const name of ["persona", "sap", "servicenow", "zendesk"]) {
+      const guide = getConnector(name).setupGuide;
+      if (!guide) {
+        gaps.push(`${name}: no setup guide`);
+        continue;
+      }
+      // Every variable the connector requires has to be named by the steps a reader follows.
+      const text = JSON.stringify(guide);
+      for (const envVar of getConnector(name).envVars ?? []) {
+        if (envVar.required && !text.includes(envVar.name)) gaps.push(`${name}: ${envVar.name}`);
+      }
+      // The guide ends on a read-only check, as Gmail's and Salesforce's do.
+      const last = guide.steps.at(-1);
+      if (last?.title !== "Verify access") gaps.push(`${name}: last step is ${last?.title}`);
+      const readOnly = getConnector(name).tools.find((tool) =>
+        tool.endpoint && !tool.requiresWrite
+      );
+      if (readOnly?.name && !(last?.description ?? "").includes(readOnly.name)) {
+        gaps.push(`${name}: check does not name ${readOnly.name}`);
+      }
+    }
+
+    assertEquals(gaps, []);
+  });
+
   it("gives every default OAuth guide its callbacks, client variables, scopes and a read-only check", async () => {
     const gaps: string[] = [];
     for (const name of SUPPORTED_INTEGRATION_NAMES) {
@@ -129,7 +158,52 @@ describe("connector setup and side-effect metadata", () => {
     ) {
       assertStringIncludes(notes, name);
     }
-    assertStringIncludes(notes, "/docs/code/guides/integrations/salesforce#use-a-service-account");
+    assertStringIncludes(notes, "https://veryfront.com/docs/integrations/salesforce");
+  });
+
+  it("opens the Salesforce guide with the admin install and keeps the service account out of the steps", () => {
+    const guide = getConnector("salesforce").setupGuide;
+    assertExists(guide);
+
+    // One action per step: the admin installs the package before anyone can connect, and the
+    // service-account mode is documented beside the steps instead of sitting inside them.
+    assertEquals(guide.steps.map((step) => step.title), [
+      "Install the Veryfront package",
+      "Enable the Veryfront app",
+      "Connect your own Salesforce",
+      "Verify access",
+    ]);
+    assertStringIncludes(guide.steps[0]?.description ?? "", "Install for Admins Only");
+    assertEquals(
+      guide.steps.filter((step) => /service account/i.test(`${step.title} ${step.description}`))
+        .map((step) => step.title),
+      [],
+    );
+  });
+
+  it("cites the current Salesforce page, not the retired Set up Salesforce guide", async () => {
+    // The old /docs/code page redirects, so neither the published guide nor the service-account
+    // variables may keep citing it or its #use-a-service-account anchor.
+    for (
+      const value of [
+        JSON.stringify(getConnector("salesforce")),
+        JSON.stringify(await loadIntegrationConfig("salesforce")),
+      ]
+    ) {
+      assert(!value.includes("/docs/code/guides/integrations/salesforce"));
+    }
+    for (
+      const name of [
+        "SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID",
+        "SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET",
+        "SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL",
+      ]
+    ) {
+      const envVar = (await loadIntegrationConfig("salesforce"))?.envVars?.find((entry) =>
+        entry.name === name
+      );
+      assertEquals(envVar?.docsUrl, "https://veryfront.com/docs/integrations/salesforce");
+    }
   });
 
   it("matches the Salesforce setup metadata to the published Salesforce guide", () => {
