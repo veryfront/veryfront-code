@@ -2047,10 +2047,10 @@ function executeFrameworkToolSearch(input: {
   return {
     result: {
       ...result,
-      nextStep: alreadyVisible
-        ? "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it."
-        : result.loadedCount > 0
+      nextStep: result.loadedCount > 0
         ? toolSearchLoadedNextStep(result.matches)
+        : alreadyVisible
+        ? "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it."
         : result.notLoaded !== undefined
         ? "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step."
         : somePrivateArray(

@@ -2295,3 +2295,80 @@ it("tool exposure caps eager schemas at the visible limit, keeping bootstrap too
   assertEquals(plan.visible.map((tool) => tool.name), ["alpha", "load_skill"]);
   assertEquals(plan.deferred, []);
 });
+
+it("loads an exact namespace group in one query without unrelated tools", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, index) => definition(`outlook__mail_${String(index).padStart(2, "0")}`, "Read mail"),
+  );
+  authorized.push(definition("outlook_extra__list", "Outlook examples"));
+  authorized.push(definition("local_mail", "Outlook mail"));
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query: "outlook__", authorized, state });
+  assertEquals(
+    result.matches.map((entry) => entry.name),
+    authorized.slice(0, 10).map((t) => t.name),
+  );
+  assertEquals(result.loadedCount, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals([...state.loadedToolNames], result.matches.map((entry) => entry.name));
+});
+
+it("group queries keep visible and deferred members and respect the schema limit", () => {
+  const available = [definition("outlook__a", "Already callable")];
+  const authorized = [definition("outlook__b", "Deferred"), definition("outlook__c", "Deferred")];
+  const result = searchToolExposure({
+    query: "outlook__",
+    available,
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => entry.name), ["outlook__a", "outlook__b"]);
+  assertEquals(result.remaining, 1);
+  assertEquals(result.notLoaded, ["outlook__c"]);
+});
+
+it("group metadata search stays bounded, authorized and does not load schemas", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, index) => definition(`slack__tool_${index}`, "Slack"),
+  );
+  const result = searchToolExposureMetadata({ query: "slack__", authorized });
+  assertEquals(result.matches.length, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals(result.loadedCount, 0);
+  assertEquals(searchToolExposureMetadata({ query: "gmail__", authorized }).miss, true);
+});
+
+it("group loading never evicts a member it reports as available", () => {
+  const available = [definition("outlook__a", "Already loaded")];
+  const state = createToolExposureState(["outlook__a"]);
+  const result = searchToolExposure({
+    query: "outlook__",
+    available,
+    authorized: [definition("outlook__b", "Deferred")],
+    state,
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => entry.name), ["outlook__a"]);
+  assertEquals([...state.loadedToolNames], ["outlook__a"]);
+  assertEquals(result.remaining, 1);
+});
+
+it("group queries deduplicate available catalog members without consuming a loaded slot", () => {
+  const available = [definition("outlook__a", "Already callable")];
+  const result = searchToolExposure({
+    query: " OUTLOOK__ ",
+    available,
+    authorized: [...available, definition("outlook__b", "Deferred")],
+    state: createToolExposureState(),
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => [entry.name, entry.status]), [[
+    "outlook__a",
+    "available",
+  ], ["outlook__b", "loaded"]]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(result.remaining, 0);
+});

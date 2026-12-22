@@ -747,3 +747,63 @@ for (const mode of ["generate", "stream"] as const) {
     assert(resultText.includes("Verified marker"));
   });
 }
+
+it("namespace group discovery loads and executes a deferred sibling without a schema lookup", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "load-one",
+        name: "veryfront__tool_search",
+        input: { query: "outlook__a" },
+      }],
+    },
+    {
+      toolCalls: [{
+        id: "load-group",
+        name: "veryfront__tool_search",
+        input: { query: "outlook__" },
+      }],
+    },
+    { toolCalls: [{ id: "call-b", name: "outlook__b", input: {} }] },
+    { text: "done" },
+  ], { modelId: "hosted/group-discovery", only: "generate" });
+  const executed: string[] = [];
+  const assistant = agent(
+    {
+      id: "group-discovery-runtime",
+      model: "hosted/group-discovery",
+      system: "Use the connected app tools.",
+      skills: false,
+      tools: { outlook__a: true, outlook__b: true },
+      toolLoading: "deferred",
+      __vfAllowedRemoteTools: ["outlook__a", "outlook__b"],
+      __vfRemoteToolSources: [{
+        id: "outlook",
+        listTools: () =>
+          Promise.resolve(["outlook__a", "outlook__b"].map((name) => ({
+            name,
+            description: "Read mail",
+            parameters: { type: "object", properties: {} },
+          }))),
+        executeTool: (name: string) => {
+          executed.push(name);
+          return Promise.resolve({ ok: true });
+        },
+      }],
+      maxSteps: 4,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "Read my mail" });
+  assertEquals(response.toolCalls.map((call) => call.status), [
+    "completed",
+    "completed",
+    "completed",
+  ]);
+  assertEquals(
+    (response.toolCalls[1]?.result as { nextStep: string }).nextStep,
+    'Loaded tools: "outlook__b". Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.',
+  );
+  assertEquals(model.toolNames(2).includes("outlook__b"), true);
+  assertEquals(executed, ["outlook__b"]);
+});

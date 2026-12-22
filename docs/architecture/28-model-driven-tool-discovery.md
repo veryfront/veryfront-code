@@ -103,6 +103,18 @@ integer, or list of strings:
   in `notLoaded`.
 - `{"query":"veryfront__get_agent"}` searches and loads matching authorized executable
   tools. Their input schemas become visible on the next model step.
+  A namespace prefix such as `{"query":"outlook__"}` selects only authorized tools
+  in that exact namespace, returns up to ten members and loads their input schemas
+  for the next step without a separate `schema` call. Available and deferred members
+  can appear together. `remaining` counts other matching members, including those
+  excluded by the current schema limit. `search` accepts the same prefix and returns
+  up to ten metadata entries without loading them. Exact-name and phrase queries
+  retain their five-result limit.
+
+The startup inventory also lists up to twenty namespace groups from the complete
+run-authorized deferred catalog, including namespaces whose tools fall beyond the
+first twenty tool summaries. Group counts describe deferred tools. A group entry
+never makes a tool callable and never includes tools outside the run's authorization.
 
 The `veryfront__tool_search` parameter schema declares no root `oneOf`, `anyOf`, or `allOf`
 because some providers reject root combinators. It also has no nested argument
