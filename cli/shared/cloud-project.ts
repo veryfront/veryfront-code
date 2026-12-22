@@ -13,6 +13,7 @@ import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/f
 import { join } from "veryfront/platform/path";
 import { parse } from "#veryfront/compat/std/dotenv.ts";
 import { setEnv } from "#cli/process-env";
+import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { promptForEnvVars } from "../utils/env-prompt.ts";
 import { PROVIDER_KEY_ENV_NAMES } from "./inference-setup.ts";
 import { select } from "../utils/terminal-select.ts";
@@ -85,6 +86,7 @@ export async function chooseCloudProject(
     }
     // dev has already loaded .env before this prompt; use the key on this start too.
     setEnv(name, value);
+    refreshEnvironmentConfig();
     if (name !== "OPENAI_API_KEY") {
       console.log(`  Set your agent's model to "auto" or "<provider>/<model>" to use this key.`);
     }

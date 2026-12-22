@@ -2,7 +2,11 @@ import { chooseCloudProject } from "../../../../cli/shared/cloud-project.ts";
 import { readProjectLink } from "../../../../cli/shared/project-link.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
-import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
+import {
+  _resetEnvironmentConfig,
+  getEnvironmentConfig,
+  refreshEnvironmentConfig,
+} from "#veryfront/config/environment-config.ts";
 import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -310,6 +314,7 @@ it("writes an own key without replacing existing environment values or linking C
   const previousKey = getEnv("OPENAI_API_KEY");
   try {
     await Deno.writeTextFile(`${directory}/.env`, "# Existing config\nAPP_NAME=demo\n");
+    refreshEnvironmentConfig();
     const choice = await chooseCloudProject(directory, (question, options) => {
       if (question === "How should your agent get a model?") return Promise.resolve("key");
       assertEquals(options.some((option) => option.value === "OPENAI_API_KEY"), true);
@@ -331,7 +336,9 @@ it("writes an own key without replacing existing environment values or linking C
       '# Existing config\nAPP_NAME=demo\nOPENAI_API_KEY="<API_KEY>"\n',
     );
     assertEquals(await readProjectLink(directory), null);
+    assertEquals(getEnvironmentConfig().openaiApiKey, "<API_KEY>");
   } finally {
+    _resetEnvironmentConfig();
     if (previousKey === undefined) deleteEnv("OPENAI_API_KEY");
     else setEnv("OPENAI_API_KEY", previousKey);
     await Deno.remove(directory, { recursive: true });
@@ -387,6 +394,26 @@ it("leaves .env untouched when the key is skipped", async () => {
     );
     assertEquals(choice, "declined");
     assertEquals(await Array.fromAsync(Deno.readDir(directory)), []);
+  } finally {
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+it("refuses own-key writes through a .env symbolic link", async () => {
+  const directory = await makeTempDirWithOptions();
+  try {
+    await Deno.writeTextFile(`${directory}/outside`, "APP_NAME=demo\n");
+    await Deno.symlink(`${directory}/outside`, `${directory}/.env`);
+    await assertRejects(
+      () =>
+        chooseCloudProject(directory, (question) =>
+          Promise.resolve(
+            question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+          )),
+      Error,
+      "symbolic link",
+    );
+    assertEquals(await Deno.readTextFile(`${directory}/outside`), "APP_NAME=demo\n");
   } finally {
     await Deno.remove(directory, { recursive: true });
   }

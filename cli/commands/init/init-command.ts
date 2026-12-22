@@ -214,8 +214,8 @@ function newProjectHasInference(env: (name: string) => string | undefined): bool
 }
 
 /**
- * Offer to link the new project to Veryfront Cloud. When the folder stays
- * unlinked (No, a dismissed prompt, or a failed setup) and no provider key can
+ * Offer model setup for the new project. When setup is deferred or fails
+ * and no provider key can
  * serve the scaffolded agents, name both ways to get inference.
  */
 export async function offerCloudProjectAfterInit(
