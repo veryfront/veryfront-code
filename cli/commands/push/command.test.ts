@@ -33,7 +33,12 @@ import {
   type UploadOp,
 } from "./command.ts";
 import { planPushChanges } from "./plan.ts";
-import { type ApiClient, type ApiReadOptions, resolveConfig } from "#cli/shared/config";
+import {
+  type ApiClient,
+  type ApiReadOptions,
+  createApiClient,
+  resolveConfig,
+} from "#cli/shared/config";
 import {
   createDefaultIgnoreChecker,
   createIgnoreChecker,
@@ -2298,7 +2303,191 @@ describe("push dry-run project bootstrap", () => {
   });
 });
 
+describe("push permission errors", () => {
+  it("propagates upload permission classification and source to the command caller", async () => {
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_API_BASE_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+    try {
+      for (const key of envKeys) Deno.env.delete(key);
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+      _resetEnvironmentConfig();
+      await withGitProject(async ({ projectDir }) => {
+        const transport = ((input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "GET" && path === "/projects/test-project/files") {
+            return Promise.resolve(Response.json({ data: [], page_info: {} }));
+          }
+          if (request.method === "GET" && path === "/projects/test-project") {
+            return Promise.resolve(Response.json({ id: "project-id", slug: "test-project" }));
+          }
+          if (request.method === "PUT" && path.includes("/files/")) {
+            return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+          }
+          throw new Error(`Unexpected request: ${request.method} ${path}`);
+        }) as typeof fetch;
+        const error = await assertRejects(
+          () => pushCommand({ projectDir, quiet: true, transport }),
+          VeryfrontError,
+          "Permission denied",
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "permission-denied");
+        assertStringIncludes(error.message, "shell environment");
+        assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+});
+
+describe("forced push permission context", () => {
+  for (const prune of [false, true]) {
+    it(`preserves token source after protected deletion during forced repair (prune=${prune})`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+        _resetEnvironmentConfig();
+        await withGitProject(async ({ projectDir }) => {
+          const files = new Map([
+            ["app.ts", "remote"],
+            [".env.production", "SECRET=<REDACTED>"],
+          ]);
+          let lists = 0;
+          let uploads = 0;
+          const transport = (async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path.endsWith("/files")) {
+              if (++lists === 2) files.set("app.ts", "changed after upload");
+              return Response.json({
+                data: [...files].map(([path, content]) => ({ path, content })),
+                page_info: {},
+              });
+            }
+            if (request.method === "GET") {
+              return Response.json({ id: "project-id", slug: "test-project" });
+            }
+            const file = decodeURIComponent(path.split("/files/")[1]!);
+            if (request.method === "DELETE") {
+              files.delete(file);
+              return Response.json({});
+            }
+            if (request.method === "PUT") {
+              if (++uploads > 1) {
+                return Response.json({ message: "SERVER REASON" }, { status: 403 });
+              }
+              files.set(file, (await request.json()).content);
+              return Response.json({});
+            }
+            throw new Error(`Unexpected request: ${request.method} ${path}`);
+          }) as typeof fetch;
+          const error = await assertRejects(
+            () => pushCommand({ projectDir, force: true, prune, quiet: true, transport }),
+            VeryfrontError,
+            "Permission denied",
+          );
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+          if (prune) {
+            assertEquals((error.context as Record<string, unknown> | undefined)?.protectedDeleted, [
+              ".env.production",
+            ]);
+          }
+          assertEquals(uploads, 2);
+        });
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  }
+});
+
 describe("uploadFiles", () => {
+  for (
+    const [source, label] of [
+      ["env", "shell environment"],
+      ["env-file", "project .env file"],
+      ["config-file", "config file"],
+      ["token-store", "veryfront login"],
+    ] as const
+  ) {
+    it(`reports upload permission denied with ${source} token source`, async () => {
+      let requests = 0;
+      const client = createApiClient(
+        {
+          apiUrl: "https://api.example.test",
+          apiToken: "read-only-test-token",
+          apiTokenSource: source,
+          projectSlug: "test-project",
+        },
+        (() => {
+          requests++;
+          return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+        }) as typeof fetch,
+      );
+      const result = await uploadFiles(client, "test-project", null, [
+        { path: "app.ts", content: "first" },
+        { path: "other.ts", content: "second" },
+      ], false);
+      const error = result.permissionError;
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "Permission denied");
+      assertEquals(error.slug, "permission-denied");
+      assertStringIncludes(error.message, label);
+      assertStringIncludes(error.message, "Forbidden");
+      if (source === "env-file") assertStringIncludes(error.message, "remove or rename");
+      assertEquals(error.message.includes("read-only-test-token"), false);
+      assertEquals(requests, 1);
+    });
+  }
+
+  it("preserves successful uploads before permission denial", async () => {
+    let requests = 0;
+    const client = createApiClient(
+      {
+        apiUrl: "https://api.example.test",
+        apiToken: "read-only-test-token",
+        apiTokenSource: "env",
+        projectSlug: "test-project",
+      },
+      (() => {
+        requests++;
+        return Promise.resolve(
+          requests === 1
+            ? Response.json({ ok: true })
+            : Response.json({ message: "Forbidden" }, { status: 403 }),
+        );
+      }) as typeof fetch,
+    );
+    const result = await uploadFiles(client, "test-project", null, [
+      { path: "first.ts", content: "first" },
+      { path: "denied.ts", content: "second" },
+      { path: "unattempted.ts", content: "third" },
+    ], false);
+    assertInstanceOf(result.permissionError, VeryfrontError);
+    assertEquals(result.applied, ["first.ts"]);
+    assertEquals(result.uploaded, 1);
+    assertEquals(result.failed, 1);
+    assertEquals(requests, 2);
+  });
+
   it("keeps an annotated forced create conditional and preserves a concurrent file", async () => {
     const path = "knowledge/acme/doc.md";
     const metadata = { _veryfront: { okf: { bundle_root_path: "knowledge/acme" } } };
