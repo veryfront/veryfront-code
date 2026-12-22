@@ -364,7 +364,7 @@ export class Renderer {
    */
   private renderFlight = new Singleflight<CachedRenderData>();
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
-  private renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
+  private readonly renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
