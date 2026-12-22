@@ -92,9 +92,11 @@ describe("connector setup and side-effect metadata", () => {
   it("requires a Zendesk OAuth access token and an explicit subdomain", () => {
     const guide = getConnector("zendesk").setupGuide;
     assertExists(guide);
-    assertStringIncludes(guide.steps[0].description, "authorization code");
-    assertStringIncludes(guide.steps[0].description, "OAuth access token");
-    assert(!guide.steps[0].description.includes("or API token"));
+    const firstStep = guide.steps[0];
+    assertExists(firstStep);
+    assertStringIncludes(firstStep.description, "authorization code");
+    assertStringIncludes(firstStep.description, "OAuth access token");
+    assert(!firstStep.description.includes("or API token"));
     assertStringIncludes(guide.steps.at(-1)?.description ?? "", "subdomain");
     assert(!JSON.stringify(guide).includes("tools need no argument"));
   });
