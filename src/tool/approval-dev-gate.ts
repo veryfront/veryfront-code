@@ -93,10 +93,18 @@ export function devApprovalGateFor(
   const conversationId = run.threadId && UUID.test(run.threadId.toLowerCase())
     ? run.threadId.toLowerCase()
     : crypto.randomUUID();
-  return (request, signal) =>
+  // A call waits only as long as the chat request: when the developer stops the chat, it is withdrawn.
+  const chatSignal = request.signal;
+  return (toolRequest, signal) =>
     // The dev server stopped after this run took the gate: nobody can answer any more.
     installed === pending
-      ? waitForDeveloper(pending, request, run.runId, conversationId, signal)
+      ? waitForDeveloper(
+        pending,
+        toolRequest,
+        run.runId,
+        conversationId,
+        signal ? AbortSignal.any([chatSignal, signal]) : chatSignal,
+      )
       : Promise.resolve({ approved: false, outcome: "withdrawn" });
 }
 

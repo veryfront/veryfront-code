@@ -178,6 +178,22 @@ describe("dev tool approval gate", () => {
     assertEquals((await gate(call(events))).outcome, "withdrawn");
   });
 
+  it("withdraws a waiting call when the chat request is cancelled", async () => {
+    dispose = installDevApprovalGate();
+    const chat = new AbortController();
+    const gate = devApprovalGateFor(chatRequest("127.0.0.1", { signal: chat.signal }), {
+      runId: "run-1",
+    })!;
+    const events: ToolExecutionDataEvent[] = [];
+    const waiting = gate(call(events));
+    await settle();
+    const id = String(lastRequest(events).id);
+    chat.abort();
+    assertEquals((await waiting).outcome, "withdrawn");
+    // Stopped: a late answer finds nothing to approve.
+    assertEquals(answerDevApproval(id, "approve"), false);
+  });
+
   it("expires when nobody answers in time", async () => {
     dispose = installDevApprovalGate();
     const gate = devApprovalGateFor(chatRequest("127.0.0.1"), { runId: "run-1" })!;
