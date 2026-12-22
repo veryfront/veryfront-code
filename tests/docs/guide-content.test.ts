@@ -1673,6 +1673,40 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(guide, "a query that filters on them is rejected");
   });
+
+  // The hosted form tool is not registered by `createAgUiHandler`'s agent
+  // factory, and a visitor of a deployed app has no identity that may answer an
+  // input request. Until both change together, the guides have to say so, or a
+  // reader of `tools: true` expects a form tool that is never offered.
+  it("says that a createAgUiHandler app's agent does not get the hosted form tool", async () => {
+    const tools = (await Deno.readTextFile(
+      new URL("docs/guides/tools.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(tools, "### Forms are hosted-only");
+    assertStringIncludes(
+      tools,
+      "An agent served from your own app through `createAgUiHandler()` never receives it",
+    );
+    // The reason, so the limit does not read as an oversight to work around.
+    assertStringIncludes(
+      tools,
+      "A visitor on a deployed public app has no Veryfront identity",
+    );
+    // And a way forward, so the section is not a dead end.
+    assertStringIncludes(tools, "define your own tool that returns the question");
+
+    const run = (await Deno.readTextFile(
+      new URL("docs/concepts/run.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(
+      run,
+      "is not given `veryfront__form_input` by the framework",
+    );
+    assertStringIncludes(
+      run,
+      "[Forms are hosted-only](../guides/tools.md#forms-are-hosted-only)",
+    );
+  });
 });
 
 /**
