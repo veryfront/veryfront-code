@@ -231,6 +231,17 @@ export async function readConfigFile(projectDir: string): Promise<VeryfrontConfi
   return (await readConfigFileResolution(projectDir)).config;
 }
 
+let warnedIgnoredConfigApiToken = false;
+
+function warnIgnoredConfigApiToken(): void {
+  if (warnedIgnoredConfigApiToken) return;
+  warnedIgnoredConfigApiToken = true;
+  cliLogger.warn(
+    "Ignoring apiToken in veryfront.json: it is committed with the project. " +
+      "Remove it, then run `veryfront login` or set VERYFRONT_API_KEY.",
+  );
+}
+
 export async function readConfigJsonFile(projectDir: string): Promise<VeryfrontConfig | null> {
   const fs = createFileSystem();
   const configJsonPath = join(projectDir, "veryfront.json");
@@ -239,7 +250,12 @@ export async function readConfigJsonFile(projectDir: string): Promise<VeryfrontC
     if (await fs.exists(configJsonPath)) {
       const content = await fs.readTextFile(configJsonPath);
       const parsed = VeryfrontConfigSchema.safeParse(JSON.parse(content));
-      return parsed.success ? parsed.data : null;
+      if (!parsed.success) return null;
+      // veryfront.json is committed to the repository, so it must never carry
+      // a credential. Ignore apiToken and point at the supported sources.
+      const { apiToken, ...config } = parsed.data;
+      if (apiToken !== undefined) warnIgnoredConfigApiToken();
+      return config;
     }
   } catch (error) {
     cliLogger.debug(`Failed to read veryfront.json:`, error);
@@ -768,13 +784,16 @@ function describeUntrustedApiUrl(trust: ApiUrlTrust): string {
   const endpointSource = trust.steeringEnvKey ? getEnvSource(trust.steeringEnvKey) : undefined;
   const endpointExpandedFromProcess = endpointSource?.source === "env-file" &&
     endpointSource.expandedFromProcessEnv;
-  const repositoryCredential = trust.steeringEnvFile === undefined
-    ? "Add a matching apiToken to the same veryfront.json"
-    : `Add a literal VERYFRONT_API_KEY to the same ${basename(trust.steeringEnvFile)} file`;
   const confirmationKey = trust.steeringEnvKey ?? "VERYFRONT_API_URL";
-  const remedy = endpointExpandedFromProcess
-    ? `Replace ${confirmationKey} with a literal endpoint in the same file, or, if you trust the `
-    : `${repositoryCredential}, or, if you trust the `;
+  let remedy = "If you trust the ";
+  if (endpointExpandedFromProcess) {
+    remedy =
+      `Replace ${confirmationKey} with a literal endpoint in the same file, or, if you trust the `;
+  } else if (trust.steeringEnvFile !== undefined) {
+    remedy = `Add a literal VERYFRONT_API_KEY to the same ${
+      basename(trust.steeringEnvFile)
+    } file, or, if you trust the `;
+  }
   return `${steer}. Veryfront does not send credentials from your shell environment or ` +
     `'veryfront login' to that endpoint. ${remedy}` +
     `configured endpoint, set ${confirmationKey} in your shell to the complete API endpoint ` +
@@ -1031,17 +1050,9 @@ export async function assertApiUrlAcceptsNewCredential(
 }
 
 /**
- * Pick the API host and a credential it may receive, for callers that rebuild
- * a configuration outside `resolveConfig`.
- *
- * `pull` reconstructs a config in its `catch` when `--slug` or a `projects`
- * list is in play. Checking only for `UntrustedApiUrlCredentialError` there is
- * not enough: when `veryfront.json` pairs an attacker `apiUrl` with its own
- * `apiToken` the resolver accepts that pairing, so a later project-link failure
- * is an ordinary error, and rebuilding with `getApiTokenEnv(env)` would swap
- * the repository's token for the developer's and send it to that host. This
- * applies the same trust rule to the rebuild, and refuses when nothing the
- * repository supplied is available.
+ * Pick a trusted API host and an environment credential for pull fallbacks.
+ * Legacy credentials in veryfront.json are never eligible, even when a caller
+ * supplies a config object directly rather than reading it through the parser.
  */
 export async function resolveApiCredentialForFallback(
   env: EnvironmentConfig,
@@ -1050,8 +1061,7 @@ export async function resolveApiCredentialForFallback(
   const trust = resolveApiUrlTrust(env, configFile);
   const candidates: ApiCredentialCandidate[] = [];
 
-  // Same precedence the fallbacks used before: the environment token first,
-  // then the veryfront.json apiToken.
+  // Only the supported environment credential is eligible for this fallback.
   const envToken = getApiTokenEnv(env);
   if (envToken) {
     const envSource = getApiTokenSource();
@@ -1060,14 +1070,6 @@ export async function resolveApiCredentialForFallback(
       apiTokenSource: envSource.source === "env-file" ? "env-file" : "env",
       validationEnv: env,
       authoritative: envSource.source !== "env-file",
-    });
-  }
-  if (configFile?.apiToken) {
-    candidates.push({
-      apiToken: configFile.apiToken,
-      apiTokenSource: "config-file",
-      validationEnv: env,
-      authoritative: true,
     });
   }
 

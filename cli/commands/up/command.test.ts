@@ -345,7 +345,7 @@ describe("Up Command", () => {
   });
 
   describe("upCommand", () => {
-    it("authenticates from the explicit project directory", async () => {
+    it("authenticates with shell credentials for the explicit project directory", async () => {
       const projectDir = await Deno.makeTempDir();
       const authHome = await Deno.makeTempDir();
       const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
@@ -361,7 +361,6 @@ describe("Up Command", () => {
             JSON.stringify(
               {
                 projectSlug: "target-project",
-                apiToken: "target-config-token",
                 apiUrl: "https://target-control.example.test/api",
               },
               null,
@@ -370,7 +369,8 @@ describe("Up Command", () => {
           }\n`,
         );
         const env = createTestEnvironmentConfig({
-          apiToken: undefined,
+          apiToken: "target-shell-token",
+          apiUrl: "https://target-control.example.test/api",
           homeDir: authHome,
           xdgConfigHome: authHome,
         });
@@ -388,7 +388,7 @@ describe("Up Command", () => {
         );
 
         assertEquals(requestedUrl, "https://target-control.example.test/api/me");
-        assertEquals(requestedAuth, "Bearer target-config-token");
+        assertEquals(requestedAuth, "Bearer target-shell-token");
         assertEquals(requests.length, 1);
         assertEquals(requests[0]?.projectDir, projectDir);
       } finally {

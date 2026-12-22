@@ -61,7 +61,7 @@ All three forms use the same message renderer and streaming contracts:
 
 | Need            | Interface                                                    |
 | --------------- | ------------------------------------------------------------ |
-| Default layout  | `<Chat agentId="assistant" />`                               |
+| Default layout  | `<Chat />`, or `<Chat agentId="assistant" />`                |
 | Own the session | `<Chat chat={chat} />` with `useChat({ api: "/api/ag-ui" })` |
 | Own the layout  | `<Chat.Root chat={chat}>` with the composed parts below      |
 
@@ -75,6 +75,64 @@ Keep application navigation and run links outside the transcript renderer.
 Conversation persistence is optional: use an ephemeral session, a memory or local
 store, or your own `ConversationStore` adapter. Connecting Cloud must not require
 a different message renderer or a second child-stream implementation.
+
+## Let the app resolve its agent
+
+An app that names its agent id in the page, the AG-UI route and the tab title
+must keep all three in step with `agents/`: rename the agent, and the published
+chat answers 404. Name no agent instead. `<Chat>` without an `agentId` and
+`createAgUiHandler()` without an id both resolve the agent the project exposes:
+
+```ts
+// app/api/ag-ui/route.ts
+import { createAgUiHandler } from "veryfront/agent";
+
+export const POST = createAgUiHandler();
+```
+
+```tsx
+// app/page.tsx
+"use client";
+
+import { Chat, useAppAgent } from "veryfront/chat";
+import { Head } from "veryfront/head";
+
+export default function ChatPage() {
+  const { agent } = useAppAgent();
+  return (
+    <>
+      <Head>
+        <title>{agent?.name ?? "Chat"}</title>
+      </Head>
+      <Chat className="h-screen" />
+    </>
+  );
+}
+```
+
+How the agent resolves:
+
+- One agent in `agents/`: the app chats with it, whatever its id. `<Chat>` shows
+  its name, avatar and prompt suggestions when the chat route confirms the same
+  agent. `useAppAgent()` returns the listed agent.
+- Several: the route answers with the first in `agents/` order unless the
+  request names one. There is no single agent the app is "about", so `<Chat>`
+  claims no identity and `useAppAgent()` returns `agent: null` with the whole
+  list in `agents`. Render `<AgentPicker>` over it and pass the chosen id as
+  `<Chat agentId>` to offer a switcher.
+- A sub-agent (`listed: false`) is never resolved and never reachable through a
+  route that names no agent. It stays callable as a delegate.
+- An id the app no longer defines resolves as if the request named none, so a
+  conversation stored before a rename keeps answering.
+- An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
+  wins over resolution.
+
+`<Chat>` never sends a resolved id with its requests. Before showing implicit
+metadata, it sends a bodiless agent check to its configured route. The route
+identifies its agent without running it. If that identity differs from the
+listed agent, or a legacy route cannot confirm an identity, the chat leaves
+implicit metadata unset and keeps the composer usable. A confirmed missing
+agent disables the composer.
 
 ## Add request preprocessing
 

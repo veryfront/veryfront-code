@@ -179,6 +179,11 @@ describe("tool approval lifecycle events", () => {
       },
     });
     assertEquals((result as { status?: string }).status, "not_approved");
+    for (const event of events) {
+      const value = event.value as { inputRequest: { metadata: unknown } };
+      assertEquals(value.inputRequest.metadata, { approval_summary: "Transfer 9 EUR to acme" });
+    }
+
     assertEquals(
       lifecycle(events).map(({ action, inputRequest }) => [action, inputRequest.toolCallId]),
       [["created", "call-1"], ["updated", "call-1"]],

@@ -22,11 +22,12 @@ import { nodeAdapter } from "../../platform/adapters/node.ts";
 import type { ResolvedNodeVeryfrontCloudAgentServiceOptions } from "./cloud-agent-provider-bootstrap.ts";
 import type { SkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-document-parser.ts";
 import { getDefaultSkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-defaults.ts";
+import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
-  createRemoteMCPToolSource,
-  type RemoteMCPToolSourceConfig,
-  type RemoteToolSource,
-} from "#veryfront/tool";
+  runDeploymentPlatformSourceFactory,
+  sealPlatformRemoteMCPToolSourceFactory,
+} from "#veryfront/tool/platform-source-claim.ts";
 import {
   resolveBaseDir,
   resolveDefaultProcessTarget,
@@ -51,11 +52,17 @@ export type NodeVeryfrontCloudAgentServiceContext = ReturnType<
   typeof createNodeVeryfrontCloudAgentServiceContext
 >;
 
-/** Resolve the deployment-owned remote source factory, preserving guarded egress by default. */
+/**
+ * Resolve the deployment-owned platform source factory, preserving guarded
+ * egress by default. The service only builds sources for its own configured
+ * servers here, so these are platform sources.
+ */
 export function getRemoteToolSourceFactory(
   context: Pick<NodeVeryfrontCloudAgentServiceContext, "options">,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
-  return context.options.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const create = context.options.createRemoteToolSource;
+  if (!create) return createPlatformRemoteMCPToolSource;
+  return (config) => runDeploymentPlatformSourceFactory(() => create(config));
 }
 
 /** Snapshot the deployment-owned replay gate before any request-scoped environment is installed. */
@@ -87,6 +94,8 @@ export function resolveRuntimeObservationCaptureBootstrap(input: {
 export function createNodeVeryfrontCloudAgentServiceContext(
   options: ResolvedNodeVeryfrontCloudAgentServiceOptions,
 ) {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const defaultProcessTarget = resolveDefaultProcessTarget();
   const processTarget = options.processTarget ?? defaultProcessTarget;
   const environment = resolveEnvironment({ env: options.env, processTarget });

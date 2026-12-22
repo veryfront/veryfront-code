@@ -65,6 +65,7 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
     "list_all_conversation_child_agent_run_summaries",
     "list_all_conversation_child_run_summaries",
   ],
+  ["list_schedule_agent_run_summaries", "list_schedule_run_summaries"],
 ];
 
 // Selection, policy and dispatch read these translations, so they use captured

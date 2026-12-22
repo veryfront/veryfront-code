@@ -220,7 +220,7 @@ describe("cli/shared/runtime-auth", () => {
     assertEquals(getEnv("VERYFRONT_PROJECT_SLUG"), "linked-project");
   });
 
-  it("applies a project credential together with its configured API base", async () => {
+  it("ignores a committed credential and keeps shell auth on its own API base", async () => {
     await useTempConfigHome();
     setEnv("VERYFRONT_API_TOKEN", "shell-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-config-" });
@@ -236,16 +236,15 @@ describe("cli/shared/runtime-auth", () => {
     const context = await applyQualifiedRuntimeAuth(projectDir);
 
     assertEquals(context, {
-      apiToken: "project-token",
-      apiTokenSource: "config-file",
-      apiBaseUrl: "https://runtime.example/api",
+      apiToken: "shell-token",
+      apiTokenSource: "env",
       serviceLayer: "cloud",
     });
-    assertEquals(getEnv("VERYFRONT_API_TOKEN"), "project-token");
-    assertEquals(getEnv("VERYFRONT_API_BASE_URL"), "https://runtime.example/api");
-    assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "config-file");
-    assertEquals(getEnvironmentConfig().apiToken, "project-token");
-    assertEquals(getEnvironmentConfig().apiBaseUrl, "https://runtime.example/api");
+    assertEquals(getEnv("VERYFRONT_API_TOKEN"), "shell-token");
+    assertEquals(getEnv("VERYFRONT_API_BASE_URL"), undefined);
+    assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "unset");
+    assertEquals(getEnvironmentConfig().apiToken, "shell-token");
+    assertEquals(getEnvironmentConfig().apiBaseUrl, "https://api.veryfront.com");
   });
 
   it("preserves stored credential provenance when config only supplies an API URL", async () => {
@@ -270,7 +269,7 @@ describe("cli/shared/runtime-auth", () => {
     assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "unset");
   });
 
-  it("resets a config-derived API base when its matching token is removed", async () => {
+  it("keeps stored auth unchanged when a committed token is removed", async () => {
     await useTempConfigHome();
     await saveToken("stored-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-config-removed-token-" });
@@ -292,16 +291,17 @@ describe("cli/shared/runtime-auth", () => {
     _resetEnvironmentConfig();
     const second = await applyQualifiedRuntimeAuth(projectDir);
 
-    assertEquals(first.apiToken, "project-token");
-    assertEquals(first.apiBaseUrl, "https://runtime.example/api");
+    assertEquals(first.apiToken, "stored-token");
+    assertEquals(first.apiBaseUrl, undefined);
     assertEquals(second.apiToken, "stored-token");
     assertEquals(second.apiBaseUrl, undefined);
     assertEquals(getEnvSource("VERYFRONT_API_TOKEN").source, "unset");
     assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "unset");
   });
 
-  it("preserves the REST path when config-derived auth is applied twice", async () => {
+  it("keeps stored auth on its own endpoint when a committed token is read twice", async () => {
     await useTempConfigHome();
+    await saveToken("stored-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-config-repeat-" });
     tempDirs.push(projectDir);
     await Deno.writeTextFile(
@@ -312,13 +312,16 @@ describe("cli/shared/runtime-auth", () => {
     const first = await applyQualifiedRuntimeAuth(projectDir);
     const second = await applyQualifiedRuntimeAuth(projectDir);
 
-    assertEquals(first.apiBaseUrl, "https://runtime.example/api");
-    assertEquals(second.apiBaseUrl, "https://runtime.example/api");
-    assertEquals(getEnv("VERYFRONT_API_BASE_URL"), "https://runtime.example/api");
+    assertEquals(first.apiToken, "stored-token");
+    assertEquals(second.apiToken, "stored-token");
+    assertEquals(first.apiBaseUrl, undefined);
+    assertEquals(second.apiBaseUrl, undefined);
+    assertEquals(getEnv("VERYFRONT_API_BASE_URL"), undefined);
   });
 
-  it("drops config base provenance when its URL is removed but its token remains", async () => {
+  it("ignores a committed token after its configured URL is removed", async () => {
     await useTempConfigHome();
+    await saveToken("stored-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-config-removed-url-" });
     tempDirs.push(projectDir);
     const configPath = join(projectDir, "veryfront.json");
@@ -332,14 +335,15 @@ describe("cli/shared/runtime-auth", () => {
 
     const context = await applyQualifiedRuntimeAuth(projectDir);
 
-    assertEquals(context.apiToken, "project-token");
+    assertEquals(context.apiToken, "stored-token");
     assertEquals(context.apiBaseUrl, undefined);
-    assertEquals(getEnvSource("VERYFRONT_API_TOKEN").source, "config-file");
+    assertEquals(getEnvSource("VERYFRONT_API_TOKEN").source, "unset");
     assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "unset");
   });
 
-  it("clears config-derived auth when its token becomes blank", async () => {
+  it("keeps stored auth unchanged when a committed token becomes blank", async () => {
     await useTempConfigHome();
+    await saveToken("stored-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-config-cleared-" });
     tempDirs.push(projectDir);
     const configPath = join(projectDir, "veryfront.json");
@@ -356,15 +360,20 @@ describe("cli/shared/runtime-auth", () => {
 
     const context = await applyQualifiedRuntimeAuth(projectDir);
 
-    assertEquals(context, { serviceLayer: "cloud" });
+    assertEquals(context, {
+      apiToken: "stored-token",
+      apiTokenSource: "token-store",
+      serviceLayer: "cloud",
+    });
     assertEquals(getEnv("VERYFRONT_API_TOKEN"), undefined);
     assertEquals(getEnv("VERYFRONT_API_BASE_URL"), undefined);
     assertEquals(getEnvSource("VERYFRONT_API_TOKEN").source, "unset");
     assertEquals(getEnvSource("VERYFRONT_API_BASE_URL").source, "unset");
   });
 
-  it("clears a removed config token when no API base was configured", async () => {
+  it("keeps stored auth unchanged when a committed token without an API base is removed", async () => {
     await useTempConfigHome();
+    await saveToken("stored-token");
     const projectDir = await makeTempDir({ prefix: "vf-runtime-auth-token-cleared-" });
     tempDirs.push(projectDir);
     const configPath = join(projectDir, "veryfront.json");
@@ -375,7 +384,11 @@ describe("cli/shared/runtime-auth", () => {
 
     const context = await applyQualifiedRuntimeAuth(projectDir);
 
-    assertEquals(context, { serviceLayer: "cloud" });
+    assertEquals(context, {
+      apiToken: "stored-token",
+      apiTokenSource: "token-store",
+      serviceLayer: "cloud",
+    });
     assertEquals(getEnv("VERYFRONT_API_TOKEN"), undefined);
     assertEquals(getEnvSource("VERYFRONT_API_TOKEN").source, "unset");
   });

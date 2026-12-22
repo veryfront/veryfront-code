@@ -124,13 +124,20 @@ of `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` and of dependency pinning.
   during the build fails the whole build, so a partial dependency graph is
   never published.
 
-Prerequisites for turning the gate on:
+The hosted server registers the `hosted-release-dependency-vendor` built-in
+in `src/server/runtime-extensions.ts`. Local servers and local CLI proxies
+omit it. Its provider, `vendorHostedHttpImports` in
+`dependency-artifact-builder.ts`, uses the strict artifact graph builder.
+Only HTTPS requests to `esm.sh` on the default port without credentials are
+allowed, including redirects and nested imports. Bare React imports resolve
+to the release's React URLs. Each call shares the builder's byte, module,
+depth and time limits across its roots. A denied request, incomplete graph,
+unsupported reference or limit violation stops publication.
 
-1. A production vendor is registered under the contract. None ships in this
-   repository yet (veryfront/veryfront-issue-inbox#5797).
-2. Serving renderers set `VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
-   `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1`, so they read the immutable
-   dependency entries.
+Before turning the gate on, deploy the provider to hosted builders and set
+`VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
+`VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1` on serving renderers so
+they read the immutable dependency entries.
 
 Rollback: unset the gate. New releases build in source mode again. Manifests
 already built in immutable mode stay valid; turning off the import-map flag

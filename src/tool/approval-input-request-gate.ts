@@ -501,8 +501,8 @@ export function createInputRequestApprovalGate(
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
-     * chat shows the call waiting for approval and then its outcome. The chat learns the decision
-     * only (`metadata.decision`): the response, with who decided and their comment, stays in the
+     * chat shows the call waiting for approval and then its outcome. The chat learns the declared summary and decision
+     * (`metadata.approval_summary` and `metadata.decision`): the response, with who decided and their comment, stays in the
      * approval record. Best effort: a stream that cannot take the event never changes the decision.
      */
     const announce = async (
@@ -517,7 +517,12 @@ export function createInputRequestApprovalGate(
           inputRequest: {
             ...parseCanonicalInputRequest(resource),
             latestResponse: null,
-            metadata: decision ? { decision } : null,
+            metadata: summary !== undefined || decision
+              ? {
+                ...(summary !== undefined ? { approval_summary: summary } : {}),
+                ...(decision ? { decision } : {}),
+              }
+              : null,
           },
         }));
       } catch (error) {
@@ -546,9 +551,10 @@ export function createInputRequestApprovalGate(
           tool_call: { name: request.toolName, arguments: request.input },
           // This gate reads the decision itself; the gated call never parks for a tool result.
           delivery: "none",
-          ...(occurrence || request.mcpServerId !== undefined
+          ...(summary !== undefined || occurrence || request.mcpServerId !== undefined
             ? {
               metadata: {
+                ...(summary !== undefined ? { approval_summary: summary } : {}),
                 ...(occurrence ? { tool_call_occurrence: occurrence } : {}),
                 ...(request.mcpServerId !== undefined
                   ? { mcp_server_id: request.mcpServerId }

@@ -21,6 +21,7 @@
  * @see docs/security.md
  */
 
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   getWebSocketUpgradeIdleTimeout,
   isDenoWebSocketResponse,
@@ -577,6 +578,8 @@ export { toNodeHandler } from "./node-handler.ts";
 export async function startServer(
   options: StartServerOptions = {},
 ): Promise<VeryfrontServer> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const projectDir = options.projectDir ?? cwd();
   const port = options.port ?? DEFAULT_SERVER_PORT;
   const bindAddress = options.bindAddress ?? "localhost";

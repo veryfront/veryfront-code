@@ -512,7 +512,12 @@ export interface WorkerAgentHandoffResponse {
   traceRecords?: string;
   type: "agent-handoff";
   id: string;
-  agentId: string;
+  /**
+   * The agent the route named. Absent when the route named none: the host
+   * resolves the app's agent for this request and refuses an id the app does
+   * not offer.
+   */
+  agentId?: string;
   /** The request the route passed to the AG-UI handler. */
   request: SerializedRequest;
   /** Handler context the worker resolved; structured data only. */

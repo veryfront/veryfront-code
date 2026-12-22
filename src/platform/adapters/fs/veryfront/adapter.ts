@@ -1,3 +1,8 @@
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+  runWithoutAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { Buffer } from "node:buffer";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
@@ -1084,7 +1089,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   private readonly statOps: StatOperations;
   private initialized = false;
   private initializationFlight: SharedInitialization | null = null;
-  private exactReadInitializationPromise: Promise<void> | null = null;
+  private exactReadInitializationFlight: SharedInitialization | null = null;
   private exactReadInitializationGeneration = 0;
 
   /** Resolves when file list initialization is complete (for coordinating reads) */
@@ -1093,6 +1098,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
   // Resolves with the files it fetched, so a caller that waited does not have
   // to depend on the cache write having succeeded -- writes are skipped
   // entirely when caching is disabled, and can fail on a backend cache.
+  private fileListWarmupFlight:
+    | SharedInitialization<Array<{ path: string; content?: string }> | null>
+    | null = null;
   private fileListWarmupPromise: Promise<Array<{ path: string; content?: string }> | null> | null =
     null;
   private fileListWarmupKey: string | null = null;
@@ -1329,9 +1337,15 @@ export class VeryfrontFSAdapter implements FSAdapter {
     }
 
     if (files === undefined) {
+      const previousWarmup = this.fileListWarmupFlight;
+      if (previousWarmup && isSharedInitializationAborted(previousWarmup)) {
+        await drainSharedInitialization(previousWarmup, resolveRequestSignal(undefined));
+      }
       this.scheduleFileListWarmup(missReason, cacheKey, effectiveContext);
       if (options.waitForWarmup) {
         files = await this.awaitFileListWarmup<T>(cacheKey) ?? files;
+      } else if (this.fileListWarmupFlight) {
+        ignorePromiseRejection(joinSharedInitialization(this.fileListWarmupFlight));
       }
     }
 
@@ -1406,7 +1420,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const warmupPromise = this.fileListWarmupPromise;
     if (!warmupPromise || this.fileListWarmupKey !== cacheKey) return undefined;
 
-    const fetched = await warmupPromise;
+    const flight = this.fileListWarmupFlight;
+    const fetched = flight
+      ? await joinSharedInitialization(flight, resolveRequestSignal(undefined))
+      : await warmupPromise;
     return fetched === null ? undefined : (fetched as T[]);
   }
 
@@ -1972,6 +1989,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #refreshBranchSnapshotAfterMiss(path: string, signal?: AbortSignal): Promise<void> {
+    signal = resolveRequestSignal(signal);
     throwIfAborted(signal);
     const recoveryScope = this.#getBranchMissRecoveryScope();
     let flight = this.branchMissRecoveryFlights.get(recoveryScope);
@@ -2040,7 +2058,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       try {
         await this.#refreshBranchSnapshotAfterMiss(path, options?.signal);
       } catch (refreshError) {
-        throwIfAborted(options?.signal);
+        throwIfAborted(resolveRequestSignal(options?.signal));
         this.branchMissRecoveryFailures.set(recoveryKey, currentTime());
         logger.warn("Branch snapshot recovery failed after result miss", {
           path: this.normalizer.normalize(path),
@@ -2080,7 +2098,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       try {
         await this.#refreshBranchSnapshotAfterMiss(path, options?.signal);
       } catch (refreshError) {
-        throwIfAborted(options?.signal);
+        throwIfAborted(resolveRequestSignal(options?.signal));
         this.branchMissRecoveryFailures.set(recoveryKey, currentTime());
         logger.warn("Branch snapshot recovery failed after not-found miss", {
           path: this.normalizer.normalize(path),
@@ -2148,7 +2166,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const warmupSnapshotVersion = this.#sourceSnapshotVersion;
     const warmupListing = this.#beginSourceListing();
     let warmupPromise: Promise<Array<{ path: string; content?: string }> | null> | null = null;
-    warmupPromise = (async () => {
+    const warmup = async (sharedSignal: AbortSignal) => {
       try {
         const existing = await this.cache.getAsync<Array<{ path: string; content?: string }>>(
           effectiveCacheKey,
@@ -2172,7 +2190,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
           releaseId: warmupContext.releaseId,
         });
 
-        const fetchedListing = await this.#fetchSourceListing(warmupContext);
+        const fetchedListing = await this.#fetchSourceListing(warmupContext, sharedSignal);
         let files = fetchedListing.files;
         let listing = fetchedListing;
 
@@ -2269,6 +2287,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
 
         return files;
       } catch (error) {
+        if (sharedSignal.aborted) throw error;
         logger.warn("File list warmup failed", {
           reason,
           cacheKey: effectiveCacheKey,
@@ -2278,17 +2297,27 @@ export class VeryfrontFSAdapter implements FSAdapter {
         return null;
       } finally {
         if (warmupPromise && this.fileListWarmupPromise === warmupPromise) {
+          this.fileListWarmupFlight = null;
           this.fileListWarmupPromise = null;
           this.fileListWarmupKey = null;
         }
       }
-    })();
+    };
+    const flight = startSharedInitialization((sharedSignal) =>
+      runWithAmbientAbortSignal(sharedSignal, () => warmup(sharedSignal))
+    );
+    warmupPromise = flight.promise;
+    this.fileListWarmupFlight = flight;
 
     this.fileListWarmupPromise = warmupPromise;
     this.fileListWarmupKey = effectiveCacheKey;
-    // That collaborator only needs completion, not the payload.
+    // This observer only needs completion. Consume its rejection independently;
+    // callers still receive cancellation through the owned warmup flight.
     this.readOps.setFileListReadyPromise(
-      IntrinsicReflectApply(PromisePrototypeThen, warmupPromise, [() => undefined]) as Promise<
+      IntrinsicReflectApply(PromisePrototypeThen, warmupPromise, [
+        () => undefined,
+        () => undefined,
+      ]) as Promise<
         void
       >,
     );
@@ -2907,6 +2936,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       const listing = { ...fetchedListing, files };
       const sourceChanged = !sourceSnapshotsEqual(this.#sourceSnapshotFiles, files);
       if (sourceChanged) {
+        this.fileListWarmupFlight = null;
         this.fileListWarmupPromise = null;
         this.fileListWarmupKey = null;
         this.clearRetainedFileList();
@@ -3016,7 +3046,9 @@ export class VeryfrontFSAdapter implements FSAdapter {
       if (signal) {
         await this.#performSourceSnapshotRefresh(reason, signal);
       } else {
-        this.sourceSnapshotRefreshPromise ??= this.#performSourceSnapshotRefresh(reason);
+        this.sourceSnapshotRefreshPromise ??= runWithoutAmbientAbortSignal(() =>
+          this.#performSourceSnapshotRefresh(reason)
+        );
         const refresh = this.sourceSnapshotRefreshPromise;
 
         try {
@@ -3323,8 +3355,11 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.dirOps.clearTree();
     this.initialized = false;
     cancelSharedInitialization(this.initializationFlight ?? undefined);
-    this.exactReadInitializationPromise = null;
+    cancelSharedInitialization(this.fileListWarmupFlight ?? undefined);
+    cancelSharedInitialization(this.exactReadInitializationFlight ?? undefined);
+    this.exactReadInitializationFlight = null;
     this.exactReadInitializationGeneration++;
+    this.fileListWarmupFlight = null;
     this.fileListWarmupPromise = null;
     this.fileListWarmupKey = null;
     this.clearRetainedFileList();
@@ -3463,6 +3498,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
     this.readOps.clearFileListIndex();
     this.statOps.clearIndex();
     this.dirOps.clearTree();
+    this.fileListWarmupFlight = null;
     this.fileListWarmupPromise = null;
     this.fileListWarmupKey = null;
     this.#clearBranchMissRecoveryFlights();
@@ -3548,6 +3584,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
       // happen to agree on those three values would serve each other's file
       // contents -- and cache them under the new context's key.
       this.readOps.clearFileListIndex();
+      this.fileListWarmupFlight = null;
       this.fileListWarmupPromise = null;
       this.fileListWarmupKey = null;
       this.clearRetainedFileList();
@@ -3587,6 +3624,7 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #ensureInitialized(signal?: AbortSignal): Promise<boolean> {
+    signal = resolveRequestSignal(signal);
     throwIfAborted(signal);
     if (this.initialized) return false;
     await this.initialize(signal);
@@ -3594,37 +3632,49 @@ export class VeryfrontFSAdapter implements FSAdapter {
   }
 
   async #ensureExactReadInitialized(): Promise<void> {
+    const signal = resolveRequestSignal(undefined);
+    throwIfAborted(signal);
+    const previous = this.exactReadInitializationFlight;
+    if (previous && isSharedInitializationAborted(previous)) {
+      await drainSharedInitialization(previous, signal);
+    }
     if (this.client.isInitialized() && this.contentContext) return;
-    if (this.exactReadInitializationPromise) {
-      await this.exactReadInitializationPromise;
-      return;
+    if (!this.exactReadInitializationFlight) {
+      const generation = ++this.exactReadInitializationGeneration;
+      const flight = startSharedInitialization((sharedSignal) =>
+        runWithAmbientAbortSignal(sharedSignal, async () => {
+          await this.client.initialize(sharedSignal);
+          if (!this.contentContext) {
+            this.setContentContext(
+              await resolveContentContext(
+                this.client,
+                this.contentSource,
+                this.projectSlug,
+                sharedSignal,
+              ),
+            );
+          }
+          if (!this.contentContext) {
+            throw toError(
+              createError({
+                type: "config",
+                message: "Veryfront adapter content context resolution failed",
+              }),
+            );
+          }
+        })
+      );
+      this.exactReadInitializationFlight = flight;
+      onSharedInitializationSettled(flight, () => {
+        if (
+          this.exactReadInitializationGeneration === generation &&
+          this.exactReadInitializationFlight === flight
+        ) {
+          this.exactReadInitializationFlight = null;
+        }
+      });
     }
-
-    const generation = ++this.exactReadInitializationGeneration;
-    const initialization = (async () => {
-      await this.client.initialize();
-      if (!this.contentContext) {
-        this.setContentContext(
-          await resolveContentContext(this.client, this.contentSource, this.projectSlug),
-        );
-      }
-      if (!this.contentContext) {
-        throw toError(
-          createError({
-            type: "config",
-            message: "Veryfront adapter content context resolution failed",
-          }),
-        );
-      }
-    })();
-    this.exactReadInitializationPromise = initialization;
-    try {
-      await initialization;
-    } finally {
-      if (this.exactReadInitializationGeneration === generation) {
-        this.exactReadInitializationPromise = null;
-      }
-    }
+    await joinSharedInitialization(this.exactReadInitializationFlight, signal);
   }
 
   /**

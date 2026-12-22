@@ -3063,7 +3063,7 @@ async function serializeAgentHandoff(
   ]);
   const stream = apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
   return {
-    agentId: handoff.agentId,
+    ...(handoff.agentId === undefined ? {} : { agentId: handoff.agentId }),
     request: {
       url: apply(requestUrlGetter, request, []) as string,
       method: apply(requestMethodGetter, request, []) as string,
@@ -3248,11 +3248,12 @@ async function handleFetchData(
       if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
 
       const context = deserializeDataContext(req.context);
-      // As on the host, getStaticData sees only params and url: its result is
-      // cached and shared, so it must not depend on one request.
+      // Signals cannot cross the worker boundary. The pool terminates the
+      // worker on cancellation, including fetches using this local signal.
+      const signal = context.request.signal;
       const dataContext = selected.kind === "static"
-        ? { params: context.params, url: context.url }
-        : context;
+        ? { params: context.params, url: context.url, signal }
+        : { ...context, signal };
       return {
         result: snapshotDataResultForBoundary(
           await runServerData(selected.fn, dataContext),

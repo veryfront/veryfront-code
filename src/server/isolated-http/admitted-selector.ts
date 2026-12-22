@@ -1,5 +1,10 @@
 import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
-import { requestManagedSelectorSourceChallenge } from "#veryfront/agent/service/managed-broker-admission.ts";
+import { privateSha256Hex } from "#veryfront/security/private-sha256.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  redeemManagedSelectorReceipt,
+  requestManagedSelectorSourceChallenge,
+} from "#veryfront/agent/service/managed-broker-admission.ts";
 import {
   executorNodeClock,
   scheduleExecutorNodeDeadline,
@@ -16,14 +21,32 @@ type Check = ReturnType<ReturnType<typeof createPinnedSelectorCheck>>;
 type Selection = Parameters<InstalledSelectorPins["resolvePins"]>[0];
 type Selector = ReturnType<Awaited<ReturnType<Check>>>;
 
+/** @internal Hash the verified observation in the API's canonical key order.
+ * An absent rule (null) and an explicit deny must never share a digest. */
+export function selectorObservationDigest(selector: Selector): string {
+  return privateSha256Hex(privateJsonStringify(
+    selector === null ? null : {
+      excludes: selector.excludes,
+      includeAll: selector.includeAll,
+      includes: selector.includes,
+    },
+  ));
+}
+
 /** Deployment only. The host independently verifies the installed imports in
- * resolvePins and confirms API redemption of the signed observation in redeem.
+ * resolvePins and signs the observation. Only the broker contacts the redemption endpoint.
  * Neither callback receives any run or broker credentials. */
 export interface AdmittedSelectorEvidence extends InstalledSelectorPins {
-  redeem(
-    proof: { selection: Selection; challenge: Challenge; sdkRevision: string; selector: Selector },
+  sign(
+    proof: {
+      selection: Selection;
+      challenge: Challenge;
+      sdkRevision: string;
+      selector: Selector;
+      selectorSha256: string;
+    },
     signal: AbortSignal,
-  ): Promise<boolean>;
+  ): Promise<{ payload: string; signature: string }>;
 }
 
 export function createAdmittedSelectorCheck(
@@ -31,8 +54,8 @@ export function createAdmittedSelectorCheck(
   evidence: AdmittedSelectorEvidence,
   transport?: typeof fetch,
 ) {
-  const { sdkRevision, resolvePins, redeem } = evidence;
-  if (typeof redeem !== "function" || typeof resolvePins !== "function") {
+  const { sdkRevision, resolvePins, sign } = evidence;
+  if (typeof sign !== "function" || typeof resolvePins !== "function") {
     throw new TypeError("Invalid selector verifier");
   }
   return async (
@@ -42,6 +65,16 @@ export function createAdmittedSelectorCheck(
     input: Parameters<Check>[0],
   ) => {
     const clock = input.clock ?? executorNodeClock;
+    const { authToken, terminalAuthToken, canonicalRunId, readBrokerCredential } = authority;
+    const dispatch = {
+      apiUrl,
+      authToken,
+      terminalAuthToken,
+      canonicalRunId,
+      readBrokerCredential,
+      fetch: transport,
+    };
+    const remaining = () => Math.max(0, input.prepareDeadlineAt - clock.now());
     let binding: { selection: Selection; challenge: Challenge } | undefined;
     const check = createPinnedSelectorCheck(apiUrl, {
       sdkRevision,
@@ -51,15 +84,10 @@ export function createAdmittedSelectorCheck(
         const pins = snapshotOwnDataRecords(resolved) as typeof resolved;
         signal.throwIfAborted();
         const challenge = await requestManagedSelectorSourceChallenge({
-          apiUrl,
-          authToken: authority.authToken,
-          terminalAuthToken: authority.terminalAuthToken,
-          canonicalRunId: authority.canonicalRunId,
-          readBrokerCredential: authority.readBrokerCredential,
+          ...dispatch,
           runId: selection.runId,
           signal,
-          fetch: transport,
-          timeoutMs: Math.max(0, input.prepareDeadlineAt - clock.now()),
+          timeoutMs: remaining(),
         });
         const source = challenge.sourceFingerprint;
         if (
@@ -87,15 +115,27 @@ export function createAdmittedSelectorCheck(
       );
       try {
         signal.throwIfAborted();
-        const accepted = await awaitAbortable(
-          redeem({ ...current, sdkRevision, selector }, signal),
-          signal,
+        const runId = current.selection.runId;
+        const selectorSha256 = selectorObservationDigest(selector);
+        let signed;
+        try {
+          signed = snapshotOwnDataRecords(
+            await awaitAbortable(
+              sign({ ...current, sdkRevision, selector, selectorSha256 }, signal),
+              signal,
+            ),
+          );
+        } catch {
+          throw new TypeError("Selector signature unavailable");
+        }
+        signal.throwIfAborted();
+        await redeemManagedSelectorReceipt(
+          { ...dispatch, runId, signal, timeoutMs: remaining() },
+          signed,
+          selectorSha256,
         );
         signal.throwIfAborted();
-        const withinDeadline = clock.now() < input.prepareDeadlineAt;
-        if (accepted !== true || !withinDeadline) {
-          throw new TypeError("Selector observation rejected");
-        }
+        if (remaining() === 0) throw new TypeError("Selector observation rejected");
       } finally {
         cancel();
       }

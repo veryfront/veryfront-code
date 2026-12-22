@@ -3,7 +3,8 @@
  * to run, without running it.
  *
  * `createAgUiHandler` answers a `POST` that carries this header before it
- * reads the body: `204` when the route has an agent, and the same
+ * reads the body: `204` with its percent-encoded id in `x-agent-id` when the
+ * route has an agent, and the same
  * `404 { "error": "Agent not found" }` a real request gets when it has none.
  * `<Chat>` sends it once when agent metadata says the agent does not exist, so
  * a page whose route cannot answer says so instead of accepting messages.
@@ -19,6 +20,9 @@
  * infrastructure and removed from a request before route code sees it.
  */
 export const AGENT_CHECK_HEADER = "x-agent-check";
+
+/** Percent-encoded id of the agent that answers this route, returned on a successful check. */
+export const AGENT_CHECK_ID_HEADER = "x-agent-id";
 
 /** The `error` of the `404` body an AG-UI route and agent metadata answer for a missing agent. */
 export const AGENT_NOT_FOUND_RESPONSE_ERROR = "Agent not found";

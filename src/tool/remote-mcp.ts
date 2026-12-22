@@ -26,6 +26,10 @@ import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { getHostedToolCallAdmissionRequestFetch } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
 import {
+  isDeploymentPlatformSourceConstruction,
+  takePlatformSourceFactoryClaim,
+} from "./platform-source-claim.ts";
+import {
   assertNativeRequestProcessing,
   copyNativeHeaders,
   createNativeRequestInit,
@@ -1593,6 +1597,7 @@ interface McpRequestLease {
 function createRemoteMCPToolSourceWithFetch(
   config: RemoteMCPToolSourceConfig,
   getRequestFetch: (endpoint: string) => typeof fetch,
+  platformAdmission: boolean,
 ): RemoteToolSource {
   const id = config.id ?? "remote-mcp";
   const listMethod = config.listMethod ?? "tools/list";
@@ -1884,8 +1889,11 @@ function createRemoteMCPToolSourceWithFetch(
             ...(meta ? { _meta: meta } : {}),
           },
         },
-        requestFetch: getHostedToolCallAdmissionRequestFetch(endpoint) ??
-          getRequestFetch(endpoint),
+        // Only a platform source may carry the run's writer token and the
+        // call's admission receipt. Any other source sends the plain request.
+        requestFetch:
+          (platformAdmission ? getHostedToolCallAdmissionRequestFetch(endpoint) : undefined) ??
+            getRequestFetch(endpoint),
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",
@@ -1989,11 +1997,60 @@ function createRemoteMCPToolSourceWithFetch(
   };
 }
 
-/** Create a remote MCP source with the framework's guarded outbound transport. */
+/**
+ * Create a remote MCP source with the framework's guarded outbound transport.
+ *
+ * The source does not attach the hosted run's writer token or the tool call's
+ * admission receipt. Use {@link claimPlatformRemoteMCPToolSourceFactory} for
+ * the deployment's platform sources. For compatibility, a cloud agent service
+ * whose `createRemoteToolSource` builds sources with this function, and that
+ * has not claimed the platform factory, keeps platform behavior for the
+ * servers the service configures.
+ */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
-  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch);
+  return createRemoteMCPToolSourceWithFetch(
+    config,
+    () => guardedOutboundFetch,
+    isDeploymentPlatformSourceConstruction(),
+  );
+}
+
+/**
+ * Create a host-owned platform MCP source. Inside a hosted tool call it sends
+ * the run's writer token and the call's admission receipt to the owning API
+ * MCP endpoint.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSource(
+  config: RemoteMCPToolSourceConfig,
+): RemoteToolSource {
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, true);
+}
+
+/**
+ * Claim the factory for this deployment's platform MCP sources.
+ *
+ * Inside a hosted tool call, sources from this factory send the run's writer
+ * token and the call's admission receipt to the owning Veryfront API MCP
+ * endpoint. You must call it once, at process startup, before you start the
+ * Veryfront service and before any project code loads. A second call, or a
+ * call after the service has started, throws.
+ *
+ * @example
+ * ```ts
+ * import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+ *
+ * const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
+ * ```
+ */
+export function claimPlatformRemoteMCPToolSourceFactory(): (
+  config: RemoteMCPToolSourceConfig,
+) => RemoteToolSource {
+  takePlatformSourceFactoryClaim();
+  return (config) => createPlatformRemoteMCPToolSource(config);
 }
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
@@ -2079,6 +2136,25 @@ function normalizeMcpRequestEndpoint(value: string): string | undefined {
 export function createRemoteMCPToolSourceFactoryWithTransport(
   options: RemoteMCPToolSourceTransportOptions,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, false);
+}
+
+/**
+ * Host-owned variant of {@link createRemoteMCPToolSourceFactoryWithTransport}
+ * whose sources are platform sources.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSourceFactoryWithTransport(
+  options: RemoteMCPToolSourceTransportOptions,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, true);
+}
+
+function createTransportSourceFactory(
+  options: RemoteMCPToolSourceTransportOptions,
+  platformAdmission: boolean,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2097,6 +2173,7 @@ export function createRemoteMCPToolSourceFactoryWithTransport(
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
           ? options.requestFetch
           : guardedOutboundFetch,
+      platformAdmission,
     );
 }
 

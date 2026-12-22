@@ -1130,7 +1130,6 @@ describe("init command integration", () => {
           `${
             JSON.stringify(
               {
-                apiToken: "project-config-token",
                 apiUrl: baseUrl,
                 projectSlug: "created-project",
               },
@@ -1157,7 +1156,8 @@ describe("init command integration", () => {
           {
             cwd: parentDir,
             env: {
-              VERYFRONT_API_TOKEN: "",
+              VERYFRONT_API_TOKEN: "project-shell-token",
+              VERYFRONT_API_URL: baseUrl,
               XDG_CONFIG_HOME: join(parentDir, "config"),
               VERYFRONT_NO_UPDATE_CHECK: "1",
               CI: "1",
@@ -1190,7 +1190,7 @@ describe("init command integration", () => {
         assertEquals(await exists(join(projectDir, "app", "page.tsx")), true);
         assertEquals(requests[0], {
           path: "/me",
-          authorization: "Bearer project-config-token",
+          authorization: "Bearer project-shell-token",
         });
       } finally {
         await server.shutdown();
@@ -1198,7 +1198,7 @@ describe("init command integration", () => {
       }
     });
 
-    it("deploys with a credential from the created project's config", async () => {
+    it("deploys with shell credentials for the created project", async () => {
       const parentDir = await makeTempDir({ prefix: "veryfront-init-auth-project-" });
       const name = `deploy-auth-${randomSuffix()}`;
       const projectDir = join(parentDir, name);
@@ -1226,7 +1226,6 @@ describe("init command integration", () => {
           `${
             JSON.stringify(
               {
-                apiToken: "project-config-token",
                 apiUrl: baseUrl,
                 projectSlug: "created-project",
               },
@@ -1250,7 +1249,8 @@ describe("init command integration", () => {
           {
             cwd: parentDir,
             env: {
-              VERYFRONT_API_TOKEN: "",
+              VERYFRONT_API_TOKEN: "project-shell-token",
+              VERYFRONT_API_URL: baseUrl,
               XDG_CONFIG_HOME: join(parentDir, "config"),
               VERYFRONT_NO_UPDATE_CHECK: "1",
               CI: "1",
@@ -1268,12 +1268,12 @@ describe("init command integration", () => {
         assertEquals(output.includes("to deploy later."), true);
         assertEquals(requests[0], {
           path: "/me",
-          authorization: "Bearer project-config-token",
+          authorization: "Bearer project-shell-token",
         });
         assertEquals(
           requests.some((request) =>
             request.path !== "/me" &&
-            request.authorization === "Bearer project-config-token"
+            request.authorization === "Bearer project-shell-token"
           ),
           true,
         );

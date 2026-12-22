@@ -48,11 +48,24 @@ async function chatRouteHasNoAgent(api: string, signal: AbortSignal): Promise<bo
 }
 
 /** Load the chat's agent and decide whether the chat can be answered. */
-export function useChatAgent(api: string, agentId: string | undefined): UseChatAgentResult {
-  const { agent, error } = useAgentMetadata(agentId);
+export function useChatAgent(
+  api: string,
+  agentId: string | undefined,
+  listedAgent: AgentMetadata | null = null,
+  /**
+   * Ask the route whether it has an agent even though no id names one. A chat
+   * that resolves its agent from the app finds nothing when `agents/` is
+   * empty, and must say so rather than offer a composer whose every
+   * submission answers 404.
+   */
+  suspectMissing = false,
+): UseChatAgentResult {
+  const { agent: fetchedAgent, error } = useAgentMetadata(listedAgent ? undefined : agentId);
+  const agent = listedAgent ?? fetchedAgent;
   // Metadata says the project has no such agent; the chat route has the last word.
-  const suspected = Boolean(agentId) && isVeryfrontErrorInstance(error) &&
-    error.slug === AGENT_NOT_FOUND.slug;
+  const suspected = suspectMissing ||
+    (Boolean(agentId) && isVeryfrontErrorInstance(error) &&
+      error.slug === AGENT_NOT_FOUND.slug);
   const key = `${api}\n${agentId ?? ""}`;
   const [checked, setChecked] = React.useState<{ key: string; missing: boolean } | null>(null);
 
@@ -64,9 +77,13 @@ export function useChatAgent(api: string, agentId: string | undefined): UseChatA
       if (missing) {
         // Name the cause for whoever can fix it; the line on the page stays general.
         console.warn(
-          `[Veryfront] <Chat agentId="${agentId}"> has no agent to answer it: ` +
-            `GET /api/agents/${agentId} and POST ${api} both answered 404 "Agent not found". ` +
-            "Use the id of an agent the project defines, in the page and in the AG-UI route.",
+          agentId === undefined
+            ? `[Veryfront] <Chat> has no agent to answer it: POST ${api} answered 404 ` +
+              '"Agent not found", and this project exposes no agent to resolve. ' +
+              "Define one in `agents/`, or name an existing agent with `<Chat agentId>`."
+            : `[Veryfront] <Chat agentId="${agentId}"> has no agent to answer it: ` +
+              `GET /api/agents/${agentId} and POST ${api} both answered 404 "Agent not found". ` +
+              "Use the id of an agent the project defines, in the page and in the AG-UI route.",
         );
       }
       setChecked({ key, missing });
@@ -79,7 +96,9 @@ export function useChatAgent(api: string, agentId: string | undefined): UseChatA
   const checking = suspected && answer === null;
   return {
     agent,
-    agentInitializing: Boolean(agentId) && !agent && (!error || checking),
+    // Hold the skeleton while the route check runs, so a chat about to lock
+    // never flashes a composer — with an id to load or with none to resolve.
+    agentInitializing: !agent && (checking || (Boolean(agentId) && !error)),
     unavailable: answer?.missing ? CHAT_UNAVAILABLE_MESSAGE : undefined,
   };
 }

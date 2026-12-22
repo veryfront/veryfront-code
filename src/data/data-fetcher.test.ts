@@ -1,7 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { FakeTime } from "#std/testing/time";
+import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
+import { TimeoutError, withDeadlineSignal } from "#veryfront/rendering/utils/stream-utils.ts";
+import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
 import { DataFetcher } from "./data-fetcher.ts";
 import type { DataContext, DataResult, PageWithData } from "./types.ts";
 
@@ -53,6 +57,92 @@ function createCountingStaticPage(): {
 }
 
 describe("DataFetcher", () => {
+  for (const kind of ["server", "static"] as const) {
+    it(`counts pipeline deadlines as ${kind} data failures and opens the breaker`, async () => {
+      using time = new FakeTime();
+      const projectId = `pipeline-deadline-${kind}-${crypto.randomUUID()}`;
+      const fetcher = new DataFetcher();
+      const context = createContext({
+        request: new Request("http://localhost/test", { headers: { "x-project-id": projectId } }),
+      });
+      let dataWork: Promise<DataResult> | undefined;
+      const run = (page: PageWithData) =>
+        runWithCacheKeyContext(
+          { projectId, mode: "production", versionId: "r" },
+          () =>
+            withDeadlineSignal(
+              (signal) => {
+                dataWork = fetcher.fetchData(page, { ...context, signal });
+                return dataWork;
+              },
+              DATA_FETCH_TIMEOUT_MS,
+              "pipeline data",
+            ),
+        );
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const started = Promise.withResolvers<void>();
+        const handler = () => {
+          started.resolve();
+          return new Promise<never>(() => {});
+        };
+        const rejected = assertRejects(() =>
+          run({
+            default: () => null,
+            ...(kind === "server" ? { getServerData: handler } : { getStaticData: handler }),
+          }), TimeoutError);
+        await started.promise;
+        await time.tickAsync(DATA_FETCH_TIMEOUT_MS);
+        await rejected;
+        // The outer deadline settles before the fetcher's breaker bookkeeping.
+        assertExists(dataWork);
+        await assertRejects(() => dataWork!, TimeoutError);
+      }
+      const namespace = kind === "server" ? "data-fetch" : "static-data-fetch";
+      assertEquals(getCircuitBreaker(`${namespace}:${projectId}`).getState(), "OPEN");
+      await assertRejects(() =>
+        run({
+          default: () => null,
+          ...(kind === "server"
+            ? { getServerData: () => ({ props: {} }) }
+            : { getStaticData: () => ({ props: {} }) }),
+        }), CircuitBreakerOpen);
+    });
+
+    it(`keeps client disconnects neutral for ${kind} data`, async () => {
+      const projectId = `pipeline-disconnect-${kind}-${crypto.randomUUID()}`;
+      const fetcher = new DataFetcher();
+      const context = createContext({
+        request: new Request("http://localhost/test", { headers: { "x-project-id": projectId } }),
+      });
+      const run = (page: PageWithData, signal?: AbortSignal) =>
+        runWithCacheKeyContext(
+          { projectId, mode: "production", versionId: "r" },
+          () => fetcher.fetchData(page, { ...context, signal }),
+        );
+      const reason = new Error("client disconnected");
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const owner = new AbortController();
+        const handler = () => {
+          owner.abort(reason);
+          return Promise.reject(reason);
+        };
+        const error = await assertRejects(() =>
+          run({
+            default: () => null,
+            ...(kind === "server" ? { getServerData: handler } : { getStaticData: handler }),
+          }, owner.signal)
+        );
+        assertEquals(error === reason, true);
+      }
+      const handler = () => ({ props: { healthy: true } });
+      const result = await run({
+        default: () => null,
+        ...(kind === "server" ? { getServerData: handler } : { getStaticData: handler }),
+      });
+      assertEquals(result.props, { healthy: true });
+    });
+  }
+
   describe("constructor", () => {
     it("should create instance without adapter", () => {
       assertExists(new DataFetcher());

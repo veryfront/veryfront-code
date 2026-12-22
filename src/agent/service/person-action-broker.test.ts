@@ -36,6 +36,8 @@ function fixture(input: {
   respond?: (call: Call) => Response;
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
 } = {}) {
+  let nowMs = Date.parse("2026-12-21T10:00:00.000Z");
+  const sleeps: number[] = [];
   const writer: AdmitExecutorToolCall = () => Promise.resolve(receipt);
   bindToolCallAdmissionOwner(writer, { runId: "run-1", canonicalRunId, projectId });
   const calls: Call[] = [];
@@ -44,6 +46,15 @@ function fixture(input: {
     writerToken: "run-event-token",
     readBrokerCredential: input.readBrokerCredential ?? (() => Promise.resolve(credential)),
     signal: new AbortController().signal,
+    // The approval wait sleeps on a clock the test moves, never on real time.
+    clock: {
+      now: () => nowMs,
+      sleep: (ms) => {
+        sleeps.push(ms);
+        nowMs += ms;
+        return Promise.resolve();
+      },
+    },
     fetch: (url, init) => {
       const call = { url: String(url), init: init ?? {} };
       calls.push(call);
@@ -59,6 +70,7 @@ function fixture(input: {
     writer,
     calls,
     act,
+    sleeps,
     /** Run as the admitted tool call does: inside its admission receipt's scope. */
     admitted(
       value: AgentRunToolCallAdmissionReceipt = receipt,
@@ -182,5 +194,130 @@ describe("managed broker person actions", () => {
     assertEquals(getHostedPersonActionCapability(undefined), undefined);
     const f = fixture();
     assertThrows(() => registerHostedPersonActionCapability(f.writer, options), TypeError);
+  });
+
+  describe("a sensitive request the person approves on a card", () => {
+    const approvalId = "50000000-5000-4000-8000-500000000001";
+    const statusUrl =
+      `https://api.example.test/runs/${canonicalRunId}/delegated-actions/approvals/${approvalId}`;
+    const approvalRequired = () =>
+      Response.json({
+        status: 403,
+        body: {
+          slug: "approval-required",
+          detail: "account.invitations.create needs the person's approval.",
+          approval_id: approvalId,
+          expires_at: "2026-12-21T10:10:00.000Z",
+        },
+      });
+    /** The action answers approval-required; each status read answers the next of `reads`. */
+    function waiting(reads: Array<() => Response>) {
+      const remaining = [...reads];
+      return fixture({
+        respond: (call) => {
+          if (call.url !== statusUrl) return approvalRequired();
+          // The last answer repeats once the others are used.
+          const next = remaining.length > 1 ? remaining.shift() : remaining[0];
+          return next!();
+        },
+      });
+    }
+    const status = (value: string, result: unknown = null) => () =>
+      Response.json({
+        approval_id: approvalId,
+        status: value,
+        expires_at: "2026-12-21T10:10:00.000Z",
+        result,
+      });
+
+    it("waits for the decision, then answers with what the approved request's route answered", async () => {
+      const f = waiting([
+        status("pending"),
+        status("executing"),
+        status("executed", { http_status: 201, body: { id: "invitation-1" } }),
+      ]);
+
+      assertEquals(await f.admitted(), { ok: true, status: 201, body: { id: "invitation-1" } });
+      assertEquals(f.calls.map((call) => call.url), [
+        `https://api.example.test/runs/${canonicalRunId}/delegated-actions`,
+        statusUrl,
+        statusUrl,
+        statusUrl,
+      ]);
+      const read = f.calls[1]!;
+      assertEquals(read.init.method, "GET");
+      assertEquals(read.init.redirect, "error");
+      const headers = new Headers(read.init.headers);
+      assertEquals(headers.get("authorization"), "Bearer run-event-token");
+      assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
+      // Backs off as the built-in agent's wait does.
+      assertEquals(f.sleeps, [1_000, 2_000, 4_000]);
+    });
+
+    it("answers the route's refusal when the approved request was refused as it ran", async () => {
+      const f = waiting([
+        status("failed", { http_status: 409, body: { slug: "state-conflict" } }),
+      ]);
+      assertEquals(await f.admitted(), { ok: true, status: 409, body: { slug: "state-conflict" } });
+    });
+
+    it("refuses clearly when the person denies, and when the card expires", async () => {
+      const denied = await waiting([status("denied")]).admitted();
+      assertEquals(denied.ok ? undefined : [denied.code, denied.status], ["refused", 403]);
+      assertEquals(
+        !denied.ok &&
+          denied.reason?.startsWith("The person denied this request. Nothing was changed."),
+        true,
+      );
+      const expired = await waiting([status("expired")]).admitted();
+      assertEquals(expired.ok ? undefined : [expired.code, expired.status], ["refused", 403]);
+      assertEquals(
+        !expired.ok &&
+          expired.reason?.startsWith("The approval card expired before the person decided."),
+        true,
+      );
+    });
+
+    it("refuses an approved request Veryfront did not run, as when the agent's consent ended", async () => {
+      const outcome = await waiting([
+        status("failed", { reason: "customer_agent_not_consented" }),
+      ]).admitted();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(JSON.stringify(outcome).includes("customer_agent_not_consented"), false);
+    });
+
+    it("answers unavailable when the outcome is not known, or the approval can no longer be read", async () => {
+      for (
+        const reads of [
+          [status("unknown")],
+          [() => new Response(null, { status: 404 })],
+        ]
+      ) {
+        const outcome = await waiting(reads).admitted();
+        assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+        assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+      }
+    });
+
+    it("stops waiting once the card's lifetime has passed", async () => {
+      const f = waiting([status("pending")]);
+      const outcome = await f.admitted();
+      assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+      // Ten minutes and the read grace, and no more.
+      const waited = f.sleeps.reduce((sum, ms) => sum + ms, 0);
+      assertEquals(waited >= 10 * 60_000 && waited <= 10 * 60_000 + 15_000, true);
+    });
+
+    it("passes any other 403 from the route through as the route's answer", async () => {
+      const f = fixture({
+        respond: () => Response.json({ status: 403, body: { slug: "forbidden", detail: "No" } }),
+      });
+      assertEquals(await f.admitted(), {
+        ok: true,
+        status: 403,
+        body: { slug: "forbidden", detail: "No" },
+      });
+      assertEquals(f.calls.length, 1);
+    });
   });
 });

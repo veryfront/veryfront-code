@@ -322,6 +322,12 @@ document before deciding whether to retry. Deploy the Cloud API
 revision support before using SDK refresh and removal, which require a revision
 to prevent delayed writes from replacing newer content.
 
+Each of these routes takes an optional `branch` query that selects the branch's
+own copy of the document records. `ragStore()` sends the active branch, so a
+store configured with `branch` reads and writes that branch's records and leaves
+main untouched. Omit the selector to address the project-wide records, which is
+what a store on main does.
+
 ## Verify it worked
 
 Run `veryfront dev`, open the app, and check these behaviors:

@@ -565,3 +565,59 @@ Deno.test("installed selector checks require captured configuration and broker a
     "Installed selector evidence",
   );
 });
+
+Deno.test("only signed selector admission acknowledges receipt support at startup", async () => {
+  const { input, counts } = fixture("unused");
+  const reference = {
+    version: 1 as const,
+    projectId: "00000000-0000-4000-8000-000000000099",
+    environmentId: "00000000-0000-4000-8000-000000000098",
+    releaseId: "30000000-3000-4000-8000-300000000003",
+    deploymentId: "40000000-4000-4000-8000-400000000004",
+    configurationId:
+      "configuration-fcb43e37d012b8d6a7f37bf148db776b993344309f13da3bf3997b29c09927fc",
+  };
+  const { projectId, environmentId, releaseId, configurationId } = reference;
+  const unexpected = () => {
+    throw new Error("No credential reads or evidence requests at startup");
+  };
+  const pins = { sdkRevision: "a".repeat(40), resolvePins: unexpected };
+  const signed = { admitted: { ...pins, sign: unexpected } };
+  for (
+    const selectorEvidence of [
+      undefined,
+      { sdkRevision: pins.sdkRevision, read: unexpected },
+      pins,
+      signed,
+    ]
+  ) {
+    const service = createInstalledCanonicalAgentService({
+      ...input,
+      source: {
+        ...input.source,
+        installations: [{
+          image: "ghcr.io/veryfront/tenant-source@sha256:" + "a".repeat(64),
+          configuration: {
+            projectId,
+            environmentId,
+            releaseId,
+            configurationId,
+            projectSlug: "private-source",
+            environmentName: "production",
+            variables: { SOURCE_SECRET: "must-not-reach-agent-session" },
+          },
+        }],
+        configurationReferences: { version: 1, references: [reference] },
+        projectExecutionConfigurationVersion: 1,
+      },
+      readBrokerCredential: unexpected,
+      selectorEvidence,
+    });
+    try {
+      assertEquals(service.selectorReceiptConfigured, selectorEvidence === signed);
+      assertEquals(counts(), { allocations: 0, requests: 0 });
+    } finally {
+      await service.close();
+    }
+  }
+});

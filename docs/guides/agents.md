@@ -57,25 +57,25 @@ The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
 
-### Visibility and sub-agents
+### Account publication and sub-agents
 
-`visibility` says where the agent is offered once it is deployed to production.
-`"account"` (the default) makes it available in the account; `"project"` keeps it
-in its source project. Who gets an account agent is still set by sharing.
+Use the account publication API to publish or withdraw an agent. A published
+agent follows the deployed production release. Deploying a release never
+publishes an agent or withdraws its publication. Sharing sets who can use it.
 
-`listed: false` marks a sub-agent that people do not pick directly: `GET /api/agents`
-and the chat agent picker leave it out. It stays callable as a delegate. The
-default is `true`.
+`visibility` is deprecated and ignored. Existing definitions with `"account"` or
+`"project"` still load.
+
+Set `listed: false` for a sub-agent. You can call it as a delegate. You cannot
+publish or share it. `GET /api/agents` and the chat agent picker leave it out.
+The default is `true`.
 
 ```md
 ---
 name: Case Ingest
-visibility: project
 listed: false
 ---
 ```
-
-Any other value fails the agent definition with a configuration error.
 
 ## Per-agent skills and tools
 
@@ -1013,7 +1013,7 @@ The agent's other starters still show.
 | `id`                  | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                          |
 | `name`                | `string`                                                                                               | Human-readable display name for listings                                                                                                          |
 | `description`         | `string`                                                                                               | Optional summary for listings                                                                                                                     |
-| `visibility`          | `"account" \| "project"`                                                                               | Where production offers the agent: the account (default) or only its source project                                                               |
+| `visibility`          | `"account" \| "project"`                                                                               | Deprecated and ignored. Use the account publication API.                                                                                          |
 | `listed`              | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                        |
 | `model`               | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                      |
 | `system`              | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                            |

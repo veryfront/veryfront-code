@@ -174,7 +174,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
           runtimeTargetKind: "main_branch",
         },
         agentSource: { type: "release", releaseId: "release-1" },
-        credentials: { authToken: "execution-token", sourceAuthToken: "source-read-token" },
+        credentials: { authToken: "execution-token" },
       });
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
         requestId: "run_1",
@@ -184,7 +184,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
       const result = await handler.handle(
         new Request("https://example.com/api/control-plane/runs/run_1/stream", {
           method: "POST",
-          headers: { "x-veryfront-control-plane-jws": jws },
+          headers: {
+            "x-veryfront-control-plane-jws": jws,
+            "x-veryfront-source-token": "source-read-token",
+          },
           body,
         }),
         { ...createCtx(publicKeyPem), projectId: sourceId, projectSlug: "source-project" },
@@ -195,7 +198,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals(discoveryCalls, 0);
   });
 
-  it("rejects a source credential header that differs from the body before discovery", async () => {
+  it("rejects a source credential in the body before discovery, even beside its header", async () => {
     const sourceId = "20000000-1000-4000-8000-100000000005";
     let discoveryCalls = 0;
     const handler = createTestAgentStreamHandler({
@@ -260,9 +263,8 @@ describe("server/handlers/request/agent-stream.handler", () => {
   ) {
     for (
       const [exactEntrypoint, sourceCredentialVia] of [
-        [false, "body"],
-        [true, "body"],
         [false, "header"],
+        [true, "header"],
       ] as const
     ) {
       it(`executes ${exactEntrypoint ? "exact" : "discovered"} shared source with consuming ${executionTarget.runtimeTargetKind} identity and no source secrets (source credential in ${sourceCredentialVia})`, async () => {
@@ -342,9 +344,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
             runtimeTargetEnvironmentId: "20000000-1000-4000-8000-100000000007",
           },
           agentSource: { type: "environment", environmentName: "staging", releaseId: "release-1" },
-          credentials: sourceCredentialVia === "body"
-            ? { authToken: "execution-token", sourceAuthToken: "source-read-token" }
-            : { authToken: "execution-token" },
+          credentials: { authToken: "execution-token" },
         });
         const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
           requestId: "run_1",
@@ -5378,10 +5378,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
         environmentName: "staging",
         releaseId: "10000000-1000-4000-8000-100000000099",
       },
-      credentials: {
-        authToken: "request-scoped-user-token",
-        inferenceAuthToken: "run-scoped-inference-token",
-      },
+      credentials: { authToken: "request-scoped-user-token" },
     });
     const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
     const ctx = createCtx(publicKeyPem);
@@ -5411,6 +5408,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
           headers: {
             "content-type": "application/json",
             "x-veryfront-control-plane-jws": jws,
+            "x-veryfront-inference-token": "run-scoped-inference-token",
           },
           body,
         }),

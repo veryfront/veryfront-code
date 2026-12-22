@@ -1,3 +1,4 @@
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import type { ManagedAgentBrokerIngressOptions } from "#veryfront/agent/service/managed-broker-ingress.ts";
 import type { HostedHttpIngressOptions } from "./isolated-http/hosted-http-ingress.ts";
 import {
@@ -253,6 +254,8 @@ export function startProductionServerWithDependencies(
   options: StartProductionServerOptions,
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const suppliedBootstrap = options.bootstrapResult;
   let runtimeOwnsProjectRuns = false;
   let projectRunRetirement: Promise<void> | undefined;

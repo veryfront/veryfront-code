@@ -76,6 +76,35 @@ describe("events/parser", () => {
     }
   });
 
+  for (const action of ["created", "updated"]) {
+    it(`keeps choice flags and confirmation details in input-request.${action}`, () => {
+      const fixture = targetExamples().find((example) =>
+        example.id === `com.veryfront.input-request.${action}/minimal`
+      );
+      assert(fixture);
+      const fields = [
+        { name: "sources", type: "radio", multiple: true, allowOther: true },
+        { name: "send", type: "confirm", details: [{ label: "Subject", value: "Report" }] },
+      ];
+      const inputRequest = { id: "input-a", status: "open", fields };
+      const event = { ...eventFor(fixture), data: { inputRequest } };
+      assertEquals<unknown>(parseEvent(event).data, event.data);
+      for (
+        const invalid of [
+          { type: "radio", multiple: "yes" },
+          { type: "select", allowOther: 1 },
+          { type: "text", multiple: true },
+          { type: "checkbox", details: [] },
+          { type: "confirm", details: [{ label: "Subject" }] },
+        ]
+      ) {
+        const field = { name: "field", ...invalid };
+        const data = { inputRequest: { ...inputRequest, fields: [field] } };
+        assert(!safeParseEvent({ ...event, data }).success);
+      }
+    });
+  }
+
   it("rejects every negative target fixture", () => {
     assertEquals(targetNegativeCases().length, 271);
     for (const example of targetNegativeCases()) {

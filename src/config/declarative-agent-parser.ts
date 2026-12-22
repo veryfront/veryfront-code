@@ -31,7 +31,33 @@ function checkImport(value: unknown, source: string, name: string) {
   );
 }
 
+// Inspect both arms before evaluating the environment. Only literal paths and
+// boolean values are eligible, never spreads, accessors or computed keys.
+function checkPathMap(value: unknown) {
+  const fields = node(value, "ObjectExpression").properties;
+  requireSyntax(Array.isArray(fields) && fields.length > 0 && fields.length <= 1024);
+  const seen = new Set<string>();
+  for (const item of fields) {
+    const field = node(item, "ObjectProperty");
+    const path = node(field.key, "StringLiteral").value;
+    requireSyntax(
+      !field.computed && !field.shorthand && typeof path === "string" &&
+        path.length > 0 && path.length <= 4096 && path === path.trim() &&
+        path !== "__proto__" && !/\p{Cc}/u.test(path) && !path.startsWith("./") &&
+        !path.startsWith("/") && !path.startsWith("!") &&
+        !path.startsWith("collection:") && !path.includes("\\") &&
+        !path.split("/").includes("..") &&
+        !/^[A-Za-z]:/.test(path) && !seen.has(path) &&
+        typeof node(field.value, "BooleanLiteral").value === "boolean",
+    );
+    seen.add(path);
+  }
+}
+
 function checkSelector(value: unknown) {
+  if (value && typeof value === "object" && "type" in value && value.type === "ObjectExpression") {
+    return checkPathMap(value);
+  }
   if (value && typeof value === "object" && "type" in value && value.type === "BooleanLiteral") {
     requireSyntax(node(value, "BooleanLiteral").value === false);
     return;
@@ -40,10 +66,12 @@ function checkSelector(value: unknown) {
   const test = node(expression.test, "CallExpression");
   requireSyntax(node(test.callee, "Identifier").name === "getEnv");
   node(only(test.arguments), "StringLiteral");
-  requireSyntax(
-    typeof node(expression.consequent, "StringLiteral").value === "string" &&
-      node(expression.alternate, "BooleanLiteral").value === false,
-  );
+  requireSyntax(node(expression.alternate, "BooleanLiteral").value === false);
+  const rule = expression.consequent;
+  if (rule && typeof rule === "object" && "type" in rule && rule.type === "ObjectExpression") {
+    return checkPathMap(rule);
+  }
+  requireSyntax(typeof node(rule, "StringLiteral").value === "string");
 }
 
 function checkFields(value: unknown) {

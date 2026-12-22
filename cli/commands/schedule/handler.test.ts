@@ -197,7 +197,6 @@ describe("schedule command", () => {
         `${projectDir}/veryfront.json`,
         JSON.stringify({
           apiUrl: TEST_PUBLIC_API_ORIGIN,
-          apiToken: "config-token",
           projectSlug: "json-only-project",
         }) + "\n",
       );
@@ -206,8 +205,8 @@ describe("schedule command", () => {
         "export default nope(",
       );
 
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
       Deno.env.delete("VERYFRONT_PROJECT_SLUG");
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
@@ -262,10 +261,10 @@ describe("schedule command", () => {
       assertEquals(
         requests.map((request) => new Headers(request.init?.headers).get("Authorization")),
         [
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
         ],
       );
       const createRunBody = JSON.parse(String(requests[2]?.init?.body));
@@ -357,12 +356,11 @@ describe("schedule command", () => {
         `${projectDir}/veryfront.json`,
         JSON.stringify({
           apiUrl: TEST_PUBLIC_API_ORIGIN,
-          apiToken: "config-token",
           projectSlug: "json-only-project",
         }) + "\n",
       );
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
       Deno.env.delete("VERYFRONT_PROJECT_SLUG");
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();

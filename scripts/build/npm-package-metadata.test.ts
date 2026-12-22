@@ -580,7 +580,7 @@ describe("normalizeNpmPackageMetadata", () => {
       acorn: "8.17.0",
       "acorn-jsx": "5.3.2",
       micromark: "4.0.2",
-      parse5: "7.3.0",
+      parse5: "8.1.1",
       "mdast-util-mdx": "3.0.0",
       "micromark-extension-mdx-expression": "3.0.1",
       "micromark-extension-mdx-jsx": "3.0.2",

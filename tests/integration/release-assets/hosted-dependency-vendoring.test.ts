@@ -6,6 +6,13 @@ import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/transforms/plugins/__tests__/code-parser-setup.ts";
 import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
 
+import { ExtensionLoader } from "#veryfront/extensions/index.ts";
+import { createServerBuiltinExtensions } from "#veryfront/server/runtime-extensions.ts";
+import {
+  RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT,
+  RELEASE_ASSET_MAX_SIZE_BYTES,
+} from "#veryfront/release-assets/constants.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
   assert,
@@ -29,6 +36,7 @@ import {
 } from "#veryfront/release-assets/build-executor.ts";
 import {
   type HostedReleaseAssetBuildInput,
+  resolveHostedDependencyVendor,
   runHostedReleaseAssetBuild,
 } from "#veryfront/release-assets/hosted-dependency-vendoring.ts";
 import { parseReleaseAssetManifest } from "#veryfront/release-assets/manifest-schema.ts";
@@ -184,14 +192,49 @@ describe("hosted release asset build (integration)", () => {
     );
   });
 
+  async function buildWithHostedVendor(
+    rec: Recorded,
+    upstream: (url: string) => Response,
+    record: (metric: MetricInput) => void = () => {},
+  ) {
+    const loader = new ExtensionLoader({ debug() {}, info() {}, warn() {}, error() {} });
+    const providers = createServerBuiltinExtensions((key) => key === "PROXY_MODE" ? "1" : undefined)
+      .filter(({ extension }) =>
+        extension.contracts?.provides?.includes(RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT)
+      );
+    try {
+      await loader.setupAll(providers, {});
+      const dir = await tmp();
+      return await withMockFetch(
+        (url) => Promise.resolve(upstream(String(url))),
+        () =>
+          runHostedReleaseAssetBuild(
+            hostedInput(makeClient(DEPENDENCY_FILES, rec), dependencyTransform),
+            dir,
+            { enabled: true, record },
+          ),
+      );
+    } finally {
+      await loader.teardownAll();
+      assertEquals(resolveHostedDependencyVendor(), undefined);
+    }
+  }
+
+  function javascript(code: string) {
+    return new Response(code, { headers: { "content-type": "text/javascript" } });
+  }
+
   it("gate on: publishes verified content-addressed dependency artifacts", async () => {
     const rec = newRecord();
     const metrics: MetricInput[] = [];
 
-    const result = await runHostedReleaseAssetBuild(
-      hostedInput(makeClient(DEPENDENCY_FILES, rec), dependencyTransform),
-      await tmp(),
-      { enabled: true, resolveVendor: () => fakeVendor, record: (m) => metrics.push(m) },
+    const result = await buildWithHostedVendor(
+      rec,
+      (url) =>
+        url === DEPENDENCY_URL
+          ? javascript('export { default } from "./motion.mjs";')
+          : javascript("export default 1;"),
+      (m) => metrics.push(m),
     );
 
     assertEquals(result.success, true, result.error);
@@ -202,6 +245,10 @@ describe("hosted release asset build (integration)", () => {
     assertExists(dependency);
     const upload = rec.uploads.find((entry) => entry.hash === dependency.contentHash);
     assertExists(upload);
+    const child = manifest.dependencies["https://esm.sh/motion.mjs"];
+    assertExists(child);
+    assertStringIncludes(upload.text, `/_vf/assets/${child.contentHash}.js`);
+    assert(rec.uploads.some((entry) => entry.hash === child.contentHash));
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(upload.text));
     assertEquals(
       Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join(""),
@@ -219,6 +266,40 @@ describe("hosted release asset build (integration)", () => {
     assertEquals(metrics[0]!.dependencyCount, Object.keys(manifest.dependencies).length);
     assertEquals(metrics[0]!.failureCode, undefined);
   });
+
+  for (
+    const [failure, response] of [
+      ["denied redirect", () => Response.redirect("https://denied.example/mod.js")],
+      ["denied child", () => javascript('import "https://denied.example/mod.js";')],
+      ["missing child", () => javascript('import "./missing.js";')],
+      ["cycle", () => javascript(`import "${DEPENDENCY_URL}";`)],
+      ["unknown dynamic import", () => javascript("export const load = (id) => import(id);")],
+      ["oversized response", () =>
+        new Response("export default 1;", {
+          headers: {
+            "content-type": "text/javascript",
+            "content-length": String(RELEASE_ASSET_MAX_SIZE_BYTES + 1),
+          },
+        })],
+    ] as const
+  ) {
+    it(`gate on: ${failure} prevents publication`, async () => {
+      const rec = newRecord();
+      const requests: string[] = [];
+      const result = await buildWithHostedVendor(rec, (url) => {
+        requests.push(url);
+        if (url === DEPENDENCY_URL) return response();
+        if (url === "https://esm.sh/missing.js") return new Response(null, { status: 404 });
+        return javascript("export default 1;");
+      });
+      assert(requests.includes(DEPENDENCY_URL));
+      assert(requests.every((url) => new URL(url).origin === "https://esm.sh"));
+      assertEquals(result.success, false);
+      assertEquals(rec.manifest, null);
+      assertEquals(rec.uploads, []);
+      assertEquals(rec.states.map(({ state }) => state), ["failed"]);
+    });
+  }
 
   it("gate on without a vendor: fails typed and leaves no build output", async () => {
     const rec = newRecord();

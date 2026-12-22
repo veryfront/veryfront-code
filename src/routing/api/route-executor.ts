@@ -22,6 +22,10 @@ import { formatTraceparent } from "#veryfront/observability/tracing/traceparent.
 import type { Span } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger as logger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
@@ -431,6 +435,10 @@ function handleAPIError(
   pathname: string,
   isLocalProject: boolean,
 ): Response {
+  if (isClientDisconnectedError(error)) {
+    logger.info(`API route in ${pathname} stopped: the client disconnected`);
+    return clientClosedRequestResponse();
+  }
   const detached = detachThrowableForBoundary(error);
   logger.error(`API route error in ${pathname}:`, detached);
 
@@ -1004,10 +1012,13 @@ async function runAgentHandoffOnHost(
     throw createRequestBodyReadError("Worker returned an invalid agent handoff");
   }
   const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
-  const handler = createAgUiHandler(
-    snapshot.agentId,
-    snapshot.context === undefined ? undefined : { context: snapshot.context },
-  );
+  const options = snapshot.context === undefined ? undefined : { context: snapshot.context };
+  // A route that named no agent is answered by the same unbound handler on the
+  // host, so the app's agent resolves against the host's registry and an id the
+  // app does not offer is refused there too.
+  const handler = snapshot.agentId === undefined
+    ? createAgUiHandler(options)
+    : createAgUiHandler(snapshot.agentId, options);
   return await handler(snapshot.request);
 }
 
@@ -1016,15 +1027,18 @@ const MAX_WORKER_HANDOFF_HEADERS = 1_024;
 function snapshotAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   signal: AbortSignal,
-): { agentId: string; request: Request; context?: Record<string, unknown> } | null {
+): { agentId?: string; request: Request; context?: Record<string, unknown> } | null {
   const descriptors = getDataDescriptors(handoff);
   if (!descriptors || dataField(descriptors, "type") !== "agent-handoff") return null;
 
+  // No id means the route named no agent, so the host resolves the app's agent
+  // for this request itself.
   const agentId = dataField(descriptors, "agentId");
   if (
-    typeof agentId !== "string" ||
-    agentId.length === 0 ||
-    agentId.length > MAX_WORKER_AGENT_ID_CHARS
+    agentId !== undefined &&
+    (typeof agentId !== "string" ||
+      agentId.length === 0 ||
+      agentId.length > MAX_WORKER_AGENT_ID_CHARS)
   ) {
     return null;
   }
@@ -1035,7 +1049,7 @@ function snapshotAgentHandoff(
   const request = snapshotAgentHandoffRequest(dataField(descriptors, "request"), signal);
   if (!request) return null;
   return {
-    agentId,
+    ...(agentId === undefined ? {} : { agentId }),
     request,
     ...(context === undefined ? {} : { context: context as Record<string, unknown> }),
   };

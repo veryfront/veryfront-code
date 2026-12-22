@@ -320,12 +320,43 @@ function getEmbeddingsPath(context: CloudStoreContext): string {
   return `/projects/${encodeURIComponent(context.projectSlug)}/embeddings`;
 }
 
-function getRetrievalDocumentsPath(context: CloudStoreContext): string {
+function getRetrievalDocumentsBasePath(context: CloudStoreContext): string {
   return `/projects/${encodeURIComponent(context.projectSlug)}/knowledge/retrieval-documents`;
 }
 
-function getRetrievalDocumentPath(context: CloudStoreContext, documentId: string): string {
-  return `${getRetrievalDocumentsPath(context)}/${encodeURIComponent(documentId)}`;
+/**
+ * The query for a retrieval-document route, carrying the `branch` selector that
+ * scopes the record to the active branch's copy. Main addresses the
+ * project-wide scope through an absent selector, the way these routes read an
+ * omitted one, so a project that never branches sends what it sends today.
+ */
+function buildRetrievalDocumentQuery(
+  context: CloudStoreContext,
+  params?: Record<string, string>,
+): string {
+  const query = new URLSearchParams(params);
+  if (context.branch !== "" && context.branch !== "main") {
+    query.set("branch", context.branch);
+  }
+  const search = query.toString();
+  return search ? `?${search}` : "";
+}
+
+function getRetrievalDocumentsPath(
+  context: CloudStoreContext,
+  params?: Record<string, string>,
+): string {
+  return `${getRetrievalDocumentsBasePath(context)}${buildRetrievalDocumentQuery(context, params)}`;
+}
+
+function getRetrievalDocumentPath(
+  context: CloudStoreContext,
+  documentId: string,
+  params?: Record<string, string>,
+): string {
+  return `${getRetrievalDocumentsBasePath(context)}/${encodeURIComponent(documentId)}${
+    buildRetrievalDocumentQuery(context, params)
+  }`;
 }
 
 async function deleteFileChunks(context: CloudStoreContext, filePath: string): Promise<void> {
@@ -404,11 +435,11 @@ async function listRetrievalDocuments(
   const cursors = new Set<string>();
   let cursor: string | null | undefined;
   do {
-    const query = new URLSearchParams({ limit: String(RETRIEVAL_DOCUMENT_PAGE_SIZE) });
-    if (cursor) query.set("cursor", cursor);
+    const params: Record<string, string> = { limit: String(RETRIEVAL_DOCUMENT_PAGE_SIZE) };
+    if (cursor) params.cursor = cursor;
     const response = await requestJson<CloudRetrievalDocumentListResponse>(
       context,
-      `${getRetrievalDocumentsPath(context)}?${query}`,
+      getRetrievalDocumentsPath(context, params),
     );
     documents.push(...(response?.data ?? []));
     cursor = response?.page_info?.next;
@@ -479,9 +510,7 @@ async function deleteRetrievalDocument(
 ): Promise<void> {
   await requestJson(
     context,
-    `${getRetrievalDocumentPath(context, documentId)}?expected_revision=${
-      encodeURIComponent(expectedRevision)
-    }`,
+    getRetrievalDocumentPath(context, documentId, { expected_revision: expectedRevision }),
     { method: "DELETE" },
     { allowNotFound: true },
   );

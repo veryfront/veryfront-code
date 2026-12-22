@@ -1,12 +1,11 @@
 import * as React from "react";
-import { getAgentPromptSuggestionItems } from "#veryfront/agent/react/use-agent-metadata.ts";
 import type { PromptSuggestion } from "#veryfront/agent/react/use-agent-metadata.ts";
-import { AgentAvatar } from "./composition/agent-avatar.tsx";
 import { ChatMessagesSkeleton } from "./components/chat-messages-skeleton.tsx";
 import { useUpload } from "./hooks/use-upload.ts";
 import { useConversationsContextOptional } from "./contexts/conversations-context.tsx";
 import { useConversationChat } from "./hooks/use-conversation-chat.ts";
-import { useChatAgent } from "./hooks/use-chat-agent.ts";
+import { useAppModeAgent } from "./hooks/use-app-mode-agent.ts";
+import { useChatPresentation } from "./hooks/use-chat-presentation.tsx";
 import type { ChatProps } from "./chat-props.ts";
 import { ControlledChat } from "./controlled-chat.tsx";
 import { UnavailableChat } from "./unavailable-chat.tsx";
@@ -51,47 +50,16 @@ function UncontrolledChat(
     onError,
     onUpdate,
   });
-  const { agent, agentInitializing, unavailable } = useChatAgent(api, resolvedAgentId);
 
-  // Agent-driven empty state: avatar + name, shown once the
-  // agent resolves (the skeleton covers the load, so the generic
-  // "What can I help with?" placeholder never flashes). A consumer-supplied
-  // `emptyState` still wins.
-  const derivedEmptyState = React.useMemo(() => {
-    if (emptyState) return emptyState;
-    if (!agent) return undefined;
-    return {
-      icon: (
-        <AgentAvatar
-          name={agent.name}
-          avatarUrl={agent.avatarUrl ?? undefined}
-          className="size-12"
-        />
-      ),
-      title: agent.name,
-    };
-  }, [emptyState, agent]);
-
-  // Chips show the short `title`; the click sends the full `prompt`.
-  const suggestionItems = React.useMemo(
-    () => getAgentPromptSuggestionItems(agent),
-    [agent],
-  );
-  const derivedSuggestions = suggestionsProp ??
-    (suggestionItems.length > 0 ? suggestionItems : undefined);
-
-  const resolvedAgent = agent || userAgent
-    ? {
-      ...(agent
-        ? {
-          name: agent.name,
-          avatarUrl: agent.avatarUrl ?? undefined,
-          description: agent.description ?? undefined,
-        }
-        : {}),
-      ...userAgent,
-    }
-    : undefined;
+  // No `agentId` from app code: the app's own agents answer which one this is,
+  // so a project whose agent was renamed keeps working without touching the
+  // page. The route resolves the same agent server-side, so no id is sent.
+  const { agent, agentInitializing, unavailable } = useAppModeAgent(api, resolvedAgentId);
+  const presentation = useChatPresentation(agent, {
+    agent: userAgent,
+    emptyState,
+    suggestions: suggestionsProp,
+  });
 
   const handleSuggestionSelect = onSuggestionSelect ??
     ((suggestion: PromptSuggestion) => {
@@ -126,7 +94,13 @@ function UncontrolledChat(
   // No agent can answer: say so and take no input, instead of a blank page that accepts it.
   if (unavailable) {
     return (
-      <UnavailableChat {...rest} ref={ref} chat={chat} agent={resolvedAgent} notice={unavailable} />
+      <UnavailableChat
+        {...rest}
+        ref={ref}
+        chat={chat}
+        agent={presentation.agent}
+        notice={unavailable}
+      />
     );
   }
 
@@ -136,10 +110,10 @@ function UncontrolledChat(
       ref={ref}
       chat={chat}
       submit={manageAttachments ? submitWithAttachments : chat.handleSubmit}
-      emptyState={derivedEmptyState}
-      agent={resolvedAgent}
+      emptyState={presentation.emptyState}
+      agent={presentation.agent}
       initializing={agentInitializing}
-      suggestions={derivedSuggestions}
+      suggestions={presentation.suggestions}
       onSuggestionSelect={handleSuggestionSelect}
       onAttach={manageAttachments ? upload.upload : userOnAttach}
       onDrop={manageAttachments ? upload.upload : userOnDrop}
