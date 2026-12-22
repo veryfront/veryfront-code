@@ -256,6 +256,12 @@ explicit diagnostics. Declare direct tools by name when using `delegates`;
 `tools: true` is intentionally rejected because it would hide the agent's
 capability boundary.
 
+Local `agent_{id}` tools allow up to eight nested calls after the coordinator.
+A ninth call or a call to an agent already in the current chain returns
+`status: "error"` and `toolCalls: 0` without starting that agent. For example,
+in `lead → writer → lead`, the second call to `lead` is blocked. Parallel
+branches can use the same specialist.
+
 Hosted nested delegation carries trusted invocation lineage from parent to
 child runs. The root conversation and run stay stable, the immediate parent is
 updated for each handoff, and hosted runtimes stop delegation after eight
