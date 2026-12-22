@@ -2341,15 +2341,82 @@ describe("push permission errors", () => {
           VeryfrontError,
           "Permission denied",
         );
+        assertInstanceOf(error, VeryfrontError);
         assertEquals(error.slug, "permission-denied");
         assertStringIncludes(error.message, "shell environment");
-        assertEquals(error.context?.tokenSource, "env");
+        assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
       });
     } finally {
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
+});
+
+describe("forced push permission context", () => {
+  for (const prune of [false, true]) {
+    it(`preserves token source after protected deletion during forced repair (prune=${prune})`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+        _resetEnvironmentConfig();
+        await withGitProject(async ({ projectDir }) => {
+          const files = new Map([
+            ["app.ts", "remote"],
+            [".env.production", "SECRET=<REDACTED>"],
+          ]);
+          let lists = 0;
+          let uploads = 0;
+          const transport = (async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path.endsWith("/files")) {
+              if (++lists === 2) files.set("app.ts", "changed after upload");
+              return Response.json({
+                data: [...files].map(([path, content]) => ({ path, content })),
+                page_info: {},
+              });
+            }
+            if (request.method === "GET") {
+              return Response.json({ id: "project-id", slug: "test-project" });
+            }
+            const file = decodeURIComponent(path.split("/files/")[1]!);
+            if (request.method === "DELETE") {
+              files.delete(file);
+              return Response.json({});
+            }
+            if (request.method === "PUT") {
+              if (++uploads > 1) {
+                return Response.json({ message: "SERVER REASON" }, { status: 403 });
+              }
+              files.set(file, (await request.json()).content);
+              return Response.json({});
+            }
+            throw new Error(`Unexpected request: ${request.method} ${path}`);
+          }) as typeof fetch;
+          const error = await assertRejects(
+            () => pushCommand({ projectDir, force: true, prune, quiet: true, transport }),
+            VeryfrontError,
+            "Permission denied",
+          );
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+          if (prune) {
+            assertEquals((error.context as Record<string, unknown> | undefined)?.protectedDeleted, [
+              ".env.production",
+            ]);
+          }
+          assertEquals(uploads, 2);
+        });
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  }
 });
 
 describe("uploadFiles", () => {
@@ -2384,6 +2451,8 @@ describe("uploadFiles", () => {
       assertStringIncludes(error.message, "Permission denied");
       assertEquals(error.slug, "permission-denied");
       assertStringIncludes(error.message, label);
+      assertStringIncludes(error.message, "Forbidden");
+      if (source === "env-file") assertStringIncludes(error.message, "remove or rename");
       assertEquals(error.message.includes("read-only-test-token"), false);
       assertEquals(requests, 1);
     });

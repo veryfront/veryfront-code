@@ -735,7 +735,7 @@ interface UploadResult {
   permissionError?: VeryfrontError;
 }
 
-function uploadPermissionError(client: ApiClient): VeryfrontError {
+function uploadPermissionError(client: ApiClient, error: unknown, path: string): VeryfrontError {
   const sources = {
     env: "shell environment",
     "env-file": "project .env file",
@@ -744,8 +744,11 @@ function uploadPermissionError(client: ApiClient): VeryfrontError {
   };
   const source = client.apiTokenSource ? sources[client.apiTokenSource] : "unknown source";
   return PERMISSION_DENIED.create({
-    detail:
-      `Permission denied while uploading files. Token source: ${source}. Use a token with write access to this project.`,
+    detail: `Permission denied while uploading ${
+      sanitizeTerminalDiagnosticText(path)
+    }. Token source: ${source}. Check that this token has write access to this project. ${
+      sanitizeTerminalDiagnosticText(error instanceof Error ? error.message : String(error))
+    }`,
     context: { tokenSource: client.apiTokenSource ?? "unknown" },
   });
 }
@@ -789,7 +792,7 @@ export async function uploadFiles(
         break;
       }
       if (getErrorStatus(error) === 403) {
-        permissionError = uploadPermissionError(client);
+        permissionError = uploadPermissionError(client, error, op.path);
         failed++;
         break;
       }
@@ -975,7 +978,10 @@ function attachProtectedDeleteContext(
   if (error instanceof VeryfrontError) {
     try {
       defineOwnProperty(error, "context", {
-        value: { protectedDeleted: normalized },
+        value: {
+          ...(typeof error.context === "object" && error.context !== null ? error.context : {}),
+          protectedDeleted: normalized,
+        },
         configurable: true,
         enumerable: true,
         writable: true,

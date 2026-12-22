@@ -219,7 +219,15 @@ export function safeJsonErrorContext(
   if (integration) return integration;
   if (context === undefined) return undefined;
   if (isIntegrationErrorContext(context)) return readIntegrationErrorContext(context);
-  return boundedProtectedDeleteContext(context) ?? redactedProtectedDeleteContext(context);
+  const protectedContext = boundedProtectedDeleteContext(context) ??
+    redactedProtectedDeleteContext(context);
+  const tokenSource = isRecord(context)
+    ? Object.getOwnPropertyDescriptor(context, "tokenSource")?.value
+    : undefined;
+  if (["env", "env-file", "config-file", "token-store", "unknown"].includes(tokenSource)) {
+    return { ...protectedContext, tokenSource };
+  }
+  return protectedContext;
 }
 
 async function outputCliJsonError(
