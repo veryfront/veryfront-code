@@ -32,6 +32,7 @@ sheets/
         ├── list-spreadsheets.ts            # List recent spreadsheets
         ├── get-spreadsheet.ts              # Get spreadsheet metadata
         ├── read-range.ts                   # Read cell data from range
+        ├── batch-get-values.ts             # Read several ranges in one call
         ├── write-range.ts                  # Write data to range
         ├── append-rows.ts                  # Append rows to a range
         ├── clear-range.ts                  # Clear values from a range
@@ -184,7 +185,19 @@ Read cell data from a range using A1 notation.
 }
 ```
 
-### 4. write-range
+### 4. batch-get-values
+
+Read several ranges in one call, such as one range per tab. Values come back in
+the order requested.
+
+```typescript
+{
+  spreadsheetId: "abc123...",
+  ranges: ["Sales!A1:D10", "Costs!A:B"]
+}
+```
+
+### 5. write-range
 
 Write data to a spreadsheet range.
 
@@ -197,7 +210,7 @@ Write data to a spreadsheet range.
 }
 ```
 
-### 5. create-spreadsheet
+### 6. create-spreadsheet
 
 Create a new spreadsheet with optional initial data.
 
@@ -213,7 +226,7 @@ Create a new spreadsheet with optional initial data.
 }
 ```
 
-### 6. append-rows
+### 7. append-rows
 
 Append rows to an existing table/range.
 
@@ -227,7 +240,7 @@ Append rows to an existing table/range.
 }
 ```
 
-### 7. clear-range
+### 8. clear-range
 
 Clear values while preserving formatting.
 
@@ -235,7 +248,7 @@ Clear values while preserving formatting.
 { spreadsheetId: "abc123...", range: "Sheet1!A2:D100" }
 ```
 
-### 8. batch-update
+### 9. batch-update
 
 Run raw Google Sheets `batchUpdate` requests for formatting and structural
 changes.
@@ -247,7 +260,7 @@ changes.
 }
 ```
 
-### 9-16. Standard spreadsheet management
+### 10-17. Standard spreadsheet management
 
 Additional tools cover common spreadsheet automation:
 
