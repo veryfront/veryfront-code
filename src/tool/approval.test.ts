@@ -8,7 +8,7 @@ import {
 } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
-import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
+import { list, type ToolApprovalDecision, type ToolApprovalRequest } from "./approval.ts";
 import type { ToolConfig, ToolExecutionDataEvent } from "./types.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
@@ -63,7 +63,7 @@ function transferTool(executed: unknown[]) {
   return tool({
     id: "transfer",
     description: "Move money",
-    approval: { stepUpSeconds: 300 },
+    approval: { approvers: [list("finance")], stepUpSeconds: 300 },
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: (input) => {
       executed.push(input);
@@ -99,7 +99,7 @@ describe("tool approval", () => {
       toolName: "transfer",
       toolCallId: "call-1",
       input: { amount: 25000 },
-      policy: { stepUpSeconds: 300 },
+      policy: { approvers: [list("finance")], stepUpSeconds: 300 },
     }]);
   });
 
@@ -147,7 +147,7 @@ describe("tool approval", () => {
     const rawSchemaTool = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: {
         type: "object",
         properties: { amount: { type: "number" } },
@@ -172,7 +172,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -190,7 +190,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -208,12 +208,12 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
     const { inner } = createToolsFromHostDefinitions({ inner: inferred });
-    assertEquals(inner!.approval, {});
+    assertEquals(inner!.approval, { approvers: [list("finance")] });
     const { outer } = createToolsFromHostDefinitions({ outer: inner! });
     await outer!.execute({ amount: 1 }, {
       requestToolApproval: (request) => {
@@ -228,7 +228,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -248,7 +248,7 @@ describe("tool approval", () => {
     const inferred = () =>
       tool({
         description: "Move money",
-        approval: {},
+        approval: { approvers: [list("finance")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         execute: () => ({ ok: true }),
       });
@@ -278,7 +278,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "schedule",
       description: "Schedule a transfer",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) =>
         v.object({ when: v.string().transform((at) => new Date(at)) })
       )(),
@@ -304,7 +304,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) =>
         v.object({ amount: v.number().transform((amount) => amount + parses++) })
       )(),
@@ -325,7 +325,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: (input) => {
         executed.push(input.amount);
@@ -362,7 +362,7 @@ describe("tool approval", () => {
     const config: ToolConfig<{ amount: number }, { ok: boolean }> = {
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     };
@@ -377,7 +377,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
       execute: () => ({ ok: true }),
@@ -399,7 +399,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: contract as never,
       execute: () => ({ ok: true }),
@@ -421,7 +421,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: contract as never,
       execute: () => ({ ok: true }),
@@ -439,7 +439,7 @@ describe("tool approval", () => {
     const regated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: gated.outputSchemaJson as never,
       execute: () => ({ ok: true }),
@@ -451,7 +451,7 @@ describe("tool approval", () => {
     const gated = () =>
       tool({
         description: "Move money",
-        approval: {},
+        approval: { approvers: [list("finance")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
         execute: () => ({ ok: true }),
@@ -467,7 +467,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
       execute: () => ({ ok: true }),

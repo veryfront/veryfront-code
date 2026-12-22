@@ -1951,7 +1951,10 @@ printf '%064d  %s\n' 0 "$1"
             .test(String(job.uses)),
           `${name} must run the cancellation workflow pinned to a trusted commit`,
         );
-        assertEquals(job.if, "${{ failure() && github.event_name == 'merge_group' }}");
+        assertEquals(
+          job.if,
+          "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+        );
         assertEquals(job.permissions, { actions: "write" });
         assertEquals(job.steps, undefined);
         continue;

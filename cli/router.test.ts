@@ -138,6 +138,16 @@ describe("cli/command-definitions integrity", () => {
 });
 
 describe("cli/router helpers", () => {
+  it("preserves only known token sources alongside protected deletion context", () => {
+    for (const tokenSource of ["env", "env-file", "config-file", "token-store", "unknown"]) {
+      assertEquals(safeJsonErrorContext({ tokenSource, protectedDeleted: [".env.production"] }), {
+        tokenSource,
+        protectedDeleted: [".env.production"],
+      });
+      assertEquals(safeJsonErrorContext({ tokenSource }), { tokenSource });
+    }
+    assertEquals(safeJsonErrorContext({ tokenSource: "<TOKEN>" }), undefined);
+  });
   it("bounds oversized protected-deletion error context with truncation metadata", () => {
     const context = safeJsonErrorContext({
       protectedDeleted: Array.from({ length: 1_025 }, (_, index) => `.env.secret-${index}`),

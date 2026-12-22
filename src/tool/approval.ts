@@ -33,10 +33,11 @@ export const MAX_TOOL_APPROVERS = 20;
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
   /**
-   * Who may approve the call, named in code: `[user("<user-uuid>"), role("admin")]`. They replace the
-   * project's approvers: only they decide the call, never the account's Owners and Admins unless
-   * named. Without it, anyone in the project who may decide approvals can. From 1 to 20 targets;
-   * duplicates are dropped.
+   * Who may approve the call, named in code: `[list("finance")]`, `[user("<user-uuid>"), role("admin")]`.
+   * Required: there is no default approver, so a tool whose `approval` names nobody fails when it is
+   * defined. Only those named decide the call; the account's Owners and Admins approve only when named,
+   * as `role("admin")`. From 1 to 20 targets; duplicates are dropped. A tool's `approval` must name them
+   * (`NamedToolApprovalPolicy`); hosts and combined gates may carry a policy without.
    */
   approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
@@ -58,14 +59,17 @@ export interface ToolApprovalPolicy {
   summary?: string;
 }
 
+/** An approval policy that names who decides: what a tool's `approval` and an approval function's answer must be. */
+export type NamedToolApprovalPolicy = ToolApprovalPolicy & {
+  readonly approvers: readonly ApproverTarget[];
+};
+
 /** What a tool's approval function answers for one call. */
 export type ToolApprovalStatus =
-  /** Ask, as a tool with `approval: {}` would: the project's approvers decide. */
-  | "required"
   /** Run the call without asking anyone. */
   | "not-required"
-  /** Ask under this policy, validated as a static one is. */
-  | ToolApprovalPolicy
+  /** Ask under this policy, validated as a static one is; it must name `approvers`. */
+  | NamedToolApprovalPolicy
   /** Refuse the call without asking anyone; the model reads `reason`. */
   | { readonly denied: true; readonly reason?: string };
 
@@ -95,7 +99,7 @@ export type ToolApprovalFunction = (
 ) => ToolApprovalStatus | Promise<ToolApprovalStatus>;
 
 /** A tool's `approval`: a policy every call asks under, or a function that decides per call. */
-export type ToolApproval = ToolApprovalPolicy | ToolApprovalFunction;
+export type ToolApproval = NamedToolApprovalPolicy | ToolApprovalFunction;
 
 /** One gated call, as shown to the checker. */
 export interface ToolApprovalRequest {
@@ -431,6 +435,26 @@ export function snapshotToolApprovalPolicy(
   });
 }
 
+/** The fix every "names no approvers" error shows. */
+const NAME_APPROVERS_FIX = 'approvers: [list("finance")]';
+
+/**
+ * @internal Refuse a policy that names nobody. There is no default approver: neither the project's
+ * approvers nor the account's Owners and Admins decide a call unless the code names them.
+ */
+export function assertToolApprovalNamesApprovers(
+  policy: ToolApprovalPolicy,
+  subject: string,
+): void {
+  if (policy.approvers !== undefined) return;
+  throw INVALID_ARGUMENT.create({ detail: namesNoApproversDetail(subject) });
+}
+
+/** @internal Why a policy that names nobody is refused, and the fix: `<subject> names no approvers. …`. */
+export function namesNoApproversDetail(subject: string): string {
+  return `${subject} names no approvers. There is no default approver: name who may approve, for example ${NAME_APPROVERS_FIX}`;
+}
+
 /** The most different approvers a call may require (`quorum`). */
 const MAX_QUORUM = 10;
 
@@ -553,7 +577,9 @@ export function snapshotToolApproval(
   if (typeof approval === "function") {
     return { policy: PER_CALL_POLICY, decide: approval as ToolApprovalFunction };
   }
-  return { policy: snapshotToolApprovalPolicy(approval, toolId, inputSchemaJson) };
+  const policy = snapshotToolApprovalPolicy(approval, toolId, inputSchemaJson);
+  if (policy !== undefined) assertToolApprovalNamesApprovers(policy, `Tool "${toolId}" approval`);
+  return { policy };
 }
 
 /** What a call's approval function decided, checked. */
@@ -613,8 +639,9 @@ export async function resolveToolApproval(
   } catch {
     return refuse("its approval policy failed.");
   }
-  if (status === "required") return { kind: "ask", policy: PER_CALL_POLICY };
   if (status === "not-required") return { kind: "run" };
+  // "required" asked the project's approvers before there was no default approver (inbox#5942).
+  if (status === "required") return refuse("its approval policy named no approvers.");
   if (status === null || typeof status !== "object" || isArray(status)) {
     return refuse("its approval policy gave no valid answer.");
   }
@@ -623,11 +650,14 @@ export async function resolveToolApproval(
     if (record.denied !== true) return refuse("its approval policy gave no valid answer.");
     return refuse(deniedReasonSentence(record.reason));
   }
+  let policy: ToolApprovalPolicy;
   try {
-    return { kind: "ask", policy: snapshotToolApprovalPolicy(record, toolId, inputSchemaJson)! };
+    policy = snapshotToolApprovalPolicy(record, toolId, inputSchemaJson)!;
   } catch {
     return refuse("its approval policy gave no valid answer.");
   }
+  if (policy.approvers === undefined) return refuse("its approval policy named no approvers.");
+  return { kind: "ask", policy };
 }
 
 /**

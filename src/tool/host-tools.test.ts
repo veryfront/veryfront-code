@@ -633,7 +633,7 @@ describe("tool/host-tools", () => {
             amount: v.number().transform((amount) => amount * 100),
           })
         )(),
-        approval: {},
+        approval: { approvers: [role("admin")] },
         execute: (input) => {
           executed.push(input);
           return { ok: true };
@@ -733,7 +733,7 @@ describe("tool/host-tools", () => {
       const asked: ToolApprovalRequest[] = [];
       const gated = tool({
         description: "Move money",
-        approval: {},
+        approval: { approvers: [role("admin")] },
         inputSchema: amountSchema,
         execute: (input) => {
           executed.push(input);
@@ -756,11 +756,19 @@ describe("tool/host-tools", () => {
     it("asks once, under the stricter of both policies, when a host definition overrides an inner gated tool's", async () => {
       for (
         const [outer, innerPolicy, expected] of [
-          [{}, { stepUpSeconds: 300 }, { stepUpSeconds: 300 }],
+          [{}, { approvers: [role("admin")], stepUpSeconds: 300 }, {
+            approvers: [role("admin")],
+            stepUpSeconds: 300,
+          }],
           [
             { stepUpSeconds: 60, summary: "Move {amount}" },
-            { stepUpSeconds: 300, expiresInSeconds: 600 },
-            { stepUpSeconds: 60, expiresInSeconds: 600, summary: "Move {amount}" },
+            { approvers: [role("admin")], stepUpSeconds: 300, expiresInSeconds: 600 },
+            {
+              approvers: [role("admin")],
+              stepUpSeconds: 60,
+              expiresInSeconds: 600,
+              summary: "Move {amount}",
+            },
           ],
         ] as const
       ) {

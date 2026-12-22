@@ -1,3 +1,4 @@
+import { summarizeErrorCausesForLog } from "#veryfront/observability/telemetry-error.ts";
 import {
   assertEquals,
   assertMatch,
@@ -957,6 +958,13 @@ describe("provider-http", () => {
         /^veryfront-cloud request failed: request timed out after \d+ms waiting for the JSON response \(5ms deadline, model moonshotai\/kimi-k2\.6\)$/,
         "a JSON timeout must name the elapsed time, the deadline, and the model",
       );
+      assertEquals(summarizeErrorCausesForLog(new Error("failed", { cause: error })), [{
+        name: "ProviderRequestError",
+        retryable: true,
+        providerDeadline: "json-response",
+        provider: "moonshotai",
+        messageRedacted: true,
+      }]);
     });
 
     it("preserves caller cancellation when a custom fetch ignores AbortSignal", async () => {
@@ -1513,6 +1521,10 @@ describe("provider-http", () => {
         "request timed out",
       ) as ProviderRequestError;
 
+      assertEquals(
+        summarizeErrorCausesForLog(new Error("failed", { cause: error }))?.[0]?.providerDeadline,
+        "response-headers",
+      );
       assertEquals(attempts, 3, "a persistent timeout must stop after two retries");
       assertEquals(error.retryable, true, "the exhausted timeout remains retryable upstream");
     });
@@ -2539,6 +2551,13 @@ describe("provider-http", () => {
         );
         assertEquals(timeout.retryable, true);
         assertEquals(timeout.status, 0);
+        assertEquals(summarizeErrorCausesForLog(new Error("stream failed", { cause: timeout })), [{
+          name: "ProviderRequestError",
+          provider: "openai",
+          retryable: true,
+          providerDeadline: "stream-chunk",
+          messageRedacted: true,
+        }]);
         assertEquals(
           requestSignal?.aborted,
           true,

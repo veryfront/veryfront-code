@@ -2742,7 +2742,7 @@ describe("internal-agents/run-stream", () => {
     assertEquals(capturedToolNames, ["gmail__list_emails", "list_projects"]);
   });
 
-  it("carries discovery metadata and declared output schemas on forwarded integration tool definitions", async () => {
+  it("carries registration, discovery metadata and declared output schemas on forwarded integration tool definitions", async () => {
     const sessionManager = new AgentRunSessionManager();
     let capturedForwardedDefs: unknown;
 
@@ -2768,6 +2768,10 @@ describe("internal-agents/run-stream", () => {
           allowedTools: ["gmail__list_emails", "slack__post"],
           integrationToolDefinitions: [
             {
+              registeredMcpServer: {
+                id: "44444444-4444-4444-8444-444444444444",
+                approvalRequired: true,
+              },
               name: "gmail__list_emails",
               description: "List emails",
               parameters: { type: "object", properties: {} },
@@ -2811,6 +2815,7 @@ describe("internal-agents/run-stream", () => {
 
     assertEquals(capturedForwardedDefs, [
       {
+        registeredMcpServer: { id: "44444444-4444-4444-8444-444444444444", approvalRequired: true },
         name: "gmail__list_emails",
         description: "List emails",
         parameters: { type: "object", properties: {} },

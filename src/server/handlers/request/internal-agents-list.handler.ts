@@ -46,8 +46,19 @@ export class InternalAgentsListHandler extends BaseHandler {
           INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
         );
         await authenticateControlPlaneProjectMetadataRequest(req, ctx, rawBody);
-        const response = await listRuntimeAgents(ctx, this.deps);
-        return this.respond(builder.json(response, 200));
+        let discoveryMs = 0;
+        const response = await listRuntimeAgents(ctx, {
+          ...this.deps,
+          ensureProjectDiscovery: async (context) => {
+            const started = performance.now();
+            const discovery = await this.deps.ensureProjectDiscovery(context);
+            discoveryMs = performance.now() - started;
+            return discovery;
+          },
+        });
+        const result = builder.json(response, 200);
+        result.headers.set("Server-Timing", `discovery;dur=${discoveryMs.toFixed(2)}`);
+        return this.respond(result);
       } catch (error) {
         if (error instanceof InternalAgentRequestBodyTooLargeError) {
           return this.respond(builder.json({ error: error.message }, error.status));

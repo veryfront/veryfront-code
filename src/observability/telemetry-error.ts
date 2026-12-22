@@ -1,4 +1,8 @@
 import {
+  type ProviderDeadline,
+  readProviderDeadline,
+} from "#veryfront/provider/runtime-loader/provider-deadline.ts";
+import {
   isSensitiveKey,
   REDACTED,
   sanitizeUrlCredentials,
@@ -684,6 +688,8 @@ export interface LoggedErrorCause {
   provider?: string;
   status?: number;
   retryable?: boolean;
+  /** Trusted fixed token identifying a runtime-enforced provider deadline. */
+  providerDeadline?: ProviderDeadline;
   viaVeryfrontGateway?: boolean;
   /** Fixed endpoint classification; never a URL, path, credential or query. */
   requestOrigin?: "openai" | "anthropic" | "google";
@@ -1158,6 +1164,9 @@ function addBoundedProviderDiagnostics(error: Error, entry: LoggedErrorCause): v
 
   const retryable = readOwnErrorDataField(error, "retryable");
   if (typeof retryable === "boolean") entry.retryable = retryable;
+
+  const deadline = readProviderDeadline(error);
+  if (deadline !== undefined) entry.providerDeadline = deadline;
 
   const diagnostic = readProviderErrorDiagnostic(error);
   if (diagnostic?.type !== undefined) entry.providerErrorType = diagnostic.type;
