@@ -845,7 +845,7 @@ describe("normalizeNpmPackageMetadata", () => {
       react: "^19.0.0",
     });
     assertEquals(pkg.overrides, {
-      protobufjs: "8.6.5",
+      protobufjs: "8.8.1",
     });
   });
 });

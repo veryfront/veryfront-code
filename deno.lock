@@ -89,7 +89,7 @@
     "npm:playwright@1.61.1": "1.61.1",
     "npm:postcss-selector-parser@7.1.6": "7.1.6",
     "npm:postcss@8.5.29": "8.5.29",
-    "npm:protobufjs@7.6.5": "7.6.5",
+    "npm:protobufjs@7.6.6": "7.6.6",
     "npm:react-dom@18.3.1": "18.3.1_react@19.2.4",
     "npm:react-dom@19.1.1": "19.1.1_react@19.2.4",
     "npm:react-dom@19.2.4": "19.2.4_react@19.2.4",
@@ -4042,8 +4042,8 @@
     "property-information@7.2.0": {
       "integrity": "sha512-IAtzIB6sUiWaJYrX9smp3V46pBGbBeLFRGdh25kg1334VcBlD8HzhPeNIWQH9zhGmo2itIe25EHt9dQP7G5hmg=="
     },
-    "protobufjs@7.6.5": {
-      "integrity": "sha512-/FPD0nUc9jH6rfFjji9IBqOz4pcSE3CsT1m7Ep6Mdb0LxSUMj8hgl6GomOvZzpNpAqqGaXA0P3VSrZLFzIhQrw==",
+    "protobufjs@7.6.6": {
+      "integrity": "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==",
       "dependencies": [
         "@protobufjs/aspromise",
         "@protobufjs/base64",
@@ -5000,7 +5000,7 @@
           "npm:@opentelemetry/semantic-conventions@1.43.0",
           "npm:gaxios@7.2.0",
           "npm:gcp-metadata@8.1.2",
-          "npm:protobufjs@7.6.5"
+          "npm:protobufjs@7.6.6"
         ]
       },
       "extensions/ext-observability-sentry": {
