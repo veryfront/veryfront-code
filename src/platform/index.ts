@@ -53,6 +53,9 @@
  * ```
  */
 
+// Draft-only #5457 Actions stimulus; remove after recording the failed run.
+export const fleet5457TypecheckDemo: string = 5457;
+
 // Adapters
 export { createMockAdapter } from "./adapters/mock.ts";
 export type { RuntimeAdapter } from "./adapters/base.ts";
