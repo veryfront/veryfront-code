@@ -1,7 +1,8 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { HandlerContext } from "../../types.ts";
-import { readServedSourceSnapshot } from "./served-source-snapshot.ts";
+import { readServedSourceSnapshot, recordServedPreviewSnapshot } from "./served-source-snapshot.ts";
 
 function context(
   options: {
@@ -51,5 +52,49 @@ describe("readServedSourceSnapshot", () => {
     );
     // A custom adapter's digest that is not a header-safe hex string.
     assertEquals(await headerFor(context({ fingerprint: () => Promise.resolve("a\nb") })), null);
+  });
+});
+
+describe("Preview freshness response telemetry", () => {
+  it("records the served snapshot and source scope without request credentials", async () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      records.push(entry as unknown as Record<string, unknown>);
+    });
+    try {
+      const ctx = context({ fingerprint: () => Promise.resolve("abc123") });
+      ctx.projectSlug = "test-project";
+      const value = await readServedSourceSnapshot(ctx);
+      assertEquals(value, "veryfront-source-snapshot-multiset-v1:abc123");
+      const event = records.find((entry) =>
+        JSON.stringify(entry).includes('"previewFreshnessEvent":"snapshot_observed"')
+      );
+      assertEquals(event !== undefined, true, "Preview must emit source observation evidence");
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
+describe("Preview served response evidence", () => {
+  it("emits the final response event separately from an uncommitted observation", () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+    });
+    try {
+      const ctx = context();
+      ctx.projectSlug = "test-project";
+      recordServedPreviewSnapshot(ctx, "veryfront-source-snapshot-multiset-v1:abc123");
+      recordServedPreviewSnapshot(ctx, undefined);
+      const prod = context({ production: true });
+      prod.projectSlug = "test-project";
+      recordServedPreviewSnapshot(prod, "veryfront-source-snapshot-multiset-v1:abc123");
+      assertEquals(records.length, 1);
+      assertEquals(records[0].previewFreshnessEvent, "response_served");
+      assertEquals(records[0].sourceSnapshot, "veryfront-source-snapshot-multiset-v1:abc123");
+    } finally {
+      unsubscribe();
+    }
   });
 });

@@ -23,7 +23,10 @@ import {
   getReconnectDelay,
   parsePokeWebSocketMessage,
 } from "./websocket-manager-helpers.ts";
-import { __resetLoggerConfigForTests } from "#veryfront/utils/logger/logger.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+} from "#veryfront/utils/logger/logger.ts";
 import { clearAllPendingInvalidations, isPrefixBeingInvalidated } from "./invalidation-state.ts";
 
 // These Deno fixtures replace the Web timer API with numeric handles.
@@ -532,6 +535,33 @@ describe("WebSocketManager", () => {
     );
 
     manager.dispose();
+  });
+
+  it("correlates accepted pokes across replicas without exposing payload fields", () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+    });
+    try {
+      const manager = createWebSocketManager();
+      manager.connect("project-1");
+      const socket = MockWebSocket.instances[0];
+      const payload = { branchName: "main", changedPaths: ["pages/private.tsx"], timestamp: 1234 };
+      deliverPoke(socket, payload);
+      deliverPoke(socket, { ...payload, branchName: "other" });
+      assertEquals(records.map((record) => record.previewFreshnessEvent), [
+        "poke_received",
+        "poke_accepted",
+        "poke_received",
+      ]);
+      assertEquals(records[0].pokeId, records[1].pokeId);
+      assertEquals(typeof records[0].replicaId, "string");
+      assertEquals(typeof records[0].sourceId, "string");
+      assertEquals(JSON.stringify(records).includes("private.tsx"), false);
+      manager.dispose();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("does not log fields from valid WebSocket poke payloads", () => {

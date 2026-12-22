@@ -1,3 +1,4 @@
+import { previewPokeId, recordPreviewFreshness } from "./preview-freshness-telemetry.ts";
 import { getBaseLogger } from "#veryfront/utils/logger/logger.ts";
 import { sanitizeUrlForSpan } from "#veryfront/utils/logger/redact.ts";
 import type { FileCache } from "../cache/file-cache.ts";
@@ -806,6 +807,15 @@ export class WebSocketManager {
         timeSinceLastPokeMs: timeSinceLastPoke,
       });
 
+      const telemetryPokeId = !isProductionMode ? previewPokeId(message.type, payload) : undefined;
+      if (!isProductionMode) {
+        recordPreviewFreshness("poke_received", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+        });
+      }
+
       // In production mode, we accept branch-scoped pokes too.
       // Production renders always fetch published content, so clearing caches
       // on preview edits is safe and avoids stale content after publish.
@@ -911,6 +921,14 @@ export class WebSocketManager {
       } else {
         this.deps.clearMemoryCaches();
         logger.debug("All in-memory caches cleared immediately on POKE");
+      }
+
+      if (!isProductionMode) {
+        recordPreviewFreshness("poke_accepted", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+        });
       }
 
       if (isPublishPoke && this.deps.projectSlug) {
@@ -1491,7 +1509,7 @@ export class WebSocketManager {
       });
     } finally {
       if (cacheInvalidated) {
-        this.sendPokeAck("selective", changedPaths);
+        this.sendPokeAck("selective", changedPaths, contentContext);
         this.noteInvalidationSettled(contextKey);
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
@@ -1699,7 +1717,7 @@ export class WebSocketManager {
       });
     } finally {
       if (cacheInvalidated) {
-        this.sendPokeAck("full");
+        this.sendPokeAck("full", undefined, contentContext);
         this.noteInvalidationSettled(contextKey);
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
@@ -1787,7 +1805,17 @@ export class WebSocketManager {
     }
   }
 
-  private sendPokeAck(type: "selective" | "full", changedPaths?: string[]): void {
+  private sendPokeAck(
+    type: "selective" | "full",
+    changedPaths?: string[],
+    context?: ResolvedContentContext | null,
+  ): void {
+    if (context?.sourceType === "branch") {
+      recordPreviewFreshness("invalidation_complete", this.deps.projectSlug, context.branch, {
+        connectionId: this.wsConnectionId,
+        snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+      });
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
     try {

@@ -1,0 +1,43 @@
+import { createHash, randomUUID } from "node:crypto";
+import { getBaseLogger } from "#veryfront/utils/logger/logger.ts";
+
+// A process identity complements Loki's pod label and distinguishes restarts.
+const replicaId = randomUUID();
+const logger = getBaseLogger("SERVER").component("preview-freshness");
+
+export type PreviewFreshnessEvent =
+  | "poke_received"
+  | "poke_accepted"
+  | "invalidation_complete"
+  | "snapshot_observed"
+  | "response_served";
+
+/** Digests are correlation keys only; never emit payloads, paths or credentials. */
+export function previewPokeId(type: string, payload: Record<string, unknown>): string {
+  const sorted = Object.fromEntries(Object.keys(payload).sort().map((key) => [key, payload[key]]));
+  return createHash("sha256").update(JSON.stringify([type, sorted])).digest("hex");
+}
+
+/** All event sites use the same normalized source scope and process identity. */
+export function recordPreviewFreshness(
+  event: PreviewFreshnessEvent,
+  projectSlug: string | undefined,
+  branch: string | null | undefined,
+  state: {
+    pokeId?: string;
+    connectionId?: string | null;
+    snapshotVersion?: number;
+    sourceSnapshot?: string;
+  } = {},
+): void {
+  if (!projectSlug) return;
+  const sourceId = createHash("sha256")
+    .update(JSON.stringify([projectSlug, branch || "main"]))
+    .digest("hex");
+  logger.info("Preview source freshness", {
+    previewFreshnessEvent: event,
+    replicaId,
+    sourceId,
+    ...state,
+  });
+}
