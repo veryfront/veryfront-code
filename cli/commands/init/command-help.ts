@@ -7,6 +7,12 @@ export const initHelp: CommandHelp = {
   usage: "veryfront init [project-name] [options]",
   options: [
     {
+      flag: "--cloud",
+      description:
+        "Link a new Cloud project without prompting. Connected dev syncs source to preview.",
+    },
+    { flag: "--no-cloud", description: "Skip Cloud setup and use your own provider key." },
+    {
       flag: "-t, --template <name>",
       description:
         "Project template (minimal | ai-agent | docs-agent, also chat-with-your-docs | agentic-workflow | multi-agent-system | coding-agent | saas-starter), a Veryfront template slug, or a public GitHub repository as <owner>/<repo>",

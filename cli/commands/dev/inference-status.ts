@@ -136,7 +136,17 @@ export function listInferenceOptions(environment: InferenceEnvironment): string[
  * option, the first agent message to a hosted model fails, so the banner says
  * so instead of leaving the reader to find out in chat.
  */
-export function devInferenceHintLines(options: readonly string[]): string[] {
+export function devInferenceHintLines(options: readonly string[], headless = false): string[] {
   if (hasUsableInference(options)) return [];
+  if (headless) {
+    return [
+      NO_INFERENCE_HEADING,
+      "No model is configured for this project.",
+      "Use Veryfront Cloud: run `veryfront login --no-browser`, then `veryfront dev --cloud`. Connected dev syncs your source to preview.",
+      'Use your own key: export OPENAI_API_KEY="<API_KEY>" and run `veryfront dev --no-cloud`.',
+      ...inferenceSetupOptionLines().slice(1),
+      DEV_ENV_RESTART_LINE,
+    ];
+  }
   return [NO_INFERENCE_HEADING, ...inferenceSetupOptionLines(), DEV_ENV_RESTART_LINE];
 }
