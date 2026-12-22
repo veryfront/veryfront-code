@@ -15,7 +15,8 @@ const API_IMPORT_REJECTION = Symbol.for("veryfront.errors.apiImportRejection");
 export function isApiImportRejection(error: unknown): boolean {
   if (error instanceof ApiImportRejection) return true;
   return error instanceof Error &&
-    (error as unknown as Record<symbol, unknown>)[API_IMPORT_REJECTION] === true;
+    API_IMPORT_REJECTION in error &&
+    error[API_IMPORT_REJECTION] === true;
 }
 
 /** Classify an explicit refusal that has to keep its own error class. */
