@@ -9,6 +9,7 @@ import {
   INGRESS_API_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
+import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { prepareDeclarativeConfigContext } from "#veryfront/config/declarative-evaluator.ts";
 import type { VirtualConfigSourceContext } from "#veryfront/cache/keys.ts";
@@ -457,6 +458,7 @@ export async function resolveProjectRuntimeContext(
   const derivedCsp = input.isProxyMode && projectRes.projectSlug && reqCtx.token &&
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
+      signal: input.req.signal,
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,
@@ -713,6 +715,7 @@ function createProxyGuard(
  * hosted project while both neighbours stayed green.
  */
 export async function deriveProjectCspOrigins(args: {
+  signal?: AbortSignal;
   adapter: RuntimeAdapter;
   projectSlug: string;
   projectId: string | undefined;
@@ -803,6 +806,7 @@ export async function deriveProjectCspOrigins(args: {
       run as () => Promise<unknown>,
       args.projectId,
       {
+        initializationSignal: args.signal,
         productionMode: Boolean(args.releaseId),
         releaseId: args.releaseId ?? null,
         branch: args.branch ?? null,
@@ -810,6 +814,10 @@ export async function deriveProjectCspOrigins(args: {
       },
     ) as SecurityConfig["derivedCsp"];
   } catch (error) {
+    // A disconnected request has no next phase. Falling through would start
+    // a second metadata lookup after the manager discarded the failed adapter.
+    if (args.signal?.aborted) throw createHostedConfigRequestCancellation();
+
     // Never fail a response over a CSP nicety, but do not swallow it either.
     logger.warn("CSP derivation failed", {
       projectSlug: args.projectSlug,
