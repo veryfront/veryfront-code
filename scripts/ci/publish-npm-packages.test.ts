@@ -4512,6 +4512,25 @@ describe("npm core publication suspension", () => {
   }
 });
 
+function stableVersionMetadataBody(
+  scenario: string,
+  packageName: string,
+): string {
+  if (scenario === "malformed JSON") return "not-json";
+  const hashes: Record<string, unknown> = {
+    "wrong hash": "other-head",
+    "invalid hash": 123,
+  };
+  const metadata: Record<string, unknown> = {
+    name: scenario === "wrong package" ? "other" : packageName,
+    version: scenario === "wrong version" ? "0.1.1" : "0.1.0",
+  };
+  if (scenario !== "missing hash") {
+    metadata.gitHead = hashes[scenario] ?? "expected-head";
+  }
+  return JSON.stringify(metadata);
+}
+
 describe("stable version endpoint metadata", () => {
   for (const packageName of ["veryfront", "@veryfront/example"]) {
     for (
@@ -4534,19 +4553,7 @@ describe("stable version endpoint metadata", () => {
           const count = `${stateDir}/count`;
           await Deno.writeTextFile(log, "");
           await Deno.writeTextFile(count, "0");
-          const body = scenario === "malformed JSON"
-            ? "not-json"
-            : JSON.stringify({
-              name: scenario === "wrong package" ? "other" : packageName,
-              version: scenario === "wrong version" ? "0.1.1" : "0.1.0",
-              ...(scenario === "missing hash" ? {} : {
-                gitHead: scenario === "wrong hash"
-                  ? "other-head"
-                  : scenario === "invalid hash"
-                  ? 123
-                  : "expected-head",
-              }),
-            });
+          const body = stableVersionMetadataBody(scenario, packageName);
           const output = await runBash(
             [
               "set -euo pipefail",
@@ -4589,9 +4596,7 @@ describe("stable version endpoint metadata", () => {
           assertStringIncludes(calls, "--max-time 60");
           assertStringIncludes(
             calls,
-            `https://registry.npmjs.org/${
-              encodeURIComponent(packageName)
-            }/0.1.0`,
+            `https://registry.npmjs.org/${encodeURIComponent(packageName)}/0.1.0`,
           );
           assertEquals(calls.includes("npm:view"), fallback, calls);
           assertEquals(
@@ -4599,13 +4604,13 @@ describe("stable version endpoint metadata", () => {
             scenario === "404" || scenario === "missing hash",
             calls,
           );
+          const requestCounts: Record<string, string> = {
+            "404": "2\n",
+            "missing hash": "3\n",
+          };
           assertEquals(
             await Deno.readTextFile(count),
-            scenario === "404"
-              ? "2\n"
-              : scenario === "missing hash"
-              ? "3\n"
-              : "1\n",
+            requestCounts[scenario] ?? "1\n",
           );
         });
       });
