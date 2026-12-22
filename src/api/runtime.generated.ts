@@ -804,6 +804,7 @@ export function createRuntimeApi(config: ApiConfig) {
           "media": ["application/json"],
           "raw": true,
           "emptyStatuses": [],
+          "responseMedia": ["application/x-ndjson"],
         },
         args[0],
         args[1],

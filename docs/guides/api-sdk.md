@@ -47,10 +47,13 @@ Pass parameters in `path`, `query` and `headers`, using the API's names. Pass a
 JSON request in `body`. The method signature requires the fields that the contract
 requires. Path values are encoded as single URL segments. Query arrays use the
 contract's repeated or comma-separated representation. Optional null query values
-are omitted.
+are omitted. For `listEmbeddings` and `getChunkEmbedding`, explicit
+`branch_id: null` selects current main by sending `environment=PREVIEW` when no
+environment is supplied. Omitting all selectors retains project-wide reads.
 
 The second argument accepts `signal`, `timeoutMs`, `maxResponseBytes` and
-`onHeaders`. Read `ETag` with `onHeaders` before passing it as the required
+`onHeaders`. For operations with non-JSON responses, it also accepts `accept`.
+Read `ETag` with `onHeaders` before passing it as the required
 `If-Match` header to `updateRun`. The same callback exposes `Location` after
 `createRun`:
 
@@ -81,7 +84,11 @@ This transport returns a `Response` and must enforce the same origin, credential
 permissions and error policy as the JSON transport. The caller owns consumption
 and cancellation of its body. The generated method fails before sending a request
 if this transport is absent. This also applies when an operation can return either
-JSON or a non-JSON representation.
+JSON or a non-JSON representation. These operations send the first contracted
+success media type as `Accept` by default. Select another supported representation
+with the `accept` option. For example, `getUpload` defaults to JSON metadata;
+`{ accept: "application/octet-stream" }` selects file bytes. Both calls return a
+`Response`. Credential-bearing redirects remain disabled.
 
 For non-JSON request bodies, pass a `BodyInit` value in `body` and select the
 contract's media type in `contentType`. For a wildcard contract such as `*/*`,

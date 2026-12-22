@@ -247,3 +247,33 @@ describe("contract response decoding", () => {
     assertEquals(new Headers(calls[1]?.headers).get("If-Match"), etag);
   });
 });
+
+describe("contract query scope and response negotiation", () => {
+  it("keeps explicit-main embedding reads distinct from project-wide reads", async () => {
+    const { createKnowledgeApi } = await import("./knowledge.generated.ts");
+    const { config, calls } = recorder();
+    const api = createKnowledgeApi(config);
+    const path = { project_reference: "example", chunk_id: "chunk" };
+    await api.listEmbeddings({ path, query: { dimension: "768", branch_id: null } });
+    await api.getChunkEmbedding({ path, query: { dimension: "768", branch_id: null } });
+    await api.listEmbeddings({ path, query: { dimension: "768" } });
+    await api.getChunkEmbedding({
+      path,
+      query: { dimension: "768", environment: "PREVIEW", branch_id: null },
+    });
+    await api.getChunkEmbedding({ path, query: { dimension: "768", branch_id: "branch" } });
+    for (const index of [0, 1, 3]) {
+      const query = new URL("https://example.test" + calls[index]!.path).searchParams;
+      assertEquals(query.get("environment"), "PREVIEW");
+      assertEquals(query.has("branch_id"), false);
+    }
+    assertEquals(
+      new URL("https://example.test" + calls[2]!.path).searchParams.has("environment"),
+      false,
+    );
+    assertEquals(
+      new URL("https://example.test" + calls[4]!.path).searchParams.get("branch_id"),
+      "branch",
+    );
+  });
+});

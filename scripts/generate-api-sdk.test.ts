@@ -86,3 +86,31 @@ it("rejects parameter locations and styles the transport cannot serialize", () =
     );
   }
 });
+
+it("retains response representations and REST explicit-main query mappings", () => {
+  const input = kit();
+  const operation = input.paths["/widgets/{id}"].get!;
+  operation.operationId = "listEmbeddings";
+  operation.responses = {
+    "200": {
+      content: { "application/json": {}, "application/octet-stream": {} },
+    },
+  };
+  const operations = collectOperations(input);
+  assertEquals(operations[0].responseMedia, [
+    "application/json",
+    "application/octet-stream",
+  ]);
+  assertEquals(operations[0].nullQueryDefaults, {
+    branch_id: { environment: "PREVIEW" },
+  });
+  assertStringIncludes(renderDomain("projects", operations), '"responseMedia"');
+  assertStringIncludes(
+    renderDomain("projects", operations),
+    '"nullQueryDefaults"',
+  );
+  operation.operationId = "getChunkEmbedding";
+  assertEquals(collectOperations(input)[0].nullQueryDefaults, {
+    branch_id: { environment: "PREVIEW" },
+  });
+});

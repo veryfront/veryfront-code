@@ -64,6 +64,8 @@ export interface SdkOperation {
   media: string[];
   raw: boolean;
   emptyStatuses: number[];
+  responseMedia?: string[];
+  nullQueryDefaults?: Record<string, Record<string, string>>;
 }
 const METHODS = [
   "get",
@@ -150,13 +152,18 @@ function responseContract(document: KitDocument, operation: Operation) {
   ) => status.startsWith("2"));
   const media = (response: NonNullable<Operation["responses"]>[string]) =>
     Object.keys(resolve(document, response).content ?? {});
+  const responseMedia = [
+    ...new Set(responses.flatMap(([, response]) => media(response))),
+  ];
+  const raw = responseMedia.some((type) =>
+    type !== "application/json" && !type.endsWith("+json")
+  );
   return {
+    ...(raw ? { responseMedia } : {}),
     emptyStatuses: responses.filter(([status, response]) =>
       /^2\d\d$/.test(status) && media(response).length === 0
     ).map(([status]) => Number(status)),
-    raw: responses.flatMap(([, response]) => media(response)).some((type) =>
-      type !== "application/json" && !type.endsWith("+json")
-    ),
+    raw,
   };
 }
 function collectPath(
@@ -189,6 +196,11 @@ function collectPath(
       bodyRequired: body?.required === true,
       media: Object.keys(body?.content ?? {}),
       ...responseContract(document, operation),
+      // REST has no null UUID spelling. PREVIEW without a branch is the
+      // contract-equivalent representation of explicitly selecting current main.
+      ...(["listEmbeddings", "getChunkEmbedding"].includes(id)
+        ? { nullQueryDefaults: { branch_id: { environment: "PREVIEW" } } }
+        : {}),
     });
   }
   return result;
@@ -255,6 +267,12 @@ ${
           media: descriptor.media,
           raw: descriptor.raw,
           emptyStatuses: descriptor.emptyStatuses,
+          ...(descriptor.responseMedia
+            ? { responseMedia: descriptor.responseMedia }
+            : {}),
+          ...(descriptor.nullQueryDefaults
+            ? { nullQueryDefaults: descriptor.nullQueryDefaults }
+            : {}),
         })
       }, args[0], args[1]),`
     ).join("\n")

@@ -39,3 +39,52 @@ describe("canonical SDK configuration", () => {
     });
   });
 });
+
+it("selects upload metadata or bytes without permitting redirects", async () => {
+  const { withMockFetch } = await import("#veryfront/testing/mock-fetch.ts");
+  const { createProjectsApi } = await import("../../../src/api/projects.generated.ts");
+  const accepts: (string | null)[] = [];
+  await withMockFetch((input, init) => {
+    const request = new Request(input, init);
+    accepts.push(request.headers.get("accept"));
+    assertEquals(request.redirect, "error");
+    const binary = request.headers.get("accept") !== "application/json";
+    return Promise.resolve(
+      new Response(binary ? "bytes" : '{"id":"example"}', {
+        headers: { "content-type": binary ? "application/octet-stream" : "application/json" },
+      }),
+    );
+  }, async () => {
+    const api = createProjectsApi(
+      createApiConfig({ baseUrl: "https://api.veryfront.org", getToken: () => "example" }),
+    );
+    const input = { path: { project_reference: "example", upload_reference: "upload" } };
+    assertEquals(await (await api.getUpload(input)).json(), { id: "example" });
+    assertEquals(
+      await (await api.getUpload(input, { accept: "application/octet-stream" })).text(),
+      "bytes",
+    );
+    await assertRejects(
+      () => api.getUpload(input, { accept: "text/plain" }),
+      TypeError,
+      "response content type",
+    );
+    assertEquals(
+      await (await api.getFile({ path: { project_reference: "example", file_path: "file.txt" } }))
+        .json(),
+      { id: "example" },
+    );
+    assertEquals(
+      await (await api.getFile({ path: { project_reference: "example", file_path: "file.txt" } }, {
+        accept: "text/plain",
+      })).text(),
+      "bytes",
+    );
+    assertEquals(accepts, [
+      "application/json",
+      "application/octet-stream",
+      "application/json",
+      "text/plain",
+    ]);
+  });
+});

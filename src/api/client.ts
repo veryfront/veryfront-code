@@ -14,6 +14,8 @@ export interface ApiConfig {
 }
 /** Options passed through to the host transport. */
 export type ApiOptions = Pick<TransportRequestInit, "signal" | "maxResponseBytes" | "timeoutMs"> & {
+  /** Select a supported response representation for stream or binary operations. */
+  accept?: string;
   /** Inspect success headers, for example ETag or Location, without consuming the body. */
   onHeaders?: (headers: Headers) => void;
 };
@@ -85,6 +87,8 @@ interface Descriptor {
   media: readonly string[];
   raw: boolean;
   emptyStatuses?: readonly number[];
+  responseMedia?: readonly string[];
+  nullQueryDefaults?: Record<string, Record<string, string>>;
 }
 interface Input {
   path?: Record<string, unknown>;
@@ -137,6 +141,23 @@ function serializeParameter(
     headers.set(parameter.name, Array.isArray(value) ? value.map(scalar).join(",") : scalar(value));
   } else throw new TypeError(`Unsupported API parameter location: ${parameter.in}`);
   return path;
+}
+function normalizeQuery(descriptor: Descriptor, values: Input): Input {
+  const query = { ...values.query };
+  for (const [parameter, defaults] of Object.entries(descriptor.nullQueryDefaults ?? {})) {
+    if (query[parameter] !== null) continue;
+    for (const [name, value] of Object.entries(defaults)) query[name] ??= value;
+  }
+  return { ...values, query };
+}
+function responseHeaders(descriptor: Descriptor, headers: Headers, options?: ApiOptions): void {
+  const accept = options?.accept ?? descriptor.responseMedia?.[0];
+  if (!accept) return;
+  const supported = descriptor.responseMedia ?? [];
+  if (!supported.includes(accept) && !matchesMedia(accept, supported)) {
+    throw new TypeError("Unsupported API response content type");
+  }
+  headers.set("Accept", accept);
 }
 function serializeParameters(descriptor: Descriptor, values: Input) {
   const query = new URLSearchParams();
@@ -200,8 +221,9 @@ export async function callOperation<K extends keyof operations, Raw extends bool
   input?: ApiInput<K>,
   options?: ApiOptions,
 ): Promise<ApiResult<K, Raw>> {
-  const values = (input ?? {}) as Input;
+  const values = normalizeQuery(descriptor, (input ?? {}) as Input);
   const { path, query, headers } = serializeParameters(descriptor, values);
+  responseHeaders(descriptor, headers, options);
   const body = encodeBody(descriptor, values, headers);
   const transport = descriptor.raw ? config.responseTransport : config.transport;
   if (!transport) throw new TypeError("This API operation requires a responseTransport");

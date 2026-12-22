@@ -488,6 +488,7 @@ export function createIntegrationsApi(config: ApiConfig) {
           "media": [],
           "raw": true,
           "emptyStatuses": [],
+          "responseMedia": ["image/svg+xml"],
         },
         args[0],
         args[1],
