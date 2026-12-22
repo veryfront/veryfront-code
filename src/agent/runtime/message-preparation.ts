@@ -29,6 +29,8 @@ export type PrepareAgentRuntimeMessagesFromUiMessagesOptions = {
   fetchFileContent?: RuntimeFileContentFetcher;
   abortSignal?: AbortSignal;
   fileContentFetchTimeoutMs?: number;
+  /** Target provider used to retain its native remote file URIs. */
+  fileInputProvider?: string;
   providerOwnedToolNames?: readonly string[];
   preserveProviderOwnedToolSourceMessageIds?: readonly string[];
   historicalToolInputRetention?: HistoricalToolInputRetentionOptions;
@@ -80,6 +82,7 @@ export async function prepareAgentRuntimeMessagesFromUiMessages(
     prepareProviderModelMessagesFromUiMessages(messagesWithFileContent, {
       trustedToolReplayMessageIds: options.trustedToolReplayMessageIds,
       providerOwnedToolNames: options.providerOwnedToolNames,
+      fileInputProvider: options.fileInputProvider,
       preserveProviderOwnedToolSourceMessageIds: options.preserveProviderOwnedToolSourceMessageIds,
       historicalToolInputRetention: options.historicalToolInputRetention,
     }),

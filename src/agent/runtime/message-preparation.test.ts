@@ -1,3 +1,7 @@
+import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
+import { buildGoogleGenerateContentRequest } from "../../../extensions/ext-llm-google/src/google-request-builder.ts";
+import { buildAnthropicMessagesRequest } from "../../../extensions/ext-llm-anthropic/src/anthropic-request-builder.ts";
+import { buildOpenAIChatRequest } from "../../../extensions/ext-llm-openai/src/openai-chat-request-builder.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
@@ -1050,3 +1054,74 @@ Deno.test("prepareAgentRuntimeMessagesFromUiMessages keeps an unreadable attachm
     "a dead signed url must not reach the provider payload",
   );
 });
+
+for (
+  const [filename, mediaType] of [
+    ["data.csv", "text/csv"],
+    ["document.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["archive.zip", "application/zip"],
+    ["memo.mp3", "audio/mpeg"],
+  ]
+) {
+  for (const historical of [false, true]) {
+    Deno.test(`remote upload reference survives provider serialization: ${filename}, history=${historical}`, async () => {
+      const messages: ChatUiMessage[] = [{
+        id: "upload-turn",
+        role: "user",
+        parts: [{
+          type: "file",
+          filename,
+          mediaType,
+          uploadId: "upload-1",
+          url: `https://files.example.com/${filename}`,
+        }],
+      }];
+      if (historical) {
+        messages.push(
+          { id: "answer", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
+          { id: "follow-up", role: "user", parts: [{ type: "text", text: "Thanks." }] },
+        );
+      }
+      const prepared = await prepareAgentRuntimeMessagesFromUiMessages({
+        messages,
+        fileInputProvider: "google",
+      });
+      const model: ModelRuntime<ModelRuntimeCallOptions> = {
+        provider: "test",
+        modelId: "upload-serialization",
+        doGenerate(options) {
+          const warnings = { push() {}, drain: () => [] };
+          const bodies = [
+            buildGoogleGenerateContentRequest("google", options, warnings),
+            buildAnthropicMessagesRequest(
+              "claude-sonnet-4-5",
+              "anthropic",
+              options,
+              false,
+              warnings,
+            ),
+            buildOpenAIChatRequest("gpt-4.1", "openai", options, false, warnings),
+          ];
+          for (const body of bodies) {
+            const serialized = JSON.stringify(body);
+            assertStringIncludes(serialized, "<uploaded_files>");
+            assertStringIncludes(serialized, filename);
+            assertStringIncludes(serialized, "upload-1");
+            assertStringIncludes(serialized, `https://files.example.com/${filename}`);
+            assertEquals(serialized.includes('"fileData"'), false);
+            assertEquals(serialized.includes('"image_url"'), false);
+          }
+          return Promise.resolve({ content: [{ type: "text", text: "References retained." }] });
+        },
+        doStream() {
+          throw new Error("Not used");
+        },
+      };
+      const result = await generateText({
+        model,
+        messages: convertToTextGenerationRuntimeMessages(prepared),
+      });
+      assertEquals(result.text, "References retained.");
+    });
+  }
+}

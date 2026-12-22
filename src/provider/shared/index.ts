@@ -55,6 +55,8 @@ export {
 // Active skill history that request compaction must keep.
 export { type ActiveSkillCall, findActiveSkillPromptCall } from "../../skill/active-skill.ts";
 
+export { isGeminiFileUri } from "../file-uri.ts";
+
 // Inline file parts: data URL payloads and actionable unsupported-input errors.
 export {
   assertProviderFetchableFileUrl,

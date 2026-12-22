@@ -2413,6 +2413,7 @@ for (const mediaType of ["audio/mpeg", "video/mp4"]) {
     const url = "https://generativelanguage.googleapis.com/v1beta/files/synthetic-file";
     const messages = await prepareAgentRuntimeMessagesFromUiMessages({
       messages: [{ id: "u", role: "user", parts: [{ type: "file", mediaType, url }] }],
+      fileInputProvider: "google",
       fetchFileContent: () => {
         throw new Error("Provider file URIs must not be fetched locally");
       },

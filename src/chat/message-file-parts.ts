@@ -1,3 +1,4 @@
+import { isGeminiFileUri } from "../provider/file-uri.ts";
 import {
   buildDataFileAnnotation,
   type ChatUiMessage,
@@ -6,7 +7,7 @@ import {
   type UploadedFileReference,
 } from "./types.ts";
 
-/** Legacy media types retained for non-user file parts. */
+/** Check whether the model supports the file media type. */
 export function isModelSupportedFileMediaType(mediaType: string): boolean {
   const type = mediaType.toLowerCase();
   return type.startsWith("image/") || type === "application/pdf" || type === "text/plain";
@@ -72,6 +73,7 @@ function appendDataFileAnnotation(
 /** Rewrite unsupported file parts as annotations. */
 export function rewriteUnsupportedFilePartsAsAnnotations(
   messages: ChatUiMessage[],
+  fileInputProvider?: string,
 ): ChatUiMessage[] {
   return messages.map((message) => {
     if (message.parts.length === 0) {
@@ -88,11 +90,13 @@ export function rewriteUnsupportedFilePartsAsAnnotations(
       }
 
       const normalized = normalizeFilePart(part);
-      // Providers decide which user file formats and URI schemes they can send.
-      // Non-user files retain the legacy annotation behavior.
+      // Inline bytes require provider validation. Provider-owned remote files
+      // survive only for their target; ordinary uploads retain tool references.
       if (
         isModelSupportedFileMediaType(normalized.mediaType) ||
-        message.role === "user"
+        (message.role === "user" && (isInlineDataFilePart(part) ||
+          ((fileInputProvider === "google" || fileInputProvider === "google-ai-studio") &&
+            isGeminiFileUri(part.url))))
       ) {
         kept.push(normalized);
         continue;

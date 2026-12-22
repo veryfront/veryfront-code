@@ -1068,6 +1068,10 @@ export function createOpenAIModelRuntime(
   const fetchImpl = config.fetch ?? globalThis.fetch;
   const providerLabel = getOpenAIProviderLabel(config);
   const providerName = getRuntimeOpenAIProviderName(config);
+  const chatRequestCapabilities = {
+    ...config.chatRequestCapabilities,
+    inlinePdfInput: providerName === "openai" && isOpenAIBaseURL(config.baseURL),
+  };
   const providerKind = getOpenAICompatibleProviderKind(config);
   const responseContext = { providerKind, providerLabel };
   return {
@@ -1087,10 +1091,7 @@ export function createOpenAIModelRuntime(
         options,
         false,
         warnings,
-        {
-          ...config.chatRequestCapabilities,
-          inlinePdfInput: providerName === "openai" && isOpenAIBaseURL(config.baseURL),
-        },
+        chatRequestCapabilities,
         readRemoteFileUrlPolicy(config),
       );
       return requestJson({
@@ -1122,10 +1123,7 @@ export function createOpenAIModelRuntime(
         options,
         true,
         warnings,
-        {
-          ...config.chatRequestCapabilities,
-          inlinePdfInput: providerName === "openai" && isOpenAIBaseURL(config.baseURL),
-        },
+        chatRequestCapabilities,
         readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
