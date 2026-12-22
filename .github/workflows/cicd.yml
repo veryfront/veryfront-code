@@ -189,13 +189,13 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
-        check: [test-layout, format, lint, typecheck, test-typecheck]
+        check: [test-layout, format, lint, typecheck, test-typecheck, scripts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Configure test migration baselines
-        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' || matrix.check == 'scripts' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -232,8 +232,9 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
+      # test:scripts also runs Node-based script tests.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'lint' || matrix.check == 'scripts' }}
         with:
           node-version: "24"
           package-manager-cache: false
@@ -262,6 +263,9 @@ jobs:
               ;;
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
+            # Tests for scripts/ and CI tooling. deno.json excludes scripts/
+            # from the unit planner, so no other lane runs them.
+            scripts) deno task test:scripts ;;
           esac
       - name: Check generated API SDK coverage and drift
         if: ${{ matrix.check == 'typecheck' }}
@@ -269,10 +273,6 @@ jobs:
           deno task contracts:api:check
           deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
           deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
-      # test:scripts is a local task; CI needs this focused generator lane.
-      - name: Run Runs fixture generator regression tests
-        if: ${{ matrix.check == 'typecheck' }}
-        run: deno task test:file scripts/generate-runs-fixtures.test.ts
 
   # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
   # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in

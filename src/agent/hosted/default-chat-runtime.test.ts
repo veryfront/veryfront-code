@@ -32,13 +32,16 @@ import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { clearModelProviders, type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import type {
-  RemoteMCPToolSourceConfig,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  role,
+  type Tool,
+  tool,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  toolRegistry,
 } from "#veryfront/tool";
-import { type Tool, tool, toolRegistry } from "#veryfront/tool";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -3078,7 +3081,7 @@ it("forwards the caller's alias through hosted runtime scoping, so a gated tool 
   const gated = tool({
     id: "transfer",
     description: "Move money",
-    approval: {},
+    approval: { approvers: [role("admin")] },
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: () => ({ ok: true }),
   });

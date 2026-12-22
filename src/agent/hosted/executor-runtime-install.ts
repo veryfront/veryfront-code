@@ -2,6 +2,7 @@ import {
   PROJECT_TOOL_APPROVAL_DECISION,
   PROJECT_TOOL_APPROVAL_REQUEST,
 } from "./project-tool-approval.ts";
+import { drainExecutorMetrics } from "#veryfront/metrics/executor-sink.ts";
 import {
   PROJECT_PERSON_ACTION_DECLARATIONS,
   PROJECT_PERSON_ACTION_REQUEST,
@@ -301,6 +302,7 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
               signal: AbortSignal.any([context.signal, lifetime.signal]),
             });
           } finally {
+            await drainExecutorMetrics();
             release();
           }
         },
@@ -320,6 +322,7 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
               signal: AbortSignal.any([context.signal, lifetime.signal]),
             });
           } finally {
+            await drainExecutorMetrics();
             release();
           }
         },

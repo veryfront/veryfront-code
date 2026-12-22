@@ -3004,6 +3004,15 @@ function objectPropertyValues(
   seen: Set<Binding>,
 ): ASTNode[] {
   const expression = unwrapExpression(node);
+  // A binding initialized only with object literals cannot resolve to a class.
+  // Avoid copying the whole binding path for a speculative class lookup at
+  // every hop. Keep the ordinary lookup, including later property writes.
+  if (expression.type === "Identifier" && typeof expression.name === "string") {
+    const binding = resolveBinding(scope, expression.name);
+    if (binding?.initializers.every((value) => value.type === "ObjectExpression")) {
+      return identifierPropertyValues(expression, propertyName, scope, nodeScopes, seen);
+    }
+  }
   const returned = localCallReturnExpressions(expression, scope, nodeScopes, seen);
   if (returned.length > 0) {
     return returned.flatMap((value) =>
@@ -3362,7 +3371,7 @@ function objectLiteralPropertyValues(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: ReadonlySet<Binding>,
 ): ASTNode[] {
   const values: ASTNode[] = [];
   const properties = Array.isArray(expression.properties) ? expression.properties : [];
@@ -3387,7 +3396,7 @@ function objectLiteralPropertyContribution(
   propertyName: string | null,
   scope: Scope,
   nodeScopes: WeakMap<ASTNode, Scope>,
-  seen: Set<Binding>,
+  seen: ReadonlySet<Binding>,
 ): { values: ASTNode[]; shadowsNamedProperty: boolean } | null {
   if (property.type === "SpreadElement" && isNode(property.argument)) {
     return {
@@ -3486,15 +3495,14 @@ function propertyValuesFromSources(
   nodeScopes: WeakMap<ASTNode, Scope>,
   seen: Set<Binding>,
 ): ASTNode[] {
-  return sources.flatMap((source) =>
-    objectPropertyValues(
-      source,
-      propertyName,
-      nodeScopes.get(source) ?? fallbackScope,
-      nodeScopes,
-      new Set(seen),
-    )
-  );
+  return sources.flatMap((source) => {
+    const scope = nodeScopes.get(source) ?? fallbackScope;
+    // Literal lookup only recurses for spreads, which copy the path themselves.
+    if (source.type === "ObjectExpression") {
+      return objectLiteralPropertyValues(source, propertyName, scope, nodeScopes, seen);
+    }
+    return objectPropertyValues(source, propertyName, scope, nodeScopes, new Set(seen));
+  });
 }
 
 function assignedPropertyValuesFromSources(

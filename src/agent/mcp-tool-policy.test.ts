@@ -378,6 +378,7 @@ describe("agent/mcp-tool-policy approval", () => {
     const requests: ToolApprovalRequest[] = [];
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
       approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
     });
     const args = { id: "c-1", tags: ["a", "b"], nested: { keep: true } };
 
@@ -412,7 +413,7 @@ describe("agent/mcp-tool-policy approval", () => {
     assertEquals(requests[0]?.input, args);
     assertEquals(requests[0]?.toolCallId, "call-1");
     assertEquals(requests[0]?.mcpServerId, "crm");
-    assertEquals(requests[0]?.policy, {});
+    assertEquals(requests[0]?.policy, { approvers: [role("admin")] });
   });
 
   it("{ tools } asks only for the named tools", async () => {
@@ -420,6 +421,7 @@ describe("agent/mcp-tool-policy approval", () => {
     const requests: ToolApprovalRequest[] = [];
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
       approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
     });
 
     await wrapped.executeTool(
@@ -443,6 +445,7 @@ describe("agent/mcp-tool-policy approval", () => {
       const requests: ToolApprovalRequest[] = [];
       const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
         approval: "always",
+        approvalPolicy: { approvers: [role("admin")] },
       });
 
       const result = await wrapped.executeTool(
@@ -462,6 +465,7 @@ describe("agent/mcp-tool-policy approval", () => {
     const calls: RecordedCall[] = [];
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
       approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
     });
 
     for (const context of [undefined, { projectId: "p-1" }]) {
@@ -483,6 +487,7 @@ describe("agent/mcp-tool-policy approval", () => {
       allow: ["search_contacts", "delete_contact"],
       deny: ["delete_contact"],
       approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
     }, { deniedDetail: (toolName) => `Denied ${toolName}` });
 
     for (const toolName of ["delete_contact", "export_contacts"]) {
@@ -498,6 +503,7 @@ describe("agent/mcp-tool-policy approval", () => {
   it("listing keeps gated tools and widens their output contract for a refusal", async () => {
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource([]), {
       approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
     });
 
     const tools = await wrapped.listTools();
@@ -546,6 +552,25 @@ describe("agent/mcp-tool-policy approval", () => {
     }
   });
 
+  // There is no default approver (inbox#5942): a gating toolPolicy names who decides.
+  it("rejects a gating approval whose approvalPolicy names no approvers, showing the fix", () => {
+    const source = recordingSource([]);
+    for (
+      const policy of [
+        { approval: "always" },
+        { approval: { tools: ["delete_contact"] } },
+        { approval: "always", approvalPolicy: { stepUpSeconds: 60 } },
+      ] as AgentMcpToolPolicy[]
+    ) {
+      const error = captureThrown(() => wrapRemoteToolSourceWithMcpPolicy(source, policy));
+      assertEquals((error as VeryfrontError).slug, "config-invalid");
+      assertEquals(
+        (error as VeryfrontError).detail,
+        'MCP server "crm" toolPolicy.approvalPolicy names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+      );
+    }
+  });
+
   it("platform aliases cover approval tool names", async () => {
     const requests: ToolApprovalRequest[] = [];
     const calls: RecordedCall[] = [];
@@ -555,7 +580,10 @@ describe("agent/mcp-tool-policy approval", () => {
     };
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(
       source,
-      withPlatformMcpPolicyAliases({ approval: { tools: ["delete_file"] } }),
+      withPlatformMcpPolicyAliases({
+        approval: { tools: ["delete_file"] },
+        approvalPolicy: { approvers: [role("admin")] },
+      }),
     );
 
     await wrapped.executeTool(
@@ -579,6 +607,7 @@ describe("agent/mcp-tool-policy approval", () => {
     const requests: ToolApprovalRequest[] = [];
     const wrapped = wrapHostToolSetWithMcpPolicy(hostToolSet(calls), {
       approval: { tools: ["delete_docs"] },
+      approvalPolicy: { approvers: [role("admin")] },
     }, { serverId: "studio-mcp" });
 
     assertEquals(Object.keys(wrapped), ["search_docs", "delete_docs", "hidden_without_execute"]);

@@ -21,6 +21,8 @@ import { isTruthyEnvValue } from "veryfront/utils";
 
 const getDevArgsSchema = defineSchema((v) =>
   v.object({
+    cloud: v.boolean().optional(),
+    noCloud: v.boolean().optional(),
     port: v.number().int().min(0).max(65535).default(DEFAULT_DEV_SERVER_PORT),
     project: v.string().optional(),
     env: v.string().min(1).optional(),
@@ -29,12 +31,14 @@ const getDevArgsSchema = defineSchema((v) =>
     noSync: v.boolean().default(false),
     open: v.boolean().default(false),
     debug: v.boolean().default(false),
-  })
+  }).refine((args) => !(args.cloud && args.noCloud), "Choose either --cloud or --no-cloud")
 );
 
 const DevArgsSchema = lazySchema(getDevArgsSchema);
 
 const parseDevArgsBase = createArgParser(DevArgsSchema, {
+  cloud: { keys: ["cloud"], type: "boolean" },
+  noCloud: { keys: ["no-cloud"], type: "boolean" },
   port: { keys: ["port", "p"], type: "number" },
   project: { keys: ["project"], type: "string" },
   env: { keys: ["env"], type: "string" },
@@ -64,6 +68,7 @@ export function parseDevArgs(
     success: true,
     data: {
       ...result.data,
+      cloud: result.data.noCloud ? false : result.data.cloud,
       port: args.port === undefined && args.p === undefined
         ? resolveEnvironmentPort(host, DEFAULT_DEV_SERVER_PORT)
         : result.data.port,
@@ -184,6 +189,7 @@ export async function handleDevCommand(args: ParsedArgs): Promise<void> {
     environment: opts.env,
     hmr: opts.hmr && !opts.noHmr,
     open: opts.open,
+    cloud: opts.cloud,
     noSync: opts.noSync,
     // Clear stale ESM caches to prevent module resolution issues from previous
     // runs. devCommand does this only once it has resolved the dev port and

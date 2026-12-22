@@ -13,6 +13,7 @@ import type { ParsedArgs } from "../shared/types.ts";
 export function parseLoginMethod(
   args: ParsedArgs,
 ): AuthMethod | undefined {
+  if (args["no-browser"]) return "device";
   if (args.google) return "google";
   if (args.github) return "github";
   if (args.microsoft) return "microsoft";

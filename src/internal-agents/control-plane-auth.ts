@@ -15,6 +15,7 @@ import { getHostBootEnv, getHostEnv } from "#veryfront/platform/compat/process/e
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_HELPER_TOKEN_HEADER,
   INGRESS_SOURCE_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
@@ -436,6 +437,7 @@ export async function verifyControlPlaneRequest(
             },
             readIngressCredential(req, INGRESS_API_TOKEN_HEADER),
             headerSourceToken,
+            readIngressCredential(req, INGRESS_HELPER_TOKEN_HEADER),
           )
           : null,
         expiresAt: claims.exp,

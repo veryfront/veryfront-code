@@ -84,7 +84,7 @@ function describeApiTokenSource(token: string): string {
 }
 
 type BrowserAuthMethod = "google" | "github" | "microsoft";
-export type AuthMethod = BrowserAuthMethod | "token";
+export type AuthMethod = BrowserAuthMethod | "token" | "device";
 
 export interface UserInfo {
   id: string;
@@ -840,12 +840,12 @@ async function loginWithBrowserCredential(
   return identity;
 }
 
-async function loginWithEnteredToken(
+async function validateAndStoreLogin(
+  token: string | null,
   env: EnvironmentConfig,
   validationOptions: CredentialValidationOptions,
 ): Promise<AuthIdentity | null> {
   // Token path: no spinner, plain text status
-  const token = await loginWithToken();
   if (!token) return null;
 
   console.log("  " + dim("Validating token..."));
@@ -926,7 +926,14 @@ export async function login(
     return loginWithBrowserCredential(authMethod, env, validationOptions);
   }
 
-  return loginWithEnteredToken(env, validationOptions);
+  if (authMethod === "device") {
+    const { requestDeviceLogin } = await import("./device-login.ts");
+    const token = await requestDeviceLogin(getApiUrl(env), {
+      transport: validationOptions.transport,
+    });
+    return validateAndStoreLogin(token, env, validationOptions);
+  }
+  return validateAndStoreLogin(await loginWithToken(), env, validationOptions);
 }
 
 function warnRejectedCredentialSource(source: ApiTokenSource, humanOutput: boolean): void {

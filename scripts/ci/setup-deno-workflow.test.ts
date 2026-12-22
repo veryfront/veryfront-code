@@ -1104,6 +1104,7 @@ jobs:
       "lint",
       "typecheck",
       "test-typecheck",
+      "scripts",
     ]);
     assertEquals(
       ciJob.needs,

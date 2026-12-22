@@ -283,6 +283,8 @@ export interface ToolDiscoveryMetadata {
  * Provider-facing tool definition used for model/tool registration.
  */
 export interface ToolDefinition {
+  /** Stable registration identity and current per-tool approval requirement, enforced by the API. */
+  registeredMcpServer?: { id: string; approvalRequired: boolean };
   name: string;
   description: string;
   parameters: JsonSchema;

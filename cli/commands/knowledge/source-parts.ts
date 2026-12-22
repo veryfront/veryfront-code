@@ -20,7 +20,7 @@ export interface KnowledgeSourcePart {
 /**
  * Bounds the number of canonical documents one source can produce.
  */
-const MAX_SOURCE_PARTS = 100;
+export const MAX_SOURCE_PARTS = 100;
 
 /**
  * Names the resource one part covers, as a fragment of the source's resource.
@@ -36,7 +36,11 @@ export function buildPartResource(resource: string, part: number): string {
 }
 
 /** Keys a part document by its own resource, in the one canonical key shape. */
-function buildPartSourceKey(sourceKey: string, partResource: string, part: number): string {
+export function buildPartSourceKey(
+  sourceKey: string,
+  partResource: string,
+  part: number,
+): string {
   if (part === 1) return sourceKey;
   let kind: unknown;
   try {

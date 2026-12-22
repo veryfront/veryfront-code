@@ -7,6 +7,14 @@ export const devHelp: CommandHelp = {
   usage: "veryfront dev [options]",
   options: [
     {
+      flag: "--cloud",
+      description: "Use a linked Cloud project or create one. Sync source to preview.",
+    },
+    {
+      flag: "--no-cloud",
+      description: "Use your own provider key without Cloud inference or source sync.",
+    },
+    {
       flag: "--port <number>",
       description: "TCP port from 1 to 65535; 0 selects a free port (also reads PORT env var)",
       default: "3000",

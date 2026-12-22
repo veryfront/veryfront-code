@@ -1,3 +1,4 @@
+import { type ProviderDeadline, recordProviderDeadline } from "./provider-deadline.ts";
 import { readRecord } from "./provider-records.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { MAX_TIMER_DELAY_MS, normalizeTimerDurationMs } from "#veryfront/utils/timer.ts";
@@ -1362,10 +1363,10 @@ function streamWithCleanup(
  */
 function providerTimeoutError(
   options: { providerKind: ProviderKind; providerLabel: string; modelId?: string },
-  deadline: { waitingFor: string; timeoutMs: number; elapsedMs: number },
+  deadline: { kind: ProviderDeadline; waitingFor: string; timeoutMs: number; elapsedMs: number },
 ): ProviderRequestError {
   const model = options.modelId === undefined ? "" : `, model ${options.modelId}`;
-  return new ProviderRequestError({
+  const error = new ProviderRequestError({
     provider: options.providerKind,
     status: 0,
     message: `${options.providerLabel} request failed: request timed out after ` +
@@ -1373,6 +1374,8 @@ function providerTimeoutError(
       `(${deadline.timeoutMs}ms deadline${model})`,
     retryable: true,
   });
+  recordProviderDeadline(error, deadline.kind);
+  return error;
 }
 
 function providerProtocolError(
@@ -1660,6 +1663,7 @@ async function requestJsonOnce(options: RequestJsonOptions): Promise<unknown> {
     });
     if (deadline.timedOut && error !== httpRejection) {
       throw providerTimeoutError(options, {
+        kind: "json-response",
         waitingFor: "the JSON response",
         timeoutMs,
         elapsedMs: Date.now() - startedAt,
@@ -1815,6 +1819,7 @@ export async function requestStream(options: {
           // equivalent check before replaying a half-emitted turn.
           createError: (elapsedMs) =>
             providerTimeoutError(options, {
+              kind: "stream-chunk",
               waitingFor: "the next stream chunk",
               timeoutMs: idleTimeoutMs,
               elapsedMs,
@@ -1840,6 +1845,7 @@ export async function requestStream(options: {
       }
       const failure = deadline.timedOut && !responseReceived
         ? providerTimeoutError(options, {
+          kind: "response-headers",
           waitingFor: "the stream response headers",
           // A replay runs on whatever the budget has left, so its deadline is
           // an internal clamp no configuration contains. Always report the

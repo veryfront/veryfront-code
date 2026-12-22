@@ -518,8 +518,12 @@ async function readChunkAsMisses(
     return await readChunk(backend, keys);
   } catch (error) {
     logger.debug("Distributed cache batch read failed", { keyCount: keys.length, error });
-    if (keys.length === 1) return new Map();
-    // One oversized or slow value must not turn its neighbours into misses.
+    // A timed-out request has already spent its cache budget. Do not turn
+    // it into another wave of requests to the same unavailable service.
+    if (keys.length === 1 || error instanceof Error && error.name === "AbortError") {
+      return new Map();
+    }
+    // One oversized value must not turn its neighbours into misses.
     return await readEach(backend, keys);
   }
 }

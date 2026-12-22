@@ -33,6 +33,8 @@ async function fixture(failure?: "install" | "execute" | "cancel") {
   const sessions = {
     start(input: HostedExecutorSessionOptions) {
       options = input;
+      assertEquals(input.readMetricsProjectToken?.(), "synthetic-invocation");
+      assertEquals(JSON.stringify(input).includes("synthetic-invocation"), false);
       order.push("allocate");
       const operations = input.createOperations(binding, owner.signal);
       assertEquals([...operations.operations.keys()], ["project.run.context"]);

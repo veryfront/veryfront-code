@@ -108,6 +108,7 @@ import {
   serializeRouteResponse,
   type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
+import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
@@ -145,6 +146,8 @@ import {
   settleWorkerHostCall,
   settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
+
+installWorkerConsole((message) => sendControlMessage(message));
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
@@ -2032,7 +2035,7 @@ function readRouteWorkerRequest(
         "projectDir",
         "sourceIntegrationPolicy",
       ],
-    ["projectEnv", "applicationIdentity", "traceparent", "skills"],
+    ["projectEnv", "applicationIdentity", "traceparent", "skills", "consoleLevelMask"],
     "payload",
   );
   const applicationIdentity = readOptionalDataProperty(
@@ -2046,7 +2049,16 @@ function readRouteWorkerRequest(
 }
 
 function snapshotRouteWorkerRequestHead(request: DataRecord) {
+  const mask = readOptionalDataProperty(request, "consoleLevelMask");
+  if (
+    mask.present &&
+    (typeof mask.value !== "number" || mask.value < 0 || mask.value > 15 ||
+      (mask.value | 0) !== mask.value)
+  ) {
+    return invalidWorkerRequest("consoleLevelMask");
+  }
   return {
+    consoleLevelMask: mask.present ? mask.value as number : undefined,
     traceparent: readOptionalDataProperty(request, "traceparent").present
       ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
       : undefined,
@@ -4133,15 +4145,16 @@ async function processWorkerRequest(
     };
     const outcome = await runWithWorkerHostCalls(
       request.id,
-      async () => {
-        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
-        // A recorded run flushes its events and finishes after its response
-        // closed. The host ends the runs of a cancelled request itself.
-        if (!running.cancelled) {
-          await settleWorkerRequestHolds();
-        }
-        return routed;
-      },
+      () =>
+        runWithWorkerConsole(request.id, async () => {
+          const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+          // A recorded run flushes its events and finishes after its response
+          // closed. The host ends the runs of a cancelled request itself.
+          if (!running.cancelled) {
+            await settleWorkerRequestHolds();
+          }
+          return routed;
+        }, request.consoleLevelMask),
     );
 
     if (running.cancelled || outcome.kind === "stream") {
