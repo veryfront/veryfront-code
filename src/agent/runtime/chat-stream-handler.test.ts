@@ -309,10 +309,14 @@ describe("chat-stream-handler", () => {
       assertEquals(events[3], { type: "text-end", id: "text-1" });
     });
 
-    it("passes through data-tool-call-status events", async () => {
+    it("drops a data-tool-call-status event for a call the stream never introduced", async () => {
       const { events, controller, encoder } = createSSECollector();
       const state = createStreamState();
 
+      // A status with no tool call behind it describes nothing the client or
+      // the durable history can place. Passing it through is what recorded a
+      // lone TOOL_CALL_STATUS_CHANGED on staging run
+      // d211c26d-7948-481a-9741-c01d3736450b (veryfront-issue-inbox#5954).
       const result = createMockResult([
         {
           type: "data-tool-call-status",
@@ -323,9 +327,23 @@ describe("chat-stream-handler", () => {
 
       await processStream(result, state, controller, encoder, "text-1", undefined);
 
+      assertEquals(events, []);
+    });
+
+    it("passes through data events other than a tool call status", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      const result = createMockResult([
+        { type: "data-veryfront.manual_pause", data: { reason: "waiting" } },
+        { type: "finish", finishReason: "stop", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "text-1", undefined);
+
       assertEquals(events[0], {
-        type: "data-tool-call-status",
-        data: { toolCallId: "tool-1", status: "pending_input" },
+        type: "data-veryfront.manual_pause",
+        data: { reason: "waiting" },
       });
     });
 
@@ -1992,6 +2010,109 @@ describe("chat-stream-handler", () => {
           input: { query: "test" },
         },
       ]);
+    });
+
+    it("replays a held tool call status after the buffered start is announced", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      // `withToolInputStatusTransitions` injects the status part between the
+      // start and the first delta, while the start is still buffered.
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-status", toolName: "search" },
+        {
+          type: "data-tool-call-status",
+          data: { toolCallId: "tc-status", toolCallName: "search", status: "streaming_input" },
+        },
+        { type: "tool-input-delta", id: "tc-status", delta: '{"query":"test"}' },
+        { type: "tool-input-end", id: "tc-status" },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t", undefined);
+
+      assertEquals(state.toolCalls.get("tc-status")?.pendingInputStatus, undefined);
+      assertEquals(events, [
+        { type: "tool-input-start", toolCallId: "tc-status", toolName: "search" },
+        { type: "tool-input-delta", toolCallId: "tc-status", inputTextDelta: '{"query":"test"}' },
+        {
+          type: "data-tool-call-status",
+          data: { toolCallId: "tc-status", toolCallName: "search", status: "streaming_input" },
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "tc-status",
+          toolName: "search",
+          input: { query: "test" },
+        },
+      ]);
+    });
+
+    it("reports no tool call status for a call abandoned before any commit event", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      // Staging run d211c26d-7948-481a-9741-c01d3736450b (Gemini 2.5 Pro,
+      // veryfront-issue-inbox#5954): reasoning, then a tool call whose input
+      // streamed and never committed. The status part was forwarded while the
+      // start stayed buffered, so the durable history recorded
+      // TOOL_CALL_STATUS_CHANGED as the only trace of the call -- no
+      // TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END or TOOL_CALL_RESULT.
+      const result = createMockResult([
+        { type: "reasoning-start", id: "thinking-0" },
+        { type: "reasoning-delta", id: "thinking-0", delta: "Pick the tool." },
+        { type: "reasoning-end", id: "thinking-0" },
+        { type: "tool-input-start", id: "tool-abandoned-2", toolName: "veryfront__tool_search" },
+        {
+          type: "data-tool-call-status",
+          data: {
+            toolCallId: "tool-abandoned-2",
+            toolCallName: "veryfront__tool_search",
+            status: "streaming_input",
+          },
+        },
+        { type: "tool-input-delta", id: "tool-abandoned-2", delta: '{"query":"list_fil' },
+        { type: "finish", finishReason: "stop", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t", undefined);
+
+      // The call stays unannounced and incomplete, which is what the runtime's
+      // own terminal path reads; nothing about it reaches the wire here.
+      assertEquals(state.toolCalls.get("tool-abandoned-2")?.inputAnnounced, false);
+      assertEquals(state.toolCalls.get("tool-abandoned-2")?.inputAvailable, false);
+      assertEquals(events, [
+        { type: "reasoning-start", id: "thinking-0" },
+        { type: "reasoning-delta", id: "thinking-0", delta: "Pick the tool." },
+        { type: "reasoning-end", id: "thinking-0" },
+      ]);
+    });
+
+    it("reports no tool call status for a call suppressed as unavailable", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-stale-status", toolName: "load_skill" },
+        {
+          type: "data-tool-call-status",
+          data: {
+            toolCallId: "tc-stale-status",
+            toolCallName: "load_skill",
+            status: "streaming_input",
+          },
+        },
+        { type: "tool-input-delta", id: "tc-stale-status", delta: '{"id":"create-agent"}' },
+        { type: "tool-input-end", id: "tc-stale-status" },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t", {
+        availableToolNames: ["create_agent"],
+      });
+
+      assertEquals(state.suppressedToolCalls, [{ id: "tc-stale-status", name: "load_skill" }]);
+      assertEquals(events, []);
     });
 
     it("replaces a transient empty-object placeholder when real streamed tool JSON begins", async () => {
