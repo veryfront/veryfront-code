@@ -3418,6 +3418,71 @@ describe("automated review publication", () => {
     assertEquals(fixture.published[0]?.state, "failure");
   });
 
+  it("fails on the add-credits wording of a code-review quota notice", async () => {
+    const comment = codexRateLimitComment(
+      "2026-08-25T08:01:00Z",
+      "Codex usage limits have been reached for code reviews. Please check " +
+        "with the admins of this repo to increase the limits by adding credits.",
+    );
+    const fixture = githubFixture({
+      pages: {
+        comments: [[comment]],
+        statuses: [[pendingAutomatedReviewStatus()]],
+        timeline: [[
+          { event: "committed", sha: HEAD },
+          { event: "commented", id: 103 },
+        ]],
+      },
+    });
+    const result = await publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+      now: Date.parse("2026-08-25T08:05:00Z"),
+      reviewTimeoutMs: 1_800_000,
+    });
+
+    assertEquals(result.state, "failure");
+    assertEquals(result.description, "PR#1 automated review rate limited");
+    assertEquals(fixture.published[0]?.state, "failure");
+    assertEquals(fixture.published[0]?.target_url, comment.html_url);
+  });
+
+  it("still times out behind the add-credits security-review quota notice", async () => {
+    const fixture = githubFixture({
+      pages: {
+        comments: [[codexRateLimitComment(
+          "2026-08-25T08:01:00Z",
+          "Codex usage limits have been reached for security reviews. Please " +
+            "check with the admins of this repo to increase the limits by " +
+            "adding credits.",
+        )]],
+        statuses: [[pendingAutomatedReviewStatus()]],
+        timeline: [[
+          { event: "committed", sha: HEAD },
+          { event: "commented", id: 103 },
+        ]],
+      },
+    });
+    const result = await publishAutomatedReviewStatus({
+      github: fixture.github,
+      owner: "veryfront",
+      repo: "veryfront-code",
+      pullNumber: 1,
+      headSha: HEAD,
+      pullUrl: "https://example.test/pr/1",
+      now: Date.parse("2026-08-25T08:30:00Z"),
+      reviewTimeoutMs: 1_800_000,
+    });
+
+    assertEquals(result.state, "failure");
+    assertEquals(result.description, "PR#1 automated review timed out");
+    assertEquals(fixture.published[0]?.state, "failure");
+  });
+
   it("preserves an edited quota reply after its retained safety publisher", async () => {
     const comment = {
       ...codexRateLimitComment(),
