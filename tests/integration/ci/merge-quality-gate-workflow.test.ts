@@ -216,7 +216,7 @@ function withoutQlty(run: string): string {
 }
 
 describe("merge quality gate workflow", () => {
-  it("runs fixture generator regressions in the script task and required source checks", async () => {
+  it("runs the script test task in the required source checks", async () => {
     const config = JSON.parse(await readRepoFile("deno.json"));
     assertStringIncludes(
       config.tasks["test:scripts"],
@@ -224,15 +224,13 @@ describe("merge quality gate workflow", () => {
     );
     const jobs = asRecord((await readWorkflow()).jobs, "workflow jobs");
     const sourceChecks = asRecord(jobs.ci, "source checks");
+    const strategy = asRecord(sourceChecks.strategy, "source check strategy");
+    const matrix = asRecord(strategy.matrix, "source check matrix");
+    assert((matrix.check as string[]).includes("scripts"));
     const steps = sourceChecks.steps as YamlRecord[];
-    const fixtureStep = steps.find((step) =>
-      step.run === "deno task test:file scripts/generate-runs-fixtures.test.ts"
-    );
-    assert(
-      fixtureStep,
-      "source checks must execute the fixture generator suite",
-    );
-    assertEquals(fixtureStep.if, "${{ matrix.check == 'typecheck' }}");
+    const checkStep = steps.find((step) => step.name === "Run ${{ matrix.check }}");
+    assert(checkStep, "source checks must run the selected check");
+    assertStringIncludes(String(checkStep.run), "scripts) deno task test:scripts ;;");
     const gate = asRecord(jobs["quality-gate-merge"], "merge quality gate");
     assert((gate.needs as string[]).includes("ci"));
   });

@@ -8430,7 +8430,7 @@ describe("semantic audit task wiring", () => {
 
     assertEquals(
       workflow.includes(
-        "if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' }}",
+        "if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' || matrix.check == 'scripts' }}",
       ),
       true,
     );
