@@ -68,7 +68,7 @@ async function runBash(
   env: Record<string, string>,
 ): Promise<Deno.CommandOutput> {
   return await new Deno.Command("bash", {
-    args: ["-c", source],
+    args: ["-c", "curl() { return 7; }\n" + source],
     env: { ...env, SCRIPT_PATH: scriptPath },
     stdout: "piped",
     stderr: "piped",
@@ -105,6 +105,7 @@ function releasePublishScript(npmMockBody: string[]): string {
     "set -euo pipefail",
     'source "$SCRIPT_PATH"',
     "npm() {",
+    '  if [ "$1" = config ]; then return 1; fi',
     LOG_NPM_CALL,
     ...npmMockBody,
     "}",
@@ -161,7 +162,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "$CURRENT_TAGS"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "$CURRENT_TAGS"; }',
           "rc_tag_for_package veryfront",
         ].join("\n"),
         { CURRENT_TAGS: current ? `rc: ${current}` : "", VERSION: candidate! },
@@ -176,7 +177,7 @@ describe("npm package publishing", () => {
       [
         "set -euo pipefail",
         'source "$SCRIPT_PATH"',
-        'npm() { echo "npm error code E503" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; echo "npm error code E503" >&2; return 1; }',
         "rc_tag_for_package veryfront",
       ].join("\n"),
       { VERSION: "0.1.2-rc.200" },
@@ -191,7 +192,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "$CURRENT_TAGS"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "$CURRENT_TAGS"; }',
           "rc_tag_for_package veryfront",
         ].join("\n"),
         { CURRENT_TAGS: `rc: ${current}`, VERSION: "0.1.2-rc.200" },
@@ -1006,6 +1007,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = dist-tag ]; then echo "rc: 0.1.1289-rc.26376"; return 0; fi',
             "  return 91",
@@ -1092,6 +1094,7 @@ describe("npm package publishing", () => {
           "rc_tag_for_package() { echo rc; }",
           "wait_for_npm_git_head() { return 0; }",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ]; then return 1; fi',
           "}",
@@ -1137,6 +1140,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  if [ "$1" = "view" ]; then return 1; fi',
             '  printf "%s\\n" "npm error auth Bearer fixture-publish-token" >&2',
             '  printf "%s\\n" "npm error cache=/tmp/npm-private/publish.log" >&2',
@@ -1192,7 +1196,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             'package_dirs() { printf "%s\\n" "package_dirs" >> "$CALL_LOG"; }',
-            'npm() { printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
+            'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
             publishFunction,
           ].join("\n"),
           {
@@ -1248,7 +1252,7 @@ describe("npm package publishing", () => {
               "set -euo pipefail",
               'source "$SCRIPT_PATH"',
               'package_dirs() { printf "%s\\n" "package_dirs" >> "$CALL_LOG"; }',
-              'npm() { printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
+              'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
               publishFunction,
             ].join("\n"),
             {
@@ -1299,7 +1303,7 @@ describe("npm package publishing", () => {
             "verify_npm_compatibility_artifact() { :; }",
             'deno() { for dir in $(package_dirs); do run_rc_publish_package "$dir"; done; }',
             "package_dirs() { printf '%s\\n' \"$PACKAGE_DIR\"; }",
-            'npm() { printf "%s\\n" "$*" >> "$NPM_LOG"; }',
+            'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "$*" >> "$NPM_LOG"; }',
             publishFunction,
           ].join("\n"),
           {
@@ -1336,6 +1340,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1373,6 +1378,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1418,6 +1424,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -1546,6 +1553,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1578,6 +1586,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1609,6 +1618,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1669,6 +1679,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1710,6 +1721,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1752,6 +1764,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1792,7 +1805,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { printf "%s\\n" "$*" >> "$NPM_LOG"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "$*" >> "$NPM_LOG"; }',
           "sleep() { :; }",
           'wait_for_npm_git_head "veryfront" && exit 3',
           "exit 0",
@@ -1826,6 +1839,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1872,6 +1886,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -1926,6 +1941,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
           "    return 0",
@@ -1978,6 +1994,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -2031,6 +2048,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "gitHead" ]; then',
           '    printf "%s\\n" "$GITHUB_SHA"',
@@ -2078,6 +2096,7 @@ describe("npm package publishing", () => {
           '  printf "%s\\n" "@veryfront/ext-existing" "@veryfront/ext-new"',
           "}",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$2" = "@veryfront/ext-existing@*" ] && [ "$3" = "name" ]; then',
           '    printf "%s\\n" "@veryfront/ext-existing"',
@@ -2268,6 +2287,7 @@ describe("npm package publishing", () => {
             'source "$SCRIPT_PATH"',
             'package_names_from_workspace() { printf "%s\\n" "@veryfront/ext-existing"; }',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$3" = "name" ]; then printf "%s\\n" "@veryfront/ext-existing"; return 0; fi',
             '  printf "%s\\n" "$LOOKUP_ERROR" >&2',
@@ -2312,6 +2332,7 @@ describe("npm package publishing", () => {
           'source "$SCRIPT_PATH"',
           'package_names_from_workspace() { printf "%s\\n" "@veryfront/ext-first" "veryfront"; }',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$3" = "name" ]; then printf "%s\\n" "registered"; return 0; fi',
           '  if [ "$2" = "@veryfront/ext-first@0.1.1285" ]; then',
@@ -2349,6 +2370,7 @@ describe("npm package publishing", () => {
           '  printf "%s\\n" "@veryfront/ext-existing"',
           "}",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "view" ] && [ "$3" = "name" ]; then',
           '    printf "%s\\n" "@veryfront/ext-existing"',
@@ -2414,6 +2436,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2477,6 +2500,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2542,6 +2566,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2661,6 +2686,7 @@ describe("npm package publishing", () => {
               "set -euo pipefail",
               'source "$SCRIPT_PATH"',
               "npm() {",
+              '  if [ "$1" = config ]; then return 1; fi',
               LOG_NPM_CALL,
               '  if [ "$1" = "publish" ]; then',
               '    printf "%s\\n" "$IDENTITY_TOKEN_OUTPUT"',
@@ -2718,6 +2744,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -2831,6 +2858,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E403"',
@@ -2875,6 +2903,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E404"',
@@ -2927,6 +2956,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E404"',
@@ -2970,6 +3000,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3024,6 +3055,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3093,6 +3125,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    if [ "$(grep -c "^publish" "$NPM_LOG")" -gt 1 ]; then',
@@ -3158,6 +3191,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3224,6 +3258,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3322,6 +3357,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3390,6 +3426,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -3520,6 +3557,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E403"',
@@ -3581,6 +3619,7 @@ describe("npm package publishing", () => {
               // wait_for_npm_git_head sleeps between polls; keep the test bounded
               "sleep() { :; }",
               "npm() {",
+              '  if [ "$1" = config ]; then return 1; fi',
               '  printf "%s\\n" "$*" >> "$NPM_LOG"',
               '  if [ "$1" = "publish" ]; then',
               '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -3995,7 +4034,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         'rc_tag_for_package() { if [ "$1" = extension ]; then echo rc-history; else echo rc; fi; }',
-        'npm() { printf "%s\n" "npm error code E404" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\n" "npm error code E404" >&2; return 1; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -4024,7 +4063,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         "rc_tag_for_package() { echo rc-history; }",
-        'npm() { case "$*" in "view npm@0.1.0-rc.1 version") echo 0.1.0-rc.1 ;; "view npm@0.1.0-rc.1 gitHead") echo other-head ;; "view "*" version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; case "$*" in "view npm@0.1.0-rc.1 version") echo 0.1.0-rc.1 ;; "view npm@0.1.0-rc.1 gitHead") echo other-head ;; "view "*" version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -4057,7 +4096,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         "rc_tag_for_package() { echo rc-history; }",
-        'npm() { case "$*" in "view extension@0.1.0-rc.1 version") printf "%s\n" "npm error code E503" >&2; printf "%s\n" "npm error 503 Service Unavailable" >&2; return 1 ;; "view npm@0.1.0-rc.1 version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; case "$*" in "view extension@0.1.0-rc.1 version") printf "%s\n" "npm error code E503" >&2; printf "%s\n" "npm error 503 Service Unavailable" >&2; return 1 ;; "view npm@0.1.0-rc.1 version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -4085,7 +4124,7 @@ describe("RC metadata verification order", () => {
         "set -euo pipefail",
         'source "$SCRIPT_PATH"',
         "jq() { echo veryfront; }",
-        'npm() { echo "npm error code ETIMEDOUT" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; echo "npm error code ETIMEDOUT" >&2; return 1; }',
         'publish_npm_package_with_retry() { echo "UNSAFE-PUBLISH"; }',
         "rc_publish_package_dir package",
       ].join("\n"),
@@ -4242,7 +4281,7 @@ describe("npm core publication suspension", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "unexpected npm $*"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "unexpected npm $*"; }',
           "verify_npm_compatibility_artifact() { echo unexpected-verify; }",
           call,
         ].join("\n"),
@@ -4470,5 +4509,106 @@ describe("npm core publication suspension", () => {
         assertEquals([...Deno.readDirSync(outputDir)], []);
       });
     });
+  }
+});
+
+describe("stable version endpoint metadata", () => {
+  for (const packageName of ["veryfront", "@veryfront/example"]) {
+    for (
+      const scenario of [
+        "visible",
+        "404",
+        "missing hash",
+        "wrong hash",
+        "wrong package",
+        "wrong version",
+        "invalid hash",
+        "malformed JSON",
+        "server error",
+        "transport error",
+      ]
+    ) {
+      it(`${packageName}: ${scenario}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const log = `${stateDir}/calls`;
+          const count = `${stateDir}/count`;
+          await Deno.writeTextFile(log, "");
+          await Deno.writeTextFile(count, "0");
+          const body = scenario === "malformed JSON"
+            ? "not-json"
+            : JSON.stringify({
+              name: scenario === "wrong package" ? "other" : packageName,
+              version: scenario === "wrong version" ? "0.1.1" : "0.1.0",
+              ...(scenario === "missing hash" ? {} : {
+                gitHead: scenario === "wrong hash"
+                  ? "other-head"
+                  : scenario === "invalid hash"
+                  ? 123
+                  : "expected-head",
+              }),
+            });
+          const output = await runBash(
+            [
+              "set -euo pipefail",
+              'source "$SCRIPT_PATH"',
+              'npm() { if [ "$1" = config ]; then echo https://registry.npmjs.org/; else echo "npm:$*" >> "$LOG"; echo "$GITHUB_SHA"; fi; }',
+              "curl() {",
+              '  echo "curl:$*" >> "$LOG"',
+              '  n=$(cat "$COUNT"); n=$((n + 1)); echo "$n" > "$COUNT"',
+              '  if [ "$SCENARIO" = "transport error" ]; then return 7; fi',
+              '  if [ "$SCENARIO" = "server error" ]; then printf \'%s\\n\' "{}" 503; return; fi',
+              '  if [ "$SCENARIO" = "404" ] && [ "$n" = 1 ]; then printf \'%s\\n\' "{}" 404; return; fi',
+              "  printf '%s\\n' \"$BODY\" 200",
+              "}",
+              'sleep() { echo sleep >> "$LOG"; }',
+              'wait_for_stable_npm_git_heads "$PACKAGE_NAME"',
+            ].join("\n"),
+            {
+              VERSION: "0.1.0",
+              GITHUB_SHA: "expected-head",
+              BODY: body,
+              PACKAGE_NAME: packageName,
+              SCENARIO: scenario,
+              LOG: log,
+              COUNT: count,
+              NPM_GIT_HEAD_WAIT_ATTEMPTS: "2",
+              NPM_GIT_HEAD_WAIT_DELAY_SECONDS: "0",
+            },
+          );
+          const calls = await Deno.readTextFile(log);
+          const fallback = scenario === "server error" ||
+            scenario === "transport error";
+          const success = fallback || scenario === "visible" ||
+            scenario === "404";
+          assertEquals(
+            output.code === 0,
+            success,
+            decoder.decode(output.stderr),
+          );
+          assertStringIncludes(calls, "Cache-Control: no-cache");
+          assertStringIncludes(calls, "--max-time 60");
+          assertStringIncludes(
+            calls,
+            `https://registry.npmjs.org/${
+              encodeURIComponent(packageName)
+            }/0.1.0`,
+          );
+          assertEquals(calls.includes("npm:view"), fallback, calls);
+          assertEquals(
+            calls.includes("sleep"),
+            scenario === "404" || scenario === "missing hash",
+            calls,
+          );
+          assertEquals(
+            await Deno.readTextFile(count),
+            scenario === "404"
+              ? "2\n"
+              : scenario === "missing hash"
+              ? "3\n"
+              : "1\n",
+          );
+        });
+      });
+    }
   }
 });

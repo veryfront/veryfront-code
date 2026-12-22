@@ -458,38 +458,40 @@ publish_npm_package_with_retry() {
   return 1
 }
 
-# One bounded gitHead lookup, charged to the shared budget whatever it returns:
-# a stalled registry read (npm's default fetch timeout is minutes, with
-# retries) is waiting too. Sets PUBLISHED_GIT_HEAD.
-lookup_npm_rc_git_head() {
+# Read one immutable version. Status 2 means the endpoint is unavailable;
+# malformed or wrong-identity metadata fails closed with status 1.
+lookup_npm_version_git_head() {
   local package_name="$1" registry path response status
-  registry="$(npm config get registry 2>/dev/null)" || return 1
-  [[ -n "${registry}" ]] || return 1
+  registry="$(npm config get registry 2>/dev/null)" || return 2
+  [[ -n "${registry}" ]] || return 2
   path="$(jq -nr --arg name "${package_name}" --arg version "${VERSION}" \
     '($name | @uri) + "/" + ($version | @uri)')" || return 1
   # A package document may remain cached for five minutes after publication.
   # Read the immutable version endpoint instead of that pre-publication doc.
   response="$(curl --silent --max-time "$(( (NPM_GIT_HEAD_LOOKUP_TIMEOUT_MS + 999) / 1000 ))" \
     --header 'Cache-Control: no-cache' --write-out $'\n%{http_code}' \
-    "${registry%/}/${path}" 2>/dev/null)" || return 1
+    "${registry%/}/${path}" 2>/dev/null)" || return 2
   status="${response##*$'\n'}"
   if [[ "${status}" == 404 ]]; then return 0; fi
-  if [[ "${status}" != 200 ]]; then return 1; fi
+  if [[ "${status}" != 200 ]]; then return 2; fi
   printf '%s' "${response%$'\n'*}" | jq -er \
     --arg name "${package_name}" --arg version "${VERSION}" \
-    'if .name != $name or .version != $version then error("RC metadata identity mismatch")
+    'if .name != $name or .version != $version then error("npm metadata identity mismatch")
      elif .gitHead == null then ""
      elif (.gitHead | type) == "string" then .gitHead
-     else error("Invalid RC gitHead metadata") end'
+     else error("Invalid npm gitHead metadata") end' || return 1
 }
 
 lookup_npm_git_head() {
   LOOKUP_STARTED_AT="$(date +%s)"
   PUBLISHED_GIT_HEAD=""
-  if [[ "${2:-}" == rc ]]; then
-    PUBLISHED_GIT_HEAD="$(lookup_npm_rc_git_head "$1")" || return 1
-  else
+  local lookup_status=0
+  PUBLISHED_GIT_HEAD="$(lookup_npm_version_git_head "$1")" || lookup_status=$?
+  # Stable publication can fall back when the endpoint cannot be read. A 404
+  # or missing gitHead keeps polling the version endpoint, never the packument.
+  if [[ "${2:-}" != rc && "${lookup_status}" == 2 ]]; then
     PUBLISHED_GIT_HEAD="$(npm view "$1@${VERSION}" gitHead --fetch-timeout="${NPM_GIT_HEAD_LOOKUP_TIMEOUT_MS}" --fetch-retries=1 2>/dev/null || true)"
+    lookup_status=0
   fi
   if [[ "${2:-}" == rc && "${PUBLISHED_GIT_HEAD}" == "${GITHUB_SHA}" ]]; then
     local current_rc
@@ -504,6 +506,7 @@ lookup_npm_git_head() {
   if [[ "${LOOKUP_SECONDS}" -gt 0 ]]; then
     charge_metadata_budget "$LOOKUP_SECONDS" || return 1
   fi
+  return "${lookup_status}"
 }
 
 # Poll the npm registry until PACKAGE_NAME@VERSION reports a gitHead. Succeeds
