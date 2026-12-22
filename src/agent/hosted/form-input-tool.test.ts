@@ -132,6 +132,16 @@ describe("agent/hosted-form-input-tool", () => {
     globalThis.fetch = originalFetch;
   });
 
+  it("guides the model to choices and includes a schema-valid example", () => {
+    const form = createHostedFormInputTool(createContext(), API_URL);
+    const description = form.description!;
+    assertEquals(description.includes("Prefer choices"), true);
+    assertEquals(description.includes("details"), true);
+    const example = JSON.parse(description.split("Example form_input call: ")[1]);
+    const parsed = form.inputSchema.parse(example);
+    assertEquals(parsed.fields.map((field) => field.type), ["radio", "radio"]);
+  });
+
   it("creates and polls a durable input request until it is submitted", async () => {
     const calls = stubFetchSequence([
       jsonResponse(createInputRequestRecord(), 201),
