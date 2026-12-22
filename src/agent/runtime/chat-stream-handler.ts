@@ -454,7 +454,10 @@ export function announceStreamedToolCallInput(
   const heldStatus = toolCall.pendingInputStatus;
   if (heldStatus) {
     delete toolCall.pendingInputStatus;
-    sendToolCallInputStatus(controller, encoder, toolCall.id, heldStatus);
+    sendToolCallInputStatus(controller, encoder, toolCall.id, {
+      ...heldStatus,
+      toolCallName: toolCall.name,
+    });
   }
 }
 
@@ -1872,6 +1875,8 @@ export function processStreamInternal(
               id: toolId,
               name: typedPart.toolName,
               arguments: resolvedArguments,
+              inputDeltas: previous?.inputDeltas ?? [],
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic,
@@ -1929,6 +1934,7 @@ export function processStreamInternal(
               arguments: resolvedArguments,
               inputDeltas: previous?.inputDeltas ?? [],
               inputAnnounced: previous?.inputAnnounced ?? false,
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic: typedPart.dynamic,

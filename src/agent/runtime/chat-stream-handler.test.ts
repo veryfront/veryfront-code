@@ -2048,6 +2048,50 @@ describe("chat-stream-handler", () => {
       ]);
     });
 
+    for (const commitType of ["tool-call", "tool-input-available"] as const) {
+      it(`preserves held status and final name on ${commitType}`, async () => {
+        await runWithToolCallOccurrences(async () => {
+          const { events, controller, encoder } = createSSECollector();
+          const state = createStreamState();
+          const result = createMockResult([
+            { type: "tool-input-start", id: "tc-status", toolName: "provisional" },
+            {
+              type: "data-tool-call-status",
+              data: {
+                toolCallId: "tc-status",
+                toolCallName: "provisional",
+                status: "streaming_input",
+              },
+            },
+            { type: "tool-input-delta", id: "tc-status", delta: '{"query":"test"}' },
+            {
+              type: commitType,
+              toolCallId: "tc-status",
+              toolName: "search",
+              input: { query: "test" },
+            },
+            { type: "finish", finishReason: "tool-calls", totalUsage: null },
+          ]);
+
+          await processStream(result, state, controller, encoder, "t");
+
+          assertEquals(events.map((event) => event.type), [
+            "tool-input-start",
+            "tool-input-delta",
+            "data-tool-call-status",
+            "tool-input-available",
+          ]);
+          assertEquals(events[0].toolName, "search");
+          assertEquals(events[2].data, {
+            toolCallId: "tc-status",
+            toolCallName: "search",
+            status: "streaming_input",
+          });
+          assertEquals(state.toolCalls.get("tc-status")?.pendingInputStatus, undefined);
+        });
+      });
+    }
+
     it("reports no tool call status for a call abandoned before any commit event", async () => {
       const { events, controller, encoder } = createSSECollector();
       const state = createStreamState();
