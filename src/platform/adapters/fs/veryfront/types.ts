@@ -76,6 +76,15 @@ export interface FSAdapter {
   readDependencyMetadataHistory?(signal?: AbortSignal): Promise<DependencyMetadataHistory>;
 }
 
+export interface ProjectContextOptions {
+  productionMode?: boolean;
+  releaseId?: string | null;
+  branch?: string | null;
+  environmentName?: string | null;
+  /** Cancels only this caller's wait for eager release initialization. */
+  initializationSignal?: AbortSignal;
+}
+
 export interface ContextualFSAdapter extends FSAdapter {
   setRequestToken?(token: string): void;
   clearRequestToken?(): void;
@@ -91,12 +100,7 @@ export interface ContextualFSAdapter extends FSAdapter {
     token: string,
     fn: () => Promise<T>,
     projectId?: string,
-    options?: {
-      productionMode?: boolean;
-      releaseId?: string | null;
-      branch?: string | null;
-      environmentName?: string | null;
-    },
+    options?: ProjectContextOptions,
   ): Promise<T>;
 }
 

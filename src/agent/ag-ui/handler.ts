@@ -1,3 +1,5 @@
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { devApprovalGateFor } from "#veryfront/tool/approval-dev-gate.ts";
 import {
   ConnectedLocalAdmissionError,
   type ConnectedLocalRun,
@@ -814,6 +816,24 @@ async function getRequiredPrivateApplicationInferenceRuntime(
   throw new Error("Application inference admission was cancelled");
 }
 
+/**
+ * Under `veryfront dev`, a chat request straight from the developer's machine may approve its own
+ * gated calls in the chat. A host that brings its own approval channel keeps it.
+ */
+function devApprovalContext(
+  context: Record<string, unknown>,
+  request: Request,
+  effectiveRunId: unknown,
+  threadId: string,
+): { requestToolApproval?: ToolApprovalGate } {
+  if (typeof context.requestToolApproval === "function") return {};
+  const gate = devApprovalGateFor(request, {
+    runId: String(context.runId ?? effectiveRunId),
+    threadId,
+  });
+  return gate ? { requestToolApproval: gate } : {};
+}
+
 async function createAgUiDirectStreamResponse(
   agent: Agent,
   request: AgUiRequest,
@@ -869,6 +889,7 @@ async function createAgUiDirectStreamResponse(
     const streamContext = {
       ...prepared.context,
       publishDataEvent: toolDataEvents.publishDataEvent,
+      ...devApprovalContext(prepared.context, rawRequest, prepared.effectiveRunId, threadId),
     };
     const onFinish = (response: AgentResponse) => {
       completedResponse = response;
@@ -1051,6 +1072,7 @@ async function createAgUiInjectedToolsStreamResponse(
       const streamContext = {
         ...prepared.context,
         publishDataEvent: toolDataEvents.publishDataEvent,
+        ...devApprovalContext(prepared.context, rawRequest, effectiveRunId, threadId),
       };
       const dispatch = () =>
         streamRun(

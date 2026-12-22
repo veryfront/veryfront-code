@@ -5,6 +5,9 @@ import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/test
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
 
+import { FakeTime } from "#std/testing/time";
+import { CSS_SSR_TIMEOUT_MS } from "./css-cache.ts";
+
 interface Reached {
   stages: string[];
 }
@@ -56,6 +59,42 @@ function createPipeline(
 }
 
 describe("RenderPipeline page data cancellation", () => {
+  for (const cause of ["abort", "deadline"]) {
+    it(`detaches from shared CSS generation on ${cause}`, async () => {
+      using time = new FakeTime();
+      const owner = new AbortController();
+      const pending = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      const pipeline = createPipeline(
+        "/project/pages/styles.tsx",
+        { stages: [] },
+        async () => ({}),
+      );
+      (pipeline as any).renderPage = async () => ({ html: "<main>page</main>" });
+      (pipeline as any).generatePageCssFromHtml = () => {
+        started.resolve();
+        return pending.promise;
+      };
+      const result = pipeline.resolvePageData("/styles", {
+        abortSignal: owner.signal,
+        dependencyPinningCacheKey: "off",
+        projectId: "styles-" + cause,
+      });
+      const outcome = result.then(
+        (value) => value.css ?? "no css",
+        (error: unknown) => error,
+      );
+      await started.promise;
+      const reason = new Error("disconnected");
+      if (cause === "abort") owner.abort(reason);
+      else await time.tickAsync(CSS_SSR_TIMEOUT_MS);
+      // The waiter must settle while the producer is still blocked.
+      assertStrictEquals(await outcome, cause === "abort" ? reason : "no css");
+      pending.resolve(".shared{}");
+      assertEquals(await pending.promise, ".shared{}");
+    });
+  }
+
   it("rejects with the abort reason when the MDX module load is cancelled", async () => {
     const reached: Reached = { stages: [] };
     const owner = new AbortController();

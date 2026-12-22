@@ -64,7 +64,9 @@ export async function getServerData(
   const { params } = context;
 
   // Fetch data from API
-  const response = await fetch(`https://api.example.com/posts/${params.id}`);
+  const response = await fetch(`https://api.example.com/posts/${params.id}`, {
+    signal: context.signal,
+  });
 
   if (!response.ok) {
     return notFound();
@@ -166,8 +168,9 @@ Every data fetching function receives a context object:
 interface DataContext {
   params: Record<string, string>; // Route parameters
   query: URLSearchParams; // Query parameters
-  req?: Request; // Original request (SSR only)
-  slug: string; // Page slug
+  request: Request; // Original request (SSR only)
+  url: URL;
+  signal?: AbortSignal; // Pass to fetch to stop work on cancellation
 }
 ```
 

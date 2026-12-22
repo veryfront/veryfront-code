@@ -1,3 +1,4 @@
+import { resolveRequestSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { join } from "#veryfront/compat/path";
@@ -1570,3 +1571,37 @@ describe("getLayoutEntity", () => {
     });
   });
 });
+
+for (const cancellation of ["deadline", "caller"] as const) {
+  Deno.test(`entity ${cancellation} aborts underlying operation scope`, async () => {
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let seen: AbortSignal | undefined;
+    const controller = new AbortController();
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none",
+        resolveFile: () => {
+          seen = resolveRequestSignal(undefined);
+          entered();
+          return new Promise((_resolve, reject) => {
+            seen?.addEventListener("abort", () => reject(seen?.reason as Error), { once: true });
+          });
+        },
+      },
+    } as unknown as RuntimeAdapter;
+    const pending = getEntityBySlug("/project", "about", adapter, "pages", {
+      deadline: Date.now() + (cancellation === "deadline" ? 100 : 10000),
+      signal: controller.signal,
+      scopeKey: `ambient-${cancellation}`,
+    });
+    const rejected = assertRejects(() => pending);
+    await started;
+    if (cancellation === "caller") controller.abort(new Error("caller cancelled"));
+    await rejected;
+    assertExists(seen);
+    assertEquals(seen.aborted, true);
+  });
+}

@@ -722,7 +722,7 @@ describe("executor project tools", () => {
         "gated",
         make("gated", { approvers: [list("finance")], quorum: 2, summary: "Not published" }),
       ],
-      ["decided", make("decided", () => "required")],
+      ["decided", make("decided", () => "not-required")],
     ]);
     const allowedToolNames = new Set(["plain", "gated", "decided"]);
     const f = fixture(undefined, { tools, allowedToolNames });

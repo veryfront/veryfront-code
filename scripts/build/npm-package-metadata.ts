@@ -165,10 +165,6 @@ const STALE_DEV_DEPENDENCIES = [
 	"@types/ws",
 ] as const;
 
-const REQUIRED_NPM_OVERRIDES = {
-	protobufjs: "8.6.5",
-} as const;
-
 export function normalizeNpmPackageMetadata(pkg: PackageJson): PackageJson {
 	pkg.browser ??= {};
 	for (const [source, replacement] of Object.entries(BROWSER_MODULE_REPLACEMENTS)) {
@@ -202,11 +198,6 @@ export function normalizeNpmPackageMetadata(pkg: PackageJson): PackageJson {
 
 	deleteIfEmpty(pkg, "dependencies");
 	deleteIfEmpty(pkg, "optionalDependencies");
-
-	pkg.overrides ??= {};
-	for (const [name, version] of Object.entries(REQUIRED_NPM_OVERRIDES)) {
-		pkg.overrides[name] = version;
-	}
 
 	normalizeReactPeerDependencies(pkg);
 	pinAutomaticDependencyRanges(pkg);

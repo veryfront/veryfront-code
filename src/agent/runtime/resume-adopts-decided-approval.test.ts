@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { tool } from "#veryfront/tool";
+import { role, tool } from "#veryfront/tool";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { createEphemeralAgentWithRuntimeOptions } from "../factory.ts";
@@ -29,7 +29,7 @@ function storedRequest(overrides: Record<string, unknown> = {}) {
     tool_call: { name: "transfer", arguments: ARGS },
     responder_rules: {
       exclude_run_starters: true,
-      required_capability: "project.approvals.decide",
+      approvers: [{ type: "role", role: "admin" }],
     },
     status: "submitted",
     created_at: new Date(now - 60_000).toISOString(),
@@ -76,7 +76,7 @@ async function resumeTransfer(gate: ReturnType<typeof runsApi>["gate"]) {
       transfer: tool({
         id: "transfer",
         description: "Move money",
-        approval: {},
+        approval: { approvers: [role("admin")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number(), to: v.string() }))(),
         execute: (input) => {
           executions.push(input);

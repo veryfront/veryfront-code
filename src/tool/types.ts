@@ -264,8 +264,11 @@ export interface Tool<TInput = any, TOutput = any> {
  *
  * Hosts can use this for already-materialized framework tools, including
  * tools loaded from remote sources.
+ * Input types are erased at this heterogeneous boundary; concrete tools retain
+ * their schema-inferred input and output types.
  */
-export type ToolSet = Record<string, Tool<unknown, unknown>>;
+// deno-lint-ignore no-explicit-any -- each tool has its own schema-validated input type
+export type ToolSet = Record<string, Tool<any, unknown>>;
 
 /**
  * Catalog navigation hints for tool discovery. These fields never grant tool
@@ -285,6 +288,8 @@ export interface ToolDiscoveryMetadata {
  * Provider-facing tool definition used for model/tool registration.
  */
 export interface ToolDefinition {
+  /** Stable registration identity and current per-tool approval requirement, enforced by the API. */
+  registeredMcpServer?: { id: string; approvalRequired: boolean };
   name: string;
   description: string;
   parameters: JsonSchema;

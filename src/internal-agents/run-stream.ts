@@ -32,7 +32,8 @@ import {
 } from "#veryfront/agent/service/auth.ts";
 import { bindHostedAgentPauseLifetime } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { copyToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
-import type { ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   invalidateHostedAgentPauseSettlement,
@@ -1217,6 +1218,7 @@ function getRequiredLocalToolNames(input: {
 }
 
 interface ForwardedToolDef {
+  registeredMcpServer?: ToolDefinition["registeredMcpServer"];
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
@@ -1242,7 +1244,9 @@ function getForwardedIntegrationToolDefinitions(
       typeof def.name === "string" &&
       typeof def.description === "string",
   ).map((def) => {
+    const registeredMcpServer = readRegisteredMcpServer(def);
     const forwarded: ForwardedToolDef = {
+      ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
       name: def.name,
       description: def.description,
       parameters: def.inputSchema ?? def.parameters ?? { type: "object", properties: {} },

@@ -20,7 +20,5 @@ Deno.test("removes native sqlite support from root npm metadata", () => {
   assertEquals(pkg.peerDependenciesMeta, {
     "@huggingface/transformers": { optional: true },
   });
-  assertEquals(pkg.overrides, {
-    protobufjs: "8.6.5",
-  });
+  assertEquals(pkg.overrides, undefined);
 });

@@ -1,6 +1,7 @@
 import { normalizeToolDisplay } from "./display.ts";
 import {
   askToolCallApproval,
+  type NamedToolApprovalPolicy,
   type ResolvedToolApproval,
   resolveToolApproval,
   snapshotToolApproval,
@@ -323,7 +324,7 @@ function markGeneratedToolId<TInput, TOutput>(tool: Tool<TInput, TOutput>): Tool
 
 /** Create a typed tool definition. A tool declared with `approval` may return a refusal instead. */
 export function tool<TInput = unknown, TOutput = unknown>(
-  config: ToolConfig<TInput, TOutput> & { approval: ToolApprovalPolicy },
+  config: ToolConfig<TInput, TOutput> & { approval: NamedToolApprovalPolicy },
 ): Tool<TInput, TOutput | ToolApprovalRefusal>;
 export function tool<TInput = unknown, TOutput = unknown>(
   config: ToolConfig<TInput, TOutput> & { approval?: undefined },

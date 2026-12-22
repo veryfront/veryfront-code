@@ -55,6 +55,8 @@ const FunctionHasInstance = Function.prototype[Symbol.hasInstance];
 export const INGRESS_API_TOKEN_HEADER = "x-token";
 /** The control plane's gateway-only inference credential. */
 export const INGRESS_INFERENCE_TOKEN_HEADER = "x-veryfront-inference-token";
+/** The control plane's scoped credential for framework knowledge and integrations. */
+export const INGRESS_HELPER_TOKEN_HEADER = "x-veryfront-helper-token";
 /** The control plane's release-scoped source read credential for a run. */
 export const INGRESS_SOURCE_TOKEN_HEADER = "x-veryfront-source-token";
 /** The control plane's exact-run durable event append credential. */
@@ -84,6 +86,7 @@ export const INGRESS_RUN_ROUTE_PREFIX = "/api/control-plane/runs/";
 export type IngressCredentialHeader =
   | typeof INGRESS_API_TOKEN_HEADER
   | typeof INGRESS_INFERENCE_TOKEN_HEADER
+  | typeof INGRESS_HELPER_TOKEN_HEADER
   | typeof INGRESS_SOURCE_TOKEN_HEADER
   | typeof INGRESS_RUN_EVENT_TOKEN_HEADER
   | typeof INGRESS_RUN_STOP_TOKEN_HEADER
@@ -176,6 +179,7 @@ function toHeaderRecordWithoutCredentials(
     const name = step.value[0];
     if (
       name === INGRESS_API_TOKEN_HEADER || name === INGRESS_INFERENCE_TOKEN_HEADER ||
+      name === INGRESS_HELPER_TOKEN_HEADER ||
       name === INGRESS_SOURCE_TOKEN_HEADER || name === INGRESS_RUN_EVENT_TOKEN_HEADER ||
       name === INGRESS_RUN_STOP_TOKEN_HEADER ||
       name === INGRESS_RUN_TERMINAL_TOKEN_HEADER ||
@@ -222,6 +226,7 @@ function readCredentialHeaders(request: Request): IngressCredentials {
       : null,
     [INGRESS_API_TOKEN_HEADER]: readNativeHeader(request, INGRESS_API_TOKEN_HEADER),
     [INGRESS_INFERENCE_TOKEN_HEADER]: readNativeHeader(request, INGRESS_INFERENCE_TOKEN_HEADER),
+    [INGRESS_HELPER_TOKEN_HEADER]: readNativeHeader(request, INGRESS_HELPER_TOKEN_HEADER),
     [INGRESS_SOURCE_TOKEN_HEADER]: readNativeHeader(request, INGRESS_SOURCE_TOKEN_HEADER),
     [INGRESS_RUN_EVENT_TOKEN_HEADER]: readNativeHeader(request, INGRESS_RUN_EVENT_TOKEN_HEADER),
     [INGRESS_RUN_STOP_TOKEN_HEADER]: readNativeHeader(request, INGRESS_RUN_STOP_TOKEN_HEADER),
@@ -239,6 +244,7 @@ function readCredentialHeaders(request: Request): IngressCredentials {
 function hasAnyCredential(credentials: IngressCredentials): boolean {
   return credentials[INGRESS_API_TOKEN_HEADER] !== null ||
     credentials[INGRESS_INFERENCE_TOKEN_HEADER] !== null ||
+    credentials[INGRESS_HELPER_TOKEN_HEADER] !== null ||
     credentials[INGRESS_SOURCE_TOKEN_HEADER] !== null ||
     credentials[INGRESS_RUN_EVENT_TOKEN_HEADER] !== null ||
     credentials[INGRESS_RUN_STOP_TOKEN_HEADER] !== null ||
@@ -250,6 +256,7 @@ function hasAnyCredential(credentials: IngressCredentials): boolean {
 function deleteCredentialHeaders(headers: Headers, withoutAuthorization: boolean): void {
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_API_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_INFERENCE_TOKEN_HEADER]);
+  IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_HELPER_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_SOURCE_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_RUN_STOP_TOKEN_HEADER]);
@@ -376,6 +383,8 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
         before[INGRESS_API_TOKEN_HEADER],
       [INGRESS_INFERENCE_TOKEN_HEADER]: after[INGRESS_INFERENCE_TOKEN_HEADER] ??
         before[INGRESS_INFERENCE_TOKEN_HEADER],
+      [INGRESS_HELPER_TOKEN_HEADER]: after[INGRESS_HELPER_TOKEN_HEADER] ??
+        before[INGRESS_HELPER_TOKEN_HEADER],
       [INGRESS_SOURCE_TOKEN_HEADER]: after[INGRESS_SOURCE_TOKEN_HEADER] ??
         before[INGRESS_SOURCE_TOKEN_HEADER],
       [INGRESS_RUN_EVENT_TOKEN_HEADER]: after[INGRESS_RUN_EVENT_TOKEN_HEADER] ??

@@ -79,7 +79,7 @@ const TOKENS_LIGHT = {
   // already clear 3:1 against the dark surfaces.
   "--status-neutral-graphic": "#7B7B77",
   "--status-info-graphic": "#0C80C4",
-  "--status-success-graphic": "#43874F",
+  "--status-success-graphic": "#2E964A",
   "--status-warning-graphic": "#AE7018",
   "--status-error-graphic": "#C4566A",
   "--alert-warning-bg": "#F1E3CD",

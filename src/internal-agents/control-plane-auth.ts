@@ -124,18 +124,16 @@ const verifiedCacheCredentials = new WeakMap<
 >();
 
 /**
- * The shared-source read credential from the signed body, or from its ingress
- * header when the body leaves it out. A body value that differs from the
- * header grants nothing; the invocation parse rejects that request.
+ * The shared-source read credential, from its ingress header only. A body
+ * that carries `credentials.sourceAuthToken` grants nothing; the invocation
+ * parse rejects that request (veryfront-issue-inbox#4594).
  */
 function sourceCacheToken(
   credentials: Record<string, unknown>,
   headerSourceToken: string | null,
 ): unknown {
-  const bodyToken = credentials.sourceAuthToken;
-  if (headerSourceToken === null) return bodyToken;
-  if (bodyToken !== undefined && bodyToken !== headerSourceToken) return undefined;
-  return headerSourceToken;
+  if (ObjectHasOwn(credentials, "sourceAuthToken")) return undefined;
+  return headerSourceToken ?? undefined;
 }
 
 function extractVerifiedCacheCredential(

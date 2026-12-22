@@ -3252,6 +3252,7 @@ async function traceConfiguredToolExecution(input: {
   frameworkLocalTools?: Record<string, Tool>;
   /** The agent's tool approval rules, applied to this call. */
   toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
+  forwardedRemoteToolDefinitions?: ToolDefinition[];
 }): Promise<unknown> {
   admitTerminalDispatch(input.context, {
     callId: input.toolCallId,
@@ -3303,6 +3304,7 @@ async function traceConfiguredToolExecution(input: {
                 strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
                 frameworkLocalTools: input.frameworkLocalTools,
                 toolApprovalRules: input.toolApprovalRules,
+                forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
               },
             ),
         );
@@ -5052,6 +5054,7 @@ export class AgentRuntime {
                 prepareTerminalDispatch,
                 toolsConfig: runtimeToolsConfig,
                 toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context,
                 allowedRemoteToolNames,
                 remoteToolSources,
@@ -5789,6 +5792,7 @@ export class AgentRuntime {
                   prepareTerminalDispatch,
                   toolsConfig: runtimeToolsConfig,
                   toolApprovalRules: this.#toolApprovalRules,
+                  forwardedRemoteToolDefinitions,
                   context: executionContext,
                   allowedRemoteToolNames,
                   remoteToolSources,
@@ -6358,6 +6362,7 @@ export class AgentRuntime {
               prepareTerminalDispatch,
               toolsConfig: this.config.tools,
               toolApprovalRules: this.#toolApprovalRules,
+              forwardedRemoteToolDefinitions,
               context,
               allowedRemoteToolNames,
               remoteToolSources,
@@ -6548,6 +6553,7 @@ export class AgentRuntime {
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
                 toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
@@ -7832,6 +7838,7 @@ export class AgentRuntime {
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
                 toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,

@@ -79,6 +79,7 @@ const EXPECTED_HANDLER_NAMES = [
   "DevEndpointsHandler",
   "StylesCSSHandler",
   "DebugContextHandler",
+  "DevToolApprovalHandler",
   "OpenAPIHandler",
   "OpenAPIDocsHandler",
   "InternalAgentsListHandler",
