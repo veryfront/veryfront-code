@@ -2058,8 +2058,8 @@ export async function waitForServedSource(
         // The API can pin dependencies after the initial branch read. Only a
         // fresh branch that still validates against the receipt may replace
         // that expectation; a served header alone never proves provenance.
-        // Cache completed reads only: an unavailable read has not reconciled
-        // this fingerprint. The existing poll can observe it again.
+        // A completed read can still precede pin or provenance publication.
+        // Only a read that validates the served fingerprint reconciles it.
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) return "unconfirmed";
         // `undefined` means the read itself failed (control-plane outage), which
@@ -2067,7 +2067,7 @@ export async function waitForServedSource(
         // `null` means the branch no longer matches the receipt.
         const refreshed = await options.refreshExpectedSnapshot(remainingMs);
         if (refreshed !== undefined) {
-          reconciledSnapshots.add(served);
+          if (refreshed === served) reconciledSnapshots.add(served);
           expected = refreshed;
         }
       }

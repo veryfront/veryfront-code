@@ -120,7 +120,9 @@ describe("veryfront up source match", () => {
 
       assertEquals(result.urlVerification, "responded");
       assertEquals(result.sourceMatch, "confirmed");
+      // Initial capture, then one validation for each stale source probe.
       assertEquals(controlPlane.branchSourceSnapshotRequests, [
+        { projectId: PROJECT_ID, branch: "main" },
         { projectId: PROJECT_ID, branch: "main" },
         { projectId: PROJECT_ID, branch: "main" },
       ]);
@@ -306,10 +308,13 @@ describe("veryfront up source match", () => {
       });
 
       assertEquals(branchReadsBeforeFirstProbe, 1);
-      assertEquals(controlPlane.branchSourceSnapshotRequests, [
-        { projectId: PROJECT_ID, branch: "main" },
-        { projectId: PROJECT_ID, branch: "main" },
-      ]);
+      // Each completed mismatch remains eligible until the deadline. The
+      // number of probes depends on branch-read duration; every read must
+      // still validate the same project and branch against the receipt.
+      assertEquals(controlPlane.branchSourceSnapshotRequests.length > 1, true);
+      for (const request of controlPlane.branchSourceSnapshotRequests) {
+        assertEquals(request, { projectId: PROJECT_ID, branch: "main" });
+      }
       assertEquals(result.sourceMatch, "unconfirmed");
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });

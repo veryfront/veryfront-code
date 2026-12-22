@@ -48,6 +48,23 @@ describe("served source reconciliation", () => {
     });
   }
 
+  for (const firstRead of [null, beforePins]) {
+    it(`confirms pinned source after a completed read returns ${firstRead}`, async () => {
+      let reads = 0;
+      const result = await withMockFetch(servePinnedSource, () =>
+        waitForServedSource(target, beforePins, {
+          timeoutMs: 100,
+          pollIntervalMs: 1,
+          refreshExpectedSnapshot: () => {
+            reads++;
+            return Promise.resolve(reads === 1 ? firstRead : afterPins);
+          },
+        }));
+      assertEquals(result, "confirmed");
+      assertEquals(reads, 2);
+    });
+  }
+
   it("confirms a refreshed receipt-validated fingerprint", async () => {
     let reads = 0;
     const result = await withMockFetch(
@@ -139,6 +156,6 @@ describe("served source reconciliation", () => {
         }),
     );
     assertEquals(result, "unconfirmed");
-    assertEquals(reads, 1);
+    assertEquals(reads > 1, true);
   });
 });
