@@ -71,6 +71,7 @@ import {
 } from "../tool-approval-rules.ts";
 import { createError, PERMISSION_DENIED, toError } from "#veryfront/errors";
 import {
+  getRemoteIntegrationToolDiscoveryWithEvidence,
   isRemoteIntegrationTool,
   runRemoteIntegrationToolForAgent,
 } from "#veryfront/integrations/remote-tools.ts";
@@ -1029,13 +1030,20 @@ async function executeConfiguredToolImplementation(
   };
   const localRulePolicy = (tool: Tool) =>
     rulePolicyFor(tool.mcp?.annotations, hasTrustedHostToolProvenance(tool));
-  const askRemoteRules = rules === undefined ? undefined : async (
+  const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
+    if (rules === undefined && !parseRegisteredMcpServerToolName(toolName)) return undefined;
     let definition: ToolDefinition | undefined;
     const findDefinition = async () => {
-      if (!source || definition) return;
-      const definitions = await source.listTools(context);
+      if (definition) return;
+      let definitions: ToolDefinition[];
+      if (source) {
+        definitions = await source.listTools(context);
+      } else if (parseRegisteredMcpServerToolName(toolName)) {
+        const discovery = await getRemoteIntegrationToolDiscoveryWithEvidence(context);
+        definitions = discovery.status === "ok" ? discovery.tools : [];
+      } else return;
       const definitionNamed = (name: string) => {
         for (let index = 0; index < definitions.length; index++) {
           if (definitions[index]?.name === name) return definitions[index]!;
@@ -1045,16 +1053,24 @@ async function executeConfiguredToolImplementation(
       // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
       // in any other source a tool with the other name is a different tool.
       definition = definitionNamed(toolName) ??
-        (otherToolName !== undefined && hasTrustedPlatformSource(source)
+        (otherToolName !== undefined && source !== undefined && hasTrustedPlatformSource(source)
           ? definitionNamed(otherToolName)
           : undefined);
     };
-    if (agentToolApprovalReadsDestructive(rules)) await findDefinition();
+    // Registration policy applies even when the agent declares no approval rules, so a registered
+    // server's tool reads its definition here; any other tool keeps the rules' own lookup condition.
+    if (agentToolApprovalReadsDestructive(rules) || parseRegisteredMcpServerToolName(toolName)) {
+      await findDefinition();
+    }
     const rulePolicy = rulePolicyFor(
       definition?.annotations,
       source !== undefined && hasTrustedPlatformSource(source),
     );
-    if (rulePolicy === undefined) return undefined;
+    const registration = definition?.registeredMcpServer;
+    const effectiveRulePolicy = registration?.approvalRequired
+      ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
+      : rulePolicy;
+    if (effectiveRulePolicy === undefined) return undefined;
     // A source that asks for its tool's own approval publishes it: a static policy combines with the rule, so the
     // one approval asked here covers the source's own request.
     await findDefinition();
@@ -1062,10 +1078,16 @@ async function executeConfiguredToolImplementation(
       ? undefined
       : readToolApprovalMetadata(definition.approval, toolName);
     const policy = sourcePolicy && !isPerCallToolApprovalPolicy(sourcePolicy)
-      ? combineToolApprovalPolicies(rulePolicy, sourcePolicy)
-      : rulePolicy;
+      ? combineToolApprovalPolicies(effectiveRulePolicy, sourcePolicy)
+      : effectiveRulePolicy;
     const args = snapshotToolApprovalArguments(toolName, input);
-    const refusal = await requireToolApproval(toolName, policy, args, context);
+    const refusal = await requireToolApproval(
+      toolName,
+      policy,
+      args,
+      context,
+      registration ? { mcpServerId: registration.id } : undefined,
+    );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
     return { input: args, policy };

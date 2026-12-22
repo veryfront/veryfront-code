@@ -1,3 +1,4 @@
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -355,6 +356,7 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
   const definition: ToolDefinition = {
+    registeredMcpServer: readRegisteredMcpServer(entry),
     name: entry.name,
     description: entry.description,
     parameters: normalizeParameters(entry.inputSchema, entry.name),

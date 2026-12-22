@@ -1,3 +1,4 @@
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { appendPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
@@ -96,6 +97,7 @@ export type RuntimeToolFilterConfig = AgentConfig & {
       parameters: Record<string, unknown>;
       outputSchema?: Record<string, unknown>;
       discovery?: ToolDiscoveryMetadata;
+      registeredMcpServer?: ToolDefinition["registeredMcpServer"];
     }
   >;
   __vfToolExposureCheckpoint?: ToolExposureCheckpoint;
@@ -437,6 +439,7 @@ export function getRuntimeForwardedIntegrationToolDefs(
     )
     .map((def) => {
       const definition: ToolDefinition = {
+        registeredMcpServer: readRegisteredMcpServer(def),
         name: def.name,
         description: def.description,
         parameters: typeof def.parameters === "object" && def.parameters !== null &&

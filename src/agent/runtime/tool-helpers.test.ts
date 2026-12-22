@@ -602,6 +602,99 @@ describe("tool-helpers", () => {
       assertEquals(executed, false);
     });
 
+    for (
+      const scenario of [
+        { name: "denied", required: true, channel: true, approved: false, dispatch: false },
+        { name: "approved", required: true, channel: true, approved: true, dispatch: true },
+        { name: "no channel", required: true, channel: false, approved: false, dispatch: false },
+        { name: "unlisted", required: false, channel: true, approved: false, dispatch: true },
+        {
+          name: "combined agent rule",
+          required: true,
+          channel: true,
+          approved: true,
+          dispatch: true,
+        },
+      ]
+    ) {
+      it(`enforces registered server approval: ${scenario.name}`, async () => {
+        const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+        const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+        const requests: { toolName: string; mcpServerId?: string }[] = [];
+        let dispatched = false;
+        try {
+          Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+          Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
+          const invoke = () =>
+            withMockFetch((input, init) => {
+              const request = input instanceof Request ? input : new Request(input, init);
+              if (request.method === "GET") {
+                return Promise.resolve(Response.json({
+                  tools: [{
+                    name: "tracker__close_issue",
+                    description: "Close a test issue",
+                    inputSchema: { type: "object", properties: {} },
+                    registeredMcpServer: {
+                      id: "44444444-4444-4444-8444-444444444444",
+                      approvalRequired: scenario.required,
+                    },
+                  }],
+                }));
+              }
+              dispatched = true;
+              return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+            }, () =>
+              executeConfiguredTool(
+                "tracker__close_issue",
+                { issue_id: "test-1" },
+                { tracker__close_issue: true },
+                {
+                  toolCallId: "registered-call-1",
+                  ...(scenario.channel
+                    ? {
+                      requestToolApproval: (
+                        request: import("#veryfront/tool/approval.ts").ToolApprovalRequest,
+                      ) => {
+                        requests.push(request);
+                        return Promise.resolve(
+                          scenario.approved
+                            ? { approved: true, outcome: "approved" as const }
+                            : { approved: false, outcome: "denied" as const },
+                        );
+                      },
+                    }
+                    : {}),
+                },
+                ["tracker__close_issue"],
+                undefined,
+                undefined,
+                scenario.name === "combined agent rule"
+                  ? {
+                    toolApprovalRules: [{ tools: ["tracker__close_issue"], policy: { quorum: 1 } }],
+                  }
+                  : undefined,
+              ));
+          if (scenario.channel || !scenario.required) await invoke();
+          else await assertRejects(invoke, Error, "no approval channel");
+          assertEquals(
+            requests.map(({ toolName, mcpServerId }) => ({ toolName, mcpServerId })),
+            scenario.required && scenario.channel
+              ? [{
+                toolName: "tracker__close_issue",
+                mcpServerId: "44444444-4444-4444-8444-444444444444",
+              }]
+              : [],
+          );
+          assertEquals(dispatched, scenario.dispatch);
+        } finally {
+          if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+          else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+          if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+          else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+        }
+      });
+    }
+
     it("passes runtime run and agent context to remote integration tool execution", async () => {
       const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
       const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
