@@ -2,7 +2,6 @@
  * The local chat's Approve and Deny buttons under `veryfront dev`. They post the decision, so these
  * tests stub `fetch` and live with the other component tests that touch the network.
  */
-import * as React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
