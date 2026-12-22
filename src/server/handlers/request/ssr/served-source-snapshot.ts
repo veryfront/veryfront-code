@@ -43,6 +43,6 @@ export function recordServedPreviewSnapshot(
     event,
     ctx.projectSlug,
     ctx.requestContext?.branch ?? ctx.parsedDomain?.branch,
-    { sourceSnapshot, snapshotVersion: ctx.adapter.fs.getSourceSnapshotVersion?.() },
+    { sourceSnapshot },
   );
 }
