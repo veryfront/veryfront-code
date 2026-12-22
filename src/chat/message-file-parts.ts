@@ -6,7 +6,7 @@ import {
   type UploadedFileReference,
 } from "./types.ts";
 
-/** Check whether the model supports the file media type. */
+/** Legacy media types retained for non-user file parts. */
 export function isModelSupportedFileMediaType(mediaType: string): boolean {
   const type = mediaType.toLowerCase();
   return type.startsWith("image/") || type === "application/pdf" || type === "text/plain";
@@ -88,11 +88,11 @@ export function rewriteUnsupportedFilePartsAsAnnotations(
       }
 
       const normalized = normalizeFilePart(part);
-      // Inline data has no upload a tool could read, so the provider sends or
-      // rejects it. Runtimes send files only from user messages.
+      // Providers decide which user file formats and URI schemes they can send.
+      // Non-user files retain the legacy annotation behavior.
       if (
         isModelSupportedFileMediaType(normalized.mediaType) ||
-        (message.role === "user" && isInlineDataFilePart(part))
+        message.role === "user"
       ) {
         kept.push(normalized);
         continue;

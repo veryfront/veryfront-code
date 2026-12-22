@@ -26,6 +26,7 @@ import {
   getOpenAIEmbeddingUrl,
   getOpenAIResponsesUrl,
   isNumberArray,
+  isOpenAIBaseURL,
   mergeUsage,
   notifyProviderRequestRetry,
   parseRetryAfterMs,
@@ -1086,7 +1087,10 @@ export function createOpenAIModelRuntime(
         options,
         false,
         warnings,
-        config.chatRequestCapabilities,
+        {
+          ...config.chatRequestCapabilities,
+          inlinePdfInput: providerName === "openai" && isOpenAIBaseURL(config.baseURL),
+        },
         readRemoteFileUrlPolicy(config),
       );
       return requestJson({
@@ -1118,7 +1122,10 @@ export function createOpenAIModelRuntime(
         options,
         true,
         warnings,
-        config.chatRequestCapabilities,
+        {
+          ...config.chatRequestCapabilities,
+          inlinePdfInput: providerName === "openai" && isOpenAIBaseURL(config.baseURL),
+        },
         readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
@@ -1383,7 +1390,8 @@ function requestUsesOpenAIHostedTool(optionsForRuntime: OpenAICompatibleLanguage
 }
 
 /**
- * Non-image files need Responses; Chat Completions only carries images. Only
+ * Auto transport prefers Responses for non-image files. Native Chat Completions
+ * also accepts inline PDFs when explicitly selected. Only
  * providers that serve Responses documents move there; the rest keep Chat
  * Completions, which rejects the file before inference.
  */

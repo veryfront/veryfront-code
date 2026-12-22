@@ -712,3 +712,52 @@ describe("document input capability: MIME case", () => {
     );
   });
 });
+
+Deno.test("native Chat Completions inline PDF capability normalizes data and filenames", () => {
+  for (
+    const [filename, expected] of [["/private/reports/document.pdf", "document.pdf"], [
+      undefined,
+      "document.pdf",
+    ]]
+  ) {
+    const messages = toOpenAICompatibleMessages([{
+      role: "user",
+      content: [{
+        type: "file",
+        mediaType: "APPLICATION/PDF",
+        url: "DATA:APPLICATION/PDF;base64,JVBERi0=",
+        filename,
+      }],
+    }], { inlinePdfInput: true });
+    assertEquals(messages, [{
+      role: "user",
+      content: [{
+        type: "file",
+        file: {
+          filename: expected,
+          file_data: "data:application/pdf;base64,JVBERi0=",
+        },
+      }],
+    }]);
+  }
+});
+
+Deno.test("native Chat Completions PDF capability rejects remote and malformed files", () => {
+  for (
+    const url of [
+      "https://example.test/a.pdf",
+      "data:application/pdf;base64,invalid!",
+      "data:text/plain;base64,JVBERi0=",
+    ]
+  ) {
+    assertThrows(() =>
+      toOpenAICompatibleMessages([{
+        role: "user",
+        content: [{
+          type: "file",
+          mediaType: "application/pdf",
+          url,
+        }],
+      }], { inlinePdfInput: true }), TypeError);
+  }
+});

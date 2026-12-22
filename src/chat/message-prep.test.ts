@@ -2344,11 +2344,11 @@ Deno.test("stripPendingToolParts does not keep prior-message calls after a new c
   ]);
 });
 
-Deno.test("rewriteUnsupportedFilePartsAsAnnotations converts non-model-native files into text annotations", () => {
+Deno.test("rewriteUnsupportedFilePartsAsAnnotations converts non-user non-model-native files into text annotations", () => {
   const messages = [
     {
       id: "user-1",
-      role: "user" as const,
+      role: "assistant" as const,
       parts: [
         { type: "text" as const, text: "Read this data." },
         {
@@ -2402,11 +2402,11 @@ Deno.test("rewriteUnsupportedFilePartsAsAnnotations converts non-model-native fi
   );
 });
 
-Deno.test("rewriteUnsupportedFilePartsAsAnnotations annotates a message that carries no text part", () => {
+Deno.test("rewriteUnsupportedFilePartsAsAnnotations annotates a non-user message that carries no text part", () => {
   const messages = [
     {
       id: "user-1",
-      role: "user" as const,
+      role: "assistant" as const,
       parts: [
         {
           type: "file" as const,

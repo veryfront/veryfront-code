@@ -61,6 +61,7 @@ export {
   assertProviderFetchablePayloadFileUrls,
   fileInputBaseName,
   isImageFileInput,
+  isOpenAIBaseURL,
   type PayloadFileUrlReader,
   type PayloadRecord,
   promptHasDocumentInput,

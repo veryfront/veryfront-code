@@ -26,6 +26,7 @@ import {
 } from "./runtime-loader/tool-input-status.ts";
 import { snapshotProviderJsonValue } from "./runtime-loader/json-snapshot.ts";
 import {
+  fileInputBaseName,
   isImageFileInput,
   readInlineFileData,
   readRemoteFileUrl,
@@ -84,6 +85,7 @@ export type OpenAICompatibleChatMessage =
       | Array<
         | { type: "text"; text: string }
         | { type: "image_url"; image_url: { url: string } }
+        | { type: "file"; file: { filename: string; file_data: string } }
       >;
   }
   | {
@@ -224,9 +226,14 @@ export function readTextParts(
 function toOpenAICompatibleUserContent(
   parts: RuntimePromptUserContent,
   fileUrlPolicy?: RemoteFileUrlPolicy,
+  inlinePdfInput = false,
 ): OpenAICompatibleUserContent {
   for (const part of parts) {
-    if (part.type !== "text" && !isImageFileInput(part)) {
+    if (
+      part.type !== "text" && !isImageFileInput(part) &&
+      !(inlinePdfInput && part.mediaType.toLowerCase() === "application/pdf" &&
+        readInlineFileData(part) !== undefined)
+    ) {
       throw unsupportedFileInputError(
         "Chat Completions",
         part,
@@ -245,6 +252,17 @@ function toOpenAICompatibleUserContent(
       if (part.text.length > 0) {
         content.push({ type: "text", text: part.text });
       }
+      continue;
+    }
+    if (!isImageFileInput(part)) {
+      const data = readInlineFileData(part)!;
+      content.push({
+        type: "file",
+        file: {
+          filename: fileInputBaseName(part.filename) ?? "document.pdf",
+          file_data: `data:application/pdf;base64,${data}`,
+        },
+      });
       continue;
     }
     // Inline data is validated; any other image URL must be remote.
@@ -277,6 +295,7 @@ function incompatibleProviderReplayError(subject: "calls" | "results"): TypeErro
 export function toOpenAICompatibleMessages(
   prompt: readonly ModelRuntimePromptMessage[],
   options: {
+    readonly inlinePdfInput?: boolean;
     readonly preserveSystemMessages?: boolean;
     readonly fileUrlPolicy?: RemoteFileUrlPolicy;
   } = {},
@@ -300,7 +319,11 @@ export function toOpenAICompatibleMessages(
       case "user":
         messages.push({
           role: "user",
-          content: toOpenAICompatibleUserContent(message.content, options.fileUrlPolicy),
+          content: toOpenAICompatibleUserContent(
+            message.content,
+            options.fileUrlPolicy,
+            options.inlinePdfInput,
+          ),
         });
         break;
       case "assistant": {
