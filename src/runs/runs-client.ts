@@ -91,6 +91,7 @@ export interface RunCreateBaseInput {
 }
 
 export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
   name?: string;
   target: `task:${string}`;
   batchId?: string;
@@ -103,7 +104,7 @@ export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTarget
 }
 
 export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
-  /** Optional display title, up to 255 characters. */
+  /** Optional display title, 1 to 255 characters. */
   name?: string;
   workflowId: string;
   target: `workflow:${string}`;
@@ -114,7 +115,7 @@ export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTa
 
 /** Input payload for creating an eval run. */
 export interface CreateEvalRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
-  /** Optional display title, up to 255 characters. */
+  /** Optional display title, 1 to 255 characters. */
   name?: string;
   target: `eval:${string}`;
   /** Eval run input: any JSON value. */
