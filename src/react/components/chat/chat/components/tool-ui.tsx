@@ -16,6 +16,7 @@ import {
 import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Avatar } from "../../../ui/avatar.tsx";
 import { Status } from "../../../ui/status.tsx";
+import { Button } from "../../../ui/button.tsx";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import type {
   ChatDynamicToolPart,
@@ -906,6 +907,10 @@ function ToolCallRoot(
               Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
             </p>
           )}
+          {approval.devDecisionUrl && (
+            // One set of buttons per approval: a later approval for the same call starts fresh.
+            <DevApprovalButtons key={approval.devDecisionUrl} url={approval.devDecisionUrl} />
+          )}
           {
             /* The arguments say what is being approved, so a reader sees them
               even on a deployed page. The result and error stay behind the
@@ -1167,3 +1172,49 @@ export const ToolCall = Object.assign(ToolCallRoot, {
   Output: ToolCallOutput,
   Error: ToolCallError,
 });
+
+/**
+ * Approve and Deny for a call waiting under `veryfront dev`, where the developer decides their own
+ * calls. The card updates when the stream announces the decision; until then the buttons stay off once
+ * the decision is saved, because the call can be decided only once.
+ */
+function DevApprovalButtons({ url }: { url: string }) {
+  const [state, setState] = React.useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const decide = async (decision: "approve" | "deny") => {
+    setState("sending");
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision }),
+        credentials: "same-origin",
+      });
+      setState(response.ok ? "sent" : "failed");
+    } catch {
+      setState("failed");
+    }
+  };
+  const busy = state === "sending" || state === "sent";
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={busy} onClick={() => void decide("approve")}>
+        Approve
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => void decide("deny")}
+      >
+        Deny
+      </Button>
+      <span className="text-xs">
+        {state === "failed"
+          ? "The decision was not saved. Try again."
+          : state === "sent"
+          ? "Decision saved."
+          : "Local development: you approve your own calls."}
+      </span>
+    </div>
+  );
+}

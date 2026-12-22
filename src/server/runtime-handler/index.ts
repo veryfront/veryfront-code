@@ -89,6 +89,7 @@ import { MemoryDebugHandler } from "../handlers/monitoring/memory.handler.ts";
 import { DevEndpointsHandler } from "../handlers/dev/endpoints.handler.ts";
 import { DevFileHandler } from "../handlers/dev/files/index.ts";
 import { DebugContextHandler } from "../handlers/dev/debug-context.handler.ts";
+import { DevToolApprovalHandler } from "../handlers/dev/dev-tool-approval.handler.ts";
 import { StylesCSSHandler } from "../handlers/dev/styles-css.handler.ts";
 import { StudioBridgeModulesHandler } from "../handlers/studio/bridge-modules.handler.ts";
 import { CspReportHandler } from "../handlers/request/csp-report.handler.ts";
@@ -463,6 +464,7 @@ export const HANDLER_NAMES = [
   "DevEndpointsHandler",
   "StylesCSSHandler",
   "DebugContextHandler",
+  "DevToolApprovalHandler",
   "OpenAPIHandler",
   "OpenAPIDocsHandler",
   "InternalAgentsListHandler",
@@ -537,6 +539,7 @@ const handlerFactories: Record<
   DevEndpointsHandler: () => new DevEndpointsHandler(),
   StylesCSSHandler: () => new StylesCSSHandler(),
   DebugContextHandler: () => new DebugContextHandler(),
+  DevToolApprovalHandler: () => new DevToolApprovalHandler(),
   OpenAPIHandler: () => new OpenAPIHandler(),
   OpenAPIDocsHandler: () => new OpenAPIDocsHandler(),
   InternalAgentsListHandler: () => new InternalAgentsListHandler(),

@@ -545,6 +545,8 @@ A tool with `approval` never runs until someone other than the person who starte
 
 The default `<Chat>` view shows a waiting approval card with the filled summary, the call's arguments and its expiry. The card updates when the request is approved, denied, cancelled or expired. The checker decides through the existing approval channel; the calling chat displays the status.
 
+While `veryfront dev` runs, you test gated tools in your local chat: the waiting card shows **Approve** and **Deny**, and you may approve your own call. Named approvers and quorum are not checked locally; one answer decides. This works only for chat requests that reach the dev server straight from your machine, never through a proxy or from another site. `veryfront start` and deployed projects never let anyone approve their own call.
+
 ### Name who approves
 
 By default, anyone in the project who may decide approvals can approve the call. Name the approvers in the tool's code to choose who decides instead. Named approvers replace the project's approvers: only they decide the call, and the account's Owners and Admins can no longer decide it unless the list names them, for example with `role("owner")` or `role("admin")`.

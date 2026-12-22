@@ -76,6 +76,7 @@ import {
   getConnectedLocalRuntime,
   installConnectedLocalRuntime,
 } from "#cli/connected-local-runtime";
+import { installDevApprovalGate } from "#cli/dev-approval-gate";
 import {
   createVeryfrontApiOriginBoundOutboundFetch,
   trustOperatorConfiguredVeryfrontApiOrigins,
@@ -441,6 +442,9 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             studioUrl: studioBase,
           })
           : undefined;
+      // The developer approves their own gated tool calls in the local chat.
+      // Only this command installs it, so `veryfront start` and deployed projects never self-approve.
+      const disposeDevApprovalGate = installDevApprovalGate();
       const initialAuthPromise = preloadDevAuth(runtimeAuth.apiToken, projectDir).catch(() => ({
         identity: null,
         projects: [],
@@ -493,6 +497,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             },
           }));
       } catch (error) {
+        disposeDevApprovalGate();
         await disposeConnectedRuntime?.();
         throw error;
       }
@@ -561,6 +566,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
           await stopDevServices(
             [
               () => integrationDiagnosticsDone,
+              () => disposeDevApprovalGate(),
               () => disposeConnectedRuntime?.(),
               () => mcpServer?.stop(),
               () => devServer?.stop(),
