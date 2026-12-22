@@ -14,7 +14,7 @@ function one(url: URL, key: string, expected: string): boolean {
 function reply(valid: boolean): Response {
   return new Response(
     valid
-      ? "Connection callback received. Return to the terminal for verification."
+      ? "Connection callback received. Return to your chat or terminal for verification."
       : "This callback does not match the current connection attempt.",
     { status: valid ? 200 : 400, headers: { "Content-Type": "text/plain; charset=utf-8" } },
   );
