@@ -816,7 +816,14 @@ export async function deriveProjectCspOrigins(args: {
   } catch (error) {
     // A disconnected request has no next phase. Falling through would start
     // a second metadata lookup after the manager discarded the failed adapter.
-    if (args.signal?.aborted) throw createHostedConfigRequestCancellation();
+    if (args.signal?.aborted) {
+      logger.debug("CSP derivation stopped after disconnect", {
+        projectSlug: args.projectSlug,
+        releaseId: args.releaseId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw createHostedConfigRequestCancellation();
+    }
 
     // Never fail a response over a CSP nicety, but do not swallow it either.
     logger.warn("CSP derivation failed", {

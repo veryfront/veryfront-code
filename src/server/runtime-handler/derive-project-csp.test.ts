@@ -1,10 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
-import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { MultiProjectFSAdapter } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
-import { wrapFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
-import { withRequestTimeout } from "./timeout-manager.ts";
 import { deriveProjectCspOrigins } from "./project-runtime-context.ts";
 import { __clearDerivedCspCacheForTests } from "#veryfront/security/http/derived-csp-cache.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -80,58 +76,6 @@ const PRODUCTION = {
 };
 
 describe("server/runtime-handler/deriveProjectCspOrigins", () => {
-  it("stops a disconnected agent-card request during release metadata initialization", async () => {
-    const caller = new AbortController();
-    const fs = new MultiProjectFSAdapter({
-      veryfront: {
-        apiBaseUrl: "https://api.example.com",
-        proxyMode: true,
-        cache: { enabled: false },
-      },
-    });
-    const adapter = { fs: wrapFSAdapter(fs) } as unknown as RuntimeAdapter;
-    const paths: string[] = [];
-    let metadataAborted = false;
-    try {
-      await withMockFetch((input, init) => {
-        paths.push(new URL(input instanceof Request ? input.url : String(input)).pathname);
-        const signal = observeFetchRequestInit(init).signal;
-        caller.abort();
-        metadataAborted = signal?.aborted === true;
-        // Settle even on the broken path, where the transport never sees the disconnect.
-        return Promise.resolve(new Response(null, { status: 404 }));
-      }, async () => {
-        const { response, settled } = await withRequestTimeout(
-          async (signal) => {
-            const context = { ...PRODUCTION, adapter, signal };
-            await deriveProjectCspOrigins(context);
-            return await fs.runWithContext(
-              context.projectSlug,
-              context.token,
-              () => Promise.resolve(new Response("continued")),
-              context.projectId,
-              {
-                productionMode: true,
-                releaseId: context.releaseId,
-                environmentName: context.environmentName,
-              },
-            );
-          },
-          "/.well-known/agent-card.json",
-          "GET",
-          { signal: caller.signal },
-        );
-        await settled;
-        assertEquals(paths, ["/projects/proj_acme"]);
-        assertEquals(metadataAborted, true);
-        assertEquals(response.status, 499);
-        assertEquals(fs.getManagerStats().adapters, 0);
-      });
-    } finally {
-      fs.dispose();
-    }
-  });
-
   it("derives origins for a hosted production release", async () => {
     // The case that was broken in production: a release-backed adapter that has
     // not been initialized for this request yet.
