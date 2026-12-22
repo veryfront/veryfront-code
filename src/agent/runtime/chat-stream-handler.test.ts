@@ -2081,8 +2081,8 @@ describe("chat-stream-handler", () => {
             "data-tool-call-status",
             "tool-input-available",
           ]);
-          assertEquals(events[0].toolName, "search");
-          assertEquals(events[2].data, {
+          assertEquals(events[0]!.toolName, "search");
+          assertEquals(events[2]!.data, {
             toolCallId: "tc-status",
             toolCallName: "search",
             status: "streaming_input",
