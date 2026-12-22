@@ -44,7 +44,7 @@
     "npm:micromark-util-combine-extensions@2.0.1": "2.0.1",
     "npm:micromark-util-types@2.0.2": "2.0.2",
     "npm:micromark@4.0.2": "4.0.2",
-    "npm:parse5@7.3.0": "7.3.0",
+    "npm:parse5@8.1.1": "8.1.1",
     "npm:pdf-lib@1.17.1": "1.17.1",
     "npm:remark-frontmatter@5.0.0": "5.0.0",
     "npm:remark-gfm@4.0.1": "4.0.1",
@@ -680,8 +680,8 @@
         "dequal"
       ]
     },
-    "entities@6.0.1": {
-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g=="
+    "entities@9.0.0": {
+      "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg=="
     },
     "es-module-lexer@2.3.1": {
       "integrity": "sha512-shc1dbU90Yl/xq1QrC7QRtfcwURZuVRfPhZbDoldJ1cn1gzDvBaBWlv0eFolj5+0znnPJz5TXLxsN77X/12KTA=="
@@ -1451,8 +1451,8 @@
         "is-hexadecimal"
       ]
     },
-    "parse5@7.3.0": {
-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
+    "parse5@8.1.1": {
+      "integrity": "sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==",
       "dependencies": [
         "entities"
       ]
@@ -1763,7 +1763,7 @@
       "npm:micromark-util-combine-extensions@2.0.1",
       "npm:micromark-util-types@2.0.2",
       "npm:micromark@4.0.2",
-      "npm:parse5@7.3.0",
+      "npm:parse5@8.1.1",
       "npm:pdf-lib@1.17.1",
       "npm:remark-frontmatter@5.0.0",
       "npm:remark-gfm@4.0.1",
@@ -1835,7 +1835,7 @@
           "npm:micromark-util-combine-extensions@2.0.1",
           "npm:micromark-util-types@2.0.2",
           "npm:micromark@4.0.2",
-          "npm:parse5@7.3.0",
+          "npm:parse5@8.1.1",
           "npm:rehype-highlight@7.0.2",
           "npm:rehype-raw@7.0.0",
           "npm:rehype-sanitize@6.0.0",
