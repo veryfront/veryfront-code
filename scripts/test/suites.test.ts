@@ -227,11 +227,14 @@ describe("leaf test suite registry", () => {
 
 describe("process isolation", () => {
   it("keeps the cwd probes together but out of other coverage workers", () => {
-    const handler = "src/server/handlers/request/project-run-execute.handler.test.ts";
-    for (const probes of [
-      ...UNIT_CWD_EXCLUSION_FILES.map((file) => [file]),
-      UNIT_CWD_EXCLUSION_FILES,
-    ]) {
+    const handler =
+      "src/server/handlers/request/project-run-execute.handler.test.ts";
+    for (
+      const probes of [
+        ...UNIT_CWD_EXCLUSION_FILES.map((file) => [file]),
+        UNIT_CWD_EXCLUSION_FILES,
+      ]
+    ) {
       const files = [handler, ...probes, "src/tool.test.ts"];
       assertEquals(partitionDenoSuiteFiles(files, null), [
         [handler],
@@ -242,7 +245,10 @@ describe("process isolation", () => {
     assertEquals(partitionDenoSuiteFiles(UNIT_CWD_EXCLUSION_FILES, null), [
       UNIT_CWD_EXCLUSION_FILES,
     ]);
-    assertEquals(shouldRunDenoBatchInParallel(true, UNIT_CWD_EXCLUSION_FILES), true);
+    assertEquals(
+      shouldRunDenoBatchInParallel(true, UNIT_CWD_EXCLUSION_FILES),
+      true,
+    );
   });
 
   it("isolates Studio cwd changes from subprocess-based integration tests", () => {
