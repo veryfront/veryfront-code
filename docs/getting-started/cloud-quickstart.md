@@ -25,6 +25,10 @@ npm create veryfront@latest support-agent -- --template ai-agent
 cd support-agent
 ```
 
+For non-interactive setup, see [Run the starter without a browser on the CLI machine](../guides/coding-agents.md#run-the-starter-without-a-browser-on-the-cli-machine).
+Use `veryfront login --no-browser` for device approval and choose `--cloud`
+or `--no-cloud` on both `init` and `dev`.
+
 ## Select a cloud project
 
 During scaffolding, answer **Yes** to **Use Veryfront Cloud?** Then choose a

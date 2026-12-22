@@ -7,6 +7,7 @@ import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
 import { join } from "veryfront/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { privateTextTrim } from "#cli/private-text";
+import { setEnv } from "#cli/process-env";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
@@ -102,6 +103,7 @@ export interface DevOptions {
    * Cloud connection. Set by `--no-sync` or `VERYFRONT_DEV_NO_SYNC`.
    */
   noSync?: boolean;
+  cloud?: boolean;
   /** Demo mode: don't exit process on shutdown, resolve done promise instead */
   demoMode?: boolean;
   /**
@@ -314,9 +316,11 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
         open = false,
         demoMode = false,
         clearLocalCaches = false,
-        noSync = false,
+        cloud,
       } = options;
 
+      const noSync = cloud === false || options.noSync === true;
+      if (cloud !== undefined) setEnv("VERYFRONT_SERVICE_LAYER", cloud ? "cloud" : "local");
       const displayOptions = captureDevDisplayOptions();
       const workerDisplayName = captureLocalWorkerName();
       captureHostApiEnvironment();
@@ -362,12 +366,19 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
         config?.projectSlug ?? config?.fs?.veryfront?.projectSlug ?? env.projectSlug,
       );
       const connectedDisabled = connectedDevDisabled({ proxyMode: isProxyMode, noSync });
-      if (!linkedProjectSlug && !connectedDisabled && isTTY() && isInteractive()) {
-        await chooseCloudProject(projectDir);
+      if (!linkedProjectSlug && cloud && noSync) {
+        throw new Error(
+          "Link a project with veryfront init --cloud before using --cloud with sync disabled.",
+        );
+      }
+      if (!linkedProjectSlug && !connectedDisabled && (cloud || (isTTY() && isInteractive()))) {
+        await chooseCloudProject(projectDir, undefined, { create: cloud });
         linkedProjectSlug = await resolveLinkedProjectSlug(projectDir);
       }
       let preflightIdentity: AuthIdentity | null = null;
-      let runtimeAuth = await applyQualifiedRuntimeAuth(projectDir, linkedProjectSlug);
+      let runtimeAuth: Awaited<ReturnType<typeof applyQualifiedRuntimeAuth>> = cloud === false
+        ? {}
+        : await applyQualifiedRuntimeAuth(projectDir, linkedProjectSlug);
       const localOnly = announceNoSync({ noSync, proxyMode: isProxyMode, linkedProjectSlug });
       const connectedTarget = await prepareConnectedDev(
         linkedProjectSlug,
@@ -445,10 +456,12 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
       // The developer approves their own gated tool calls in the local chat.
       // Only this command installs it, so `veryfront start` and deployed projects never self-approve.
       const disposeDevApprovalGate = installDevApprovalGate();
-      const initialAuthPromise = preloadDevAuth(runtimeAuth.apiToken, projectDir).catch(() => ({
-        identity: null,
-        projects: [],
-      }));
+      const initialAuthPromise = cloud === false
+        ? Promise.resolve({ identity: null, projects: [] })
+        : preloadDevAuth(runtimeAuth.apiToken, projectDir).catch(() => ({
+          identity: null,
+          projects: [],
+        }));
       // Validate provider config and print warnings (framework returns plain text, CLI adds colors)
       const aiValidation = validateProviderConfig(config);
       if (aiValidation.warnings.length > 0) {
@@ -656,7 +669,10 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
       }
       const mismatchWarning = defaultModelMismatchWarning(inferenceEnvironment);
       if (mismatchWarning) console.log(`  ${warning("!")} ${mismatchWarning}`);
-      const [hintHeading, ...hintLines] = devInferenceHintLines(inferenceOptions);
+      const [hintHeading, ...hintLines] = devInferenceHintLines(
+        inferenceOptions,
+        !isTTY() || !isInteractive(),
+      );
       if (hintHeading) console.log(`  ${warning("!")} ${hintHeading}`);
       for (const line of hintLines) console.log(`    ${line}`);
       // The banner reports configured paths, and it must not block Ready on a

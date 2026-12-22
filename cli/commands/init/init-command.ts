@@ -365,7 +365,12 @@ export async function initCommand(
     {
       observer: installObserver,
       beforeGitInitialization: async (projectDir) => {
-        if (!quiet && !options.deploy && isTTY() && isInteractive()) {
+        if (options.cloud && !options.deploy) {
+          const choose = dependencies.chooseCloudProject ?? chooseCloudProject;
+          await choose(projectDir, undefined, { create: true, quiet });
+        } else if (
+          options.cloud === undefined && !quiet && !options.deploy && isTTY() && isInteractive()
+        ) {
           await offerCloudProjectAfterInit(
             projectDir,
             log,

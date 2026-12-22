@@ -574,3 +574,31 @@ describe("offerCloudProjectAfterInit", () => {
     assertStringIncludes(logged[1]!, "set up inference in one of these ways");
   });
 });
+
+describe("headless init", () => {
+  for (const cloud of [true, false]) {
+    it(`honors cloud=${cloud} before git initialization without prompts`, async () => {
+      const parentDir = await makeTempDir();
+      const linked: string[] = [];
+      try {
+        await initCommand({
+          name: "starter",
+          parentDir,
+          template: "minimal",
+          cloud,
+          skipInstall: true,
+          skipEnvPrompt: true,
+          quiet: true,
+        }, {
+          chooseCloudProject: async (dir, _prompt, options) => {
+            if (options?.create) linked.push(dir);
+            return "linked";
+          },
+        });
+        assertEquals(linked, cloud ? [join(parentDir, "starter")] : []);
+      } finally {
+        await remove(parentDir, { recursive: true });
+      }
+    });
+  }
+});

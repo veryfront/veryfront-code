@@ -11,6 +11,36 @@ This is the CLI's built-in MCP server. It is separate from the application-facin
 The CLI MCP server is development-only. `veryfront start` does not expose
 `vf_*` tools in production.
 
+## Run the starter without a browser on the CLI machine
+
+From an empty directory, run `npx veryfront@latest login --no-browser`.
+Open the URL on a trusted device, sign in if prompted and approve the code
+from your CLI. If CI already provides `VERYFRONT_API_KEY` or
+`VERYFRONT_API_TOKEN`, skip this step.
+
+```bash
+npx veryfront@latest init starter --template ai-agent --cloud
+cd starter
+npm run dev -- --cloud
+```
+
+Connected dev syncs your source to the Cloud preview. For direct inference,
+set `OPENAI_API_KEY` in your environment and use `--no-cloud` on both
+commands. Direct inference needs no Veryfront login.
+
+Leave dev running and send the starter a message from another process.
+Use the port dev printed if it differs from 3000.
+
+```bash
+curl -N http://localhost:3000/api/ag-ui \
+  -H "Content-Type: application/json" \
+  -H "Cookie: __Host-vf_csrf=local-check" \
+  -H "x-csrf-token: local-check" \
+  -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is two plus two?"}]}]}'
+```
+
+Look for the assistant's answer in the streamed text events.
+
 ## Prerequisites
 
 - A Veryfront project (see [Create project](../getting-started/create-project.md)).
