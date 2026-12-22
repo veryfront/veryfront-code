@@ -553,3 +553,52 @@ for (const origin of ["env-file", "shell"]) {
     }
   });
 }
+
+for (const kind of ["multiline value", "env.local override"]) {
+  it(`choosing Cloud keeps the service layer for a ${kind}`, async () => {
+    const previous = getEnv("VERYFRONT_SERVICE_LAYER");
+    try {
+      await withCloudSetup(async (directory) => {
+        const content = kind === "multiline value"
+          ? 'VERYFRONT_SERVICE_LAYER=local\nEXAMPLE="first\nVERYFRONT_SERVICE_LAYER=local\n"\n'
+          : "VERYFRONT_SERVICE_LAYER=local\n";
+        await Deno.writeTextFile(`${directory}/.env`, content);
+        if (kind === "env.local override") {
+          await Deno.writeTextFile(`${directory}/.env.local`, "VERYFRONT_SERVICE_LAYER=local\n");
+        }
+        deleteEnv("VERYFRONT_SERVICE_LAYER");
+        await loadAdditionalEnv({ cwd: directory });
+        await withMockFetch(
+          (() =>
+            Promise.resolve(Response.json({ id: "cloud-new" }, { status: 201 }))) as typeof fetch,
+          async () => {
+            const answers: Record<string, string> = {
+              "How should your agent get a model?": "cloud",
+              "Choose a cloud project:": "new",
+            };
+            await chooseCloudProject(
+              directory,
+              (question) => Promise.resolve(answers[question] ?? null),
+              { quiet: true },
+            );
+          },
+        );
+        if (kind === "multiline value") {
+          // Only the top-level setting goes; the quoted example stays intact.
+          assertEquals(
+            await Deno.readTextFile(`${directory}/.env`),
+            'EXAMPLE="first\nVERYFRONT_SERVICE_LAYER=local\n"\n',
+          );
+        } else {
+          assertEquals(await Deno.readTextFile(`${directory}/.env`), "");
+          assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "local");
+        }
+      });
+    } finally {
+      if (previous === undefined) deleteEnv("VERYFRONT_SERVICE_LAYER");
+      else setEnv("VERYFRONT_SERVICE_LAYER", previous);
+      deleteEnv("EXAMPLE");
+      __resetEnvLoaderForTests();
+    }
+  });
+}

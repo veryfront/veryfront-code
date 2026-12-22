@@ -10,7 +10,7 @@ import { inferProjectSlugFromDirectory, persistProjectLink } from "./project-res
 import { saveSharedProjectAssociation } from "./project-link.ts";
 import { reserveProjectSlug } from "./reserve-slug.ts";
 import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
-import { join } from "veryfront/platform/path";
+import { join, resolve } from "veryfront/platform/path";
 import { parse } from "#veryfront/compat/std/dotenv.ts";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
 import { getEnvSource } from "veryfront/utils/env-loader";
@@ -38,23 +38,36 @@ async function readProjectEnv(
 }
 
 /**
- * Undo an earlier My own key choice once the project is linked to Cloud. A
- * service layer set any other way (the shell or another spelling) is the
- * developer's explicit override and stays.
+ * Undo an earlier My own key choice once the project is linked to Cloud: drop
+ * the one top-level `VERYFRONT_SERVICE_LAYER=local` line in `.env`, and its
+ * value in this process when that file set it. Any other setting (the shell,
+ * another env file, a duplicate or another spelling) is an explicit override
+ * and stays.
  */
 async function clearSavedLocalServiceLayer(projectDir: string): Promise<void> {
   const { path, content, linked } = await readProjectEnv(projectDir);
   if (linked) return;
+  const { [SERVICE_LAYER_ENV]: saved, ...others } = parse(content);
+  if (saved !== "local") return;
   const lines = content.split("\n");
-  const kept = lines.filter((line) => line.trim() !== SAVED_LOCAL_SERVICE_LAYER);
-  if (kept.length === lines.length) return;
-  await writeTextFile(path, kept.join("\n"));
-  if (
-    getEnvSource(SERVICE_LAYER_ENV).source === "env-file" && getEnv(SERVICE_LAYER_ENV) === "local"
-  ) {
-    deleteEnv(SERVICE_LAYER_ENV);
-    refreshEnvironmentConfig();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i]!.trim() !== SAVED_LOCAL_SERVICE_LAYER) continue;
+    const next = lines.toSpliced(i, 1).join("\n");
+    // A matching line inside a quoted multiline value is content, not the setting.
+    if (!sameEnv(parse(next), others)) continue;
+    await writeTextFile(path, next);
+    const source = getEnvSource(SERVICE_LAYER_ENV);
+    if (source.source === "env-file" && resolve(source.file) === resolve(path)) {
+      deleteEnv(SERVICE_LAYER_ENV);
+      refreshEnvironmentConfig();
+    }
+    return;
   }
+}
+
+function sameEnv(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
 /**
