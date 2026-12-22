@@ -639,13 +639,13 @@
       {
         "step": 1,
         "title": "Register an OAuth endpoint",
-        "description": "In ServiceNow Setup, open Application Registry and create an OAuth API endpoint for external clients. Keep its client secret; the token you issue from it is what Veryfront sends.",
+        "description": "In ServiceNow, open Application Registry and create an OAuth API endpoint for external clients. Use its client ID and secret in the OAuth flow supported by your instance to obtain an access token from https://<INSTANCE>/oauth_token.do as the integration user; client credentials alone are not the access token.",
         "url": "https://developer.servicenow.com/dev.do"
       },
       {
         "step": 2,
         "title": "Grant the integration user its roles",
-        "description": "Give the user the token runs as only the roles the tools need: itil for the incident, interaction and request tables, and read access to the Service Catalog and Knowledge tables. ServiceNow's own access control then decides what each tool returns."
+        "description": "Give the user the token runs as only the roles and table access the tools need: access to the incident, interaction and request tables, and read access to Service Catalog, Knowledge and sys_user for Search Users. ServiceNow access controls decide what each tool returns; an administrator must grant the required access for your instance."
       },
       {
         "step": 3,
@@ -660,7 +660,8 @@
     ],
     "notes": [
       "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
-      "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only."
+      "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only.",
+      "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically."
     ],
     "documentation": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html"
   }

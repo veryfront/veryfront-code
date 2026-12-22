@@ -71,7 +71,7 @@ describe("connector setup and side-effect metadata", () => {
         continue;
       }
       // Every variable the connector requires has to be named by the steps a reader follows.
-      const text = JSON.stringify(guide);
+      const text = JSON.stringify(guide.steps);
       for (const envVar of getConnector(name).envVars ?? []) {
         if (envVar.required && !text.includes(envVar.name)) gaps.push(`${name}: ${envVar.name}`);
       }
@@ -87,6 +87,16 @@ describe("connector setup and side-effect metadata", () => {
     }
 
     assertEquals(gaps, []);
+  });
+
+  it("requires a Zendesk OAuth access token and an explicit subdomain", () => {
+    const guide = getConnector("zendesk").setupGuide;
+    assertExists(guide);
+    assertStringIncludes(guide.steps[0].description, "authorization code");
+    assertStringIncludes(guide.steps[0].description, "OAuth access token");
+    assert(!guide.steps[0].description.includes("or API token"));
+    assertStringIncludes(guide.steps.at(-1)?.description ?? "", "subdomain");
+    assert(!JSON.stringify(guide).includes("tools need no argument"));
   });
 
   it("gives every default OAuth guide its callbacks, client variables, scopes and a read-only check", async () => {

@@ -227,24 +227,25 @@
     "steps": [
       {
         "step": 1,
-        "title": "Create an API access token",
-        "description": "In Zendesk Admin Center, open Apps and integrations, then Zendesk API, and add an OAuth client or API token for the agent account the tools should act as.",
-        "url": "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/"
+        "title": "Obtain an OAuth access token",
+        "description": "In Zendesk Admin Center, register an OAuth client under Apps and integrations > APIs > Zendesk API. Follow the linked OAuth authorization flow as the agent account the tools should act as: authorize the client, then exchange the authorization code at /oauth/tokens for an OAuth access token with the scopes your tools need. An API token cannot be used as this bearer credential.",
+        "url": "https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application"
       },
       {
         "step": 2,
         "title": "Set the subdomain and the token",
-        "description": "Set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com, and ZENDESK_ACCESS_TOKEN to the token. Veryfront sends the token as an Authorization: Bearer header."
+        "description": "Set ZENDESK_ACCESS_TOKEN to the OAuth access token. Veryfront sends it as an Authorization: Bearer header. When configuring a hosted connection, set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com."
       },
       {
         "step": 3,
         "title": "Verify access",
-        "description": "Run List Tickets (read-only). It returns the account's tickets the agent may see, without changing them."
+        "description": "Run List Tickets (read-only), passing the subdomain argument, for example example for example.zendesk.com. It returns the tickets the agent may see, without changing them."
       }
     ],
     "notes": [
-      "ZENDESK_ACCESS_TOKEN is required. ZENDESK_SUBDOMAIN is optional only because a tool call may name the subdomain itself; set it so the tools need no argument.",
-      "Create Ticket and Update Ticket are marked as writes and need write authority; the other tools are read-only."
+      "ZENDESK_ACCESS_TOKEN is required. Each tool declares a required subdomain argument; pass it explicitly for local calls. ZENDESK_SUBDOMAIN stores the hosted connection subdomain.",
+      "Create Ticket and Update Ticket are marked as writes and need write authority; the other tools are read-only.",
+      "Replace ZENDESK_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically."
     ],
     "documentation": "https://developer.zendesk.com/api-reference/ticketing/introduction/"
   }
