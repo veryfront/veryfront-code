@@ -6,6 +6,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { ToolCall } from "#veryfront/react/components/chat/chat/components/tool-ui.tsx";
@@ -27,29 +28,6 @@ function chatContext(overrides: Partial<ChatContextValue>): ChatContextValue {
     attachments: [],
     ...overrides,
   } as ChatContextValue;
-}
-
-function installDom(url = "about:blank"): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
-  const window = dom.window;
-  const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
-  const previous: Record<string, unknown> = {};
-  for (const key of keys) previous[key] = (globalThis as Record<string, unknown>)[key];
-  Object.assign(globalThis, {
-    window,
-    document: window.document,
-    navigator: window.navigator,
-    Node: window.Node,
-    Element: window.Element,
-    HTMLElement: window.HTMLElement,
-  });
-  return {
-    host: window.document.getElementById("root") as unknown as HTMLElement,
-    restore: () => {
-      Object.assign(globalThis, previous);
-      dom.window.close();
-    },
-  };
 }
 
 /**
@@ -90,7 +68,11 @@ describe("local integration consent", () => {
 
   for (const outcome of ["confirmed", "denied", "superseded", "updated"] as const) {
     it(`only resumes the current local turn after approval (${outcome})`, async () => {
-      const { host, restore } = installDom("http://localhost:3000");
+      const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+        url: "http://localhost:3000",
+      });
+      const restore = installComponentDom(dom);
+      const host = document.getElementById("root")!;
       const root = createRoot(host);
       const consent = Promise.withResolvers<Response>();
       const requests: Request[] = [];
