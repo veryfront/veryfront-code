@@ -1,37 +1,33 @@
 import { createError, toError } from "./veryfront-error.ts";
 
-/** An explicit refusal by the API remote-import validator, preserving legacy responses. */
-class ApiImportRejection extends Error {}
+const NativeError = Error;
+const defineProperty = Object.defineProperty;
+const getOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
+const hasOwn = Object.hasOwn;
 
-/**
- * Brand for refusals that must keep a different class. The allow-list check on
- * remote imports throws `OutboundRequestBlockedError` because callers and the
- * egress guard both branch on that class, so the refusal cannot also extend
- * `ApiImportRejection`. Marking the one instance the validator creates keeps the
- * egress guard's own blocks — same class, genuine server faults — unclassified.
- */
+// Keep both the legacy API error and the egress guard's OutboundRequestBlockedError
+// intact. Only the validator's own refusals carry this non-enumerable marker.
 const API_IMPORT_REJECTION = Symbol.for("veryfront.errors.apiImportRejection");
 
 export function isApiImportRejection(error: unknown): boolean {
-  if (error instanceof ApiImportRejection) return true;
-  return error instanceof Error &&
-    API_IMPORT_REJECTION in error &&
-    error[API_IMPORT_REJECTION] === true;
+  try {
+    if (!(error instanceof NativeError)) return false;
+    const marker = getOwnPropertyDescriptor(error, API_IMPORT_REJECTION);
+    return marker !== undefined && hasOwn(marker, "value") && marker.value === true;
+  } catch {
+    // An uninspectable error must stay reportable.
+    return false;
+  }
 }
 
-/** Classify an explicit refusal that has to keep its own error class. */
+/** Classify an explicit refusal without changing the error's class or response. */
 export function markApiImportRejection<T extends Error>(error: T): T {
-  Object.defineProperty(error, API_IMPORT_REJECTION, {
-    value: true,
-    enumerable: false,
-    configurable: false,
-    writable: false,
-  });
+  defineProperty(error, API_IMPORT_REJECTION, { value: true });
   return error;
 }
 
 export function createApiImportRejection(message: string): Error {
-  return toError(createError({ type: "api", message }), ApiImportRejection);
+  return markApiImportRejection(toError(createError({ type: "api", message })));
 }
 
 /** Preserve classification when a loader adds its existing user-facing context. */

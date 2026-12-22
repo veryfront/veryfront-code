@@ -29,6 +29,24 @@ describe("api import rejection", () => {
     }
   });
 
+  it("keeps a separate fault reportable if it inherits a refusal marker", () => {
+    const fault = new Error("storage failed");
+    Object.setPrototypeOf(fault, markApiImportRejection(new Error("blocked")));
+    assertEquals(isApiImportRejection(wrapApiBuildError("Failed to prepare", fault)), false);
+  });
+
+  it("wraps a server fault without calling a marker getter", () => {
+    const fault = new Error("storage failed");
+    Object.defineProperty(fault, Symbol.for("veryfront.errors.apiImportRejection"), {
+      get() {
+        throw new Error("unexpected marker read");
+      },
+    });
+    const wrapped = wrapApiBuildError("Failed to prepare: storage failed", fault);
+    assertEquals(wrapped.message, "Failed to prepare: storage failed");
+    assertEquals(isApiImportRejection(wrapped), false);
+  });
+
   it("classifies only the marked instance of a class it has to share", () => {
     // The remote-host allow-list check has to keep throwing the class its
     // callers and the egress guard branch on, so its refusal is branded rather
