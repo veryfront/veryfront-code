@@ -628,7 +628,7 @@ describe("tool-helpers", () => {
         try {
           Deno.env.set("VERYFRONT_API_URL", "https://api.test");
           Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
-          const definition = {
+          const definition: ToolDefinition = {
             name: "tracker__close_issue",
             description: "Close a test issue",
             parameters: { type: "object", properties: {} },
