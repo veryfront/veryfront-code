@@ -18,11 +18,22 @@ permissions, error handling and response decoding. Keep credentials in the host.
 The generated methods construct relative paths and do not read credentials or
 choose an API origin.
 
-This function accepts your host configuration and reads a project:
+Create the configuration in your host with the API origin and a credential callback.
+`createApiConfig` supplies both JSON and raw response transports. It disables
+automatic retries for every method, because a repeated write can duplicate work
+when the operation has no idempotency key. Custom transports must choose their
+retry policy explicitly. The canonical transport retries network failures, 429
+and 5xx responses for any method when retries are enabled.
+
+This setup reads a project without storing credentials in generated code:
 
 ```ts
-import type { ApiConfig } from "veryfront/api/client";
+import { type ApiConfig, createApiConfig } from "veryfront/api/client";
 import { createProjectsApi } from "veryfront/api/projects";
+
+export function configureApi(baseUrl: string, getToken: () => string): ApiConfig {
+  return createApiConfig({ baseUrl, getToken });
+}
 
 export async function readProject(config: ApiConfig, projectReference: string) {
   const projects = createProjectsApi(config);
@@ -38,7 +49,10 @@ requires. Path values are encoded as single URL segments. Query arrays use the
 contract's repeated or comma-separated representation. Optional null query values
 are omitted.
 
-The second argument accepts `signal`, `timeoutMs` and `maxResponseBytes`:
+The second argument accepts `signal`, `timeoutMs`, `maxResponseBytes` and
+`onHeaders`. Read `ETag` with `onHeaders` before passing it as the required
+`If-Match` header to `updateRun`. The same callback exposes `Location` after
+`createRun`:
 
 ```ts
 import type { ApiConfig } from "veryfront/api/client";
@@ -70,7 +84,8 @@ if this transport is absent. This also applies when an operation can return eith
 JSON or a non-JSON representation.
 
 For non-JSON request bodies, pass a `BodyInit` value in `body` and select the
-contract's media type in `contentType`. JSON bodies default to the contract's JSON
+contract's media type in `contentType`. For a wildcard contract such as `*/*`,
+supply a concrete type such as `text/javascript`. JSON bodies default to the contract's JSON
 media type. Unsupported media types fail before dispatch.
 
 ## Contract coverage

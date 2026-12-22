@@ -2117,6 +2117,9 @@ describe("Guide: api-sdk.md", () => {
       return await import(`data:application/typescript;base64,${btoa(rewritten)}`);
     };
     const first = await load(fences[0]![1]!);
+    const configured = first.configureApi("https://api.veryfront.org", () => "example");
+    assertEquals(typeof configured.transport.request, "function");
+    assertEquals(typeof configured.responseTransport.request, "function");
     assertEquals(await first.readProject(config, "example/project"), project);
     assertEquals(calls[0]?.path, "/projects/example%2Fproject");
     assertEquals(calls[0]?.init?.method, "GET");

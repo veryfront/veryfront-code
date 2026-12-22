@@ -6,7 +6,6 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   collectOperations,
-  generate,
   type KitDocument,
   renderDomain,
 } from "./generate-api-sdk.ts";
@@ -29,46 +28,6 @@ function kit(): KitDocument {
 }
 
 describe("API SDK generation", () => {
-  it("emits formatter-stable types for arrays of contract enum unions", async () => {
-    const input = kit();
-    input.paths["/widgets/{id}"].get!.responses = {
-      "200": {
-        content: {
-          "application/json": {
-            schema: {
-              type: "object",
-              properties: {
-                capabilities: {
-                  type: "array",
-                  items: {
-                    type: "string",
-                    enum: Array.from(
-                      { length: 40 },
-                      (_, i) => `project.capability${i}`,
-                    ),
-                  },
-                },
-              },
-            },
-          },
-        },
-      },
-    };
-    const source = (await generate(input)).get("contract/api.generated.ts")!;
-    const child = new Deno.Command(Deno.execPath(), {
-      args: ["fmt", "--ext=ts", "-"],
-      stdin: "piped",
-      stdout: "piped",
-      stderr: "piped",
-    }).spawn();
-    const writer = child.stdin.getWriter();
-    await writer.write(new TextEncoder().encode(source));
-    await writer.close();
-    const result = await child.output();
-    assertEquals(result.success, true);
-    assertEquals(new TextDecoder().decode(result.stdout), source);
-  });
-
   it("generates a method for a newly contracted operation and inherits path parameters", () => {
     const operations = collectOperations(kit());
     assertEquals(operations.length, 1);
@@ -107,4 +66,23 @@ describe("API SDK generation", () => {
       false,
     );
   });
+});
+
+it("rejects parameter locations and styles the transport cannot serialize", () => {
+  for (
+    const parameter of [
+      { in: "cookie", name: "session" },
+      { in: "query", name: "filter", style: "deepObject" },
+      { in: "path", name: "id", style: "matrix" },
+      { in: "header", name: "tags", style: "form" },
+    ]
+  ) {
+    const input = kit();
+    input.paths["/widgets/{id}"].get!.parameters = [parameter];
+    assertThrows(
+      () => collectOperations(input),
+      Error,
+      "Unsupported parameter",
+    );
+  }
 });

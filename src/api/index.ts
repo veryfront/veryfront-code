@@ -7,3 +7,5 @@
  * @module api
  */
 export type { ApiArgs, ApiConfig, ApiInput, ApiOptions, ApiResult } from "./client.ts";
+
+export { createApiConfig } from "./client.ts";

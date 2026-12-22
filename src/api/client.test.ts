@@ -166,3 +166,84 @@ function checkTypes(config: ApiConfig) {
   return id;
 }
 void checkTypes;
+
+// Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
+describe("contract response decoding", () => {
+  it("accepts bodyless 200 successes with the canonical decoder", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createIdentityAccessApi } = await import("./identity-access.generated.ts");
+    const config: ApiConfig = {
+      transport: {
+        request(path, init = {}) {
+          const response = new Response(null, { status: 200 });
+          return (init.onResponse ?? readVeryfrontApiResponse)(
+            response,
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    };
+    assertEquals(
+      await createIdentityAccessApi(config).probeMagicLink(
+        { query: { token: "example" } } as never,
+      ),
+      undefined,
+    );
+  });
+  it("accepts concrete types for wildcard asset bodies and rejects literal ranges", async () => {
+    const { createInternalApi } = await import("./internal.generated.ts");
+    const { config, calls } = recorder();
+    const api = createInternalApi(config);
+    const path = { artifact_id: "example", attempt_count: 1, content_hash: "example" };
+    await api.writeDependencyArtifactAsset(
+      { path, contentType: "text/javascript", body: "export {};" },
+    );
+    assertEquals(new Headers(calls[0]?.init?.headers).get("Content-Type"), "text/javascript");
+    await api.writeDependencyArtifactAsset({
+      path,
+      contentType: "application/json",
+      body: '{"asset":true}',
+    });
+    assertEquals(calls[1]?.init?.body, '{"asset":true}');
+    await assertRejects(
+      () => api.writeDependencyArtifactAsset({ path, contentType: "*/*", body: "x" } as never),
+      TypeError,
+      "Unsupported",
+    );
+  });
+  it("exposes ETag for a contract-required If-Match update", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const calls: TransportRequestInit[] = [];
+    const config: ApiConfig = {
+      transport: {
+        request(path, init = {}) {
+          calls.push(init);
+          const response = new Response("{}", {
+            headers: { "content-type": "application/json", etag: '"v1"' },
+          });
+          return (init.onResponse ?? readVeryfrontApiResponse)(
+            response,
+            init,
+            "https://api.veryfront.org" + path,
+          );
+        },
+      },
+    };
+    const api = createExecutionApi(config);
+    let etag = "";
+    await api.getRun({ path: { run_id: "example" } }, {
+      onHeaders: (headers: Headers) => {
+        etag = headers.get("etag") ?? "";
+      },
+    });
+    assertEquals(etag, '"v1"');
+    await api.updateRun({ path: { run_id: "example" }, headers: { "If-Match": etag }, body: {} });
+    assertEquals(new Headers(calls[1]?.headers).get("If-Match"), etag);
+  });
+});

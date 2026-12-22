@@ -16,6 +16,7 @@ export function createPlatformApi(config: ApiConfig) {
           "bodyRequired": false,
           "media": [],
           "raw": false,
+          "emptyStatuses": [],
         },
         args[0],
         args[1],

@@ -4,17 +4,29 @@ description: "Typed REST API operations grouped by domain. Import a domain facto
 order: 3
 ---
 
+## Import
+
+```ts
+import { createApiConfig } from "veryfront/api";
+```
+
 ## Exports
+
+### Functions
+
+| Name              | Description                                                              | Source                                                                            |
+| ----------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| `createApiConfig` | Create canonical JSON and Response transports with no automatic retries. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
 
 ### Types
 
-| Name         | Description                                                                                  | Source                                                                            |
-| ------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `ApiArgs`    | Calls without required input accept no arguments.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiConfig`  | Host-owned transports keep credentials, origin and response decoding outside generated code. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiInput`   | Contract-derived request parameters and body.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiOptions` | Options passed through to the host transport.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiResult`  | JSON success bodies are typed; non-JSON operations return the caller-owned Response.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| Name         | Description                                                                                 | Source                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ApiArgs`    | Calls without required input accept no arguments.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiConfig`  | Host-owned transports own credentials and origin and honor per-request onResponse decoding. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiInput`   | Contract-derived request parameters and body.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiOptions` | Options passed through to the host transport.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiResult`  | JSON success bodies are typed; non-JSON operations return the caller-owned Response.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
 
 ## Deep imports
 
@@ -59,24 +71,25 @@ import { createBillingUsageApi } from "veryfront/api/billing-usage";
 ### `veryfront/api/client`
 
 ```ts
-import { callOperation } from "veryfront/api/client";
+import { callOperation, createApiConfig } from "veryfront/api/client";
 ```
 
 #### Functions
 
-| Name            | Description                                                                                             | Source                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `callOperation` | Shared request construction for generated methods. Authentication and decoding belong to the transport. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| Name              | Description                                                                   | Source                                                                            |
+| ----------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `callOperation`   | Construct contract requests; host transports own authentication and decoding. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `createApiConfig` | Create canonical JSON and Response transports with no automatic retries.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
 
 #### Types
 
-| Name         | Description                                                                                  | Source                                                                            |
-| ------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `ApiArgs`    | Calls without required input accept no arguments.                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiConfig`  | Host-owned transports keep credentials, origin and response decoding outside generated code. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiInput`   | Contract-derived request parameters and body.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiOptions` | Options passed through to the host transport.                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
-| `ApiResult`  | JSON success bodies are typed; non-JSON operations return the caller-owned Response.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| Name         | Description                                                                                 | Source                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `ApiArgs`    | Calls without required input accept no arguments.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiConfig`  | Host-owned transports own credentials and origin and honor per-request onResponse decoding. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiInput`   | Contract-derived request parameters and body.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiOptions` | Options passed through to the host transport.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
+| `ApiResult`  | JSON success bodies are typed; non-JSON operations return the caller-owned Response.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/api/client.ts) |
 
 ### `veryfront/api/deployments`
 

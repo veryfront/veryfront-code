@@ -44,6 +44,8 @@ type PathItem =
   >;
 /** The API-owned SDK kit, rather than the browser OpenAPI document. */
 export interface KitDocument {
+  openapi: string;
+  info: { title: string; version: string };
   "x-veryfront-kit": { format: number };
   paths: Record<string, PathItem>;
   "x-veryfront-internal"?: { paths: Record<string, PathItem> };
@@ -61,6 +63,7 @@ export interface SdkOperation {
   bodyRequired: boolean;
   media: string[];
   raw: boolean;
+  emptyStatuses: number[];
 }
 const METHODS = [
   "get",
@@ -86,82 +89,129 @@ function resolve<T>(document: KitDocument, value: T): T {
   }
   return current as T;
 }
+function operationMetadata(
+  operation: Operation,
+  internal: boolean,
+  route: string,
+  method: string,
+) {
+  const id = operation.operationId;
+  const metadata = operation["x-veryfront-operation"];
+  if (
+    !id || !/^[a-zA-Z_$][\w$]*$/.test(id) || !metadata ||
+    !/^[a-z][a-z-]*$/.test(metadata.domain) ||
+    metadata.audience !== (internal ? "internal" : "public")
+  ) {
+    throw new Error(`Missing or invalid SDK metadata: ${method} ${route}`);
+  }
+  if (metadata.sdk?.exclude && !metadata.sdk.reason) {
+    throw new Error(`Missing exclusion reason: ${id}`);
+  }
+  return { id, metadata };
+}
+function operationParameters(
+  document: KitDocument,
+  item: PathItem,
+  operation: Operation,
+  route: string,
+  id: string,
+): Parameter[] {
+  const parameters = new Map<string, Parameter>();
+  for (
+    const raw of [...(item.parameters ?? []), ...(operation.parameters ?? [])]
+  ) {
+    const parameter = resolve(document, raw);
+    const styles: Record<string, string> = {
+      path: "simple",
+      query: "form",
+      header: "simple",
+    };
+    const supported = styles[parameter.in];
+    if (
+      !supported ||
+      (parameter.style !== undefined && parameter.style !== supported)
+    ) {
+      throw new Error(
+        `Unsupported parameter serialization: ${id} ${parameter.in}:${parameter.name}`,
+      );
+    }
+    parameters.set(`${parameter.in}:${parameter.name}`, parameter);
+  }
+  for (const match of route.matchAll(/\{([^}]+)\}/g)) {
+    if (!parameters.has(`path:${match[1]}`)) {
+      throw new Error(`Missing path parameter: ${id} ${match[1]}`);
+    }
+  }
+  return [...parameters.values()];
+}
+function responseContract(document: KitDocument, operation: Operation) {
+  const responses = Object.entries(operation.responses ?? {}).filter((
+    [status],
+  ) => status.startsWith("2"));
+  const media = (response: NonNullable<Operation["responses"]>[string]) =>
+    Object.keys(resolve(document, response).content ?? {});
+  return {
+    emptyStatuses: responses.filter(([status, response]) =>
+      /^2\d\d$/.test(status) && media(response).length === 0
+    ).map(([status]) => Number(status)),
+    raw: responses.flatMap(([, response]) => media(response)).some((type) =>
+      type !== "application/json" && !type.endsWith("+json")
+    ),
+  };
+}
+function collectPath(
+  document: KitDocument,
+  internal: boolean,
+  route: string,
+  item: PathItem,
+): SdkOperation[] {
+  const result: SdkOperation[] = [];
+  for (const method of METHODS) {
+    const operation = item[method];
+    if (!operation) continue;
+    const { id, metadata } = operationMetadata(
+      operation,
+      internal,
+      route,
+      method,
+    );
+    const body = operation.requestBody &&
+      resolve(document, operation.requestBody);
+    const excluded = metadata.sdk?.exclude ? metadata.sdk.reason : undefined;
+    result.push({
+      id,
+      domain: metadata.domain,
+      internal,
+      ...(excluded ? { excluded } : {}),
+      route,
+      method: method.toUpperCase(),
+      parameters: operationParameters(document, item, operation, route, id),
+      bodyRequired: body?.required === true,
+      media: Object.keys(body?.content ?? {}),
+      ...responseContract(document, operation),
+    });
+  }
+  return result;
+}
 /** Fail closed on incomplete metadata, duplicate methods and unsupported contract formats. */
 export function collectOperations(document: KitDocument): SdkOperation[] {
   if (document["x-veryfront-kit"]?.format !== 2) {
     throw new Error("Unsupported SDK kit format");
   }
-  const result: SdkOperation[] = [];
+  const result = [
+    ...Object.entries(document.paths).flatMap(([route, item]) =>
+      collectPath(document, false, route, item)
+    ),
+    ...Object.entries(document["x-veryfront-internal"]?.paths ?? {}).flatMap((
+      [route, item],
+    ) => collectPath(document, true, route, item)),
+  ];
   const ids = new Set<string>();
-  for (
-    const [internal, paths] of [
-      [false, document.paths],
-      [true, document["x-veryfront-internal"]?.paths ?? {}],
-    ] as const
-  ) {
-    for (const [route, item] of Object.entries(paths)) {
-      for (const method of METHODS) {
-        const operation = item[method] as Operation | undefined;
-        if (!operation) continue;
-        const id = operation.operationId;
-        const metadata = operation["x-veryfront-operation"];
-        if (
-          !id || !/^[a-zA-Z_$][\w$]*$/.test(id) || !metadata ||
-          !/^[a-z][a-z-]*$/.test(metadata.domain) ||
-          metadata.audience !== (internal ? "internal" : "public")
-        ) {
-          throw new Error(
-            `Missing or invalid SDK metadata: ${method} ${route}`,
-          );
-        }
-        if (ids.has(id)) throw new Error(`Duplicate operation ID: ${id}`);
-        ids.add(id);
-        const parameters = new Map<string, Parameter>();
-        for (
-          const raw of [
-            ...(item.parameters ?? []),
-            ...(operation.parameters ?? []),
-          ]
-        ) {
-          const parameter = resolve(document, raw);
-          parameters.set(`${parameter.in}:${parameter.name}`, parameter);
-        }
-        for (const match of route.matchAll(/\{([^}]+)\}/g)) {
-          if (!parameters.has(`path:${match[1]}`)) {
-            throw new Error(`Missing path parameter: ${id} ${match[1]}`);
-          }
-        }
-        const body = operation.requestBody &&
-          resolve(document, operation.requestBody);
-        const types = Object.entries(operation.responses ?? {})
-          .filter(([status]) => status.startsWith("2"))
-          .flatMap(([, response]) =>
-            Object.keys(resolve(document, response).content ?? {})
-          );
-        const excluded = metadata.sdk?.exclude
-          ? metadata.sdk.reason
-          : undefined;
-        if (metadata.sdk?.exclude && !excluded) {
-          throw new Error(`Missing exclusion reason: ${id}`);
-        }
-        result.push({
-          id,
-          domain: metadata.domain,
-          internal,
-          ...(excluded ? { excluded } : {}),
-          route,
-          method: method.toUpperCase(),
-          parameters: [...parameters.values()],
-          bodyRequired: body?.required === true,
-          media: Object.keys(body?.content ?? {}),
-          raw: types.some((type) =>
-            type !== "application/json" && !type.endsWith("+json")
-          ),
-        });
-      }
-    }
+  for (const { id } of result) {
+    if (ids.has(id)) throw new Error(`Duplicate operation ID: ${id}`);
+    ids.add(id);
   }
-  return result.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return result.sort((a, b) => a.id.localeCompare(b.id, "en"));
 }
 const banner = "// Generated by scripts/generate-api-sdk.ts. Do not edit.\n";
 /** Emit a separate factory for each domain; method signatures retain contract operation IDs. */
@@ -170,7 +220,7 @@ export function renderDomain(
   operations: SdkOperation[],
 ): string {
   const name = domain.split("-").map((part) =>
-    part[0].toUpperCase() + part.slice(1)
+    part.charAt(0).toUpperCase() + part.slice(1)
   ).join("");
   const selected = operations.filter((operation) =>
     operation.domain === domain && !operation.excluded
@@ -204,6 +254,7 @@ ${
           bodyRequired: descriptor.bodyRequired,
           media: descriptor.media,
           raw: descriptor.raw,
+          emptyStatuses: descriptor.emptyStatuses,
         })
       }, args[0], args[1]),`
     ).join("\n")
@@ -246,7 +297,7 @@ export async function generate(
         op.domain
       ),
     ),
-  ].sort();
+  ].sort((a, b) => a.localeCompare(b, "en"));
   for (const domain of domains) {
     output.set(
       `${domain}.generated.ts`,

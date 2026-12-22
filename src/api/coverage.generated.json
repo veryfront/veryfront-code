@@ -1470,13 +1470,13 @@
     "module": "projects"
   },
   {
-    "operationId": "getFileVersion",
+    "operationId": "getFiles",
     "domain": "projects",
     "internal": false,
     "module": "projects"
   },
   {
-    "operationId": "getFiles",
+    "operationId": "getFileVersion",
     "domain": "projects",
     "internal": false,
     "module": "projects"
@@ -1968,16 +1968,16 @@
     "module": "identity-access"
   },
   {
-    "operationId": "listAccessNotifications",
-    "domain": "identity-access",
-    "internal": false,
-    "module": "identity-access"
-  },
-  {
     "operationId": "listAccessibleAgents",
     "domain": "agents",
     "internal": false,
     "module": "agents"
+  },
+  {
+    "operationId": "listAccessNotifications",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
   },
   {
     "operationId": "listAccountAgentAudienceCandidates",
@@ -2106,6 +2106,12 @@
     "module": "agents"
   },
   {
+    "operationId": "listAccounts",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "listAccountScimGroups",
     "domain": "identity-access",
     "internal": false,
@@ -2113,12 +2119,6 @@
   },
   {
     "operationId": "listAccountUsers",
-    "domain": "identity-access",
-    "internal": false,
-    "module": "identity-access"
-  },
-  {
-    "operationId": "listAccounts",
     "domain": "identity-access",
     "internal": false,
     "module": "identity-access"
@@ -2136,6 +2136,12 @@
     "module": "agents"
   },
   {
+    "operationId": "listAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "listAgentTemplates",
     "domain": "agents",
     "internal": false,
@@ -2143,12 +2149,6 @@
   },
   {
     "operationId": "listAgentToolReferences",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
-    "operationId": "listAgents",
     "domain": "agents",
     "internal": false,
     "module": "agents"
@@ -2178,19 +2178,25 @@
     "module": "projects"
   },
   {
+    "operationId": "listBranches",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
     "operationId": "listBranchFileChunks",
     "domain": "projects",
     "internal": false,
     "module": "projects"
   },
   {
-    "operationId": "listBranchFileVersions",
+    "operationId": "listBranchFiles",
     "domain": "projects",
     "internal": false,
     "module": "projects"
   },
   {
-    "operationId": "listBranchFiles",
+    "operationId": "listBranchFileVersions",
     "domain": "projects",
     "internal": false,
     "module": "projects"
@@ -2203,12 +2209,6 @@
   },
   {
     "operationId": "listBranchStatusChecks",
-    "domain": "projects",
-    "internal": false,
-    "module": "projects"
-  },
-  {
-    "operationId": "listBranches",
     "domain": "projects",
     "internal": false,
     "module": "projects"
@@ -2340,13 +2340,13 @@
     "module": "projects"
   },
   {
-    "operationId": "listEnvironmentVariables",
+    "operationId": "listEnvironments",
     "domain": "runtime",
     "internal": false,
     "module": "runtime"
   },
   {
-    "operationId": "listEnvironments",
+    "operationId": "listEnvironmentVariables",
     "domain": "runtime",
     "internal": false,
     "module": "runtime"
@@ -2382,13 +2382,13 @@
     "module": "integrations"
   },
   {
-    "operationId": "listFileVersions",
+    "operationId": "listFiles",
     "domain": "projects",
     "internal": false,
     "module": "projects"
   },
   {
-    "operationId": "listFiles",
+    "operationId": "listFileVersions",
     "domain": "projects",
     "internal": false,
     "module": "projects"
@@ -2400,13 +2400,13 @@
     "module": "identity-access"
   },
   {
-    "operationId": "listIntegrationTools",
+    "operationId": "listIntegrations",
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
   },
   {
-    "operationId": "listIntegrations",
+    "operationId": "listIntegrationTools",
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
@@ -2568,19 +2568,25 @@
     "module": "execution"
   },
   {
+    "operationId": "listProjects",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
     "operationId": "listProjectTemplates",
     "domain": "projects",
     "internal": false,
     "module": "projects"
   },
   {
-    "operationId": "listProjectTraceSpans",
+    "operationId": "listProjectTraces",
     "domain": "observability",
     "internal": false,
     "module": "observability"
   },
   {
-    "operationId": "listProjectTraces",
+    "operationId": "listProjectTraceSpans",
     "domain": "observability",
     "internal": false,
     "module": "observability"
@@ -2590,12 +2596,6 @@
     "domain": "execution",
     "internal": false,
     "module": "execution"
-  },
-  {
-    "operationId": "listProjects",
-    "domain": "projects",
-    "internal": false,
-    "module": "projects"
   },
   {
     "operationId": "listPrompts",
@@ -2658,13 +2658,13 @@
     "module": "execution"
   },
   {
-    "operationId": "listRunEventTypes",
+    "operationId": "listRunEvents",
     "domain": "execution",
     "internal": false,
     "module": "execution"
   },
   {
-    "operationId": "listRunEvents",
+    "operationId": "listRunEventTypes",
     "domain": "execution",
     "internal": false,
     "module": "execution"
@@ -2712,16 +2712,16 @@
     "module": "runtime"
   },
   {
-    "operationId": "listSandboxFiles",
-    "domain": "projects",
-    "internal": false,
-    "module": "projects"
-  },
-  {
     "operationId": "listSandboxes",
     "domain": "runtime",
     "internal": false,
     "module": "runtime"
+  },
+  {
+    "operationId": "listSandboxFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
   },
   {
     "operationId": "listScheduleAgentRunSummaries",

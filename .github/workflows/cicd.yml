@@ -267,8 +267,8 @@ jobs:
         if: ${{ matrix.check == 'typecheck' }}
         run: |
           deno task contracts:api:check
-          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts src/api/*.generated.ts src/api/client.test.ts
-          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
       # test:scripts is a local task; CI needs this focused generator lane.
       - name: Run Runs fixture generator regression tests
         if: ${{ matrix.check == 'typecheck' }}
