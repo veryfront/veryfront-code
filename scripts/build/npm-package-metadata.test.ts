@@ -7,6 +7,10 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  findDntDenoShimUses,
+  NPM_REAL_DENO_PATH_MODULES,
+} from "./npm-real-deno-paths.ts";
+import {
   BROWSER_SAFE_CLIENT_MODULES,
   BROWSER_SAFE_EXPORTS,
 } from "./browser-safe-exports.mjs";
@@ -946,7 +950,16 @@ describe("npm supply-chain policy", () => {
     assertStringIncludes(source, "CodeParser was not registered");
     assertStringIncludes(source, "getDeferredExtensionState(resolved)");
     assertStringIncludes(source, "await deferred.load(logger)");
-    assertStringIncludes(source, '"--node-modules-dir=auto"');
+    // Deno checks default to --node-modules-dir=auto; the suspended-core
+    // layout switches to manual so Deno does not re-resolve package.json.
+    assertStringIncludes(
+      source,
+      'let denoNodeModulesDir: "auto" | "manual" = "auto";',
+    );
+    assertStringIncludes(
+      source,
+      "`--node-modules-dir=${denoNodeModulesDir}`",
+    );
     assertStringIncludes(
       source,
       "Deno could not load the packed bundler extension",
@@ -977,7 +990,9 @@ describe("npm supply-chain policy", () => {
     assertStringIncludes(source, "template: 'ai-agent'");
     assertStringIncludes(source, "published ai-agent starter");
     assertStringIncludes(source, '"--no-hmr"');
-    assertStringIncludes(source, ">Assistant<");
+    // The starter resolves its agent at runtime, so the smoke checks the
+    // managed fallback title rather than a fixed agent name.
+    assertStringIncludes(source, 'data-vf-head="true"[^>]*>Chat<');
   });
 
   it("loads CLI command handlers after global routing decisions", async () => {
@@ -1139,50 +1154,45 @@ describe("npm supply-chain policy", () => {
   });
 
   it("keeps npm CLI agent workflow paths off the DNT Deno shim in real Deno", async () => {
-    const generatedFiles = [
-      "npm/esm/cli/commands/mcp/handler.js",
-      "npm/esm/cli/commands/lint/handler.js",
-      "npm/esm/cli/commands/test/handler.js",
-      "npm/esm/cli/commands/serve/split-mode.js",
-      "npm/esm/cli/shared/animation.js",
-      "npm/esm/cli/utils/write-run-result.js",
-      "npm/esm/src/platform/compat/stdin.js",
-      "npm/esm/src/platform/compat/process/lifecycle.js",
-    ];
+    // The generated npm/esm output only exists after `deno task build:npm`,
+    // so the build verifies it; this test pins that guard and its inputs.
+    const buildSource = await Deno.readTextFile(
+      new URL("build-npm-dnt.ts", import.meta.url),
+    );
+    assertStringIncludes(
+      buildSource,
+      'await verifyNpmRealDenoPaths("./npm/esm");',
+    );
 
-    for (const path of generatedFiles) {
-      const source = await Deno.readTextFile(path);
+    const directDenoApi =
+      /(^|[^.\w$])Deno\.(addSignalListener|stdin|stdout|Command|env|connect)\b/m;
+    for (const modulePath of NPM_REAL_DENO_PATH_MODULES) {
+      const sourcePath = modulePath.replace(/\.js$/, ".ts");
+      const source = await Deno.readTextFile(new URL(sourcePath, repoRoot));
       assertEquals(
-        source.includes("dntShim.Deno.addSignalListener"),
+        directDenoApi.test(source),
         false,
-        `${path} must use real globalThis.Deno for signal handlers`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.stdin"),
-        false,
-        `${path} must use real globalThis.Deno for stdin`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.stdout"),
-        false,
-        `${path} must use real globalThis.Deno for stdout`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.Command"),
-        false,
-        `${path} must use real globalThis.Deno or platform runCommand for subprocesses`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.env"),
-        false,
-        `${path} must use platform env helpers`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.connect"),
-        false,
-        `${path} must use real globalThis.Deno for TCP readiness checks`,
+        `${sourcePath} must not call Deno APIs that DNT rewrites to dntShim.Deno`,
       );
     }
+
+    assertEquals(
+      findDntDenoShimUses(
+        "handler.js",
+        "globalThis.Deno.addSignalListener('SIGINT', stop);",
+      ),
+      [],
+    );
+    assertEquals(
+      findDntDenoShimUses(
+        "handler.js",
+        "dntShim.Deno.addSignalListener('SIGINT', stop); dntShim.Deno.env.get('X');",
+      ),
+      [
+        "handler.js uses dntShim.Deno.addSignalListener; it must use real globalThis.Deno for signal handlers",
+        "handler.js uses dntShim.Deno.env; it must use platform env helpers",
+      ],
+    );
   });
 });
 
