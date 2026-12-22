@@ -47,6 +47,21 @@ describe("agent tool approval rules", () => {
     assertEquals(snapshotAgentToolApprovalRules(undefined, "agent"), undefined);
   });
 
+  // There is no default approver (inbox#5942): every rule names who decides its calls.
+  it("rejects a rule that names no approvers, naming the agent, the rule and the fix", () => {
+    for (const rule of [{ tools: ["transfer_*"] }, { destructive: true, stepUpSeconds: 60 }]) {
+      assertThrows(
+        () =>
+          snapshotAgentToolApprovalRules(
+            [{ tools: ["x"], approvers: [role("admin")] }, rule],
+            "payments",
+          ),
+        Error,
+        'Agent "payments" toolApproval[1] names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+      );
+    }
+  });
+
   it("matches tool names and * patterns", () => {
     assertEquals(toolNameMatches("transfer", "transfer"), true);
     assertEquals(toolNameMatches("transfer", "transfer_money"), false);
@@ -58,7 +73,10 @@ describe("agent tool approval rules", () => {
   });
 
   it("treats a tool as destructive unless it is marked read-only or not destructive", () => {
-    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    const rules = snapshotAgentToolApprovalRules([{
+      destructive: true,
+      approvers: [list("finance")],
+    }], "agent");
     assertEquals(agentToolApprovalPolicy(rules, { name: "t" }) !== undefined, true);
     assertEquals(
       agentToolApprovalPolicy(rules, { name: "t", annotations: { destructiveHint: true } }) !==
@@ -95,11 +113,11 @@ describe("agent tool approval rules", () => {
   it("describes the rules as plain data the agent definition accepts and the runtime reads back", () => {
     const described = describeAgentToolApprovalRules([
       { tools: ["transfer_*"], approvers: [list("finance")], stepUpSeconds: 300 },
-      { destructive: true },
+      { destructive: true, approvers: [list("finance")] },
     ], "agent");
     assertEquals(described, [
       { tools: ["transfer_*"], approvers: [{ kind: "list", name: "finance" }], stepUpSeconds: 300 },
-      { destructive: true },
+      { destructive: true, approvers: [list("finance")] },
     ]);
     const parsed = getRuntimeAgentMarkdownDefinitionSchema().parse({
       id: "agent",
@@ -179,7 +197,10 @@ describe("agent tool approval rules at the tool call", () => {
         return { ok: true };
       },
     });
-    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const rules = snapshotAgentToolApprovalRules([{
+      tools: ["transfer_*"],
+      approvers: [list("finance")],
+    }], "agent");
     const asked: ToolApprovalRequest[] = [];
     await assertRejects(() =>
       executeConfiguredTool(
@@ -212,7 +233,10 @@ describe("agent tool approval rules at the tool call", () => {
         return { ok: true };
       },
     });
-    const rules = snapshotAgentToolApprovalRules([{ tools: ["transfer_*"] }], "agent");
+    const rules = snapshotAgentToolApprovalRules([{
+      tools: ["transfer_*"],
+      approvers: [list("finance")],
+    }], "agent");
     const asked: ToolApprovalRequest[] = [];
     await executeConfiguredTool(
       "transfer_money",
@@ -245,7 +269,10 @@ describe("agent tool approval rules at the tool call", () => {
         return { ok: true };
       },
     });
-    const rules = snapshotAgentToolApprovalRules([{ tools: ["*"] }], "agent");
+    const rules = snapshotAgentToolApprovalRules(
+      [{ tools: ["*"], approvers: [list("finance")] }],
+      "agent",
+    );
     const asked: ToolApprovalRequest[] = [];
     const result = await executeConfiguredTool(
       "transfer_money",
@@ -289,7 +316,12 @@ describe("agent tool approval rules at the tool call", () => {
         undefined,
         undefined,
         undefined,
-        { toolApprovalRules: snapshotAgentToolApprovalRules([{ tools: ["*"] }], "agent") },
+        {
+          toolApprovalRules: snapshotAgentToolApprovalRules([{
+            tools: ["*"],
+            approvers: [list("finance")],
+          }], "agent"),
+        },
       )
     );
     assertEquals(ran, 0);
@@ -315,7 +347,10 @@ describe("agent tool approval rules at the tool call", () => {
       undefined,
       {
         toolApprovalRules: snapshotAgentToolApprovalRules(
-          [{ tools: ["transfer_*"] }, { destructive: true }],
+          [{ tools: ["transfer_*"], approvers: [list("finance")] }, {
+            destructive: true,
+            approvers: [list("finance")],
+          }],
           "agent",
         ),
       },
@@ -384,7 +419,10 @@ describe("agent tool approval rules at the tool call", () => {
     toolRegistryInternal.clearAll();
     let ran = 0;
     const asked: ToolApprovalRequest[] = [];
-    const rules = snapshotAgentToolApprovalRules([{ destructive: true }], "agent");
+    const rules = snapshotAgentToolApprovalRules([{
+      destructive: true,
+      approvers: [list("finance")],
+    }], "agent");
     const run = (annotations: Record<string, unknown> | undefined) =>
       executeConfiguredTool(
         "github__delete_repo",
@@ -410,7 +448,7 @@ describe("agent tool approval rules at the tool call", () => {
     toolRegistryInternal.clearAll();
     const asked: ToolApprovalRequest[] = [];
     const rules = snapshotAgentToolApprovalRules(
-      [{ tools: ["github__*"], stepUpSeconds: 300 }],
+      [{ tools: ["github__*"], approvers: [list("finance"), role("owner")], stepUpSeconds: 300 }],
       "agent",
     );
     const own = { approvers: [role("owner")] };
@@ -460,7 +498,7 @@ describe("agent tool approval rules at the tool call", () => {
     toolRegistryInternal.clearAll();
     const asked: ToolApprovalRequest[] = [];
     const rules = snapshotAgentToolApprovalRules(
-      [{ tools: ["transfer_*"], stepUpSeconds: 300 }],
+      [{ tools: ["transfer_*"], approvers: [list("finance")], stepUpSeconds: 300 }],
       "agent",
     );
     const own = { approvers: [list("finance")] };

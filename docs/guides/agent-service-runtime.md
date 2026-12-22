@@ -373,11 +373,13 @@ approval. Approval does not change which tools the agent lists. A gated
 tool's declared result also admits the refusal it returns when a checker
 denies the call.
 
-`approvalPolicy` is optional and takes `approvers`, `stepUpSeconds`, and
-`expiresInSeconds` with the same rules as a local tool's `approval`. Build
-approvers with `user()`, `role()`, or `list()` from `veryfront/tool`, or write
-the same objects in markdown frontmatter. Without `approvers`, anyone in the
-project who may decide approvals can approve. The checker sees
+`approvalPolicy` names who approves, and is required whenever `approval`
+gates calls: there is no default approver. It takes `approvers`,
+`stepUpSeconds`, and `expiresInSeconds` with the same rules as a local tool's
+`approval`. Build approvers with `user()`, `role()`, or `list()` from
+`veryfront/tool`, or write the same objects in markdown frontmatter. A gating
+`approval` without `approvalPolicy.approvers` fails when the server is
+configured, naming the server and the fix. The checker sees
 `Approve <tool> on <server>`.
 
 A gated call reaches the MCP server only after a checker approves it, and it

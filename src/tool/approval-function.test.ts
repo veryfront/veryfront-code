@@ -61,11 +61,25 @@ describe("approval function", () => {
     assertEquals(ran, [{ amount: 500 }, { amount: 2_000_000 }]);
   });
 
-  it("asks the project's approvers for 'required'", async () => {
-    const asked: ToolApprovalRequest[] = [];
-    const transfer = transferTool(() => "required", []);
-    await transfer.execute({ amount: 1 }, { requestToolApproval: approvingGate(asked) });
-    assertEquals(asked.map((request) => request.policy), [{}]);
+  // There is no default approver (inbox#5942): an answer that names nobody refuses the call.
+  it("refuses without asking when it answers 'required' or a policy that names no approvers", async () => {
+    const answers: ToolApprovalFunction[] = [
+      () => "required" as unknown as ToolApprovalStatus,
+      () => ({}) as unknown as ToolApprovalStatus,
+      () => ({ stepUpSeconds: 60 }) as unknown as ToolApprovalStatus,
+    ];
+    for (const decide of answers) {
+      const ran: Array<Record<string, unknown>> = [];
+      const asked: ToolApprovalRequest[] = [];
+      const result = await transferTool(decide, ran).execute({ amount: 1 }, {
+        requestToolApproval: approvingGate(asked),
+      });
+      assertEquals(
+        (result as { message?: string }).message,
+        "Nobody could be asked to approve the transfer_funds call: its approval policy named no approvers. It did not run.",
+      );
+      assertEquals([asked.length, ran.length], [0, 0]);
+    }
   });
 
   it("is a gated tool to hosts and wrappers, before any call", () => {
@@ -116,7 +130,10 @@ describe("approval function", () => {
         () => ({ approvers: ["finance"] }) as unknown as ToolApprovalStatus,
         "its approval policy gave no valid answer.",
       ],
-      [() => ({ stepUpSeconds: -1 }), "its approval policy gave no valid answer."],
+      [
+        () => ({ stepUpSeconds: -1 }) as unknown as ToolApprovalStatus,
+        "its approval policy gave no valid answer.",
+      ],
       [
         () => ({ quorum: 2 }) as unknown as ToolApprovalStatus,
         "its approval policy gave no valid answer.",
@@ -155,7 +172,7 @@ describe("approval function", () => {
     const transfer = transferTool((context) => {
       seen.push(context);
       context.input.amount = 1;
-      return "required";
+      return { approvers: [list("finance")] };
     }, ran);
     const controller = new AbortController();
     await transfer.execute({ amount: 2_000_000 }, {
@@ -193,7 +210,7 @@ describe("approval function", () => {
   it("asks once when a host definition gates it too", async () => {
     const ran: Array<Record<string, unknown>> = [];
     const asked: ToolApprovalRequest[] = [];
-    const inner = transferTool(() => "required", ran);
+    const inner = transferTool(() => ({ approvers: [role("admin")] }), ran);
     const definitions = {
       transfer: {
         description: "Transfer funds",

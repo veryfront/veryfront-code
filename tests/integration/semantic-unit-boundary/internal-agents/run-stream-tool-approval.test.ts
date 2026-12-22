@@ -6,7 +6,7 @@ import { assertEquals, assertNotEquals, assertStringIncludes } from "#veryfront/
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { agent as createAgent } from "#veryfront/agent";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
-import { tool } from "#veryfront/tool";
+import { role, tool } from "#veryfront/tool";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
   createRuntimeAgentStreamResponse,
@@ -48,7 +48,7 @@ async function runGatedTool(
   const transfer = tool({
     id: "transfer-payment",
     description: "Move money",
-    approval: { expiresInSeconds: 3600 },
+    approval: { approvers: [role("admin")], expiresInSeconds: 3600 },
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: () => {
       transfers += 1;
