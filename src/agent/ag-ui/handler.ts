@@ -1120,6 +1120,13 @@ async function createAgUiInjectedToolsStreamResponse(
 
 /** Options accepted by AG-UI handler. */
 export interface AgUiHandlerOptions {
+  /**
+   * Authorize a cloned application request before agent lookup or execution,
+   * including agent checks and isolated API routes. Return true to continue,
+   * false for HTTP 401, or a Response to stop with a custom response.
+   * Exceptions stop the request. Omit this option to accept callers by default.
+   */
+  authorize?: (request: Request) => boolean | Response | Promise<boolean | Response>;
   context?:
     | Record<string, unknown>
     | ((request: Request) => Record<string, unknown> | Promise<Record<string, unknown>>);
@@ -1299,14 +1306,26 @@ export function createAgUiHandler(
     const request = extractRequest(requestOrCtx);
     const applicationRequest = createApplicationRequest(request);
 
+    const config = typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
+        "agent" in agentIdOrConfig
+      ? mergeConfig(agentIdOrConfig as AgUiHandlerConfigWithAgent, options)
+      : undefined;
+    const requestOptions = config ?? options;
+    if (requestOptions?.authorize) {
+      try {
+        const authorized = await requestOptions.authorize(applicationRequest.clone());
+        if (isResponseLike(authorized)) return authorized;
+        if (authorized !== true) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
+      } catch (error) {
+        return createAgUiRequestErrorResponse(error);
+      }
+    }
+
     let agent: Agent | undefined;
 
-    if (
-      typeof agentIdOrConfig === "object" &&
-      agentIdOrConfig !== null &&
-      "agent" in agentIdOrConfig
-    ) {
-      const config = mergeConfig(agentIdOrConfig as AgUiHandlerConfigWithAgent, options);
+    if (config) {
       agent = config.agent;
       options = config;
     } else if (typeof agentIdOrConfig === "string") {

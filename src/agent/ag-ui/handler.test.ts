@@ -318,6 +318,76 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(await missing.json(), { error: AGENT_NOT_FOUND_RESPONSE_ERROR });
   });
 
+  for (const credential of [undefined, "Bearer invalid"]) {
+    it(`rejects ${credential ?? "missing"} credentials before running the agent`, async () => {
+      const testAgent = createTestAgent();
+      let contextCalls = 0;
+      const handler = createAgUiHandler({
+        agent: testAgent.agent,
+        authorize: (request: Request) => request.headers.get("authorization") === "Bearer valid",
+        context: () => {
+          contextCalls++;
+          return {};
+        },
+      });
+      const request = agUiRequest();
+      if (credential) request.headers.set("authorization", credential);
+      const response = await handler(request);
+      assertEquals(response.status, 401);
+      assertEquals(contextCalls, 0);
+      assertEquals(testAgent.clearMemoryCalls, 0);
+      assertEquals(testAgent.capturedMessages.length, 0);
+    });
+  }
+
+  it("allows an asynchronously authorized request and preserves its body", async () => {
+    const testAgent = createTestAgent();
+    let authorizations = 0;
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: async (request: Request) => {
+        authorizations++;
+        await request.json();
+        return request.headers.get("authorization") === "Bearer valid";
+      },
+    });
+    const request = agUiRequest();
+    request.headers.set("authorization", "Bearer valid");
+    const response = await handler(request);
+    assertEquals(response.status, 200);
+    assertStringIncludes(await response.text(), "hello from runtime");
+    assertEquals(testAgent.capturedMessages.length, 1);
+    assertEquals(authorizations, 1);
+  });
+
+  it("returns an authorization Response unchanged without resolving an agent", async () => {
+    const rejection = new Response("Sign in", { status: 403, headers: { "x-auth": "required" } });
+    const handler = createAgUiHandler("missing-auth-agent", { authorize: () => rejection });
+    assertEquals(await handler(agUiRequest()), rejection);
+  });
+
+  it("fails closed when authorization throws", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: () => {
+        throw new Error("synthetic auth failure");
+      },
+    });
+    const response = await handler(agUiRequest());
+    assertEquals(response.status, 500);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("authorizes agent checks before resolving an agent", async () => {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { [AGENT_CHECK_HEADER]: "1" },
+    });
+    const handler = createAgUiHandler("missing-auth-agent", { authorize: () => false });
+    assertEquals((await handler(request)).status, 401);
+  });
+
   it("streams AG-UI events from a direct agent instance", async () => {
     const testAgent = createTestAgent();
     const handler = createAgUiHandler({
