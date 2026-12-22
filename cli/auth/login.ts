@@ -1,3 +1,4 @@
+import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { cliLogger, exitProcess } from "#cli/utils";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { deleteToken, deleteTokenRejectedBy, getTokenLocation, saveToken } from "./token-store.ts";
@@ -927,6 +928,7 @@ export async function login(
   }
 
   if (authMethod === "device") {
+    trustOperatorConfiguredVeryfrontApiOrigins();
     const { requestDeviceLogin } = await import("./device-login.ts");
     const token = await requestDeviceLogin(getApiUrl(env), {
       transport: validationOptions.transport,
