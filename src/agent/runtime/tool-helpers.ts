@@ -955,6 +955,8 @@ async function executeConfiguredToolImplementation(
     frameworkLocalTools?: Record<string, Tool>;
     /** The agent's tool approval rules (`AgentConfig.toolApproval`). */
     toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
+    /** Hosted catalog fallback when the runtime credential cannot discover integrations. */
+    forwardedRemoteToolDefinitions?: ToolDefinition[];
   },
 ): Promise<unknown> {
   const ownershipCheck = assertExecutionOwnership();
@@ -1042,7 +1044,10 @@ async function executeConfiguredToolImplementation(
         definitions = await source.listTools(context);
       } else if (parseRegisteredMcpServerToolName(toolName)) {
         const discovery = await getRemoteIntegrationToolDiscoveryWithEvidence(context);
-        definitions = discovery.status === "ok" ? discovery.tools : [];
+        definitions = [
+          ...(discovery.status === "ok" ? discovery.tools : []),
+          ...(options?.forwardedRemoteToolDefinitions ?? []),
+        ];
       } else return;
       const definitionNamed = (name: string) => {
         for (let index = 0; index < definitions.length; index++) {

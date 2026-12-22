@@ -615,9 +615,12 @@ describe("tool-helpers", () => {
           approved: true,
           dispatch: true,
         },
-      ]
+      ].flatMap((scenario) => [
+        { ...scenario, forwarded: false },
+        { ...scenario, forwarded: true },
+      ])
     ) {
-      it(`enforces registered server approval: ${scenario.name}`, async () => {
+      it(`enforces registered server approval: ${scenario.name}, forwarded=${scenario.forwarded}`, async () => {
         const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
         const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
         const requests: { toolName: string; mcpServerId?: string }[] = [];
@@ -625,20 +628,23 @@ describe("tool-helpers", () => {
         try {
           Deno.env.set("VERYFRONT_API_URL", "https://api.test");
           Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
+          const definition = {
+            name: "tracker__close_issue",
+            description: "Close a test issue",
+            parameters: { type: "object", properties: {} },
+            registeredMcpServer: {
+              id: "44444444-4444-4444-8444-444444444444",
+              approvalRequired: scenario.required,
+            },
+          };
           const invoke = () =>
             withMockFetch((input, init) => {
               const request = input instanceof Request ? input : new Request(input, init);
               if (request.method === "GET") {
                 return Promise.resolve(Response.json({
-                  tools: [{
-                    name: "tracker__close_issue",
-                    description: "Close a test issue",
-                    inputSchema: { type: "object", properties: {} },
-                    registeredMcpServer: {
-                      id: "44444444-4444-4444-8444-444444444444",
-                      approvalRequired: scenario.required,
-                    },
-                  }],
+                  tools: scenario.forwarded
+                    ? []
+                    : [{ ...definition, inputSchema: definition.parameters }],
                 }));
               }
               dispatched = true;
@@ -668,11 +674,17 @@ describe("tool-helpers", () => {
                 ["tracker__close_issue"],
                 undefined,
                 undefined,
-                scenario.name === "combined agent rule"
-                  ? {
-                    toolApprovalRules: [{ tools: ["tracker__close_issue"], policy: { quorum: 1 } }],
-                  }
-                  : undefined,
+                {
+                  ...(scenario.forwarded ? { forwardedRemoteToolDefinitions: [definition] } : {}),
+                  ...(scenario.name === "combined agent rule"
+                    ? {
+                      toolApprovalRules: [{
+                        tools: ["tracker__close_issue"],
+                        policy: { quorum: 1 },
+                      }],
+                    }
+                    : {}),
+                },
               ));
           if (scenario.channel || !scenario.required) await invoke();
           else await assertRejects(invoke, Error, "no approval channel");
