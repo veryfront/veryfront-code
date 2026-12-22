@@ -173,15 +173,14 @@ describe("release agent sharing manifest", () => {
   });
 
   it("withholds evidence for barrel duplicates and registry-only inline agents", async () => {
-    for (
-      const files of [
-        { "agents/index.ts": 'export { default } from "./sales.ts";' },
-        {
-          "agents/inline.ts": `import { agent } from "veryfront/agent";
+    const layouts: Record<string, string>[] = [
+      { "agents/index.ts": 'export { default } from "./sales.ts";' },
+      {
+        "agents/inline.ts": `import { agent } from "veryfront/agent";
         agent({ id: "inline", system: "Inline." });`,
-        },
-      ]
-    ) {
+      },
+    ];
+    for (const files of layouts) {
       agentRegistry.clear();
       const deps = await discoverRelease(files);
       assertEquals(
