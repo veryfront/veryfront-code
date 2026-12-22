@@ -20,15 +20,8 @@ export default tool({
   async execute({ spreadsheetId, ranges }, context) {
     const userId = requireUserIdFromContext(context);
     const client = createSheetsClient(userId);
-    const valueRanges = await client.readRanges(spreadsheetId, ranges);
-
-    return {
-      valueRanges: valueRanges.map(({ range, values }) => ({
-        range,
-        values,
-        rowCount: values.length,
-        columnCount: values[0]?.length ?? 0,
-      })),
-    };
+    // Rows keep Google's shape: trailing empty cells are omitted, so row
+    // lengths can differ within one range.
+    return { valueRanges: await client.readRanges(spreadsheetId, ranges) };
   },
 });
