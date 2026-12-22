@@ -81,11 +81,13 @@ export function createRunCredentialVault(options: {
     },
     signalFor(context: ExecutorOperationContext): AbortSignal {
       return vault.withCredentials(context, () => {
-        const remaining = Math.min(expiresAt, context.deadline) - now();
-        if (!finite(remaining) || remaining <= 0) {
+        const time = now();
+        if (!finite(time) || time >= expiresAt) {
           close();
           throw new Error("Run credentials unavailable");
         }
+        const remaining = Math.min(expiresAt, context.deadline) - time;
+        if (remaining <= 0) throw new Error("Run credentials unavailable");
         return AbortSignal.any([
           revocation.signal,
           context.signal,

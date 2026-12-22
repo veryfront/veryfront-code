@@ -143,6 +143,65 @@ describe("host run credential vault", () => {
     assertThrows(() => vault.signalFor({ ...context, binding: { ...binding, generation: 2 } }));
     vault.close();
   });
+  it("keeps sibling operations alive when a call expires between clock reads", () => {
+    let time = 100;
+    let advance = false;
+    const vault = createRunCredentialVault({
+      binding,
+      credentials,
+      expiresAtMs: 1000,
+      signal: new AbortController().signal,
+      now: () => advance ? time++ : time,
+    });
+    const context = { binding, signal: new AbortController().signal, deadline: 900 };
+    try {
+      const sibling = vault.signalFor(context);
+      time = 199;
+      advance = true;
+      assertThrows(
+        () => vault.signalFor({ ...context, deadline: 200 }),
+        Error,
+        "Run credentials unavailable",
+      );
+      assertEquals(sibling.aborted, false);
+      assertEquals(vault.withCredentials(context, (value) => value.eventToken), "test-event");
+    } finally {
+      vault.close();
+    }
+  });
+  it("revokes sibling operations when expiry or an invalid clock occurs between reads", () => {
+    for (const secondRead of [1000, NaN]) {
+      let time = 100;
+      let advance = false;
+      const vault = createRunCredentialVault({
+        binding,
+        credentials,
+        expiresAtMs: 1000,
+        signal: new AbortController().signal,
+        now: () => {
+          const current = time;
+          if (advance) time = secondRead;
+          return current;
+        },
+      });
+      const context = { binding, signal: new AbortController().signal, deadline: 900 };
+      try {
+        const sibling = vault.signalFor(context);
+        advance = true;
+        assertThrows(() => vault.signalFor(context), Error, "Run credentials unavailable");
+        assertEquals(sibling.aborted, true);
+        time = 100;
+        advance = false;
+        assertThrows(
+          () => vault.withCredentials(context, () => "leak"),
+          Error,
+          "Run credentials unavailable",
+        );
+      } finally {
+        vault.close();
+      }
+    }
+  });
   it("rejects invalid admission data without including credentials in errors", () => {
     const owner = new AbortController();
     const options = {
