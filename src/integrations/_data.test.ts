@@ -1661,12 +1661,23 @@ describe("integration endpoint specs", () => {
     assertEquals(
       getLocalToolIds("sentry", endpointTools).sort(),
       [
+        "add_comment",
+        "get_event",
         "get_issue",
         "get_latest_event",
+        "get_release",
+        "list_activity",
+        "list_comments",
+        "list_events",
         "list_issues",
         "list_organizations",
         "list_projects",
+        "list_releases",
+        "list_suspect_commits",
+        "list_tag_values",
         "resolve_issue",
+        "search_events",
+        "update_issue",
       ],
     );
 

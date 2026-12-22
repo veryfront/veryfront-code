@@ -160,10 +160,15 @@ function getRequiredOrg(): string {
   );
 }
 
-async function sentryFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function sentryFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<T> {
   const authToken = getApiKey();
   if (!authToken) {
-    throw new Error("Not authenticated with Sentry. Please set SENTRY_AUTH_TOKEN.");
+    throw new Error(
+      "Not authenticated with Sentry. Please set SENTRY_AUTH_TOKEN.",
+    );
   }
 
   const response = await fetch(`${SENTRY_API_BASE_URL}${endpoint}`, {
@@ -178,7 +183,8 @@ async function sentryFetch<T>(endpoint: string, options: RequestInit = {}): Prom
   if (!response.ok) {
     const error: { detail?: string } = await response.json().catch(() => ({}));
     throw new Error(
-      error.detail ?? `Sentry API error: ${response.status} ${response.statusText}`,
+      error.detail ??
+        `Sentry API error: ${response.status} ${response.statusText}`,
     );
   }
 
@@ -216,7 +222,9 @@ export function listIssues(
   if (options.sort) params.append("sort", options.sort);
   if (options.limit) params.append("limit", options.limit.toString());
 
-  return sentryFetch<Issue[]>(`/organizations/${org}/issues/?${params.toString()}`);
+  return sentryFetch<Issue[]>(
+    `/organizations/${org}/issues/?${params.toString()}`,
+  );
 }
 
 export function getIssue(issueId: string): Promise<Issue> {
@@ -230,7 +238,37 @@ export function resolveIssue(issueId: string): Promise<Issue> {
   });
 }
 
-export function listEvents(issueId: string, limit: number = 10): Promise<Event[]> {
+export function listEvents(
+  issueId: string,
+  limit: number = 10,
+): Promise<Event[]> {
   const params = new URLSearchParams({ limit: limit.toString() });
-  return sentryFetch<Event[]>(`/issues/${issueId}/events/?${params.toString()}`);
+  return sentryFetch<Event[]>(
+    `/issues/${issueId}/events/?${params.toString()}`,
+  );
+}
+
+/** Execute an incident response request within the configured organization. */
+export function incidentRequest<T>(
+  path: string[],
+  query: Record<string, string | number | boolean | string[] | undefined> = {},
+  method: "GET" | "PUT" | "POST" = "GET",
+  body?: Record<string, unknown>,
+): Promise<T> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      params.append(key, String(item));
+    }
+  }
+  const endpoint = "/" + path.map(encodeURIComponent).join("/") + "/";
+  return sentryFetch<T>(endpoint + (params.size ? `?${params}` : ""), {
+    method,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+export function defaultOrganization(): string {
+  return getRequiredOrg();
 }

@@ -79,7 +79,8 @@
     "notes": [
       "The connection requests org:read, project:read, event:read and event:write. event:write is only needed by the tools that update issues.",
       "Set SENTRY_ORG to default the organization slug the tools use.",
-      "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only."
+      "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+      "Incident response tools read events, comments, activity, tag values, suspect commits and releases. Update Issue and Add Comment use event:write. Release creation and deletion are not included."
     ],
     "documentation": "https://docs.sentry.io/api/auth/"
   },
@@ -109,7 +110,8 @@
             "description": "Pagination cursor"
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "sentry__list_projects",
@@ -132,7 +134,8 @@
             "description": "Pagination cursor"
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "sentry__list_issues",
@@ -176,7 +179,8 @@
             "description": "Pagination cursor"
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "sentry__get_issue",
@@ -205,7 +209,8 @@
             "description": "Optional response sections to collapse"
           }
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "sentry__resolve_issue",
@@ -240,7 +245,8 @@
             "description": "Optional Sentry status details"
           }
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "sentry__get_latest_event",
@@ -262,6 +268,539 @@
             "in": "path",
             "description": "Sentry issue ID",
             "required": true
+          }
+        }
+      },
+      "kind": "read"
+    },
+    {
+      "id": "sentry__update_issue",
+      "name": "Update Issue",
+      "description": "Update Issue in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          }
+        },
+        "body": {
+          "assignedTo": {
+            "type": "string",
+            "description": "Assignee as user:<id>, team:<id> or email"
+          },
+          "priority": {
+            "type": "string",
+            "description": "Issue priority",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            }
+          },
+          "status": {
+            "type": "string",
+            "description": "Issue status",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "resolved",
+                "unresolved",
+                "ignored",
+                "resolvedInNextRelease",
+                "muted"
+              ]
+            }
+          },
+          "substatus": {
+            "type": "string",
+            "description": "Archive or escalation substatus",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "archived_until_escalating",
+                "archived_until_condition_met",
+                "archived_forever",
+                "escalating",
+                "ongoing",
+                "regressed",
+                "new"
+              ]
+            }
+          },
+          "statusDetails": {
+            "type": "object",
+            "description": "Resolution or ignore conditions, such as ignoreDuration in minutes"
+          },
+          "snoozeDuration": {
+            "type": "number",
+            "description": "Snooze duration in minutes"
+          },
+          "hasSeen": {
+            "type": "boolean",
+            "description": "Mark as seen or unseen"
+          },
+          "isBookmarked": {
+            "type": "boolean",
+            "description": "Bookmark or remove bookmark"
+          },
+          "isSubscribed": {
+            "type": "boolean",
+            "description": "Subscribe or unsubscribe"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__add_comment",
+      "name": "Add Comment",
+      "description": "Add Comment in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          }
+        },
+        "body": {
+          "text": {
+            "type": "string",
+            "description": "Comment text in Markdown",
+            "required": true
+          },
+          "mentions": {
+            "type": "array",
+            "description": "Users or teams to mention, as user:<id> or team:<id>",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_comments",
+      "name": "List Comments",
+      "description": "List Comments in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_activity",
+      "name": "List Activity",
+      "description": "List Activity in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/activities/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_events",
+      "name": "List Events",
+      "description": "List Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          },
+          "query": {
+            "type": "string",
+            "description": "Sentry search query",
+            "in": "query"
+          },
+          "environment": {
+            "type": "string[]",
+            "description": "Environment names",
+            "in": "query"
+          },
+          "statsPeriod": {
+            "type": "string",
+            "description": "Relative time range, for example 24h",
+            "in": "query"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start timestamp (ISO 8601)",
+            "in": "query"
+          },
+          "end": {
+            "type": "string",
+            "description": "End timestamp (ISO 8601)",
+            "in": "query"
+          },
+          "full": {
+            "type": "boolean",
+            "description": "Include full event details",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__get_event",
+      "name": "Get Event",
+      "description": "Get Event in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/{eventId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Event ID, latest, oldest or recommended",
+            "in": "path",
+            "required": true
+          },
+          "environment": {
+            "type": "string[]",
+            "description": "Environment names",
+            "in": "query"
+          },
+          "statsPeriod": {
+            "type": "string",
+            "description": "Relative time range, for example 24h",
+            "in": "query"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start timestamp (ISO 8601)",
+            "in": "query"
+          },
+          "end": {
+            "type": "string",
+            "description": "End timestamp (ISO 8601)",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_suspect_commits",
+      "name": "List Suspect Commits",
+      "description": "List Suspect Commits in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/projects/{organizationSlug}/{projectSlug}/events/{eventId}/committers/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "projectSlug": {
+            "type": "string",
+            "description": "Sentry project slug",
+            "in": "path",
+            "required": true
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Sentry event ID",
+            "in": "path",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_tag_values",
+      "name": "List Tag Values",
+      "description": "List Tag Values in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/tags/{key}/values/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Sentry issue ID",
+            "in": "path",
+            "required": true
+          },
+          "key": {
+            "type": "string",
+            "description": "Tag key, for example browser, release, user or environment",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__list_releases",
+      "name": "List Releases",
+      "description": "List Releases in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          },
+          "query": {
+            "type": "string",
+            "description": "Release search query",
+            "in": "query"
+          },
+          "project": {
+            "type": "string[]",
+            "description": "Numeric project IDs",
+            "in": "query"
+          },
+          "environment": {
+            "type": "string[]",
+            "description": "Environment names",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__get_release",
+      "name": "Get Release",
+      "description": "Get Release in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/{version}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "version": {
+            "type": "string",
+            "description": "Release version",
+            "in": "path",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "sentry__search_events",
+      "name": "Search Events",
+      "description": "Search Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "description": "Sentry organization slug",
+            "in": "path",
+            "required": true
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor",
+            "in": "query"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum results to return",
+            "in": "query"
+          },
+          "query": {
+            "type": "string",
+            "description": "Sentry search query",
+            "in": "query"
+          },
+          "environment": {
+            "type": "string[]",
+            "description": "Environment names",
+            "in": "query"
+          },
+          "statsPeriod": {
+            "type": "string",
+            "description": "Relative time range, for example 24h",
+            "in": "query"
+          },
+          "start": {
+            "type": "string",
+            "description": "Start timestamp (ISO 8601)",
+            "in": "query"
+          },
+          "end": {
+            "type": "string",
+            "description": "End timestamp (ISO 8601)",
+            "in": "query"
+          },
+          "field": {
+            "type": "string[]",
+            "description": "Columns or aggregates, for example title and count()",
+            "in": "query",
+            "required": true
+          },
+          "project": {
+            "type": "string[]",
+            "description": "Numeric project IDs",
+            "in": "query"
+          },
+          "sort": {
+            "type": "string[]",
+            "description": "Columns to sort by",
+            "in": "query"
           }
         }
       }
