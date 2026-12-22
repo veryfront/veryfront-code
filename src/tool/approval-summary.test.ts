@@ -21,8 +21,11 @@ function transferTool(summary: unknown) {
   });
 }
 
-/** The title the input request gate sends for one call. */
-async function askedTitle(input: Record<string, unknown>, summary?: string): Promise<unknown> {
+/** The input request the gate sends for one call. */
+async function askedRequest(
+  input: Record<string, unknown>,
+  summary?: string,
+): Promise<Record<string, unknown> | undefined> {
   let body: Record<string, unknown> | undefined;
   const gate = createInputRequestApprovalGate({
     apiUrl: "http://api.test",
@@ -46,10 +49,23 @@ async function askedTitle(input: Record<string, unknown>, summary?: string): Pro
     input,
     policy: summary === undefined ? {} : { summary },
   });
-  return body?.title;
+  return body;
+}
+
+async function askedTitle(input: Record<string, unknown>, summary?: string): Promise<unknown> {
+  return (await askedRequest(input, summary))?.title;
 }
 
 describe("tool approval summary", () => {
+  it("sends the filled summary as structured metadata without changing the tool arguments", async () => {
+    const input = { amount: 120, currency: "USD", recipient: "Acme Ltd" };
+    const body = await askedRequest(input, SUMMARY);
+    assertEquals(body?.metadata, { approval_summary: "Transfer 120 USD to Acme Ltd" });
+    assertEquals(body?.tool_call, { name: "transfer_funds", arguments: input });
+    assertEquals((await askedRequest(input))?.metadata, undefined);
+    assertEquals((await askedRequest({ amount: 120 }, SUMMARY))?.metadata, undefined);
+  });
+
   it("titles the approval with the tool's summary, filled from the call's arguments", async () => {
     assertEquals(
       await askedTitle({ amount: 120, currency: "USD", recipient: "Acme Ltd" }, SUMMARY),
