@@ -925,16 +925,18 @@ testSuite("ProjectWorker - route console forwarding", () => {
       handleMessage(message: unknown): void;
       pending: Map<string, { consoleLogger: Logger }>;
     };
-    internals.pending.set("active", {
-      consoleLogger: {
-        info: (message: string) => records.push(message),
-        warn: (message: string) => records.push(message),
-        error: (message: string) => records.push(message),
-        debug: () => {
-          throw new Error("disabled debug reached logger");
-        },
-      } as Logger,
-    });
+    const consoleLogger: Logger = {
+      info: (message: string) => records.push(message),
+      warn: (message: string) => records.push(message),
+      error: (message: string) => records.push(message),
+      debug: () => {
+        throw new Error("disabled debug reached logger");
+      },
+      time: (_label, fn) => fn(),
+      child: () => consoleLogger,
+      component: () => consoleLogger,
+    };
+    internals.pending.set("active", { consoleLogger });
     const message = { type: "route-console", id: "active", level: "info", message: "valid" };
     for (
       const invalid of [
