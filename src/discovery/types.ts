@@ -21,6 +21,8 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
  * Context for file discovery operations
  */
 export interface FileDiscoveryContext {
+  /** Report incomplete scans while retaining successful discovery results. */
+  onReadError?: (file: string, error: unknown) => void;
   platform: Platform;
   fsAdapter?: FileSystemAdapter;
   /** Stable project or source-snapshot identity for transpiled module reuse. */
