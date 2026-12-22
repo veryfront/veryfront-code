@@ -209,7 +209,13 @@ export async function chooseCloudProject(
   }
   await persistProjectLink(projectDir, config, project);
   await saveSharedProjectAssociation(projectDir, project.slug, config.apiUrl);
-  await clearSavedLocalServiceLayer(projectDir);
+  // The project is linked now; a .env the cleanup cannot read or write must
+  // not turn that into a failed setup.
+  await clearSavedLocalServiceLayer(projectDir).catch(() => {
+    console.log(
+      `  Could not update .env. Remove ${SAVED_LOCAL_SERVICE_LAYER} from it if present to use Cloud.`,
+    );
+  });
   if (!options.quiet) {
     console.log(
       `  ✓ Linked local project to cloud project ${project.slug}. npm run dev syncs source automatically; veryfront push syncs without starting dev.`,

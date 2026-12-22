@@ -658,3 +658,39 @@ it("choosing Cloud after own key over a blank service layer turns Cloud back on"
     _resetEnvironmentConfig();
   }
 });
+
+it("still links Cloud when .env holds syntax the cleanup cannot parse", async () => {
+  const printed: string[] = [];
+  const originalLog = console.log;
+  console.log = (...args: unknown[]) => void printed.push(args.map(String).join(" "));
+  try {
+    await withCloudSetup(async (directory) => {
+      const content = "// a comment the runtime loader accepts\nVERYFRONT_SERVICE_LAYER=local\n";
+      await Deno.writeTextFile(`${directory}/.env`, content);
+      await withMockFetch(
+        (() =>
+          Promise.resolve(Response.json({ id: "cloud-new" }, { status: 201 }))) as typeof fetch,
+        async () => {
+          const answers: Record<string, string> = {
+            "How should your agent get a model?": "cloud",
+            "Choose a cloud project:": "new",
+          };
+          const choice = await chooseCloudProject(
+            directory,
+            (question) => Promise.resolve(answers[question] ?? null),
+            { quiet: true },
+          );
+          assertEquals(choice, "linked");
+        },
+      );
+      assertEquals(await Deno.readTextFile(`${directory}/.env`), content);
+      assertEquals((await readProjectLink(directory))?.projectId, "cloud-new");
+      assert(
+        printed.some((line) => line.includes("VERYFRONT_SERVICE_LAYER=local")),
+        printed.join("\n"),
+      );
+    });
+  } finally {
+    console.log = originalLog;
+  }
+});
