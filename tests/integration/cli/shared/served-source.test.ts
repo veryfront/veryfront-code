@@ -1,7 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { waitForServedSource } from "./deploy-project.ts";
+import { waitForServedSource } from "../../../../cli/shared/deployment/deploy-project.ts";
 
 const target = {
   projectSlug: "source-match",
@@ -26,6 +26,28 @@ function servePinnedSource() {
 }
 
 describe("served source reconciliation", () => {
+  for (const failure of ["unavailable", "rejected"] as const) {
+    it(`confirms recovered pinned source after a ${failure} read`, async () => {
+      let reads = 0;
+      const result = await withMockFetch(servePinnedSource, () =>
+        waitForServedSource(target, beforePins, {
+          timeoutMs: 100,
+          pollIntervalMs: 1,
+          refreshExpectedSnapshot: () => {
+            reads++;
+            if (reads === 1) {
+              return failure === "rejected"
+                ? Promise.reject(new Error("branch read unavailable"))
+                : Promise.resolve(undefined);
+            }
+            return Promise.resolve(afterPins);
+          },
+        }));
+      assertEquals(result, "confirmed");
+      assertEquals(reads, 2);
+    });
+  }
+
   it("confirms a refreshed receipt-validated fingerprint", async () => {
     let reads = 0;
     const result = await withMockFetch(

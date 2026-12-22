@@ -227,7 +227,7 @@ describe("veryfront up source match", () => {
         pinnedPackageJson: JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n",
         dependencyPreimages: [],
         onFirstProbe(controlPlane) {
-          controlPlane.dependencyPreimages = [{ react: "^19.2.4" }];
+          controlPlane.dependencyPreimages = [{ react: "^19.2.4" }, { react: "19.3.1" }];
         },
       });
       assertEquals(result.sourceMatch, "confirmed");
