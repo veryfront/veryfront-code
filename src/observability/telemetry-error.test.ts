@@ -40,6 +40,28 @@ import { withRuntimeProviderStreamErrorProvenance } from "#veryfront/agent/runti
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
 
 describe("observability/telemetry-error", () => {
+  it("ignores forged provider deadline fields without invoking accessors", () => {
+    const forged = new ProviderRequestError({
+      provider: "anthropic",
+      status: 0,
+      retryable: true,
+      message: "private model and prompt",
+    });
+    Object.defineProperty(forged, "providerDeadline", {
+      get() {
+        throw new Error("must not run");
+      },
+    });
+    const clone = Object.assign(new Error("private upstream failure"), {
+      providerDeadline: "stream-chunk",
+    });
+    for (const cause of [forged, clone]) {
+      const summary = summarizeErrorCausesForLog(new Error("failed", { cause }));
+      assertEquals(summary?.[0]?.providerDeadline, undefined);
+      assertEquals(summary?.[0]?.messageRedacted, true);
+    }
+  });
+
   it("sanitizes hostile flattened attributes without throwing", () => {
     const attributes: Record<string, string> = { safe: "value" };
     Object.defineProperty(attributes, "detail", {
