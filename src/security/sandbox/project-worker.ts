@@ -10,7 +10,13 @@
 
 import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
 import type { Logger } from "#veryfront/utils/logger/logger.ts";
-import { WORKER_CONSOLE_MESSAGE_LIMIT, WorkerConsoleBudget } from "./worker-console.ts";
+import {
+  getWorkerConsoleLevelMask,
+  isWorkerConsoleLevelEnabled,
+  WORKER_CONSOLE_LIMIT_MESSAGE,
+  WORKER_CONSOLE_MESSAGE_LIMIT,
+  WorkerConsoleBudget,
+} from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
 import { getActiveTraceparent, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { validateIsolatedSsrRendererModuleUrl } from "#veryfront/extensions/rendering/index.ts";
@@ -901,7 +907,14 @@ export class ProjectWorker {
           this.pending.set(requestId, entry);
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
-            this.postToWorker(request);
+            this.postToWorker(
+              isRouteRequest(request)
+                ? {
+                  ...request,
+                  consoleLevelMask: entry.consoleLogger ? getWorkerConsoleLevelMask() : 0,
+                }
+                : request,
+            );
           } catch {
             clearTimeout(timer);
             this.pending.delete(requestId);
@@ -1411,7 +1424,16 @@ export class ProjectWorker {
       ) return;
       const pending = this.pending.get(id);
       const requestLogger = pending?.consoleLogger;
-      if (!requestLogger || !consoleBudget.take(pending?.consoleProject ?? this.projectId)) return;
+      if (!requestLogger || !isWorkerConsoleLevelEnabled(level)) return;
+      const project = pending?.consoleProject ?? this.projectId;
+      const limited = readOwnDataProperty(data, "limited");
+      if (limited !== undefined && limited !== true) return;
+      if (limited && (level !== "warn" || message !== WORKER_CONSOLE_LIMIT_MESSAGE)) return;
+      const accepted = consoleBudget.take(project);
+      if (limited || !accepted) {
+        if (consoleBudget.warnOnce(project)) requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
+        return;
+      }
       requestLogger[level](message);
       return;
     }

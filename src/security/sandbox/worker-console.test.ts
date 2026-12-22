@@ -5,6 +5,7 @@ import {
   installWorkerConsole,
   runWithWorkerConsole,
   WORKER_CONSOLE_LIMIT,
+  WORKER_CONSOLE_LIMIT_MESSAGE,
   WORKER_CONSOLE_MESSAGE_LIMIT,
   WORKER_CONSOLE_WINDOW_MS,
   WorkerConsoleBudget,
@@ -16,8 +17,63 @@ describe("worker console", () => {
     const budget = new WorkerConsoleBudget();
     for (let i = 0; i < WORKER_CONSOLE_LIMIT; i++) assert(budget.take("a", 0));
     assertEquals(budget.take("a", 1), false);
+    assert(budget.warnOnce("a"));
+    assertEquals(budget.warnOnce("a"), false);
     assert(budget.take("b", 1));
     assert(budget.take("a", WORKER_CONSOLE_WINDOW_MS));
+    assert(budget.warnOnce("a"));
+  });
+
+  it("leaves disabled debug output on the console without starving errors", async () => {
+    const originals = {
+      log: console.log,
+      info: console.info,
+      warn: console.warn,
+      error: console.error,
+      debug: console.debug,
+    };
+    const messages: WorkerConsoleMessage[] = [];
+    const outside: unknown[][] = [];
+    try {
+      console.debug = (...args) => {
+        outside.push(args);
+      };
+      installWorkerConsole((message) => messages.push(message));
+      await runWithWorkerConsole("debug-flood", () => {
+        for (let i = 0; i < WORKER_CONSOLE_LIMIT; i++) console.debug("debug");
+        console.error("IMPORTANT");
+      });
+      assertEquals(messages.map(({ level, message }) => ({ level, message })), [{
+        level: "error",
+        message: "IMPORTANT",
+      }]);
+      assertEquals(outside.length, WORKER_CONSOLE_LIMIT);
+    } finally {
+      Object.assign(console, originals);
+    }
+  });
+
+  it("preserves plain output when the host has no request logger", async () => {
+    const originals = {
+      log: console.log,
+      info: console.info,
+      warn: console.warn,
+      error: console.error,
+      debug: console.debug,
+    };
+    const messages: WorkerConsoleMessage[] = [];
+    const outside: unknown[][] = [];
+    try {
+      console.info = (...args) => {
+        outside.push(args);
+      };
+      installWorkerConsole((message) => messages.push(message));
+      await runWithWorkerConsole("no-logger", () => console.info("plain"), 0);
+      assertEquals(messages, []);
+      assertEquals(outside, [["plain"]]);
+    } finally {
+      Object.assign(console, originals);
+    }
   });
 
   it("bounds formatting and sending, redacts, and preserves captured references", async () => {
@@ -75,7 +131,9 @@ describe("worker console", () => {
       await runWithWorkerConsole("flood", () => {
         for (let i = 0; i < 200; i++) log(value);
       });
-      assertEquals(messages.length, WORKER_CONSOLE_LIMIT);
+      assertEquals(messages.length, WORKER_CONSOLE_LIMIT + 1);
+      assertEquals(messages.at(-1)?.message, WORKER_CONSOLE_LIMIT_MESSAGE);
+      assertEquals(messages.filter((message) => message.limited).length, 1);
       assertEquals(reads, 0);
     } finally {
       for (const method of ["log", "info", "warn", "error", "debug"] as const) {

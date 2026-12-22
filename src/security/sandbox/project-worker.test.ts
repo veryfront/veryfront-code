@@ -926,7 +926,14 @@ testSuite("ProjectWorker - route console forwarding", () => {
       pending: Map<string, { consoleLogger: Logger }>;
     };
     internals.pending.set("active", {
-      consoleLogger: { info: (message: string) => records.push(message) } as Logger,
+      consoleLogger: {
+        info: (message: string) => records.push(message),
+        warn: (message: string) => records.push(message),
+        error: (message: string) => records.push(message),
+        debug: () => {
+          throw new Error("disabled debug reached logger");
+        },
+      } as Logger,
     });
     const message = { type: "route-console", id: "active", level: "info", message: "valid" };
     for (
@@ -939,11 +946,18 @@ testSuite("ProjectWorker - route console forwarding", () => {
       ]
     ) internals.handleMessage(invalid);
     assertEquals(records.length, 0);
+    for (let i = 0; i < 100; i++) internals.handleMessage({ ...message, level: "debug" });
+    internals.handleMessage({ ...message, level: "error", message: "IMPORTANT" });
+    assertEquals(records, ["IMPORTANT"]);
     for (let i = 0; i < 110; i++) internals.handleMessage(message);
-    assertEquals(records.length, 100);
+    assertEquals(records.length, 101);
+    assertEquals(
+      records.at(-1),
+      "Route console output limit reached. Further messages are dropped for this window.",
+    );
     internals.pending.delete("active");
     internals.handleMessage(message);
-    assertEquals(records.length, 100);
+    assertEquals(records.length, 101);
   });
 
   it("forwards App and Pages console output with the host request and project context", async () => {

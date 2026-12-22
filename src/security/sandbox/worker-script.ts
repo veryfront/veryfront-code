@@ -2035,7 +2035,7 @@ function readRouteWorkerRequest(
         "projectDir",
         "sourceIntegrationPolicy",
       ],
-    ["projectEnv", "applicationIdentity", "traceparent", "skills"],
+    ["projectEnv", "applicationIdentity", "traceparent", "skills", "consoleLevelMask"],
     "payload",
   );
   const applicationIdentity = readOptionalDataProperty(
@@ -2049,7 +2049,16 @@ function readRouteWorkerRequest(
 }
 
 function snapshotRouteWorkerRequestHead(request: DataRecord) {
+  const mask = readOptionalDataProperty(request, "consoleLevelMask");
+  if (
+    mask.present &&
+    (typeof mask.value !== "number" || mask.value < 0 || mask.value > 15 ||
+      (mask.value | 0) !== mask.value)
+  ) {
+    return invalidWorkerRequest("consoleLevelMask");
+  }
   return {
+    consoleLevelMask: mask.present ? mask.value as number : undefined,
     traceparent: readOptionalDataProperty(request, "traceparent").present
       ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
       : undefined,
@@ -4144,7 +4153,7 @@ async function processWorkerRequest(
             await settleWorkerRequestHolds();
           }
           return routed;
-        }),
+        }, request.consoleLevelMask),
     );
 
     if (running.cancelled || outcome.kind === "stream") {
