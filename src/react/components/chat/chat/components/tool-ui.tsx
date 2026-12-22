@@ -49,7 +49,11 @@ import {
   isIntegrationAuthenticationActionResult,
   readToolResultOwnDataProperty,
 } from "#veryfront/tool/result.ts";
-import { IntegrationConnectCard, isConnectableIntegrationId } from "./integration-connect-card.tsx";
+import {
+  IntegrationConnectCard,
+  type IntegrationConnectCardProps,
+  isConnectableIntegrationId,
+} from "./integration-connect-card.tsx";
 
 const TOOL_VALUE_LIMITS = Object.freeze({
   maxContainerEntries: 500,
@@ -755,6 +759,64 @@ function isInLatestMessage(
   return messageHasToolCall(latest, toolCallId);
 }
 
+/** Mounted only for the current idle turn. Leaving it cancels any pending resume. */
+function LocalConnectCard({ onRetry, ...props }: IntegrationConnectCardProps): React.ReactElement {
+  const [state, setState] = React.useState<"command" | "ready" | "pending" | "failed">("command");
+  const pending = React.useRef<AbortController | null>(null);
+  React.useLayoutEffect(() => {
+    if (
+      !isReaderView() && ["localhost", "127.0.0.1", "[::1]"].includes(document.location.hostname)
+    ) {
+      setState("ready");
+    }
+    return () => pending.current?.abort();
+  }, []);
+
+  async function connect() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState("pending");
+    // Only the dev host can confirm a new connection. Never navigate to tool output.
+    let response: Response | undefined;
+    try {
+      response = await fetch("/_veryfront/integration-connect", {
+        method: "POST",
+        headers: {
+          "X-Veryfront-Integration": props.integration,
+          "X-Veryfront-Scope": props.scope ?? "user",
+        },
+        redirect: "error",
+        signal: controller.signal,
+      });
+    } catch {
+      // The local host may not support interactive connections.
+    }
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    if (response?.status !== 204) {
+      setState("failed");
+      return;
+    }
+    setState("ready");
+    onRetry?.();
+  }
+
+  return (
+    <>
+      <IntegrationConnectCard
+        {...props}
+        onConnect={state === "ready" || state === "pending" ? () => void connect() : undefined}
+        onRetry={state === "pending" ? undefined : onRetry}
+      />
+      {state === "pending" && <p role="status">Waiting for approval in your browser…</p>}
+      {state === "failed" && (
+        <p role="status">Connection not confirmed. Use the command above to connect.</p>
+      )}
+    </>
+  );
+}
+
 /** Props accepted by `ToolCall` / `ToolCall.Root`. */
 export interface ToolCallProps {
   /** The tool part to render (invocation name, state, input, output, error). */
@@ -861,9 +923,16 @@ function ToolCallRoot(
     ? readIntegrationConnectAction(tool.output)
     : undefined;
   if (connectAction && isConnectableIntegrationId(connectAction.integration)) {
+    const Card = retry && !chat?.isLoading ? LocalConnectCard : IntegrationConnectCard;
     return (
       <ToolCallContext.Provider value={context}>
-        <IntegrationConnectCard
+        <Card
+          key={JSON.stringify([
+            messageContext?.message.id ?? chat?.messages?.at(-1)?.id,
+            tool.toolCallId,
+            connectAction.integration,
+            connectAction.scope,
+          ])}
           ref={ref}
           className={className}
           integration={connectAction.integration}

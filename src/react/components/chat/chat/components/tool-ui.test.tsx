@@ -6,6 +6,8 @@ import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
+import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
 import { ToolCall, ToolStatusBadge, useToolCall } from "./tool-ui.tsx";
 import { Message } from "../composition/message.tsx";
@@ -62,8 +64,8 @@ function chatContext(overrides: Partial<ChatContextValue>): ChatContextValue {
   } as ChatContextValue;
 }
 
-function installDom(): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+function installDom(url = "about:blank"): { host: HTMLElement; restore: () => void } {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
   const window = dom.window;
   const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
   const previous: Record<string, unknown> = {};
@@ -158,6 +160,68 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Listed cases");
     assertEquals(html.includes("npx veryfront integration connect"), false);
   });
+
+  for (const outcome of ["confirmed", "denied", "superseded"] as const) {
+    it(`only resumes the current local turn after approval (${outcome})`, async () => {
+      const { host, restore } = installDom("http://localhost:3000");
+      const root = createRoot(host);
+      const consent = Promise.withResolvers<Response>();
+      const requests: Request[] = [];
+      let reloads = 0;
+      installMockFetch((input, init) => {
+        requests.push(new Request(new URL(String(input), document.location.href), init));
+        return consent.promise;
+      });
+      try {
+        const render = (messages: ChatContextValue["messages"]) =>
+          flushSync(() => {
+            root.render(
+              <ChatContextProvider value={chatContext({ messages, onReload: () => reloads++ })}>
+                <ToolCall tool={authRequiredTool} />
+              </ChatContextProvider>,
+            );
+          });
+        render([{ id: "original", role: "assistant", metadata: {}, parts: [authRequiredTool] }]);
+        const connect = [...host.querySelectorAll("button")].find((button) =>
+          button.textContent === "Connect"
+        );
+        assert(connect, "Connect button");
+        flushSync(() => connect.click());
+        flushSync(() => connect.click());
+        assertEquals(requests.length, 1);
+        assertStringIncludes(host.textContent ?? "", "Waiting for approval");
+        const request = requests[0]!;
+        assertEquals(request.url, "http://localhost:3000/_veryfront/integration-connect");
+        assertEquals(request.method, "POST");
+        assertEquals(request.headers.get("X-Veryfront-Integration"), "salesforce");
+        assertEquals(request.headers.get("X-Veryfront-Scope"), "user");
+        assertEquals(reloads, 0);
+        if (outcome === "superseded") {
+          render([{
+            id: "new",
+            role: "user",
+            metadata: {},
+            parts: [{ type: "text", text: "Next" }],
+          }]);
+          assert(request.signal.aborted);
+        }
+        consent.resolve(new Response(null, { status: outcome === "denied" ? 409 : 204 }));
+        await consent.promise;
+        assertEquals(reloads, outcome === "confirmed" ? 1 : 0);
+        if (outcome === "denied") {
+          await waitFor(() => host.textContent?.includes("Connection not confirmed") === true);
+          assertStringIncludes(
+            host.textContent ?? "",
+            "npx veryfront integration connect salesforce --project",
+          );
+        }
+      } finally {
+        restoreMockFetch();
+        await unmountReactRoot(root);
+        restore();
+      }
+    });
+  }
 
   it("runs the turn again from the card once the app is connected", async () => {
     const { host, restore } = installDom();

@@ -10,6 +10,55 @@ import { withTestContext } from "../../../tests/_helpers/context.ts";
 import { DevServer } from "./server.ts";
 
 describe("DevServer handler-only transport context", () => {
+  it("only starts chat consent for a same-origin loopback POST and confirms success", async () => {
+    await withTestContext("dev-connect", async (context) => {
+      const workspace = join(context.projectDir, "workspace");
+      await mkdir(join(workspace, "app"), { recursive: true });
+      const calls: string[] = [];
+      const server = new DevServer({
+        projectDir: workspace,
+        port: await context.allocatePort(),
+        handlerOnly: true,
+        enableHMR: false,
+        onIntegrationConnect(integration, scope) {
+          calls.push(integration + ":" + scope);
+          return Promise.resolve(scope === "user");
+        },
+      });
+      await server.start();
+      try {
+        const send = (
+          headers: Record<string, string> = {},
+          address = "127.0.0.1",
+          method = "POST",
+        ) =>
+          server.handler(
+            new Request("http://localhost/_veryfront/integration-connect", {
+              method,
+              headers: {
+                host: "localhost",
+                origin: "http://localhost",
+                "x-veryfront-integration": "salesforce",
+                "x-veryfront-scope": "user",
+                ...headers,
+              },
+            }),
+            { socket: { remoteAddress: address } },
+          );
+        assertEquals((await send()).status, 204);
+        assertEquals((await send({ "x-veryfront-scope": "project" })).status, 409);
+        assertEquals((await send({}, "192.0.2.1")).status, 403);
+        assertEquals((await send({ origin: "http://localhost:1234" })).status, 403);
+        assertEquals((await send({}, "127.0.0.1", "GET")).status, 403);
+        assertEquals((await send({ "x-veryfront-integration": "../other" })).status, 400);
+        assertEquals((await send({ "x-veryfront-scope": "other" })).status, 400);
+        assertEquals(calls, ["salesforce:user", "salesforce:project"]);
+      } finally {
+        await server.stop();
+      }
+    });
+  });
+
   it("admits direct loopback chooser requests from Deno, Node, and Bun hosts", async () => {
     await withTestContext("dev-handler-only-peer", async (context) => {
       const workspace = join(context.projectDir, "workspace");

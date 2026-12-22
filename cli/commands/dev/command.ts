@@ -11,6 +11,8 @@ import { captureHostApiEnvironment, setEnv } from "#cli/process-env";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
+import { createIntegrationClient } from "veryfront/integrations";
+import { connectIntegration } from "../integration/connect.ts";
 import { startDevServer } from "veryfront/server";
 import { clearAllLocalCaches } from "veryfront/transforms/mdx-cache";
 import { isPersistentLocalCacheEnabled } from "veryfront/cache";
@@ -501,6 +503,30 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             enableHMR,
             enableFastRefresh: true,
             signal: shutdownController.signal,
+            onIntegrationConnect: async (target, scope, signal) => {
+              const { apiToken, apiBaseUrl, projectSlug } = runtimeAuth;
+              if (isProxyMode || !apiToken || !projectSlug) return false;
+              const client = await createIntegrationClient({
+                apiBaseUrl: connectedDevApiBaseUrl(apiBaseUrl),
+                authToken: apiToken,
+                projectReference: projectSlug,
+                abortSignal: signal,
+              });
+              const result = await connectIntegration(
+                client,
+                {
+                  subcommand: "connect",
+                  target,
+                  scope,
+                  noBrowser: false,
+                  timeout: 300,
+                },
+                {},
+                signal,
+              );
+              return typeof result === "object" && result !== null && "status" in result &&
+                result.status === "connection_observed";
+            },
             onConfigResolved: (effectiveConfig) => {
               integrationDiagnostics = snapshotIntegrationDiagnostics(effectiveConfig, {
                 authToken: runtimeAuth.apiToken,
