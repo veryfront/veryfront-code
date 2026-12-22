@@ -240,9 +240,9 @@ export default tool({ id: "project_probe", description: "Inspect approved data",
     streamProtocolVersion: 2,
   };
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const body = JSON.stringify(
-    directAgUi
-      ? {
+  const invocationBody = () => {
+    if (directAgUi) {
+      return {
         threadId: conversationId,
         runId,
         messages: [{
@@ -252,9 +252,10 @@ export default tool({ id: "project_probe", description: "Inspect approved data",
         }],
         tools: [],
         context: [],
-      }
-      : directDurable
-      ? {
+      };
+    }
+    if (directDurable) {
+      return {
         messages: [{
           id: "user",
           role: "user",
@@ -262,8 +263,9 @@ export default tool({ id: "project_probe", description: "Inspect approved data",
         }],
         context: { projectId, branchId: "branch-1", conversationId },
         durableRootRun: { runId, messageId },
-      }
-      : {
+      };
+    }
+    return {
         run: {
           agentServiceId: "synthetic-service",
           agentId: "probe",
@@ -286,12 +288,11 @@ export default tool({ id: "project_probe", description: "Inspect approved data",
         tools: [],
         context: [],
         agentSource: source,
-        credentials: {
-          authToken: secrets.api,
-          inferenceAuthToken: secrets.inference,
-        },
-      },
-  );
+        // The inference credential travels only as its ingress header.
+        credentials: { authToken: secrets.api },
+    };
+  };
+  const body = JSON.stringify(invocationBody());
   const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const nowSeconds = Math.floor(Date.now() / 1000);
   const signed = `${encode({ alg: "EdDSA", typ: "JWT" })}.${

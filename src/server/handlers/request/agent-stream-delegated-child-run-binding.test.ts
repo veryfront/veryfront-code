@@ -70,13 +70,16 @@ async function unmatchedDelegateRefusal(
     }),
   });
   const body = createAgentStreamRequestBody({
-    credentials: { authToken: "run-invocation-token", inferenceAuthToken: "run-inference-token" },
+    credentials: { authToken: "run-invocation-token" },
   });
   const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
     requestId: runId,
     projectId,
   });
-  const headers: Record<string, string> = { "x-veryfront-control-plane-jws": jws };
+  const headers: Record<string, string> = {
+    "x-veryfront-control-plane-jws": jws,
+    "x-veryfront-inference-token": "run-inference-token",
+  };
   const terminal = options.terminal === undefined ? terminalToken : options.terminal;
   if (terminal !== null) headers[INGRESS_RUN_TERMINAL_TOKEN_HEADER] = terminal;
   const result = await handler.handle(

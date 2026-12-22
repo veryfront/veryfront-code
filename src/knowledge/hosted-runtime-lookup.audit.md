@@ -11,9 +11,9 @@ prove installed package delivery or hosted acceptance.
 Only the original control-plane claims object verified with the operator boot key
 owns the single-use grant. Adapter compatibility signatures, cloned claims,
 caller context credentials, URLs and project environment variables do not mint it.
-`x-token` takes precedence for execution. Shared source credentials come from the
-sealed `x-veryfront-source-token` ingress or signed `credentials.sourceAuthToken`;
-a conflicting body/header refuses. Both original JWT signatures are verified using
+`x-token` takes precedence for execution. Shared source credentials come only from
+the sealed `x-veryfront-source-token` ingress; a body `credentials.sourceAuthToken`
+refuses. Both original JWT signatures are verified using
 captured private parsing, text, bytes and native RSA primitives against the boot
 public key (SPKI/PKCS1, >=2048 bits). No tokens or decoded secret claims are returned.
 No issuer, audience, ROOT, ancestry, grant-currentness or source association is

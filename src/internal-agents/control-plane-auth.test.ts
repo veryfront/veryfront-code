@@ -30,7 +30,7 @@ function createCtx(envGet: (key: string) => string | undefined): HandlerContext 
 describe("internal-agents/control-plane-auth", () => {
   const envKey = "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY";
 
-  it("binds shared source cache reads to the separate signed source credential", async () => {
+  it("grants no shared source cache read from a body source credential without its header", async () => {
     const rawBody = JSON.stringify({
       sourceProject: { projectId: "proj-1", projectSlug: "demo-project" },
       credentials: { authToken: "execution-token", sourceAuthToken: "source-read-token" },
@@ -47,11 +47,7 @@ describe("internal-agents/control-plane-auth", () => {
         createVerificationCtx(publicKeyPem),
         rawBody,
       );
-      assertEquals(consumeVerifiedControlPlaneCacheCredential(claims), {
-        token: "source-read-token",
-        projectId: "proj-1",
-        projectSlug: "demo-project",
-      });
+      assertEquals(consumeVerifiedControlPlaneCacheCredential(claims), null);
     } finally {
       if (previous === undefined) Deno.env.delete(envKey);
       else Deno.env.set(envKey, previous);
@@ -61,7 +57,9 @@ describe("internal-agents/control-plane-auth", () => {
   for (
     const [bodySourceToken, expected] of [
       [undefined, "header-source-token"],
-      ["header-source-token", "header-source-token"],
+      // veryfront-issue-inbox#4594: a body source credential grants nothing,
+      // even one equal to the header.
+      ["header-source-token", null],
       ["different-source-token", null],
     ] as const
   ) {

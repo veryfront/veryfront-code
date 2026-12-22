@@ -29,7 +29,7 @@ source-target ID. Legacy invocations retain their matching environment or previe
 selection. Upgrade the runtime before enabling independent selectors.
 
 Connected execution uses the consuming run's credentials for tools and inference.
-Source reads use the separate read-only `credentials.sourceAuthToken`. The source project's environment
+Source reads use a separate read-only source credential, sent in the `x-veryfront-source-token` header. The source project's environment
 variables and runtime token are not passed to the run. Child agents inherit the
 authorized connection.
 
@@ -546,12 +546,14 @@ related variable.
 
 ## Keep inference authority separate
 
-Signed runtime invocations may include an optional
-`credentials.inferenceAuthToken` alongside the broader
-`credentials.authToken`. The inference credential is bound to the exact run and
-agent and is intended only for attributed Veryfront Cloud model requests. It is
-size-bounded to 16 KB, uses visible ASCII token characters, and remains optional
-so existing producers and consumers stay compatible.
+Signed runtime invocations may carry an optional inference credential in the
+`x-veryfront-inference-token` header, beside the broader
+`credentials.authToken` in the body. The inference credential is bound to the
+exact run and agent and is intended only for attributed Veryfront Cloud model
+requests. It is size-bounded to 16 KB and uses visible ASCII token characters.
+The runtime removes the header before project code runs. It refuses an
+invocation whose body carries `credentials.inferenceAuthToken` or
+`credentials.sourceAuthToken`.
 
 Treat this as trusted-host authority. Do not copy it into project context,
 tools, logs, durable request payloads, or a general API client. Framework-managed
@@ -559,7 +561,7 @@ agent services bind it only after the signed invocation and run-event credential
 have been verified, bypass project model overrides for Veryfront Cloud models,
 and send it only to an HTTPS (or loopback development) gateway. Custom runtime
 adapters should follow the same boundary: use `authToken` for project and
-control-plane operations, and expose `inferenceAuthToken` only to the model
+control-plane operations, and expose the inference credential only to the model
 subprocess's Veryfront Cloud gateway configuration.
 
 ## Use lower-level helpers
