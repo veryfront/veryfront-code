@@ -1969,7 +1969,7 @@
           "npm:@opentelemetry/semantic-conventions@1.43.0",
           "npm:gaxios@7.2.0",
           "npm:gcp-metadata@8.1.2",
-          "npm:protobufjs@7.6.5"
+          "npm:protobufjs@7.6.6"
         ]
       },
       "jsr:@veryfront/ext-observability-sentry@0.1.0": {
