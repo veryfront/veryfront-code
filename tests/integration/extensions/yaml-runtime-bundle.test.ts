@@ -16,6 +16,38 @@ Deno.test("YAML runtime bundle matches the frozen official browser entry", async
   assertEquals(output.success, true, new TextDecoder().decode(output.stderr));
 });
 
+Deno.test("YAML generation does not depend on Deno's internal bundler npm cache", async () => {
+  const cache = await Deno.makeTempDir({ prefix: "yaml-bundler-cache-" });
+  const platform = Deno.build.os === "windows" ? "win32" : Deno.build.os;
+  const arch = Deno.build.arch === "x86_64" ? "x64" : "arm64";
+  // A restored cache can contain the native package directory without its
+  // executable. Deno's built-in bundler trusts that directory and fails copying
+  // its private esbuild version, even though the repo's pinned bundler is intact.
+  await Deno.mkdir(
+    `${cache}/npm/registry.npmjs.org/@esbuild/${platform}-${arch}/0.25.5/bin`,
+    { recursive: true },
+  );
+  try {
+    const output = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "run",
+        "--frozen",
+        "-A",
+        fileURLToPath(
+          new URL("../../../extensions/ext-yaml/scripts/prebundle.ts", import.meta.url),
+        ),
+        "--check",
+      ],
+      env: { DENO_DIR: cache },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(output.success, true, new TextDecoder().decode(output.stderr));
+  } finally {
+    await Deno.remove(cache, { recursive: true });
+  }
+});
+
 Deno.test("YAML parsing succeeds with all host permissions denied", async () => {
   const source = `
     const { parseYamlSource } = await import(${
