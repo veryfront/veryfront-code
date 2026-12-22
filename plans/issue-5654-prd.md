@@ -29,6 +29,7 @@ explicit builder identity.
 | `target`          | Output language target. `es2022` today.                     | Existing |
 | `externals`       | Sorted, deduplicated package names left unbundled.          | Existing |
 | `conditions`      | Sorted, deduplicated export condition set.                  | New      |
+| `platform`        | Explicit bundler platform, `browser` or `node`.             | New      |
 | `builderIdentity` | Exact builder and bundler revision that produced the bytes. | New      |
 
 Rules:
@@ -41,10 +42,15 @@ Rules:
   `["browser", "default", "import", "module"]`. `server-v1` expands to
   `["default", "import", "module", "node"]`. A preset is a caller convenience.
   The key stores the expanded set, so changing a preset cannot collide with an
-  existing row.
+  existing row. Each preset also supplies its matching `platform`; the key
+  stores that value explicitly. Reject combinations that enable both `browser`
+  and `node`, or contradict the platform, rather than choosing implicitly.
 - `builderIdentity` replaces `ingestProfileRevision`. Derive it from the builder
   package version and the bundler version, and reject a publication whose
-  builder identity does not match its claim.
+  builder identity does not match its claim. The identity also versions the
+  resolver policy: legacy `mainFields`, output format, bundler plugins and all
+  other byte-affecting defaults. These settings are fixed for one identity; a
+  change requires a new identity.
 - Keep `externals` and `conditions` separate. Externalization is a singleton
   policy and conditions are an entry-selection input. Collapsing them into one
   enum is what produced the current defect.
@@ -100,12 +106,17 @@ resolves `exports` conditions, the legacy `browser` field, and the `main` and
 `module` fallbacks. The build contract is therefore a mapping from the artifact
 key onto options the contract already accepts, not new resolution code.
 
-| Key component | Bundler option                                       |
-| ------------- | ---------------------------------------------------- |
-| `conditions`  | `conditions`, plus `platform` of `browser` or `node` |
-| `externals`   | External package list                                |
-| `target`      | Output target                                        |
-| `subpath`     | Entry point resolved from the package `exports` map  |
+| Key component | Bundler option                                      |
+| ------------- | --------------------------------------------------- |
+| `conditions`  | Explicit `conditions` list                          |
+| `platform`    | Explicit `platform` of `browser` or `node`          |
+| `externals`   | External package list                               |
+| `target`      | Output target                                       |
+| `subpath`     | Entry point resolved from the package `exports` map |
+
+Legacy `mainFields` are fixed by the versioned resolver policy: browser builds
+use `["browser", "module", "main"]` and server builds use `["main", "module"]`.
+Do not inherit implicit bundler defaults or ambient build-machine settings.
 
 Because the mapping is total, the key records every input that can change the
 output bytes. That is what makes the key sufficient for a content-addressed
@@ -136,9 +147,11 @@ integrity value:
 | `axios@1.22.0`     | The legacy `browser` field removes the server HTTP adapter.     |
 | `node-fetch@3.3.2` | Legacy field resolution still applies without an `exports` map. |
 
-A fixture test must assert that the browser key and the server key differ, that
-each resolves to its own entry, and that the server artifact of `axios` retains
-its HTTP adapter.
+A fixture test must assert that the browser key and the server key differ,
+that resolution follows the selected platform, and that the server artifact of
+`axios` retains its HTTP adapter. `node-fetch` proves legacy entry selection;
+its browser build then fails on unsupported Node builtins as specified below.
+It is not a browser-success fixture.
 
 ## 4. Dependency graph and singleton rules
 
@@ -147,8 +160,10 @@ its HTTP adapter.
   inlines another npm package. Every cross-package import becomes an import-map
   reference to that package's own artifact, resolved against the project
   lockfile. This is the boundary the current graph builder already draws between
-  `module` and `external` resolutions, and keeping it is what makes a package
-  shared rather than duplicated per dependent.
+  `module` and `external` resolutions. Phase 2 must additionally classify every
+  cross-package edge as external; the current graph walker alone does not
+  enforce that package boundary. Keeping the boundary makes a package shared
+  rather than duplicated per dependent.
 - **Closure.** Resolve the full static import closure of the selected entry
   inside that boundary, under the same condition set, and build it into the
   artifact graph the store already publishes. The closure is resolved once per
@@ -160,7 +175,15 @@ its HTTP adapter.
 - **Transitive diamonds.** Two dependents of the same package and version
   resolve to the same key, so the content-addressed store deduplicates them by
   construction. Two dependents that need different versions resolve to different
-  keys and both versions ship, which is npm's own semantics.
+  keys and both versions ship, which is npm's own semantics. Keep package
+  references symbolic in artifact bytes and bind them through release import-map
+  scopes for each release-qualified artifact URL. The URL namespace includes
+  the release closure identity, so identical stored bytes can have different
+  dependency bindings in different releases without a scope collision. The
+  release lock closure pins every transitive
+  edge; one global bare-specifier map cannot represent a version diamond.
+  Project-specific dependency bindings belong to that release closure, not to
+  shared artifact bytes.
 - **Peer dependencies and singletons.** A package in the project's singleton set
   is external in every artifact and resolves through the import map, so exactly
   one instance exists per page. `react` and `react-dom` are the only default
@@ -174,7 +197,10 @@ its HTTP adapter.
 - **Consumer-wins cross-project imports.** When one project imports another
   project's module, the consumer's singleton set and condition set select the
   artifacts, and the producer's pins select versions. A producer cannot force a
-  second React instance into a consumer's page.
+  second React instance into a consumer's page. Resolve singleton versions from
+  the consumer, validate every producer peer range against them, and reject an
+  incompatible range with a typed diagnostic rather than installing a second
+  singleton or silently violating the peer contract.
 
 ## 5. Server-only and native packages
 
@@ -223,7 +249,7 @@ path is not sufficient.
 Each stage is independently releasable and independently reversible. No stage
 depends on a later stage being started. None is a multi-week unsliced epic.
 
-1. **Condition set in the key.** Add `conditions` and `builderIdentity` to the
+1. **Condition set in the key.** Add `conditions`, `platform` and `builderIdentity` to the
    artifact key, with a migration and a builder identity bump. Additive: every
    caller still passes the browser set, so no artifact changes. Rollback is a
    revert, because no row is rewritten.
@@ -235,7 +261,8 @@ depends on a later stage being started. None is a multi-week unsliced epic.
    default upstream. No user-visible behavior. Rollback is the origin key.
 4. **First-party build.** Resolve the entry for the condition set, build with
    the existing bundler extension, and publish the graph. One target, one
-   externalization convention. Rollback is the hosted vendoring gate.
+   externalization convention. Add release lock closure bindings and scoped
+   module URLs for cross-package imports. Rollback is the hosted vendoring gate.
 5. **Pre-warm.** Build the closure of the install registries and the most
    requested packages, so a common dependency's first import is a store hit.
    Rollback is stopping the warm job.
@@ -249,16 +276,16 @@ rollback is a configuration change rather than a revert.
 
 ## Mapping to existing contracts
 
-| Required change                             | Owner                                                           | Already complete                      |
-| ------------------------------------------- | --------------------------------------------------------------- | ------------------------------------- |
-| Condition set and builder identity in a key | `veryfront-api` artifact key schema, `veryfront-code` contracts | Key hashing, unique index, migrations |
-| Server-condition request                    | `veryfront-code` server renderer rewrite path                   | Deterministic cohort and modes        |
-| npm metadata                                | `veryfront-api` dependency resolution                           | Fetch, cache, bound, preimage         |
-| Tarball fetch and integrity                 | Artifact builder                                                | Single-host admission shape           |
-| Entry resolution per condition              | Artifact builder plus bundler extension                         | Bundler extension contract            |
-| Graph closure and publication               | Artifact graph builder                                          | Complete, unchanged                   |
-| Policy gates                                | Registry policy decision                                        | `allow`, `deny`, `too_young`          |
-| Storage                                     | Content-addressed store                                         | Complete, unchanged                   |
+| Required change                                       | Owner                                                           | Already complete                        |
+| ----------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------- |
+| Condition set, platform and builder identity in a key | `veryfront-api` artifact key schema, `veryfront-code` contracts | Key hashing, unique index, migrations   |
+| Server-condition request                              | `veryfront-code` server renderer rewrite path                   | Deterministic cohort and modes          |
+| npm metadata                                          | `veryfront-api` dependency resolution                           | Fetch, cache, bound, preimage           |
+| Tarball fetch and integrity                           | Artifact builder                                                | Single-host admission shape             |
+| Entry resolution per condition                        | Artifact builder plus bundler extension                         | Bundler extension contract              |
+| Graph closure and publication                         | Artifact graph builder and release import-map publisher         | Bounded graph traversal and publication |
+| Policy gates                                          | Registry policy decision                                        | `allow`, `deny`, `too_young`            |
+| Storage                                               | Content-addressed store                                         | Complete, unchanged                     |
 
 ## Decisions taken
 
@@ -280,7 +307,8 @@ rollback is a configuration change rather than a revert.
 - A browser key and a server key for the same package, version and subpath hash
   differently, and each is claimable and publishable independently.
 - Each fixture package resolves to its documented entry under each condition set,
-  and the server artifact of `axios` retains its HTTP adapter.
+  the server artifact of `axios` retains its HTTP adapter, and the browser build
+  of `node-fetch` fails on unsupported Node builtins.
 - A tarball whose bytes do not match `dist.integrity` fails the build with a
   typed code and publishes nothing.
 - A `node:` builtin or native reference in a browser-condition closure fails the
