@@ -7,7 +7,9 @@ import type { HostedChatRuntimeAgent } from "#veryfront/agent/hosted/chat-runtim
 import type { ParsedHostedChatRequest } from "#veryfront/agent/hosted/chat-request-parser.ts";
 import { prepareVeryfrontCloudHostedChatExecution } from "#veryfront/agent/hosted/cloud-chat-execution-preparation.ts";
 
-async function* emptyStream() {}
+async function* emptyStream() {
+  yield* [];
+}
 
 function createRuntimeAgent(): HostedChatRuntimeAgent {
   return {
