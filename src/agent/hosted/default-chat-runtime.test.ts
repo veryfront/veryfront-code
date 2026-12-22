@@ -32,13 +32,16 @@ import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { clearModelProviders, type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import type {
-  RemoteMCPToolSourceConfig,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  role,
+  type Tool,
+  tool,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  toolRegistry,
 } from "#veryfront/tool";
-import { role, type Tool, tool, toolRegistry } from "#veryfront/tool";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   hasTrustedHostToolProvenance,
