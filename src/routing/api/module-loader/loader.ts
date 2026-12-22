@@ -2349,8 +2349,9 @@ export function buildFailure(
       // esbuild columns are zero-based; editors count from one.
       `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
     : "";
+  const text = first?.text ?? "";
   const message = `[API] handler build failed: ${where}${
-    redactFreeText(first?.text || "unknown error")
+    redactFreeText(text.length > 0 ? text : "unknown error")
   }`;
   return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
     ? createApiImportRejection(message)
