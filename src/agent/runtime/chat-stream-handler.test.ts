@@ -339,7 +339,7 @@ describe("chat-stream-handler", () => {
         { type: "finish", finishReason: "stop", totalUsage: null },
       ]);
 
-      await processStream(result, state, controller, encoder, "text-1", undefined);
+      await processStream(result, state, controller, encoder, "text-1");
 
       assertEquals(events[0], {
         type: "data-veryfront.manual_pause",
@@ -2029,7 +2029,7 @@ describe("chat-stream-handler", () => {
         { type: "finish", finishReason: "tool-calls", totalUsage: null },
       ]);
 
-      await processStream(result, state, controller, encoder, "t", undefined);
+      await processStream(result, state, controller, encoder, "t");
 
       assertEquals(state.toolCalls.get("tc-status")?.pendingInputStatus, undefined);
       assertEquals(events, [
@@ -2075,7 +2075,7 @@ describe("chat-stream-handler", () => {
         { type: "finish", finishReason: "stop", totalUsage: null },
       ]);
 
-      await processStream(result, state, controller, encoder, "t", undefined);
+      await processStream(result, state, controller, encoder, "t");
 
       // The call stays unannounced and incomplete, which is what the runtime's
       // own terminal path reads; nothing about it reaches the wire here.
