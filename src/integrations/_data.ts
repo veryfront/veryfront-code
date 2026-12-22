@@ -48992,7 +48992,6 @@ export const connectors: IntegrationConfig[] = [
         "title": "Enable the Veryfront app",
         "description":
           "In Setup, open External Client App Manager, select Veryfront and confirm it is Packaged (Installed) and Enabled. Under Policies, optionally limit the permitted users to the profiles or permission sets that should connect.",
-        "docsUrl": "https://veryfront.com/docs/integrations/salesforce",
       }, {
         "step": 3,
         "title": "Connect your own Salesforce",
@@ -49007,7 +49006,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "The user connection requests api, refresh_token and offline_access.",
         "Bring your own OAuth app instead of the installed package: register https://api.veryfront.com/oauth/callback/salesforce as its callback URL, keep /api/auth/salesforce/callback for a local runtime, and set SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET.",
-        "A run with no person signed in uses a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow with a dedicated Run As user. All three are required; see https://veryfront.com/docs/integrations/salesforce",
+        "A run with no person signed in uses a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow and the api scope with a dedicated, least-privilege Run As user. All three are required; a partial set fails closed instead of falling back to a user connection. See https://veryfront.com/docs/integrations/salesforce",
         "Tools that create, update or delete records are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation":
@@ -50873,13 +50872,13 @@ export const connectors: IntegrationConfig[] = [
         "step": 1,
         "title": "Register an OAuth endpoint",
         "description":
-          "In ServiceNow Setup, open Application Registry and create an OAuth API endpoint for external clients. Keep its client secret; the token you issue from it is what Veryfront sends.",
+          "In ServiceNow, open Application Registry and create an OAuth API endpoint for external clients. Use its client ID and secret in the OAuth flow supported by your instance to obtain an access token from https://<INSTANCE>/oauth_token.do as the integration user; client credentials alone are not the access token.",
         "url": "https://developer.servicenow.com/dev.do",
       }, {
         "step": 2,
         "title": "Grant the integration user its roles",
         "description":
-          "Give the user the token runs as only the roles the tools need: itil for the incident, interaction and request tables, and read access to the Service Catalog and Knowledge tables. ServiceNow's own access control then decides what each tool returns.",
+          "Give the user the token runs as only the roles and table access the tools need: access to the incident, interaction and request tables, and read access to Service Catalog, Knowledge and sys_user for Search Users. ServiceNow access controls decide what each tool returns; an administrator must grant the required access for your instance.",
       }, {
         "step": 3,
         "title": "Set the instance and the token",
@@ -50894,6 +50893,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
         "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only.",
+        "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
       ],
       "documentation": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html",
     },
@@ -61913,24 +61913,26 @@ export const connectors: IntegrationConfig[] = [
       "title": "Zendesk setup",
       "steps": [{
         "step": 1,
-        "title": "Create an API access token",
+        "title": "Obtain an OAuth access token",
         "description":
-          "In Zendesk Admin Center, open Apps and integrations, then Zendesk API, and add an OAuth client or API token for the agent account the tools should act as.",
-        "url": "https://developer.zendesk.com/api-reference/ticketing/tickets/tickets/",
+          "In Zendesk Admin Center, register an OAuth client under Apps and integrations > APIs > Zendesk API. Follow the linked OAuth authorization flow as the agent account the tools should act as: authorize the client, then exchange the authorization code at /oauth/tokens for an OAuth access token with the scopes your tools need. An API token cannot be used as this bearer credential.",
+        "url":
+          "https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application",
       }, {
         "step": 2,
         "title": "Set the subdomain and the token",
         "description":
-          "Set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com, and ZENDESK_ACCESS_TOKEN to the token. Veryfront sends the token as an Authorization: Bearer header.",
+          "Set ZENDESK_ACCESS_TOKEN to the OAuth access token. Veryfront sends it as an Authorization: Bearer header. When configuring a hosted connection, set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com.",
       }, {
         "step": 3,
         "title": "Verify access",
         "description":
-          "Run List Tickets (read-only). It returns the account's tickets the agent may see, without changing them.",
+          "Run List Tickets (read-only), passing the subdomain argument, for example example for example.zendesk.com. It returns the tickets the agent may see, without changing them.",
       }],
       "notes": [
-        "ZENDESK_ACCESS_TOKEN is required. ZENDESK_SUBDOMAIN is optional only because a tool call may name the subdomain itself; set it so the tools need no argument.",
+        "ZENDESK_ACCESS_TOKEN is required. Each tool declares a required subdomain argument; pass it explicitly for local calls. ZENDESK_SUBDOMAIN stores the hosted connection subdomain.",
         "Create Ticket and Update Ticket are marked as writes and need write authority; the other tools are read-only.",
+        "Replace ZENDESK_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
       ],
       "documentation": "https://developer.zendesk.com/api-reference/ticketing/introduction/",
     },
