@@ -7,10 +7,18 @@ import {
   createToolExposureState,
   createToolSearchDefinition,
   listToolExposure,
+  loadToolExposureNames,
+  parseToolSearchNames,
+  readStepToolExposure,
+  readToolExposureContract,
+  reserveStepToolNames,
   restoreToolExposureState,
   searchToolExposure,
+  searchToolExposureMetadata,
   TOOL_SEARCH_TOOL_NAME,
 } from "./tool-exposure.ts";
+import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { markTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
 import { sanitizeProviderToolSchema } from "./provider-tool-compat.ts";
 import {
   inheritRuntimeProviderSchemaHiddenTool,
@@ -78,6 +86,10 @@ it("bounds inventory descriptions and rejects invalid pagination", () => {
     assertThrows(() => listToolExposure({ authorized, cursor }));
   }
 });
+
+function platform(domain: string, resource: string) {
+  return { version: 1 as const, type: "platform" as const, domain, resource };
+}
 
 function definition(
   name: string,
@@ -253,8 +265,8 @@ it("keeps hidden provider-schema aliases authorized but out of model exposure", 
     "project_loader",
   ]);
   assertEquals(plan.visible.map((entry) => entry.name), [
-    TOOL_SEARCH_TOOL_NAME,
     "veryfront__load_skill",
+    TOOL_SEARCH_TOOL_NAME,
   ]);
   assertEquals(plan.deferred.map((entry) => entry.name), ["project_loader"]);
   assertEquals(
@@ -316,7 +328,7 @@ it("deferred exposure keeps form_input searchable and omits search for load_skil
   assertEquals(loadSkillOnly.deferred, []);
 });
 
-it("deferred exposure keeps injected tool_search in visible ASCII order", () => {
+it("deferred exposure keeps injected veryfront__tool_search in visible ASCII order", () => {
   const deferred = createToolExposurePlan({
     authorized: [
       definition("z_bootstrap", "Always visible"),
@@ -338,7 +350,7 @@ it("an exact local tool name loads only that tool, retaining aliases and related
     definition("list_skills", "List project skills"),
     definition("veryfront__list_skills", "List project skills"),
     definition("get_skill", "Read a skill from the list_skills inventory"),
-    definition("get_skill_source", "Read source for list_skills entries"),
+    definition("read_skill_source", "Read source for list_skills entries"),
   ];
   const state = createToolExposureState();
   const first = searchToolExposure({ query: "  LIST_SKILLS  ", authorized, state });
@@ -551,7 +563,17 @@ it("tool search misses when a common verb is the only match in a realistic catal
   );
 });
 
-it("tool_search parameters have no root combinator for any provider profile", () => {
+it("veryfront__tool_search parameters are authored without root combinators", () => {
+  // OpenAI rejects root combinators; the definition itself must not rely on a
+  // provider sanitizer to remove them.
+  const parameters = createToolSearchDefinition().parameters as Record<string, unknown>;
+  assertEquals(parameters.type, "object");
+  for (const key of ["oneOf", "anyOf", "allOf", "not", "enum"]) {
+    assertEquals(Object.hasOwn(parameters, key), false, `root ${key}`);
+  }
+});
+
+it("veryfront__tool_search parameters have no root combinator for any provider profile", () => {
   const parameters = createToolSearchDefinition().parameters as Record<string, unknown>;
   for (
     const model of [
@@ -562,25 +584,232 @@ it("tool_search parameters have no root combinator for any provider profile", ()
     ]
   ) {
     const sanitized = sanitizeProviderToolSchema(parameters, { model }) as Record<string, unknown>;
-    for (const key of ["oneOf", "anyOf", "allOf"]) {
+    for (const key of ["oneOf", "anyOf", "allOf", "not", "enum"]) {
       assertEquals(Object.hasOwn(sanitized, key), false, `${model} root ${key}`);
     }
     assertEquals(sanitized.type, "object");
   }
 });
 
-it("tool_search tells the model to search before declaring a requested tool unavailable", () => {
+it("veryfront__tool_search tells the model to search before declaring a requested tool unavailable", () => {
   const search = createToolSearchDefinition();
-  const querySchema = (search.parameters as {
-    properties?: { query?: { description?: string; maxLength?: number } };
-  }).properties?.query;
+  const properties = (search.parameters as {
+    properties?: Record<string, { description?: string; maxLength?: number }>;
+  }).properties!;
 
   assert(search.description.includes("before declaring a requested tool unavailable"));
+  assert(search.description.includes("exactly one of"));
+  assert(search.description.length <= 400);
+  assertEquals(Object.keys(properties).sort(), [
+    "cursor",
+    "domain",
+    "inventory",
+    "limit",
+    "names",
+    "query",
+    "resource",
+    "schema",
+    "search",
+  ]);
+  assertEquals(properties.query?.maxLength, undefined);
+  // The model must know when several exact names beat one query per tool.
+  assert(search.description.includes("names"));
+  assert(properties.names?.description?.includes("two or more exact tool names"));
+});
+
+it("veryfront__tool_search parameters are flat top-level scalars or string lists", () => {
+  // Nested mode objects such as {"search":{"query":"..."}} led Claude models
+  // to stream invalid JSON under fine-grained tool streaming.
+  const parameters = createToolSearchDefinition().parameters as {
+    properties: Record<string, Record<string, unknown>>;
+  };
+  for (const [name, property] of Object.entries(parameters.properties)) {
+    const isStringList = property.type === "array";
+    assert(
+      property.type === "string" || property.type === "integer" || isStringList,
+      `${name} must be a scalar or string list, received ${String(property.type)}`,
+    );
+    if (isStringList) assertEquals(property.items, { type: "string", minLength: 1 }, name);
+    for (const nested of ["properties", "oneOf", "anyOf", "allOf"]) {
+      assertEquals(Object.hasOwn(property, nested), false, `${name}.${nested}`);
+    }
+    if (!isStringList) assertEquals(Object.hasOwn(property, "items"), false, `${name}.items`);
+  }
+  assertEquals(parameters.properties.inventory?.enum, ["all", "platform"]);
+  assertEquals(parameters.properties.names?.maxItems, 5);
+});
+
+it("veryfront__tool_search raw parameter schema declares no root combinator", () => {
+  const parameters = createToolSearchDefinition().parameters as Record<string, unknown>;
+  assertEquals(parameters.type, "object");
+  for (const key of ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"]) {
+    assertEquals(Object.hasOwn(parameters, key), false, `root ${key}`);
+  }
+});
+
+it("metadata search ranks tools without loading schemas", () => {
+  const state = createToolExposureState();
+  const authorized = [
+    definition("create_agent", "Create an agent"),
+    definition("list_files", "List project files"),
+  ];
+  const result = searchToolExposureMetadata({
+    query: "create agent",
+    authorized,
+    available: [definition("get_agent", "Read an agent")],
+  });
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [[
+    "create_agent",
+    "deferred",
+  ]]);
+  assertEquals(result.loadedCount, 0);
+  assertEquals(state.loadedToolNames.size, 0);
+  assertEquals(Object.hasOwn(result.matches[0]!, "parameters"), false);
+});
+
+it("reads one exact input contract and reports an undeclared output without matching by substring", () => {
+  const authorized = [definition("get_agent", "Read an agent")];
+  const contract = readToolExposureContract({ name: "get_agent", authorized });
+  assertEquals(contract?.name, "get_agent");
   assertEquals(
-    querySchema?.description,
-    "One exact tool name when known, or one short capability phrase. UTF-8 input must be at most 256 bytes. Do not combine alternatives.",
+    (contract?.inputSchema as { properties?: Record<string, unknown> }).properties?.value,
+    { type: "string", description: "get_agent unique parameter" },
   );
-  assertEquals(querySchema?.maxLength, undefined);
+  assertEquals(contract?.outputSchema, null);
+  assertEquals(
+    readToolExposureContract({
+      name: "get_agent",
+      authorized: [{ ...authorized[0]!, outputSchema: undefined }],
+    })?.outputSchema,
+    null,
+  );
+  assertEquals(readToolExposureContract({ name: "get", authorized }), undefined);
+  assertThrows(() => readToolExposureContract({ name: "", authorized }));
+});
+
+it("schema lookup does not read accessors or inspect provider-native entries", () => {
+  const accessorSchema = definition("load_agent", "Load an agent");
+  let reads = 0;
+  Object.defineProperty(accessorSchema, "parameters", {
+    get() {
+      reads++;
+      return {};
+    },
+  });
+  assertEquals(
+    readToolExposureContract({ name: "load_agent", authorized: [accessorSchema] }),
+    undefined,
+  );
+  assertEquals(reads, 0);
+  const [nativeSearch] = createProviderNativeToolExposureDefinitions({
+    provider: "anthropic",
+    toolNames: ["web_search"],
+  });
+  assert(nativeSearch);
+  assertThrows(
+    () => readToolExposureContract({ name: "web_search", authorized: [nativeSearch] }),
+    Error,
+    "use query",
+  );
+  assertEquals(
+    readToolExposureContract({
+      name: "native_hidden",
+      authorized: [hiddenDefinition("native_hidden", "Hidden")],
+    }),
+    undefined,
+  );
+});
+
+it("filters inventory by discovery domain and resource before pagination", () => {
+  const authorized = [
+    { ...definition("list_agents", "List agents"), discovery: platform("agents", "Agents") },
+    { ...definition("get_agent", "Read an agent"), discovery: platform("agents", "Agents") },
+    { ...definition("list_files", "List files"), discovery: platform("files", "Files") },
+    definition("plain_tool", "No metadata"),
+  ];
+  const first = listToolExposure({ authorized, domain: "agents", limit: 1 });
+  assertEquals(first.matches.map((entry) => entry.name), ["get_agent"]);
+  assertEquals(first.matches[0]!.discovery, platform("agents", "Agents"));
+  assertEquals(first.nextPageInput, {
+    inventory: "all",
+    cursor: "1",
+    limit: 1,
+    domain: "agents",
+  });
+  const { inventory: scope, ...nextPage } = first.nextPageInput!;
+  const second = listToolExposure({ authorized, scope, ...nextPage });
+  assertEquals(second.matches.map((entry) => entry.name), ["list_agents"]);
+  assertEquals(second.nextPageInput, null);
+  assertEquals(
+    listToolExposure({ authorized, resource: "Files" }).matches.map((entry) => entry.name),
+    ["list_files"],
+  );
+});
+
+it("filters and pages inventory past the ranked search candidate limit", () => {
+  const authorized = Array.from(
+    { length: 4_100 },
+    (_, index) => definition(`tool_${String(index).padStart(4, "0")}`, "Bulk tool"),
+  );
+  authorized.push({ ...definition("zz_late", "Late tool"), discovery: platform("late", "Late") });
+  const filtered = listToolExposure({ authorized, domain: "late" });
+  assertEquals(filtered.invalidFilter, undefined);
+  assertEquals(filtered.matches.map((entry) => entry.name), ["zz_late"]);
+  const last = listToolExposure({ authorized, cursor: "4100", limit: 5 });
+  assertEquals(last.matches.map((entry) => entry.name), ["zz_late"]);
+});
+
+it("reports advertised values for an unknown inventory filter", () => {
+  const authorized = [
+    { ...definition("list_agents", "List agents"), discovery: platform("agents", "Agents") },
+    { ...definition("list_files", "List files"), discovery: platform("files", "Files") },
+  ];
+  const result = listToolExposure({ authorized, domain: "missing", scope: "all", limit: 5 });
+  assertEquals(result.miss, true);
+  assertEquals(result.invalidFilter, {
+    field: "domain",
+    allowedValues: ["agents", "files"],
+    truncated: false,
+  });
+  assertEquals(result.restartInput, { inventory: "all", limit: 5 });
+  assertEquals(
+    listToolExposure({ authorized, domain: "missing", scope: "platform", limit: 5 }).restartInput,
+    { inventory: "platform", limit: 5 },
+  );
+  const resource = listToolExposure({ authorized, domain: "agents", resource: "Files" });
+  assertEquals(resource.invalidFilter?.field, "resource");
+  assertEquals(resource.invalidFilter?.allowedValues, ["Agents"]);
+  for (const filter of ["", "x".repeat(129)]) {
+    assertThrows(() => listToolExposure({ authorized, domain: filter }));
+    assertThrows(() => listToolExposure({ authorized, resource: filter }));
+  }
+  assertThrows(() => listToolExposure({ authorized, scope: "project" as unknown as "all" }));
+});
+
+it("platform inventory scope lists only trusted platform tools", () => {
+  const platformTool = markTrustedPlatformPolicyToolDefinition({
+    ...definition("veryfront__list_agents", "List agents"),
+    discovery: platform("agents", "Agents"),
+  });
+  const integrationTool = markTrustedPlatformPolicyToolDefinition({
+    ...definition("gmail__send", "Send mail"),
+    discovery: { version: 1 as const, type: "integration" as const },
+  });
+  const projectTool = definition("project_tool", "Project tool");
+  const result = listToolExposure({
+    authorized: [
+      platformTool,
+      integrationTool,
+      projectTool,
+      markTrustedPlatformPolicyToolDefinition(definition("github__search", "Search GitHub")),
+      markTrustedPlatformPolicyToolDefinition({
+        ...definition("gmail__read", "Read mail"),
+        discovery: platform("mail", "Mail"),
+      }),
+    ],
+    scope: "platform",
+  });
+  assertEquals(result.matches.map((entry) => entry.name), ["veryfront__list_agents"]);
 });
 
 it("tool search enforces query limits in UTF-8 bytes", () => {
@@ -832,6 +1061,447 @@ it("authorized search matches load for the next step", () => {
   );
 });
 
+it("exact names load several tools in one call and name the unknown ones", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["get_release", "archive_release", "release", "get_releases"],
+    authorized: catalog,
+    available: [definition("list_files", "List project files")],
+    state,
+  });
+
+  // Exact names never fall back to substring or phrase matching.
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["get_release", "loaded"],
+    ["archive_release", "loaded"],
+  ]);
+  assertEquals(result.loadedCount, 2);
+  assertEquals(result.notFound, ["release", "get_releases"]);
+  assertEquals(result.notLoaded, []);
+  assertEquals([...state.loadedToolNames], ["get_release", "archive_release"]);
+  assertEquals(
+    createToolExposurePlan({ authorized: catalog, mode: "deferred", state }).visible
+      .map((tool) => tool.name),
+    ["archive_release", "get_release", "load_skill", TOOL_SEARCH_TOOL_NAME],
+  );
+});
+
+it("exact names report available tools and keep platform aliases and integration ids exact", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["read_marker", "veryfront__get_release", "jira__list_projects", "get_release"],
+    authorized: [...catalog, ...integrationDiscoveryCatalog()],
+    available: [definition("read_marker", "Read the release marker")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["read_marker", "available"],
+    ["get_release", "loaded"],
+  ]);
+  // A missing integration action never loads its catalog reader as a stand-in.
+  assertEquals(result.notFound, ["jira__list_projects"]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], ["get_release"]);
+});
+
+it("exact names resolve a bare platform name to its prefixed tool", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge"],
+    authorized: [definition("veryfront__ingest_knowledge", "Ingest a file into knowledge")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["veryfront__ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.notFound, []);
+  assertEquals([...state.loadedToolNames], ["veryfront__ingest_knowledge"]);
+});
+
+it("exact names keep a bare name on the tool that owns it literally", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge"],
+    authorized: [
+      definition("veryfront__ingest_knowledge", "Ingest a file into knowledge"),
+      definition("ingest_knowledge", "Project ingest tool"),
+    ],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.notFound, []);
+});
+
+it("exact names load one tool for a bare and prefixed spelling of the same platform tool", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge", "veryfront__ingest_knowledge"],
+    authorized: [definition("veryfront__ingest_knowledge", "Ingest a file into knowledge")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["veryfront__ingest_knowledge", "loaded"],
+  ]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(result.notFound, []);
+  assertEquals([...state.loadedToolNames], ["veryfront__ingest_knowledge"]);
+});
+
+it("exact names still report a bare name with no platform tool behind it", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["ingest_knowledge", "list_uploads"],
+    authorized: [definition("veryfront__list_uploads", "List uploads")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => match.name), ["veryfront__list_uploads"]);
+  assertEquals(result.notFound, ["ingest_knowledge"]);
+});
+
+it("exact names stay within the loaded-tool limit and report what did not load", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["get_release", "create_release", "archive_release"],
+    authorized: catalog,
+    state,
+    maxLoadedTools: 2,
+  });
+
+  assertEquals(result.matches.map((match) => match.name), ["get_release", "create_release"]);
+  assertEquals(result.notLoaded, ["archive_release"]);
+  assertEquals(result.notFound, []);
+  assertEquals(state.loadedToolNames.size, 2);
+});
+
+it("exact names keep a requested state-loaded tool when loading another at capacity", () => {
+  const authorized = [
+    definition("old_tool", "Old tool"),
+    definition("newer_tool", "Newer tool"),
+    definition("new_tool", "New tool"),
+  ];
+  const state = createToolExposureState(["old_tool", "newer_tool"]);
+  const visible = authorized.slice(0, 2);
+  const result = loadToolExposureNames({
+    names: ["old_tool", "new_tool"],
+    authorized: [authorized[2]!],
+    available: visible,
+    state,
+    maxLoadedTools: 2,
+  });
+
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["old_tool", "available"],
+    ["new_tool", "loaded"],
+  ]);
+  assertEquals(result.notLoaded, []);
+  assertEquals([...state.loadedToolNames], ["old_tool", "new_tool"]);
+});
+
+it("exact names calls in one step never evict what an earlier call reported", () => {
+  // A model can emit several names calls in one turn. Each result is already
+  // on its way to the model, so a later call must not unload an earlier one's.
+  const authorized = ["a", "b", "c", "d"].map((name) => definition(`tool_${name}`, "A tool"));
+  const state = createToolExposureState();
+  const step = createToolExposurePlan({ authorized, mode: "deferred", state });
+  const first = loadToolExposureNames({
+    names: ["tool_a", "tool_b"],
+    authorized,
+    state,
+    maxLoadedTools: 2,
+    step,
+  });
+  const second = loadToolExposureNames({
+    names: ["tool_c", "tool_a", "tool_d"],
+    authorized,
+    state,
+    maxLoadedTools: 2,
+    step,
+  });
+
+  assertEquals(first.matches.map((match) => match.name), ["tool_a", "tool_b"]);
+  assertEquals(second.matches.map((match) => match.name), ["tool_a"]);
+  assertEquals(second.notLoaded, ["tool_c", "tool_d"]);
+  assertEquals([...state.loadedToolNames].sort(), ["tool_a", "tool_b"]);
+
+  // The next step is a new batch: its calls replace the oldest loaded names.
+  const next = loadToolExposureNames({
+    names: ["tool_c"],
+    authorized,
+    state,
+    maxLoadedTools: 2,
+    step: createToolExposurePlan({ authorized, mode: "deferred", state }),
+  });
+  assertEquals(next.matches.map((match) => match.name), ["tool_c"]);
+  assertEquals(next.notLoaded, []);
+  assertEquals(state.loadedToolNames.size, 2);
+  assertEquals(state.loadedToolNames.has("tool_c"), true);
+});
+
+it("exact names calls in one step share the loaded-tool limit", () => {
+  const authorized = ["a", "b", "c"].map((name) => definition(`tool_${name}`, "A tool"));
+  const state = createToolExposureState(["tool_c"]);
+  const step = createToolExposurePlan({ authorized, mode: "deferred", state });
+  loadToolExposureNames({ names: ["tool_a"], authorized, state, maxLoadedTools: 2, step });
+  const second = loadToolExposureNames({
+    names: ["tool_b", "tool_c"],
+    authorized,
+    state,
+    maxLoadedTools: 2,
+    step,
+  });
+
+  // One slot was left after the first call; it goes to the first new name.
+  assertEquals(second.matches.map((match) => match.name), ["tool_b"]);
+  assertEquals(second.notLoaded, ["tool_c"]);
+  assertEquals([...state.loadedToolNames], ["tool_a", "tool_b"]);
+});
+
+it("every loading mode in one step shares the reservations", () => {
+  const authorized = ["a", "b", "c"].map((name) => definition(`tool_${name}`, "A tool"));
+
+  // names first: a later query reports a miss instead of evicting a reported tool.
+  const namesFirst = createToolExposureState();
+  const namesStep = createToolExposurePlan({ authorized, mode: "deferred", state: namesFirst });
+  loadToolExposureNames({
+    names: ["tool_a", "tool_b"],
+    authorized,
+    state: namesFirst,
+    maxLoadedTools: 2,
+    step: namesStep,
+  });
+  const query = searchToolExposure({
+    query: "tool_c",
+    authorized,
+    state: namesFirst,
+    maxLoadedTools: 2,
+    step: namesStep,
+  });
+  assertEquals(query.matches, []);
+  assertEquals(query.miss, true);
+  // The tool matched: the result says the limit kept it out, not that nothing matched.
+  assertEquals(query.notLoaded, ["tool_c"]);
+  assertEquals([...namesFirst.loadedToolNames].sort(), ["tool_a", "tool_b"]);
+
+  // query first: later names keep the query result and load only what fits.
+  const queryFirst = createToolExposureState();
+  const queryStep = createToolExposurePlan({ authorized, mode: "deferred", state: queryFirst });
+  const loaded = searchToolExposure({
+    query: "tool_c",
+    authorized: [authorized[2]!],
+    state: queryFirst,
+    maxLoadedTools: 2,
+    step: queryStep,
+  });
+  const names = loadToolExposureNames({
+    names: ["tool_a", "tool_b"],
+    authorized,
+    state: queryFirst,
+    maxLoadedTools: 2,
+    step: queryStep,
+  });
+  assertEquals(loaded.matches.map((match) => match.name), ["tool_c"]);
+  assertEquals(names.matches.map((match) => match.name), ["tool_a"]);
+  assertEquals(names.notLoaded, ["tool_b"]);
+  assertEquals([...queryFirst.loadedToolNames].sort(), ["tool_a", "tool_c"]);
+});
+
+it("a tool evicted earlier in the step is not reported as available", () => {
+  const oldTool = definition("old_tool", "Old tool");
+  const newTool = definition("new_tool", "New tool");
+  const state = createToolExposureState(["old_tool"]);
+  const step = createToolExposurePlan({
+    authorized: [oldTool, newTool],
+    mode: "deferred",
+    state,
+  });
+  // The step plan shows old_tool as visible for every call of the turn.
+  const call = (names: string[]) =>
+    loadToolExposureNames({
+      names,
+      authorized: [newTool],
+      available: [oldTool],
+      state,
+      maxLoadedTools: 1,
+      step,
+    });
+
+  assertEquals(call(["new_tool"]).matches.map((match) => match.name), ["new_tool"]);
+  const evicted = call(["old_tool"]);
+  assertEquals(evicted.matches, []);
+  assertEquals(evicted.notLoaded, ["old_tool"]);
+  assertEquals([...state.loadedToolNames], ["new_tool"]);
+
+  const search = searchToolExposure({
+    query: "old_tool",
+    authorized: [],
+    available: [oldTool],
+    state,
+    maxLoadedTools: 1,
+    step,
+  });
+  assertEquals(search.matches, []);
+  assertEquals(search.miss, true);
+});
+
+it("a query blocked by the limit still returns a tool the model can call", () => {
+  const evictedTool = definition("release_reader", "Read a release");
+  const visibleTool = definition("release_reader_summary", "Read a release summary");
+  const newTool = definition("new_tool", "New tool");
+  const state = createToolExposureState(["release_reader"]);
+  const step = createToolExposurePlan({
+    authorized: [evictedTool, visibleTool, newTool],
+    mode: "deferred",
+    state,
+  });
+  loadToolExposureNames({
+    names: ["new_tool"],
+    authorized: [newTool],
+    available: [evictedTool, visibleTool],
+    state,
+    maxLoadedTools: 1,
+    step,
+  });
+
+  // release_reader was evicted and cannot load again; the other match is visible.
+  const result = searchToolExposure({
+    query: "read release",
+    authorized: [],
+    available: [evictedTool, visibleTool],
+    state,
+    maxLoadedTools: 1,
+    step,
+  });
+  assertEquals(result.matches.map((match) => [match.name, match.status]), [
+    ["release_reader_summary", "available"],
+  ]);
+  assertEquals(result.miss, false);
+  assertEquals(result.notLoaded, ["release_reader"]);
+});
+
+it("metadata modes read and reserve the step as earlier calls left it", () => {
+  const oldTool = definition("old_tool", "Old tool");
+  const newTool = definition("new_tool", "New tool");
+  const plan = (state: ReturnType<typeof createToolExposureState>) =>
+    createToolExposurePlan({ authorized: [oldTool, newTool], mode: "deferred", state });
+  const load = (
+    state: ReturnType<typeof createToolExposureState>,
+    step: ReturnType<typeof plan>,
+  ) =>
+    loadToolExposureNames({
+      names: ["new_tool"],
+      authorized: readStepToolExposure({ plan: step, state }).deferred,
+      available: readStepToolExposure({ plan: step, state }).available,
+      state,
+      maxLoadedTools: 1,
+      step,
+    });
+
+  // A metadata call reported old_tool as available: a later load does not evict it.
+  const reserved = createToolExposureState(["old_tool"]);
+  const reservedStep = plan(reserved);
+  reserveStepToolNames({ plan: reservedStep, state: reserved, names: ["old_tool"] });
+  assertEquals(load(reserved, reservedStep).notLoaded, ["new_tool"]);
+  assertEquals([...reserved.loadedToolNames], ["old_tool"]);
+
+  // Without that report the load evicts it, and it reads as deferred afterwards.
+  const evicted = createToolExposureState(["old_tool"]);
+  const evictedStep = plan(evicted);
+  assertEquals(
+    readStepToolExposure({ plan: evictedStep, state: evicted }).available.map((tool) => tool.name),
+    ["old_tool"],
+  );
+  assertEquals(load(evicted, evictedStep).notLoaded, []);
+  const after = readStepToolExposure({ plan: evictedStep, state: evicted });
+  assertEquals(after.available.map((tool) => tool.name), []);
+  assertEquals(after.deferred.map((tool) => tool.name).includes("old_tool"), true);
+});
+
+it("exact names resolve past the ranked-search candidate limit", () => {
+  const authorized = Array.from(
+    { length: 4_100 },
+    (_, index) => definition(`catalog_tool_${String(index).padStart(4, "0")}`, "Catalog tool"),
+  );
+  const result = loadToolExposureNames({
+    names: ["catalog_tool_4099"],
+    authorized,
+    state: createToolExposureState(),
+  });
+
+  assertEquals(result.matches.map((match) => match.name), ["catalog_tool_4099"]);
+  assertEquals(result.notFound, []);
+});
+
+it("exact names reject accessor and Proxy lists without running them", () => {
+  let reads = 0;
+  const accessor: unknown[] = ["get_release"];
+  Object.defineProperty(accessor, 1, {
+    enumerable: true,
+    get() {
+      reads++;
+      return "create_release";
+    },
+  });
+  const proxy = new Proxy(["get_release"], {
+    get(target, key, receiver) {
+      reads++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  for (const invalid of [accessor, proxy]) {
+    assertThrows(() => parseToolSearchNames(invalid), Error, "veryfront__tool_search names");
+  }
+  assertEquals(reads, 0);
+});
+
+it("exact names load one tool per requested name across case variants", () => {
+  const state = createToolExposureState();
+  const result = loadToolExposureNames({
+    names: ["Get_Release"],
+    authorized: [
+      definition("get_release", "Read a release"),
+      definition("GET_RELEASE", "Read a release"),
+      definition("Get_Release", "Read a release"),
+    ],
+    available: [definition("get_RELEASE", "Read a release")],
+    state,
+  });
+
+  assertEquals(result.matches.map((match) => match.name), ["Get_Release"]);
+  assertEquals(result.notLoaded, []);
+  assertEquals([...state.loadedToolNames], ["Get_Release"]);
+});
+
+it("exact names accept one to five non-empty names", () => {
+  assertEquals(parseToolSearchNames(["get_release", " get_release ", "create_release"]), [
+    "get_release",
+    "create_release",
+  ]);
+  for (
+    const invalid of [
+      [],
+      ["a", "b", "c", "d", "e", "f"],
+      ["get_release", ""],
+      ["get_release", 3],
+      "get_release",
+      [`${"x".repeat(257)}`],
+    ]
+  ) {
+    assertThrows(
+      () => parseToolSearchNames(invalid),
+      Error,
+      "veryfront__tool_search names",
+      JSON.stringify(invalid).slice(0, 40),
+    );
+  }
+});
+
 it("form_input activation survives a private checkpoint and current-authorization restore", () => {
   const authorized = [
     definition("form_input", "Ask the user for structured input"),
@@ -978,8 +1648,8 @@ it("keeps the hosted framework loader visible when a local skill loader is also 
   const state = createToolExposureState();
   const initial = createToolExposurePlan({ authorized, mode: "deferred", state });
   assertEquals(initial.visible.map((tool) => tool.name), [
-    TOOL_SEARCH_TOOL_NAME,
     "veryfront__load_skill",
+    TOOL_SEARCH_TOOL_NAME,
   ]);
   assertEquals(initial.deferred.map((tool) => tool.name), ["load_skill"]);
   const searched = searchToolExposure({
@@ -1020,7 +1690,7 @@ it("deferred exposure exposes canonical load_skill as a bootstrap tool", () => {
 
   assertEquals(
     plan.visible.map((tool) => tool.name),
-    [TOOL_SEARCH_TOOL_NAME, "veryfront__load_skill"],
+    ["veryfront__load_skill", TOOL_SEARCH_TOOL_NAME],
   );
 });
 
@@ -1240,8 +1910,8 @@ it("new and child runs start with fresh tool exposure state", () => {
   assertEquals([...child.loadedToolNames], []);
 });
 
-it("tool_search is reserved only when deferred framework search is injected", () => {
-  const customSearch = definition("tool_search", "Custom eager search");
+it("veryfront__tool_search is reserved only when deferred framework search is injected", () => {
+  const customSearch = definition("veryfront__tool_search", "Custom eager search");
   const eager = createToolExposurePlan({
     authorized: [customSearch],
     mode: "eager",
@@ -1607,4 +2277,21 @@ it("does not load an unrelated local action for a missing canonical query", () =
   });
   assertEquals(result.matches, []);
   assertEquals([...state.loadedToolNames], []);
+});
+
+it("tool exposure caps eager schemas at the visible limit, keeping bootstrap tools first", () => {
+  const plan = createToolExposurePlan({
+    authorized: [
+      definition("alpha", "Alpha"),
+      definition("beta", "Beta"),
+      definition("load_skill", "Load skill"),
+    ],
+    mode: "eager",
+    state: createToolExposureState(),
+    bootstrapToolNames: new Set(["load_skill"]),
+    maxVisibleTools: 2,
+  });
+
+  assertEquals(plan.visible.map((tool) => tool.name), ["alpha", "load_skill"]);
+  assertEquals(plan.deferred, []);
 });

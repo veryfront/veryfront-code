@@ -13,14 +13,23 @@ import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snaps
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { isExtendedFSAdapter } from "#veryfront/platform/adapters/fs/wrapper.ts";
+import { StaticFileService } from "../services/static/static-file.service.ts";
 import { resolve } from "#veryfront/platform/compat/path/index.ts";
 import {
   getConfig,
   getHostedConfig,
   type PreparedHostedConfigContext,
 } from "#veryfront/config/loader.ts";
+import {
+  createHostedConfigRequestCancellation,
+  isHostedConfigRequestCancellation,
+} from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { isConfigOptionalControlPlaneRunRequest } from "#veryfront/channels/control-plane.ts";
+import {
+  isConfigOptionalControlPlaneRunRequest,
+  isControlPlaneRuntimeCapabilitiesRequest,
+} from "#veryfront/channels/control-plane.ts";
+import { buildConfigCacheKey } from "#veryfront/cache/keys.ts";
 import { isWithinDirectory, joinPath } from "#veryfront/utils/path-utils.ts";
 import { timeAsync } from "./request-lifecycle.ts";
 import {
@@ -37,10 +46,9 @@ import {
   type PreviewSourceSnapshotMarker,
   previewSourceSnapshotMarkersEqual,
 } from "../handlers/request/source-snapshot-freshness.ts";
-import {
-  markdownPreviewOwnsDocumentPathname,
-  ssrOwnsDocumentPathname,
-} from "../handlers/request/ssr/document-ownership.ts";
+import { isDocumentPathnameCandidate } from "../handlers/request/ssr/document-ownership.ts";
+
+import { prepareControlPlaneExecuteIngress } from "#veryfront/internal-agents/control-plane-auth.ts";
 
 const baseLogger = getBaseLogger("SERVER");
 
@@ -207,9 +215,12 @@ async function hasPublishedStaticFile(
   }
   roots.add(joinPath(projectRoot, "public"));
   const relativePath = pathname.replace(/^\/+/, "");
-  const candidates = relativePath.length === 0
-    ? ["index.html"]
-    : [relativePath, `${relativePath.replace(/\/$/, "")}/index.html`];
+  const candidates = relativePath.length === 0 ? ["index.html"] : [
+    relativePath,
+    ...(new StaticFileService().shouldProbeIndexPage(pathname)
+      ? [`${relativePath.replace(/\/$/, "")}/index.html`]
+      : []),
+  ];
 
   for (const root of roots) {
     for (const candidate of candidates) {
@@ -276,13 +287,11 @@ async function resolvePreviewConfigFreshness(
   }
   const pathname = opts.pathname ?? new URL(opts.req.url).pathname;
   if (pathname === "/api" || pathname.startsWith("/api/")) return { freshness: "normal" };
-  // StaticHandler precedes API discovery and document rendering. Ordinary
-  // extension paths are already excluded by the document predicates; probe
-  // the default static candidates for extensionless and Markdown paths that
-  // would otherwise reach SSR or MarkdownPreviewHandler. A configured build
-  // root is discovered from one provisional config read below.
-  const documentCandidate = ssrOwnsDocumentPathname(pathname) ||
-    markdownPreviewOwnsDocumentPathname(pathname);
+  // StaticHandler precedes API discovery and document rendering. Any
+  // application pathname, including dotted page parameters, can reach those
+  // handlers after a static miss. A configured build root is discovered from
+  // one provisional config read below.
+  const documentCandidate = isDocumentPathnameCandidate(pathname);
   if (!documentCandidate) return { freshness: "normal" };
 
   // Renew the normal lease before classifying static ownership. Refreshing the
@@ -311,6 +320,29 @@ async function resolvePreviewConfigFreshness(
   return staticOwned ? { freshness: "strict" } : { freshness: "config-dependent" };
 }
 
+/**
+ * Cache identity for the evaluated config of one immutable release, or
+ * `undefined` when the source behind this request can still change.
+ *
+ * Only a release qualifies. A branch deploy republishes under the same branch
+ * pointer, so a cached config would outlive the source it was read from -- the
+ * reason the preview paths above re-read on every request.
+ *
+ * The evaluated result also depends on the tenant environment the declarative
+ * evaluator saw, so the prepared context's fingerprint is part of the key:
+ * editing an environment variable must not keep serving a config evaluated
+ * from the previous values. That fingerprint is a digest, never the values.
+ */
+function hostedReleaseConfigKey(
+  hosted: PreparedHostedConfigContext & { cacheKey: string },
+): string | undefined {
+  const { sourceContext } = hosted;
+  if (!sourceContext.productionMode || !sourceContext.releaseId) return undefined;
+  return `${
+    buildConfigCacheKey(hosted.cacheKey, true, sourceContext)
+  }:${hosted.preparedContext.cacheFingerprint}`;
+}
+
 async function prepareProxyConfigLoad(
   opts: AdapterResolutionOptions,
   isLocalProject: boolean,
@@ -335,6 +367,11 @@ async function prepareProxyConfigLoad(
 export async function resolveAdapter(
   opts: AdapterResolutionOptions,
 ): Promise<AdapterResolutionResult> {
+  await prepareControlPlaneExecuteIngress(opts.req, {
+    adapter: opts.adapter,
+    projectSlug: opts.projectSlug,
+    projectId: opts.projectId,
+  });
   const cache = opts.cache ?? defaultDiscoveryCache;
 
   let effectiveProjectDir = opts.projectDir;
@@ -364,6 +401,17 @@ export async function resolveAdapter(
     : undefined;
 
   const isLocalProject = !!localProjectPath;
+
+  // This host metadata operation needs no source token, tenant configuration or local adapter bootstrap.
+  if (isControlPlaneRuntimeCapabilitiesRequest(opts.req.method, opts.pathname)) {
+    return {
+      projectDir: localProjectPath ?? effectiveProjectDir,
+      adapter: effectiveAdapter,
+      config: undefined,
+      configOutcome: "deferred",
+      isLocalProject,
+    };
+  }
 
   if (isLocalProject && localProjectPath) {
     effectiveProjectDir = localProjectPath;
@@ -449,9 +497,28 @@ export async function resolveAdapter(
     // is a real failure that must not be read as "no config published".
     let hostedConfigAbsent = false;
 
+    let configFromReleaseCache = false;
+
     try {
       effectiveConfig = await timeAsync("config:load-proxy-project", async () => {
         const hosted = await prepareProxyConfigLoad(opts, false);
+
+        // An immutable release's published config cannot change under its own
+        // identity, so resolving it once per release is enough. Without this,
+        // every hosted request re-read the source and re-evaluated it through
+        // the declarative worker -- getConfigInternal deliberately bypasses the
+        // trusted config flight for hosted loads -- which is what made
+        // `runtime.resolve_adapter` cost 318-1,222 ms on every request to a
+        // project that was already serving, including static files.
+        const releaseConfigKey = hostedReleaseConfigKey(hosted);
+        if (releaseConfigKey !== undefined) {
+          const cachedReleaseConfig = cache.releaseConfigs.get(releaseConfigKey);
+          if (cachedReleaseConfig !== undefined) {
+            configFromReleaseCache = true;
+            return cachedReleaseConfig;
+          }
+        }
+
         const loadCurrentConfig = async (): Promise<VeryfrontConfig> => {
           // Config controls route and primitive discovery, so it must be read
           // from the same current snapshot that those consumers will retain.
@@ -559,29 +626,55 @@ export async function resolveAdapter(
           }
         };
 
-        if (isExtendedFSAdapter(effectiveAdapter.fs) && effectiveAdapter.fs.runWithContext) {
-          return effectiveAdapter.fs.runWithContext(
-            opts.projectSlug!,
-            opts.proxyToken!,
-            loadCurrentConfig,
-            opts.projectId,
-            {
-              productionMode: hosted.sourceContext.productionMode,
-              releaseId: hosted.sourceContext.releaseId,
-              branch: hosted.sourceContext.branch,
-              // The proxy adapter cache key is environment-qualified in preview mode,
-              // so this must be the same value every later request phase passes through
-              // runInProjectFilesystemContext. The preview source context carries no
-              // environment name, and reading only it selected a second concrete adapter
-              // whose per-instance snapshot generation could never match the
-              // config-bound marker (veryfront-issue-inbox#861).
-              environmentName: hosted.sourceContext.environmentName ??
-                opts.environmentName ?? null,
-            },
-          );
-        }
+        const loadInSourceContext = async (): Promise<VeryfrontConfig> => {
+          if (isExtendedFSAdapter(effectiveAdapter.fs) && effectiveAdapter.fs.runWithContext) {
+            // Only the eager release waiter receives this marked reason. The
+            // config worker keeps the original signal and owns its own errors.
+            const waiter = hosted.sourceContext.productionMode ? new AbortController() : undefined;
+            const cancel = () => waiter?.abort(createHostedConfigRequestCancellation());
+            if (waiter) {
+              if (opts.req.signal.aborted) cancel();
+              else opts.req.signal.addEventListener("abort", cancel, { once: true });
+            }
+            try {
+              return await effectiveAdapter.fs.runWithContext(
+                opts.projectSlug!,
+                opts.proxyToken!,
+                loadCurrentConfig,
+                opts.projectId,
+                {
+                  initializationSignal: waiter?.signal,
+                  productionMode: hosted.sourceContext.productionMode,
+                  releaseId: hosted.sourceContext.releaseId,
+                  branch: hosted.sourceContext.branch,
+                  // The proxy adapter cache key is environment-qualified in preview mode,
+                  // so this must be the same value every later request phase passes through
+                  // runInProjectFilesystemContext. The preview source context carries no
+                  // environment name, and reading only it selected a second concrete adapter
+                  // whose per-instance snapshot generation could never match the
+                  // config-bound marker.
+                  environmentName: hosted.sourceContext.environmentName ??
+                    opts.environmentName ?? null,
+                },
+              );
+            } finally {
+              if (waiter) opts.req.signal.removeEventListener("abort", cancel);
+            }
+          }
 
-        return loadCurrentConfig();
+          return await loadCurrentConfig();
+        };
+
+        const config = await loadInSourceContext();
+
+        // Retain successful loads only. An absent config and a transport
+        // failure stay uncached deliberately: a momentary 404 would otherwise
+        // pin platform-default security headers for the whole life of the
+        // release, which is the degradation the warning below exists to catch.
+        if (releaseConfigKey !== undefined) {
+          cache.releaseConfigs.set(releaseConfigKey, config);
+        }
+        return config;
       });
 
       configOutcome = "hosted";
@@ -591,8 +684,14 @@ export async function resolveAdapter(
         hasConfig: !!effectiveConfig,
         layout: effectiveConfig?.layout,
         router: effectiveConfig?.router,
+        releaseConfigCacheHit: configFromReleaseCache,
       });
     } catch (error) {
+      // Preserve the exact cancellation for the request boundary's 499 handling.
+      // An unrelated worker abort remains a fault even if the caller disconnected.
+      if (opts.req.signal.aborted && isHostedConfigRequestCancellation(error)) {
+        throw error;
+      }
       // A release with no config file at all is an ordinary project shape, not
       // a failure: the API answers 404 because there is nothing to serve. This
       // used to be re-thrown with everything else, which turned every request

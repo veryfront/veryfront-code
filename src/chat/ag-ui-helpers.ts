@@ -9,6 +9,10 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isCitationPage(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
 export function toRenderableCustomChunk(value: unknown): ParsedRenderableCustomChunk | null {
   if (!isRecord(value) || typeof value.type !== "string") {
     return null;
@@ -59,6 +63,8 @@ export function toRenderableCustomChunk(value: unknown): ParsedRenderableCustomC
       mediaType: value.mediaType,
       title: typeof value.title === "string" ? value.title : value.sourceId,
       ...(typeof value.filename === "string" ? { filename: value.filename } : {}),
+      ...(isCitationPage(value.page) ? { page: value.page } : {}),
+      ...(typeof value.passage === "string" ? { passage: value.passage } : {}),
     };
   }
 

@@ -38,7 +38,11 @@ export async function awaitAbortable<T>(
   abortSignal?: AbortSignal,
 ): Promise<T> {
   if (!abortSignal) return await value;
-  throwIfAborted(abortSignal);
+  if (abortSignal.aborted) {
+    // The abandoned producer may still fail; nobody else observes it.
+    Promise.resolve(value).catch(() => {});
+    throw createAbortError(abortSignal.reason);
+  }
 
   const result = await new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(createAbortError(abortSignal.reason));

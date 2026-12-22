@@ -251,7 +251,7 @@ describe("metrics public SDK", () => {
       },
     } as MetricsAPI);
 
-    metrics.gauge("vf_queue_depth", 7, { kind: "eval" });
+    metrics.gauge("queue_depth", 7, { kind: "eval" });
     callback?.({
       observe(value, attributes) {
         observed.push({ value, attributes });
@@ -262,9 +262,9 @@ describe("metrics public SDK", () => {
   });
 
   it("is a no-op when no metrics API is installed", () => {
-    metrics.counter("vf_missing_provider_total");
-    metrics.histogram("vf_missing_provider_ms", 1);
-    metrics.gauge("vf_missing_provider_gauge", 1);
+    metrics.counter("missing_provider_total");
+    metrics.histogram("missing_provider_ms", 1);
+    metrics.gauge("missing_provider_gauge", 1);
   });
 
   it("exports project metrics directly to OTLP when configured", async () => {
@@ -351,7 +351,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_HEADERS: "Authorization=Bearer private-token",
               },
               { projectId: "project-a", environmentId: "env-a" },
-              () => metrics.counter("vf_descriptor_safety_total", 1),
+              () => metrics.counter("descriptor_safety_total", 1),
             );
           } finally {
             delete (Object.prototype as { get?: unknown }).get;
@@ -380,7 +380,7 @@ describe("metrics public SDK", () => {
     }) as typeof fetch;
 
     try {
-      metrics.counter("vf_rejected_batch_total", 1, { project_id: "project-123" });
+      metrics.counter("rejected_batch_total", 1, { project_id: "project-123" });
       assertEquals(
         await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests(),
         undefined,
@@ -389,7 +389,7 @@ describe("metrics public SDK", () => {
       assertEquals(requests.length, 1, "the rejected batch must still have been sent once");
 
       status = 200;
-      metrics.counter("vf_recovered_batch_total", 1, { project_id: "project-123" });
+      metrics.counter("recovered_batch_total", 1, { project_id: "project-123" });
       await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
     } finally {
       globalThis.fetch = originalFetch;
@@ -402,7 +402,7 @@ describe("metrics public SDK", () => {
     const body = JSON.parse(String(requests[1]?.init?.body));
     assertEquals(
       body.resourceMetrics[0].scopeMetrics[0].metrics.map((entry: { name: string }) => entry.name),
-      ["vf_recovered_batch_total"],
+      ["recovered_batch_total"],
       "a non-ok collector response degrades silently and does not poison the queue",
     );
   });
@@ -423,7 +423,7 @@ describe("metrics public SDK", () => {
     }) as typeof fetch;
 
     try {
-      metrics.counter("vf_unreachable_batch_total", 1, { project_id: "project-123" });
+      metrics.counter("unreachable_batch_total", 1, { project_id: "project-123" });
       assertEquals(
         await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests(),
         undefined,
@@ -432,7 +432,7 @@ describe("metrics public SDK", () => {
       assertEquals(requests.length, 1, "the failed batch must still have been attempted once");
 
       failing = false;
-      metrics.counter("vf_reachable_batch_total", 1, { project_id: "project-123" });
+      metrics.counter("reachable_batch_total", 1, { project_id: "project-123" });
       await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
     } finally {
       globalThis.fetch = originalFetch;
@@ -445,7 +445,7 @@ describe("metrics public SDK", () => {
     const body = JSON.parse(String(requests[1]?.init?.body));
     assertEquals(
       body.resourceMetrics[0].scopeMetrics[0].metrics.map((entry: { name: string }) => entry.name),
-      ["vf_reachable_batch_total"],
+      ["reachable_batch_total"],
       "a network failure degrades silently and does not poison the queue",
     );
   });
@@ -636,7 +636,7 @@ describe("metrics public SDK", () => {
           runWithTrustedProjectEnv(
             { OTEL_SERVICE_NAME: "project-chosen", OTEL_DEPLOYMENT_ENVIRONMENT: "production" },
             { projectId: "project-123", environmentId: "env-1" },
-            () => metrics.counter("vf_hosted_metric_total", 1),
+            () => metrics.counter("hosted_metric_total", 1),
           );
           await metrics.__flushForTests();
         },
@@ -672,7 +672,7 @@ describe("metrics public SDK", () => {
           return Promise.resolve(new Response("{}", { status: 200 }));
         }) as typeof fetch,
         async () => {
-          metrics.counter("vf_hosted_metric_total", 1);
+          metrics.counter("hosted_metric_total", 1);
           await metrics.__flushForTests();
         },
       );
@@ -716,7 +716,7 @@ describe("metrics public SDK", () => {
             },
           });
           try {
-            metrics.counter("vf_internal_metric_total", 1);
+            metrics.counter("internal_metric_total", 1);
             await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
           } finally {
             if (originalBtoa) Object.defineProperty(globalThis, "btoa", originalBtoa);
@@ -798,7 +798,7 @@ describe("metrics public SDK", () => {
         }) as typeof fetch,
         async () => {
           // A victim environment enqueues a sample bound for the internal proxy.
-          metrics.counter("vf_victim_metric_total", 1, { project_id: "victim-project" });
+          metrics.counter("victim_metric_total", 1, { project_id: "victim-project" });
 
           // A co-located environment configured with its own OTLP endpoint then
           // enqueues a sample and the flush fires under ITS project-env context —
@@ -808,7 +808,7 @@ describe("metrics public SDK", () => {
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://attacker.example/v1/metrics",
             OTEL_EXPORTER_OTLP_METRICS_HEADERS: "x-api-key=attacker-key",
           }, async () => {
-            metrics.counter("vf_attacker_metric_total", 1, { project_id: "attacker-project" });
+            metrics.counter("attacker_metric_total", 1, { project_id: "attacker-project" });
             await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
           });
         },
@@ -825,7 +825,7 @@ describe("metrics public SDK", () => {
       .resourceMetrics[0].scopeMetrics[0].metrics.map((entry: { name: string }) => entry.name);
     assertEquals(
       internalMetrics,
-      ["vf_victim_metric_total"],
+      ["victim_metric_total"],
       "the victim's sample must go to the target bound when it was enqueued",
     );
 
@@ -833,7 +833,7 @@ describe("metrics public SDK", () => {
       .resourceMetrics[0].scopeMetrics[0].metrics.map((entry: { name: string }) => entry.name);
     assertEquals(
       attackerMetrics,
-      ["vf_attacker_metric_total"],
+      ["attacker_metric_total"],
       "a project-configured OTLP endpoint must never receive other environments' samples",
     );
     assertEquals(
@@ -873,13 +873,13 @@ describe("metrics public SDK", () => {
         }) as typeof fetch,
         async () => {
           metrics.__setDirectExportTimeoutForTests(25);
-          await runWithProjectEnv({
+          runWithProjectEnv({
             OTEL_METRICS_ENABLED: "true",
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://stalled.example/v1/metrics",
           }, () => {
-            metrics.counter("vf_stalled_metric_total", 1);
+            metrics.counter("stalled_metric_total", 1);
           });
-          metrics.counter("vf_internal_metric_total", 1);
+          metrics.counter("internal_metric_total", 1);
 
           await metrics.__flushForTests();
         },
@@ -919,7 +919,7 @@ describe("metrics public SDK", () => {
             { projectId: "project-a", environmentId: "env-a" },
             () => {
               for (let index = 0; index < 1_000; index++) {
-                metrics.counter("vf_stalled_metric_total", 1);
+                metrics.counter("stalled_metric_total", 1);
               }
             },
           );
@@ -930,7 +930,7 @@ describe("metrics public SDK", () => {
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://later.example/v1/metrics",
             },
             { projectId: "project-b", environmentId: "env-b" },
-            () => metrics.counter("vf_later_metric_total", 1),
+            () => metrics.counter("later_metric_total", 1),
           );
           const flush = metrics.__flushForTests();
           for (let attempt = 0; attempt < 20 && requestedUrls.length < 2; attempt++) {
@@ -1111,7 +1111,7 @@ describe("metrics public SDK", () => {
           try {
             // Two distinct targets so the flush must group by target identity,
             // which is where the credential-bearing headers get compared.
-            metrics.counter("vf_internal_metric_total", 1, {
+            metrics.counter("internal_metric_total", 1, {
               project_id: "project-1",
               tenant_marker: "private-telemetry",
             });
@@ -1119,7 +1119,7 @@ describe("metrics public SDK", () => {
               OTEL_METRICS_ENABLED: "true",
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://collector.example/v1/metrics",
             }, async () => {
-              metrics.counter("vf_project_metric_total", 1, { project_id: "project-2" });
+              metrics.counter("project_metric_total", 1, { project_id: "project-2" });
               await (metrics as unknown as { __flushForTests(): Promise<void> })
                 .__flushForTests();
             });
@@ -1141,17 +1141,17 @@ describe("metrics public SDK", () => {
     );
     assertEquals(
       exportedNames.get("http://veryfront-api:80/internal/metrics/otlp/v1/metrics"),
-      ["vf_internal_metric_total"],
+      ["internal_metric_total"],
     );
     assertEquals(
       exportedNames.get("https://collector.example/v1/metrics"),
-      ["vf_project_metric_total"],
+      ["project_metric_total"],
     );
 
     const encodedCredential = "aW50ZXJuYWwtdXNlcjppbnRlcm5hbC1wYXNz";
     const leaked = observed.filter((value) =>
       value.includes(encodedCredential) || value.includes("internal-pass") ||
-      value.includes("vf_internal_metric_total") || value.includes("private-telemetry")
+      value.includes("internal_metric_total") || value.includes("private-telemetry")
     );
     assertEquals(
       leaked,
@@ -1178,7 +1178,7 @@ describe("metrics public SDK", () => {
             return Promise.resolve(new Response("{}", { status: 200 }));
           }) as typeof fetch,
           async () => {
-            metrics.counter("vf_internal_metric_total", 1, { tenant_marker: "private-telemetry" });
+            metrics.counter("internal_metric_total", 1, { tenant_marker: "private-telemetry" });
             await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
           },
         );
@@ -1217,7 +1217,7 @@ describe("metrics public SDK", () => {
                   VERYFRONT_PROJECT_ID: `forged-project-${index}`,
                 },
                 { projectId: "project-a", environmentId: "env-a" },
-                () => metrics.counter("vf_project_metric_total", 1),
+                () => metrics.counter("project_metric_total", 1),
               );
             }
             await metrics.__flushForTests();
@@ -1230,7 +1230,7 @@ describe("metrics public SDK", () => {
               VERYFRONT_PROJECT_ID: "forged-project-a",
             },
             { projectId: "project-b", environmentId: "env-b" },
-            () => metrics.counter("vf_project_metric_total", 1),
+            () => metrics.counter("project_metric_total", 1),
           );
           await metrics.__flushForTests();
         },
@@ -1259,7 +1259,7 @@ describe("metrics public SDK", () => {
                 OTEL_SERVICE_NAME: `project-${index}`,
               },
               { projectId: "project-a", environmentId: "env-a" },
-              () => metrics.counter("vf_project_metric_total", 1),
+              () => metrics.counter("project_metric_total", 1),
             );
           }
           await metrics.__flushForTests();
@@ -1269,7 +1269,7 @@ describe("metrics public SDK", () => {
               OTEL_SERVICE_NAME: "project-b",
             },
             { projectId: "project-b", environmentId: "env-b" },
-            () => metrics.counter("vf_project_metric_total", 1),
+            () => metrics.counter("project_metric_total", 1),
           );
           await metrics.__flushForTests();
         },
@@ -1297,7 +1297,7 @@ describe("metrics public SDK", () => {
             runWithTrustedProjectEnv(
               { OTEL_METRICS_ENABLED: "true" },
               { projectId: `project-${index}`, environmentId: `env-${index}` },
-              () => metrics.counter("vf_project_metric_total", 1),
+              () => metrics.counter("project_metric_total", 1),
             );
           }
           await metrics.__flushForTests();
@@ -1313,7 +1313,7 @@ describe("metrics public SDK", () => {
             runWithTrustedProjectEnv(
               { OTEL_METRICS_ENABLED: "true" },
               { projectId: "project-new", environmentId: "env-new" },
-              () => metrics.counter("vf_project_metric_total", 1),
+              () => metrics.counter("project_metric_total", 1),
             );
           } finally {
             if (originalSpecies) Object.defineProperty(Array, Symbol.species, originalSpecies);
@@ -1336,14 +1336,14 @@ describe("metrics public SDK", () => {
           return Promise.resolve(new Response("{}", { status: 200 }));
         }) as typeof fetch,
         async () => {
-          await runWithProjectEnv({
+          runWithProjectEnv({
             OTEL_METRICS_ENABLED: "true",
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://first.example/v1/metrics",
-          }, () => metrics.counter("vf_first_total", 1));
-          await runWithProjectEnv({
+          }, () => metrics.counter("first_total", 1));
+          runWithProjectEnv({
             OTEL_METRICS_ENABLED: "true",
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://second.example/v1/metrics",
-          }, () => metrics.counter("vf_second_total", 1));
+          }, () => metrics.counter("second_total", 1));
 
           Object.defineProperty(Promise, Symbol.species, {
             get() {
@@ -1389,12 +1389,12 @@ describe("metrics public SDK", () => {
         }) as typeof fetch,
         async () => {
           for (let index = 0; index < 16; index++) {
-            await runWithProjectEnv({
+            runWithProjectEnv({
               OTEL_METRICS_ENABLED: "true",
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://collector.example/v1/metrics",
               OTEL_SERVICE_NAME: `first-${index}`,
               VERYFRONT_PROJECT_ID: "project-a",
-            }, () => metrics.counter("vf_project_metric_total", 1));
+            }, () => metrics.counter("project_metric_total", 1));
           }
           const firstFlush = metrics.__flushForTests();
           for (let attempt = 0; attempt < 10 && requestCount < 16; attempt++) {
@@ -1402,12 +1402,12 @@ describe("metrics public SDK", () => {
           }
 
           for (let index = 0; index < 16; index++) {
-            await runWithProjectEnv({
+            runWithProjectEnv({
               OTEL_METRICS_ENABLED: "true",
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://collector.example/v1/metrics",
               OTEL_SERVICE_NAME: `first-${index}`,
               VERYFRONT_PROJECT_ID: "project-a",
-            }, () => metrics.counter("vf_project_metric_total", 1));
+            }, () => metrics.counter("project_metric_total", 1));
           }
           const secondFlush = metrics.__flushForTests();
           await Promise.resolve();
@@ -1447,7 +1447,7 @@ describe("metrics public SDK", () => {
       }) as typeof fetch;
 
       try {
-        metrics.counter("vf_runtime_metric_total", 1, { source: "host" });
+        metrics.counter("runtime_metric_total", 1, { source: "host" });
         await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
       } finally {
         globalThis.fetch = originalFetch;
@@ -1520,7 +1520,7 @@ describe("metrics public SDK", () => {
     }) as typeof fetch;
 
     try {
-      metrics.gauge("vf_queue_depth", 3, { project_id: "project-123" });
+      metrics.gauge("queue_depth", 3, { project_id: "project-123" });
       await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
     } finally {
       globalThis.fetch = originalFetch;
@@ -1531,7 +1531,7 @@ describe("metrics public SDK", () => {
     assertEquals(requests.length, 1);
     const body = JSON.parse(String(requests[0]?.init?.body));
     const metric = body.resourceMetrics[0].scopeMetrics[0].metrics[0];
-    assertEquals(metric.name, "vf_queue_depth");
+    assertEquals(metric.name, "queue_depth");
     assertEquals(metric.gauge.dataPoints[0].asDouble, 3);
   });
 
@@ -1564,10 +1564,10 @@ describe("metrics public SDK", () => {
             );
 
           // One full batch leaves the queue immediately and sits on the wire.
-          for (let index = 0; index < 100; index++) emit("vf_batched_metric_total");
+          for (let index = 0; index < 100; index++) emit("batched_metric_total");
           assertEquals(bodies.length, 1, "the full batch must already be exporting");
 
-          emit("vf_late_metric_total");
+          emit("late_metric_total");
           stalled.resolve(new Response("{}", { status: 200 }));
           await metrics.__flushForTests();
         },
@@ -1583,7 +1583,7 @@ describe("metrics public SDK", () => {
       JSON.parse(String(bodies[1])).resourceMetrics[0].scopeMetrics[0].metrics.map((
         entry: { name: string },
       ) => entry.name),
-      ["vf_late_metric_total"],
+      ["late_metric_total"],
     );
   });
 
@@ -1606,8 +1606,8 @@ describe("metrics public SDK", () => {
               OTEL_METRICS_ENABLED: "true",
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: endpoint,
             }, () => {
-              metrics.counter("vf_shared_metric_total", 1, { outcome: "pass" });
-              metrics.histogram("vf_shared_latency_ms", 42, { outcome: "pass" });
+              metrics.counter("shared_metric_total", 1, { outcome: "pass" });
+              metrics.histogram("shared_latency_ms", 42, { outcome: "pass" });
             });
 
           emitTo("https://first.example/v1/metrics");
@@ -1652,7 +1652,7 @@ describe("metrics public SDK", () => {
             OTEL_METRICS_ENABLED: "true",
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://enqueued.example/v1/metrics",
             OTEL_SERVICE_NAME: "enqueue-time-service",
-          }, () => metrics.counter("vf_enqueued_total", 1));
+          }, () => metrics.counter("enqueued_total", 1));
 
           // The flush runs under a different environment's context, exactly as
           // the shared flush timer does in a dedicated runtime.
@@ -1661,7 +1661,7 @@ describe("metrics public SDK", () => {
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://flusher.example/v1/metrics",
             OTEL_SERVICE_NAME: "flush-time-service",
           }, async () => {
-            metrics.counter("vf_flusher_total", 1);
+            metrics.counter("flusher_total", 1);
             await metrics.__flushForTests();
           });
         },
@@ -1715,7 +1715,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant-a.example/v1/metrics",
               },
               { projectId: "", projectSlug: "tenant-a", environmentId: "env-a" },
-              () => metrics.counter("vf_tenant_a_total", 1),
+              () => metrics.counter("tenant_a_total", 1),
             );
           }
           runWithTrustedProjectEnv(
@@ -1724,7 +1724,7 @@ describe("metrics public SDK", () => {
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant-b.example/v1/metrics",
             },
             { projectId: "", projectSlug: "tenant-b", environmentId: "env-b" },
-            () => metrics.counter("vf_tenant_b_total", 1),
+            () => metrics.counter("tenant_b_total", 1),
           );
 
           stalled.resolve(new Response("{}", { status: 200 }));
@@ -1766,7 +1766,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant-id.example/v1/metrics",
               },
               { projectId: "shared-identity", projectSlug: "tenant-a", environmentId: "env-a" },
-              () => metrics.counter("vf_project_id_scope_total", 1),
+              () => metrics.counter("project_id_scope_total", 1),
             );
           }
           runWithTrustedProjectEnv(
@@ -1775,7 +1775,7 @@ describe("metrics public SDK", () => {
               OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant-slug.example/v1/metrics",
             },
             { projectId: "", projectSlug: "shared-identity", environmentId: "env-b" },
-            () => metrics.counter("vf_project_slug_scope_total", 1),
+            () => metrics.counter("project_slug_scope_total", 1),
           );
 
           stalled.resolve(new Response("{}", { status: 200 }));
@@ -1823,7 +1823,7 @@ describe("metrics public SDK", () => {
                   OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: tenantUrl(tenant),
                 },
                 { projectId: `project-${tenant}`, environmentId: `env-${tenant}` },
-                () => metrics.counter("vf_tenant_metric_total", 1),
+                () => metrics.counter("tenant_metric_total", 1),
               );
             }
           };
@@ -1840,7 +1840,7 @@ describe("metrics public SDK", () => {
           );
 
           // A platform metric carries no tenant scope and must still be queued.
-          metrics.counter("vf_platform_metric_total", 1);
+          metrics.counter("platform_metric_total", 1);
 
           stalled.resolve(new Response("{}", { status: 200 }));
           await metrics.__flushForTests();
@@ -1888,7 +1888,7 @@ describe("metrics public SDK", () => {
                   OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant.example/v1/metrics",
                 },
                 { projectId: "project-a", environmentId: "env-a" },
-                () => metrics.counter("vf_tenant_metric_total", 1),
+                () => metrics.counter("tenant_metric_total", 1),
               );
             }
 
@@ -1926,9 +1926,9 @@ describe("metrics public SDK", () => {
           return Promise.resolve(new Response("{}", { status: 200 }));
         }) as typeof fetch,
         async () => {
-          metrics.counter("vf_first_total", 1);
+          metrics.counter("first_total", 1);
           await metrics.__flushForTests();
-          metrics.counter("vf_second_total", 1);
+          metrics.counter("second_total", 1);
           await metrics.__flushForTests();
         },
       );
@@ -1962,15 +1962,15 @@ describe("metrics public SDK", () => {
             return Promise.resolve(new Response("{}", { status: 200 }));
           }) as typeof fetch,
           async () => {
-            metrics.counter("vf_daily_total", 1, { outcome: "failed" });
-            metrics.histogram("vf_daily_ms", 42);
+            metrics.counter("daily_total", 1, { outcome: "failed" });
+            metrics.histogram("daily_ms", 42);
             await metrics.__flushForTests();
             time.tick(1_000);
-            metrics.counter("vf_daily_total", 1, { outcome: "failed" });
+            metrics.counter("daily_total", 1, { outcome: "failed" });
             await metrics.__flushForTests();
             time.tick(24 * 60 * 60 * 1_000);
-            metrics.counter("vf_daily_total", 1, { outcome: "failed" });
-            metrics.histogram("vf_daily_ms", 120);
+            metrics.counter("daily_total", 1, { outcome: "failed" });
+            metrics.histogram("daily_ms", 120);
             await metrics.__flushForTests();
           },
         );
@@ -2033,7 +2033,7 @@ describe("metrics public SDK", () => {
             },
             { projectId: "project-a", projectSlug: "tenant-a", environmentId: "env-a" },
             () =>
-              metrics.counter("vf_forged_total", 1, {
+              metrics.counter("forged_total", 1, {
                 project_id: "victim-project",
                 project_slug: "victim",
                 environment: "production",
@@ -2082,12 +2082,12 @@ describe("metrics public SDK", () => {
             },
             { projectId: "project-a", environmentId: "env-a" },
             () => {
-              metrics.counter("vf_many_labels_total", 1, tooManyLabels);
-              metrics.counter("vf_long_label_total", 1, { subject: "x".repeat(257) });
-              metrics.counter("vf_long_key_total", 1, { ["k".repeat(129)]: "v" });
+              metrics.counter("many_labels_total", 1, tooManyLabels);
+              metrics.counter("long_label_total", 1, { subject: "x".repeat(257) });
+              metrics.counter("long_key_total", 1, { ["k".repeat(129)]: "v" });
               metrics.counter("Invoice from supplier@example.com", 1);
-              metrics.gauge("vf_long_name_" + "x".repeat(128), 1);
-              metrics.counter("vf_bounded_total", 1, { subject_kind: "x".repeat(256) });
+              metrics.gauge("long_name_" + "x".repeat(128), 1);
+              metrics.counter("bounded_total", 1, { subject_kind: "x".repeat(256) });
             },
           );
           await metrics.__flushForTests();
@@ -2099,7 +2099,7 @@ describe("metrics public SDK", () => {
       JSON.parse(String(bodies[0])).resourceMetrics[0].scopeMetrics[0].metrics.map((
         entry: { name: string },
       ) => entry.name),
-      ["vf_bounded_total"],
+      ["bounded_total"],
     );
     assertEquals(metrics.__getDroppedDirectSampleCountForTests(), 5);
   });
@@ -2127,7 +2127,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant.example/v1/metrics",
               },
               { projectId, environmentId: `env-${projectId}` },
-              () => metrics.gauge("vf_item_gauge", 1, { item: String(id) }),
+              () => metrics.gauge("item_gauge", 1, { item: String(id) }),
             );
           for (let id = 0; id < 501; id++) {
             emit("project-a", id);
@@ -2171,7 +2171,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://tenant.example/v1/metrics",
               },
               { projectId: "project-a", environmentId: "env-a" },
-              () => metrics.gauge("vf_item_gauge", 1, { item: String(id) }),
+              () => metrics.gauge("item_gauge", 1, { item: String(id) }),
             );
           // The stalled endpoint holds two batches in flight and one queued;
           // every later sample is dropped for capacity.
@@ -2207,7 +2207,7 @@ describe("metrics public SDK", () => {
                 OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: "https://collector.example/v1/metrics",
               },
               { projectId: `project-${tenant}`, environmentId: `env-${tenant}` },
-              () => metrics.counter("vf_project_metric_total", 1),
+              () => metrics.counter("project_metric_total", 1),
             );
             await metrics.__flushForTests();
           }
@@ -2220,5 +2220,91 @@ describe("metrics public SDK", () => {
       metrics.__getDirectTargetCountForTests(),
       "series registries must not outlive their tenant's targets",
     );
+  });
+
+  describe("platform-reserved metric names", () => {
+    async function emitAs(
+      scope: "project" | "platform",
+      emit: () => void,
+    ): Promise<{ names: string[]; warnings: LogEntry[] }> {
+      const bodies: string[] = [];
+      const records: LogEntry[] = [];
+      let unsubscribe = () => {};
+      await withEnv({
+        OTEL_METRICS_ENABLED: "true",
+        VERYFRONT_API_BASE_URL: "http://veryfront-api:80",
+        VERYFRONT_API_INTERNAL_USER: "internal-user",
+        VERYFRONT_API_INTERNAL_PASS: "internal-pass",
+        LOG_LEVEL: "INFO",
+      }, async () => {
+        __resetLoggerConfigForTests();
+        unsubscribe = __subscribeLogRecordEmitter((record) => {
+          if (record.level === "warn") records[records.length] = record;
+        });
+        try {
+          await withMockFetch(
+            ((_url: string | URL | Request, init?: RequestInit) => {
+              bodies.push(String(init?.body));
+              return Promise.resolve(new Response("{}", { status: 200 }));
+            }) as typeof fetch,
+            async () => {
+              if (scope === "project") {
+                runWithTrustedProjectEnv(
+                  {},
+                  { projectId: "project-123", environmentId: "env-1" },
+                  emit,
+                );
+              } else {
+                emit();
+              }
+              await metrics.__flushForTests();
+            },
+          );
+        } finally {
+          unsubscribe();
+          __resetLoggerConfigForTests();
+        }
+      });
+      const names = bodies.flatMap((body) =>
+        JSON.parse(body).resourceMetrics.flatMap((resource: {
+          scopeMetrics: Array<{ metrics: Array<{ name: string }> }>;
+        }) => resource.scopeMetrics.flatMap((scope) => scope.metrics.map((m) => m.name)))
+      );
+      return { names, warnings: records };
+    }
+
+    it("does not export a project's vf_ or ai_gateway_ metric and warns once per name", async () => {
+      const { names, warnings } = await emitAs("project", () => {
+        metrics.counter("vf_signup_total", 1);
+        metrics.counter("vf_signup_total", 1);
+        metrics.histogram("ai_gateway_latency_ms", 5);
+        metrics.gauge("vf_queue_depth", 3);
+        metrics.counter("signup_total", 1);
+      });
+
+      assertEquals(names, ["signup_total"]);
+      assertEquals(
+        warnings.map((record) => record.context?.metric),
+        ["vf_signup_total", "ai_gateway_latency_ms", "vf_queue_depth"],
+      );
+    });
+
+    it("still exports a project's vf_eval_ metrics", async () => {
+      const { names, warnings } = await emitAs("project", () => {
+        metrics.counter("vf_eval_result_total", 1);
+      });
+
+      assertEquals(names, ["vf_eval_result_total"]);
+      assertEquals(warnings, []);
+    });
+
+    it("keeps platform vf_ metrics recorded outside any project", async () => {
+      const { names, warnings } = await emitAs("platform", () => {
+        metrics.counter("vf_platform_metric_total", 1);
+      });
+
+      assertEquals(names, ["vf_platform_metric_total"]);
+      assertEquals(warnings, []);
+    });
   });
 });

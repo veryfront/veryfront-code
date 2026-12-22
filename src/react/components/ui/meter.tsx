@@ -23,11 +23,13 @@ const meterFill = cva("h-full rounded-full transition-all duration-500 ease-out"
   variants: {
     variant: {
       default: "bg-[var(--primary)]",
-      success: "bg-[var(--status-success)]",
-      warning: "bg-[var(--status-warning)]",
-      // --status-error, not --destructive: this keeps the whole variant set on
-      // the same --status-* palette Status uses.
-      danger: "bg-[var(--status-error)]",
+      // The `-graphic` hues, not the pastels: the fill is a bare graphic on the
+      // `--muted` track, so it owes WCAG 1.4.11's 3:1 on its own.
+      success: "bg-[var(--status-success-graphic)]",
+      warning: "bg-[var(--status-warning-graphic)]",
+      // --status-error-graphic, not --destructive: this keeps the whole variant
+      // set on the same --status-* palette Status uses.
+      danger: "bg-[var(--status-error-graphic)]",
     },
   },
   defaultVariants: {

@@ -99,14 +99,15 @@ export function ChatInputStop<T extends HTMLElement = HTMLElement>({
       ref={ref as React.Ref<HTMLButtonElement>}
       type={getChatInputActionType(asChild, children)}
       asChild={asChild}
-      variant="icon-ghost"
+      variant="icon-tertiary"
       size="icon-lg"
       aria-label={ariaLabel ?? "Stop"}
       disabled={disabled}
       onClick={(event: React.MouseEvent<HTMLElement>) => invokeChatInputClick(onClick, event, run)}
       className={cn("shrink-0", className)}
     >
-      {children ?? <StopIcon />}
+      {/* A filled square on the sand disc the + sits on, as Studio's composer draws Stop. */}
+      {children ?? <StopIcon className="size-3.5! fill-current" />}
     </Button>
   );
 }

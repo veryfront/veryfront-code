@@ -1,4 +1,11 @@
-import { deleteEnv, deleteHostSecret, getEnv, setEnv, setHostSecret } from "#cli/process-env";
+import {
+  deleteEnv,
+  deleteHostSecret,
+  getEnv,
+  getHostEnvExcludingEnvFile,
+  setEnv,
+  setHostSecret,
+} from "#cli/process-env";
 import { readToken } from "#cli/auth/token-store";
 import { getEnvironmentConfig } from "veryfront/config";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
@@ -9,8 +16,14 @@ import {
   markProcessEnvSource,
 } from "veryfront/utils/env-loader";
 import { join } from "veryfront/platform/path";
-import { DEFAULT_API_URL, isSameApiEndpoint, resolveRestApiBaseUrl } from "./constants.ts";
 import {
+  DEFAULT_API_URL,
+  getApiUrl,
+  isSameApiEndpoint,
+  resolveRestApiBaseUrl,
+} from "./constants.ts";
+import {
+  type ApiCredentialCandidate,
   type ApiTokenSource,
   assertApiUrlAcceptsNewCredential,
   readConfigFile,
@@ -18,6 +31,10 @@ import {
   resolveApiUrlTrust,
 } from "./config.ts";
 import { readProjectLink } from "./project-link.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#cli/outbound-fetch";
+import { checkCredential } from "./credential-check.ts";
+import { rememberAcceptedLogin, wasLoginAcceptedRecently } from "#cli/auth/token-store";
+import { LOGIN_EXPIRED } from "veryfront/errors";
 
 export interface RuntimeAuthOptions {
   linkedProjectSlug?: string;
@@ -44,6 +61,9 @@ export interface RuntimeAuthContext {
 // receiver or the apply arguments.
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
+const stringToLowerCase = String.prototype.toLowerCase;
+const stringEndsWith = String.prototype.endsWith;
+const stringSlice = String.prototype.slice;
 
 function normalizeEnvValue(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
@@ -173,26 +193,185 @@ export async function applyQualifiedRuntimeAuth(
     await assertApiUrlAcceptsNewCredential(requestEnv, projectDir);
   }
   clearStaleRuntimeAuth(staleConfigBase, staleConfigToken);
-  const candidateApiBaseUrl = runtimeApiBaseUrl(candidate?.validationEnv.apiBaseUrl);
+  const runtimeCandidate = await dropRejectedStoredLogin(candidate, linkedProjectSlug);
+  const candidateApiBaseUrl = runtimeApiBaseUrl(runtimeCandidate?.validationEnv.apiBaseUrl);
   const preservesImplicitDefault = candidateApiBaseUrl !== undefined &&
     isSameApiEndpoint(candidateApiBaseUrl, DEFAULT_API_URL) &&
     (apiBaseSource.source === "unset" || staleConfigBase) && env.apiUrl === undefined;
   const context = await applyRuntimeAuthContext({
-    apiToken: candidate?.apiToken ?? null,
-    apiTokenSource: candidate?.apiTokenSource,
+    apiToken: runtimeCandidate?.apiToken ?? null,
+    apiTokenSource: runtimeCandidate?.apiTokenSource,
     apiBaseUrl: preservesImplicitDefault ? undefined : candidateApiBaseUrl,
     linkedProjectSlug,
   });
-  markTrustedRuntimeEndpoint(context, trust, candidate?.apiTokenSource, projectDir);
+  if (runtimeCandidate?.apiTokenSource === "token-store") {
+    // The REST base runtime requests use (a GraphQL URL maps to its `/api`
+    // base), so the login is checked where it is actually sent.
+    applyIntrinsic(weakMapSet, storedLoginApiUrls, [
+      context,
+      restApiBase(candidateApiBaseUrl ?? getApiUrl(runtimeCandidate.validationEnv)),
+    ]);
+  }
+  markTrustedRuntimeEndpoint(context, trust, runtimeCandidate?.apiTokenSource, projectDir);
   updateRuntimeAuthProvenance(
     apiBaseSource.source,
-    candidate?.apiTokenSource,
+    runtimeCandidate?.apiTokenSource,
     configFile?.apiUrl,
     configPath,
-    candidate !== undefined,
+    runtimeCandidate !== undefined,
   );
   refreshEnvironmentConfig();
   return context;
+}
+
+/**
+ * Key of the provider a run with no model uses once Cloud is off:
+ * `DEFAULT_AGENT_MODEL` (src/agent/runtime/model-resolution.ts) is an OpenAI
+ * model, and a key for another provider cannot serve it.
+ */
+const DEFAULT_MODEL_PROVIDER_KEY = "OPENAI_API_KEY";
+
+/** Upper bound on the stored-login check, so a slow API cannot stall startup. */
+const STORED_LOGIN_CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * Stored logins (API URL and token) the API rejected in this process. A
+ * command may qualify its auth more than once; a later check that cannot
+ * reach the API must not bring a rejected login back.
+ */
+const rejectedStoredLogins = new Set<string>();
+// Captured before project code runs: the set holds stored login tokens.
+const setHas = Set.prototype.has;
+const setAdd = Set.prototype.add;
+
+/**
+ * API URL each qualified context's stored login was resolved for. The login
+ * check must go to this URL: the environment can name another one (a project
+ * `.env` `VERYFRONT_API_URL` next to an operator `VERYFRONT_API_BASE_URL`)
+ * that credential resolution deliberately ignored.
+ */
+const storedLoginApiUrls = new WeakMap<RuntimeAuthContext, string>();
+// Captured before project code runs: the map is read after project config loads.
+const weakMapGet = WeakMap.prototype.get;
+const weakMapSet = WeakMap.prototype.set;
+
+/**
+ * Drop a stored login the API rejects when a direct provider key serves the
+ * runs instead. Cloud would refuse every run anyway, and keeping the login
+ * routes runs with no model through it. A login that is valid, cannot be
+ * checked, or was chosen explicitly (an exported token or service layer) is
+ * kept, and so is any login when no key serves the default model or the
+ * project is linked: a linked project runs through Cloud and must prompt a
+ * fresh login.
+ */
+async function dropRejectedStoredLogin(
+  candidate: ApiCredentialCandidate | undefined,
+  linkedProjectSlug: string | undefined,
+): Promise<ApiCredentialCandidate | undefined> {
+  if (
+    candidate?.apiTokenSource !== "token-store" ||
+    normalizeEnvValue(linkedProjectSlug) ||
+    normalizeEnvValue(getEnv("VERYFRONT_PROJECT_SLUG")) ||
+    normalizeEnvValue(getEnv("VERYFRONT_SERVICE_LAYER")) ||
+    !normalizeEnvValue(getEnv(DEFAULT_MODEL_PROVIDER_KEY))
+  ) {
+    return candidate;
+  }
+  const rejected = await isStoredLoginRejected(
+    getApiUrl(candidate.validationEnv),
+    candidate.apiToken,
+  );
+  return rejected ? undefined : candidate;
+}
+
+/**
+ * Whether the API rejects a stored login (401 or 403). A login that is
+ * accepted, cannot be checked, or was accepted recently counts as not rejected;
+ * a rejection is remembered for this process.
+ */
+async function isStoredLoginRejected(apiUrl: string, apiToken: string): Promise<boolean> {
+  try {
+    const loginKey = `${apiUrl}\n${apiToken}`;
+    if (applyIntrinsic(setHas, rejectedStoredLogins, [loginKey])) return true;
+    if (await wasLoginAcceptedRecently(apiUrl, apiToken)) return false;
+    const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+    const answer = await checkCredential(
+      apiToken,
+      apiUrl,
+      transport,
+      STORED_LOGIN_CHECK_TIMEOUT_MS,
+    );
+    if (answer === "accepted") await rememberAcceptedLogin(apiUrl, apiToken);
+    if (answer !== "rejected") return false;
+    applyIntrinsic(setAdd, rejectedStoredLogins, [loginKey]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Stop a linked project's command before it runs when the API rejects the
+ * stored login. A linked project runs through its Cloud project and never
+ * falls back to a provider key, so without this every model call fails with a
+ * bare gateway 401. An exported token or an unlinked project is left alone.
+ * The login is sent only to the API it was resolved for, and only when that
+ * is the API the developer's own environment names (compared as endpoints,
+ * not spellings). Otherwise the command runs unchecked, as for a login that
+ * cannot be checked. With `VERYFRONT_SERVICE_LAYER=local` Cloud is off, so the
+ * login is not used and is not checked.
+ */
+export async function assertLinkedLoginAccepted(context: RuntimeAuthContext): Promise<void> {
+  if (context.apiTokenSource !== "token-store" || !context.apiToken || !context.projectSlug) {
+    return;
+  }
+  if (isLocalServiceLayer(context.serviceLayer)) return;
+  const apiUrl = applyIntrinsic(weakMapGet, storedLoginApiUrls, [context]) as string | undefined;
+  if (!apiUrl || !isSameApiEndpoint(apiUrl, hostApiUrl())) return;
+  if (await isStoredLoginRejected(apiUrl, context.apiToken)) {
+    throw LOGIN_EXPIRED.create({
+      detail: "Your Veryfront login expired. Run `veryfront login`.",
+    });
+  }
+}
+
+/** Same rule as `isVeryfrontCloudEnabled()`: `local` turns Cloud off. */
+function isLocalServiceLayer(serviceLayer: string | undefined): boolean {
+  const normalized = normalizeEnvValue(serviceLayer);
+  return normalized !== undefined &&
+    applyIntrinsic(stringToLowerCase, normalized, []) === "local";
+}
+
+/**
+ * API URL the developer's own environment names. A project `.env` file, or
+ * project config that sets `VERYFRONT_API_URL` after the CLI captured host
+ * routing, does not count: framework code sends the stored login only to
+ * this routing too.
+ */
+function hostApiUrl(): string {
+  return restApiBase(getApiUrl({
+    ...getEnvironmentConfig(),
+    apiUrl: normalizeEnvValue(getHostEnvExcludingEnvFile("VERYFRONT_API_URL")),
+    apiBaseUrl: normalizeEnvValue(getHostEnvExcludingEnvFile("VERYFRONT_API_BASE_URL")) ??
+      DEFAULT_API_URL,
+  }));
+}
+
+/**
+ * REST base for an API URL, as `resolveRestApiBaseUrl(url, false)` gives it:
+ * trimmed, without trailing slashes, and a `/graphql` endpoint mapped to its
+ * `/api` base. Built from intrinsics captured before project code runs, since
+ * the login check reads it after project config loads.
+ */
+function restApiBase(url: string): string {
+  let base = normalizeEnvValue(url) ?? "";
+  while (applyIntrinsic(stringEndsWith, base, ["/"])) {
+    base = applyIntrinsic(stringSlice, base, [0, -1]) as string;
+  }
+  if (applyIntrinsic(stringEndsWith, base, ["/graphql"])) {
+    return `${applyIntrinsic(stringSlice, base, [0, -8]) as string}/api`;
+  }
+  return base;
 }
 
 function updateRuntimeAuthProvenance(

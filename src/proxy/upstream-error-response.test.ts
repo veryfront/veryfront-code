@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd";
 import {
   createClientClosedRequestResponse,
   createUpstreamFailureResponse,
+  createUpstreamNotStartedResponse,
   createUpstreamTimeoutResponse,
 } from "./upstream-error-response.ts";
 
@@ -50,5 +51,17 @@ describe("proxy client-closed response", () => {
     assertEquals(response.status, 499);
     assertEquals(response.headers.get("Cache-Control"), "no-store");
     assertEquals(await response.json(), { error: "Client Closed Request" });
+  });
+
+  it("answers a refused run dispatch with the runtime's not-started rejection", async () => {
+    const response = createUpstreamNotStartedResponse();
+
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("Connection"), "close");
+    // The dispatcher redispatches only this exact code; the body names no upstream.
+    assertEquals(await response.json(), {
+      code: "RUNTIME_SHUTTING_DOWN",
+      message: "Runtime is shutting down; retry against another instance",
+    });
   });
 });

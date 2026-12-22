@@ -3,6 +3,11 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
 import { createProxyHandler } from "./handler.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
+
+function serviceToken(sequence: number): string {
+  return createTestServiceToken({ projectId: "proj-123" }, String(sequence));
+}
 
 describe("idle proxy routing refresh", () => {
   it("refreshes before expiry, warms access, and still checks access on the idle request", async () => {
@@ -17,7 +22,7 @@ describe("idle proxy routing refresh", () => {
       if (path === "/auth/token") {
         tokenRequests++;
         return Response.json({
-          access_token: `test-token-${tokenRequests}`,
+          access_token: serviceToken(tokenRequests),
           token_type: "Bearer",
           expires_in: 30,
         });
@@ -66,7 +71,10 @@ describe("idle proxy routing refresh", () => {
         2,
         "refresh must obtain a current service credential after expiry",
       );
-      assertEquals(metadataTokens.slice(2), ["Bearer test-token-2", "Bearer test-token-2"]);
+      assertEquals(metadataTokens.slice(2), [
+        `Bearer ${serviceToken(2)}`,
+        `Bearer ${serviceToken(2)}`,
+      ]);
       time.tick(16_000);
       protectedEnvironment = true;
       const denied = await handler.processRequest(request());

@@ -19,6 +19,7 @@ import type { WorkflowRun } from "../types.ts";
 import { generateId } from "../types.ts";
 import type { RunExecutionStatus, RunExecutor } from "./executors/types.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
+import { DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS } from "../limits.ts";
 import { claimWorkflowRunControl } from "../runtime/workflow-run-control.ts";
 
 const logger = baseLogger.component("workflow-run-manager");
@@ -30,7 +31,7 @@ const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_EXECUTION_TIMEOUT_MS = 30 * 60 * 1_000;
 
 /** Default threshold after which a run is considered stalled */
-const DEFAULT_STALLED_THRESHOLD_MS = 60_000;
+const DEFAULT_STALLED_THRESHOLD_MS = DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS;
 
 // Re-export types for convenience
 export type { RunExecutionInfo, RunExecutionStatus, RunExecutor } from "./executors/types.ts";

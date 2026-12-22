@@ -7,8 +7,12 @@ function formatSchedule(schedule: ScheduleDefinition): string {
   return `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
 }
 
-export async function handleSchedulesCommand(_args: ParsedArgs): Promise<void> {
-  const projectDir = Deno.cwd();
+export async function handleSchedulesCommand(
+  _args: ParsedArgs,
+  projectDir: string = Deno.cwd(),
+): Promise<void> {
+  // This command only lists local definitions and makes no Cloud request, so
+  // an expired login must not stop it.
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
     const result = await discoverSchedules({
       projectDir,
@@ -22,5 +26,5 @@ export async function handleSchedulesCommand(_args: ParsedArgs): Promise<void> {
       errors: result.errors,
       formatItem: formatSchedule,
     });
-  });
+  }, { checkLinkedLogin: false });
 }

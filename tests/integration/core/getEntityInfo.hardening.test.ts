@@ -1,3 +1,4 @@
+import { resolveRequestSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { FakeTime } from "#std/testing/time";
 import "#veryfront/schemas/_test-setup.ts";
 import { join } from "#veryfront/compat/path";
@@ -6,6 +7,8 @@ import { describe, it } from "#veryfront/testing/bdd";
 import { mkdir, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
+import { errorToRFC9457Response } from "#veryfront/errors/middleware/http-error-boundary.ts";
+import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { CloudflareFileSystemAdapter } from "#veryfront/platform/adapters/runtime/cloudflare/filesystem.ts";
 import type { KVNamespace } from "#veryfront/platform/adapters/runtime/cloudflare/types.ts";
@@ -829,6 +832,74 @@ describe("getEntityBySlug", () => {
     assertEquals((await fifth)?.entity.content, "# Page");
   });
 
+  it("sheds per-project queue overflow as a retryable 503, not a 500", async () => {
+    // A burst of requests for paths no page matches (for example a vulnerability
+    // scanner) fills one project's lane. The overflow is load shedding: it must
+    // answer 503 so it is not reported as a server fault.
+    let releaseReads!: () => void;
+    const readsReleased = new Promise<void>((resolve) => {
+      releaseReads = resolve;
+    });
+    let resolveProjectActive!: () => void;
+    const projectActive = new Promise<void>((resolve) => {
+      resolveProjectActive = resolve;
+    });
+    let activeReads = 0;
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none",
+        resolveFile: (path: string) =>
+          Promise.resolve(path.endsWith("/pages/about") ? `${path}.mdx` : null),
+        readDir: async function* () {},
+        readFile: () => Promise.resolve("# Page"),
+        readFileBytesWithinLimit: async () => {
+          activeReads++;
+          if (activeReads === 4) resolveProjectActive();
+          await readsReleased;
+          return new TextEncoder().encode("# Page");
+        },
+      },
+    } as unknown as RuntimeAdapter;
+
+    // Four active plus sixteen queued fill the project lane.
+    const admitted = Array.from(
+      { length: 20 },
+      () =>
+        getEntityBySlug("/project", "about", adapter, "pages", {
+          scopeKey: "burst-project",
+        }),
+    );
+    await projectActive;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    const overflow = await assertRejects(
+      () =>
+        getEntityBySlug("/project", "about", adapter, "pages", {
+          scopeKey: "burst-project",
+        }),
+      VeryfrontError,
+      "Project route resolution queue",
+    );
+    if (!(overflow instanceof VeryfrontError)) {
+      throw new Error("Expected a project resolution queue error");
+    }
+    assertEquals(overflow.slug, "service-overloaded");
+    assertEquals(overflow.status, 503);
+
+    const response = errorToRFC9457Response(
+      overflow,
+      {} as HandlerContext,
+      new Request("https://example.com/adminer.php"),
+    );
+    assertEquals(response.status, 503);
+    await response.body?.cancel();
+    assertEquals(activeReads, 4);
+
+    releaseReads();
+    const pages = await Promise.all(admitted);
+    assertEquals(pages.every((page) => page?.entity.content === "# Page"), true);
+  });
+
   it("bounds isolate-wide active and queued work across project scopes", async () => {
     let releaseReads!: () => void;
     const readsReleased = new Promise<void>((resolve) => {
@@ -876,7 +947,8 @@ describe("getEntityBySlug", () => {
     if (!(overflow instanceof VeryfrontError)) {
       throw new Error("Expected a global resolution queue error");
     }
-    assertEquals(overflow.slug, "dynamic-route-error");
+    assertEquals(overflow.slug, "service-overloaded");
+    assertEquals(overflow.status, 503);
     assertEquals(activeReads, 16);
 
     releaseReads();
@@ -1499,3 +1571,37 @@ describe("getLayoutEntity", () => {
     });
   });
 });
+
+for (const cancellation of ["deadline", "caller"] as const) {
+  Deno.test(`entity ${cancellation} aborts underlying operation scope`, async () => {
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let seen: AbortSignal | undefined;
+    const controller = new AbortController();
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none",
+        resolveFile: () => {
+          seen = resolveRequestSignal(undefined);
+          entered();
+          return new Promise((_resolve, reject) => {
+            seen?.addEventListener("abort", () => reject(seen?.reason as Error), { once: true });
+          });
+        },
+      },
+    } as unknown as RuntimeAdapter;
+    const pending = getEntityBySlug("/project", "about", adapter, "pages", {
+      deadline: Date.now() + (cancellation === "deadline" ? 100 : 10000),
+      signal: controller.signal,
+      scopeKey: `ambient-${cancellation}`,
+    });
+    const rejected = assertRejects(() => pending);
+    await started;
+    if (cancellation === "caller") controller.abort(new Error("caller cancelled"));
+    await rejected;
+    assertExists(seen);
+    assertEquals(seen.aborted, true);
+  });
+}

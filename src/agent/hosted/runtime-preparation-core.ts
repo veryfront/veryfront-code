@@ -1,4 +1,16 @@
+import type { AgentConfig } from "../types.ts";
+import {
+  reservedRenamedPlatformToolNames,
+  resolveRenamedPlatformSelector,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import { inheritHostedToolApprovalCapability } from "./tool-approval-capability.ts";
+import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import { getToolResultReaderReservedToolSlots } from "#veryfront/agent/runtime/tool-result-context.ts";
 import { retainTrustedSkillLoaderAliases } from "../platform-host-tools.ts";
+import {
+  createLivePlatformMcpSource,
+  withPlatformMcpPolicyAliases,
+} from "../platform-mcp-tool-source.ts";
 import { getHostedAgentPauseCreationOptions } from "./manual-pause-credential.ts";
 import { getPrivateAsyncIterator } from "#veryfront/security/private-iterator.ts";
 import {
@@ -29,6 +41,7 @@ import {
 import { getExecutorModelAdditiveReasoningTokens } from "#veryfront/agent/hosted/executor-model-grant.ts";
 import type { HostToolSet, RemoteToolSource, ToolDefinition } from "#veryfront/tool";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
 import {
   type AgentModelRuntimeResolver,
@@ -37,7 +50,12 @@ import {
 } from "#veryfront/agent/runtime/model-transport.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 import { getProviderNativeToolNames } from "#veryfront/agent/runtime/provider-native-tool-inventory.ts";
-import type { RuntimeAgentMarkdownDefinition } from "#veryfront/agent/runtime/agent-definition.ts";
+import { resolveProviderToolSchemaTarget } from "#veryfront/agent/runtime/model-resolution.ts";
+import {
+  applyClosedRuntimeToolSelector,
+  type RuntimeAgentMarkdownDefinition,
+  type RuntimeAgentThinkingConfig,
+} from "#veryfront/agent/runtime/agent-definition.ts";
 import {
   type ExecutorBinding,
   getExecutorBindingSchema,
@@ -54,6 +72,7 @@ import {
 } from "#veryfront/agent/hosted/executor-discovery-schema.ts";
 import { verifyHostedRuntimeSourceBinding } from "#veryfront/agent/hosted/runtime-source-binding.ts";
 import {
+  isHostedToolSelectionClosed,
   resolveHostedRuntimeAllowedProviderTools,
   resolveHostedRuntimeAllowedTools,
 } from "#veryfront/agent/hosted/runtime-request-config.ts";
@@ -79,7 +98,6 @@ import type {
   HostedChatRuntimeCreationOptions,
   HostedChatRuntimeProjectSteering,
 } from "#veryfront/agent/hosted/chat-runtime-contract.ts";
-import type { RuntimeAgentThinkingConfig } from "#veryfront/agent/runtime/agent-definition.ts";
 import { resolveRuntimeSkillSelectorForAgent } from "#veryfront/agent/runtime/skill-metadata.ts";
 import {
   applyDefaultResearchArtifactPath,
@@ -89,6 +107,7 @@ import {
   buildInteractiveVeryfrontCloudRuntimeInstructions,
   resolveHostedRuntimeSkillLoaderToolName,
 } from "#veryfront/agent/hosted/cloud-runtime-system-messages.ts";
+import { renderVeryfrontDocsOrigin } from "#veryfront/agent/hosted/docs-origin.ts";
 import {
   type ExecutorRuntimeGrantData,
   ExecutorRuntimePreparationError,
@@ -112,6 +131,7 @@ const objectPrototype = Object.prototype;
 const objectEntries = Object.entries;
 const arrayIncludes = Array.prototype.includes;
 const stringStartsWith = String.prototype.startsWith;
+const stringIndexOf = String.prototype.indexOf;
 const arrayIsArray = Array.isArray;
 const abortController = AbortController.prototype.abort;
 const abortSignalAny = AbortSignal.any;
@@ -121,7 +141,7 @@ const numberIsSafeInteger = Number.isSafeInteger;
 const addEventListener = EventTarget.prototype.addEventListener;
 const removeEventListener = EventTarget.prototype.removeEventListener;
 const iteratorSymbol = Symbol.iterator;
-const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "search_knowledge";
+const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "veryfront__search_knowledge";
 const EMPTY_SKILL_MANIFEST_TOOL_NAMES = [
   "load_skill",
   "load_skill_reference",
@@ -168,6 +188,42 @@ function privateMapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   apply(mapSet, map, [key, value]);
 }
 
+function collectUnavailableStudioTools(
+  configuredServers: NonNullable<RuntimeAgentMarkdownDefinition["mcpServers"]>,
+  effective: ExecutorRuntimeGrantData,
+  unavailableNames: ReturnType<typeof createPrivateSet<string>>,
+  unavailablePrefixes: ReturnType<typeof createPrivateSet<string>>,
+): void {
+  for (let index = 0; index < configuredServers.length; index++) {
+    const server = configuredServers[index];
+    if (server?.kind !== "veryfront-studio" || server.required !== false) continue;
+    const sourceId = server.id ?? server.kind;
+    if (includes(effective.remoteToolSourceIds, sourceId)) continue;
+    const allowedNames = server.toolPolicy?.allow;
+    if (allowedNames === undefined) {
+      unavailablePrefixes.add("studio_");
+      unavailablePrefixes.add("veryfront__studio_");
+      continue;
+    }
+    unavailableNames.add("studio_open_project");
+    unavailableNames.add("veryfront__studio_open_project");
+    forEachPrivateArray(allowedNames, (toolName) => {
+      unavailableNames.add(toolName);
+      if (apply(stringIndexOf, toolName, ["__"]) === -1) {
+        unavailableNames.add(`veryfront__${toolName}`);
+      }
+    });
+  }
+}
+
+function runtimePreparationFailureCode(error: unknown, signal: AbortSignal) {
+  const knownFailure = executorAgentFailureCode(error, "EXECUTOR_AGENT_SETUP_FAILED");
+  if (signal.aborted) return "ABORTED";
+  if (error instanceof ExecutorRuntimePreparationError) return error.code;
+  if (knownFailure === "EXECUTOR_AGENT_SETUP_FAILED") return "EXECUTOR_RUNTIME_PREPARATION_FAILED";
+  return knownFailure;
+}
+
 async function pruneUnavailableOptionalStudioToolNames(
   names: readonly string[],
   definition: RuntimeAgentMarkdownDefinition,
@@ -190,19 +246,12 @@ async function pruneUnavailableOptionalStudioToolNames(
     }
     return false;
   };
-  for (let index = 0; index < configuredServers.length; index++) {
-    const server = configuredServers[index];
-    if (server?.kind !== "veryfront-studio" || server.required !== false) continue;
-    const sourceId = server.id ?? server.kind;
-    if (includes(effective.remoteToolSourceIds, sourceId)) continue;
-    const allowedNames = server.toolPolicy?.allow;
-    if (allowedNames === undefined) {
-      unavailablePrefixes.add("studio_");
-      continue;
-    }
-    unavailableNames.add("studio_open_project");
-    forEachPrivateArray(allowedNames, (toolName) => unavailableNames.add(toolName));
-  }
+  collectUnavailableStudioTools(
+    configuredServers,
+    effective,
+    unavailableNames,
+    unavailablePrefixes,
+  );
   if (unavailableNames.size === 0 && unavailablePrefixes.size === 0) {
     return slicePrivateArray(names);
   }
@@ -321,6 +370,8 @@ export interface ExecutorRuntimeFacades {
     initial?: CreationOptions["serverResolvedProviderReplayCheckpoints"];
     persist: NonNullable<CreationOptions["persistProviderReplayCheckpoint"]>;
   };
+  /** API caller tools admitted by the trusted host, not project metadata. */
+  callerToolNames?: readonly string[];
   /** Broker-owned hosted project credentials for framework knowledge retrieval. */
   hostedKnowledgeContext?: HostedKnowledgeExecutionContext;
   /** Own partial facade setup and prepared runtime resources, not the channel/allocation. */
@@ -481,6 +532,33 @@ function resolvePreparedOutput(
   return { thinking, maxOutputTokens };
 }
 
+function requireConfiguredServerFacades(
+  definition: RuntimeAgentMarkdownDefinition,
+  effective: ExecutorRuntimeGrantData,
+) {
+  const configuredServers = definition.mcpServers ?? [];
+  for (let index = 0; index < configuredServers.length; index++) {
+    const server = configuredServers[index];
+    if (server === undefined) continue;
+    if (server.kind === "veryfront-studio" && server.required === false) continue;
+    if (!includes(effective.remoteToolSourceIds, server.id ?? server.kind)) {
+      if (server.kind === "veryfront-studio" && server.required === false) continue;
+      refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+    }
+  }
+}
+
+function assertPreparationGrant(
+  grant: ExecutorRuntimeGrantData | undefined,
+  request: ExecutorRuntimePrepareRequest,
+  binding: Parameters<typeof sameBinding>[0],
+  context: ExecutorOperationContext,
+): asserts grant is ExecutorRuntimeGrantData {
+  if (!grant || grant.agentId !== request.agentId || !sameBinding(binding, context.binding)) {
+    refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
+  }
+}
+
 /**
  * One allocation's fixed-project preparation/stream dispatcher. Metadata never
  * installs execution authority; project navigation requires separate broker support.
@@ -505,6 +583,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
     toolExposureCheckpoint: snapshotCheckpointFacade(input.facades.toolExposureCheckpoint),
     providerReplayCheckpoint: snapshotCheckpointFacade(input.facades.providerReplayCheckpoint),
     hostedKnowledgeContext: input.facades.hostedKnowledgeContext,
+    callerToolNames: Object.freeze([...(input.facades.callerToolNames ?? [])]),
   };
   if (input.projectTools) {
     facades.remoteToolSources = new Map(facades.remoteToolSources).set(
@@ -533,16 +612,16 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
     cleanup ??= chain(resolvePrivatePromise(), async () => {
       // Startup can still reserve producer work. Join both before releasing
       // facades, without joining the stream handler that calls this cleanup.
-      if (startup) await chain(startup, () => {}, () => {});
-      if (producerCompletion) await observePrivatePromise(producerCompletion);
+      if (startup !== undefined) await chain(startup, () => {}, () => {});
+      if (producerCompletion !== undefined) await observePrivatePromise(producerCompletion);
       if (resourcesStarted) await observePrivatePromise(facades.cleanup());
     });
     return cleanup;
   };
   function close(): Promise<void> {
-    if (closing) return closing;
+    if (closing !== undefined) return closing;
     closing = chain(resolvePrivatePromise(), async () => {
-      if (preparation) await chain(preparation, () => {}, () => {});
+      if (preparation !== undefined) await chain(preparation, () => {}, () => {});
       let failed = false;
       try {
         await release();
@@ -568,13 +647,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
   apply(addEventListener, input.project.signal, ["abort", onDiscoveryAbort, { once: true }]);
   if (input.project.signal.aborted) onDiscoveryAbort();
 
-  function requireFacades(
-    definition: RuntimeAgentMarkdownDefinition,
-    effective: ExecutorRuntimeGrantData,
-  ) {
-    if (
-      typeof facades.resolveModelRuntime !== "function" || typeof facades.cleanup !== "function"
-    ) refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+  function requireGrantedSourceFacades(effective: ExecutorRuntimeGrantData) {
     for (let index = 0; index < effective.hostToolFacadeIds.length; index++) {
       const id = effective.hostToolFacadeIds[index];
       if (id === undefined) continue;
@@ -587,15 +660,21 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
       }
     }
-    const configuredServers = definition.mcpServers ?? [];
-    for (let index = 0; index < configuredServers.length; index++) {
-      const server = configuredServers[index];
-      if (server === undefined) continue;
-      if (server.kind === "veryfront-studio" && server.required === false) continue;
-      if (!includes(effective.remoteToolSourceIds, server.id ?? server.kind)) {
-        if (server.kind === "veryfront-studio" && server.required === false) continue;
-        refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
-      }
+  }
+
+  function requireFacades(
+    definition: RuntimeAgentMarkdownDefinition,
+    effective: ExecutorRuntimeGrantData,
+    requestedToolNames?: readonly string[],
+  ) {
+    if (
+      typeof facades.resolveModelRuntime !== "function" || typeof facades.cleanup !== "function"
+    ) refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+    requireGrantedSourceFacades(effective);
+    if (
+      !isHostedToolSelectionClosed(definition.tools, requestedToolNames, definition.deniedTools)
+    ) {
+      requireConfiguredServerFacades(definition, effective);
     }
     if (
       (effective.execution.projectId !== null ||
@@ -627,29 +706,37 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
   ): Promise<JsonValue> {
     try {
       assertActive();
-      if (!grant || grant.agentId !== request.agentId || !sameBinding(binding, context.binding)) {
-        refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
-      }
+      assertPreparationGrant(grant, request, binding, context);
       const preparedSource = await observePrivatePromise(
         input.project.prepare(request.agentId, context),
       );
-      const described = parseDiscoveryData(
-        getExecutorAgentDescribeResultSchema(),
-        preparedSource.description,
-        true,
-      );
-      if (
-        !described.ok || described.value.definition.id !== grant.agentId ||
-        verifyHostedRuntimeSourceBinding(source, described.value.source)
-      ) refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
-      const definition = described.value.definition;
+      const resolveDefinition = () => {
+        const described = parseDiscoveryData(
+          getExecutorAgentDescribeResultSchema(),
+          preparedSource.description,
+          true,
+        );
+        if (
+          !described.ok || described.value.definition.id !== grant!.agentId ||
+          verifyHostedRuntimeSourceBinding(source, described.value.source)
+        ) {
+          refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
+        }
+        return described.value.definition;
+      };
+      // The closed selector strips startup, knowledge, MCP and tool-result fields.
+      const definition = applyClosedRuntimeToolSelector(resolveDefinition());
       const modelId = request.modelId ?? grant.defaultModelId;
-      const modelGrant = privateMapGet(modelGrants, modelId);
-      if (
-        !modelGrant || (request.maxSteps !== undefined && request.maxSteps > grant.maxSteps) ||
-        (request.maxOutputTokens !== undefined &&
-          request.maxOutputTokens > modelGrant.maxOutputTokens)
-      ) refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
+      const resolveModelGrant = () => {
+        const modelGrant = privateMapGet(modelGrants, modelId);
+        if (
+          !modelGrant || (request.maxSteps !== undefined && request.maxSteps > grant!.maxSteps) ||
+          (request.maxOutputTokens !== undefined &&
+            request.maxOutputTokens > modelGrant.maxOutputTokens)
+        ) refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
+        return modelGrant;
+      };
+      const modelGrant = resolveModelGrant();
       let catalogScopeKey: string | undefined;
       if (facades.loadModelCatalog) {
         try {
@@ -668,24 +755,43 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
       const { thinking, maxOutputTokens } = withServedFacts(() =>
         resolvePreparedOutput(request, definition, modelId, modelGrant.maxOutputTokens)
       );
-      requireFacades(definition, grant);
+      requireFacades(definition, grant, request.allowedToolNames);
       // Enroll only after agent.describe returns: a failed discovery operation
       // can await discovery.close(). No remaining preparation work awaits it.
       input.project.retainTask(preparation!);
-      let localTools: HostToolSet = preparedSource.localTools;
-      for (let index = 0; index < grant.hostToolFacadeIds.length; index++) {
-        const id = grant.hostToolFacadeIds[index];
-        if (id === undefined) continue;
-        // Object spread creates own data properties without invoking mutable
-        // Object.assign or inherited setters with private facade values.
-        localTools = { ...localTools, ...privateMapGet(facades.hostTools, id) };
-      }
+      const assembleLocalTools = (): HostToolSet => {
+        let localTools: HostToolSet = preparedSource.localTools;
+        for (let index = 0; index < grant!.hostToolFacadeIds.length; index++) {
+          const id = grant!.hostToolFacadeIds[index];
+          if (id === undefined) continue;
+          // Object spread creates own data properties without invoking mutable
+          // Object.assign or inherited setters with private facade values.
+          localTools = { ...localTools, ...privateMapGet(facades.hostTools, id) };
+        }
+        return localTools;
+      };
+      const localTools = assembleLocalTools();
+      // Grants, authored selectors, request selectors and denials all pass
+      // through here, so both names of a renamed platform tool compare as its
+      // current name. Only a name in the reserved platform namespace is read
+      // this way: a bare name may be a project tool or a tool of another
+      // server and stays exactly as written. A local tool that owns the stored
+      // name keeps it, and a trusted host binding under the other name of the
+      // pair is the tool served, so the name resolves to the one it carries.
+      const ownsLocalTool = (name: string) => hasOwn(localTools, name);
+      const hasTrustedLocalBinding = (name: string) =>
+        hasOwn(localTools, name) && hasTrustedHostToolProvenance(localTools[name]);
       const normalizeGrantedToolNames = (names: readonly string[]) => [
-        ...resolveOwnerScopedToolNames({
-          toolNames: names,
-          agentId: definition.id,
-          localTools,
-        })!,
+        ...createPrivateSet(mapPrivateArray(
+          [
+            ...resolveOwnerScopedToolNames({
+              toolNames: names,
+              agentId: definition.id,
+              localTools,
+            })!,
+          ],
+          (name) => resolveRenamedPlatformSelector(name, ownsLocalTool, hasTrustedLocalBinding),
+        )),
       ];
       // Project metadata may resolve selectors, never rewrite trusted authority.
       const normalizeToolNames = (names: readonly string[]) =>
@@ -696,54 +802,95 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         );
       const deniedToolSet = createPrivateSet(definition.deniedTools ?? []);
       const normalizedDenials = normalizeToolNames(definition.deniedTools ?? []);
-      for (let index = 0; index < normalizedDenials.length; index++) {
-        const name = normalizedDenials[index];
-        if (name !== undefined) deniedToolSet.add(name);
-      }
+      const appendNormalizedDenials = () => {
+        for (let index = 0; index < normalizedDenials.length; index++) {
+          const name = normalizedDenials[index];
+          if (name !== undefined) deniedToolSet.add(name);
+        }
+        // A denial of either name of a renamed platform tool, in either
+        // spelling, denies the platform tool under both reserved names. No
+        // bare name is added, so a project tool is denied only as written.
+        const written = [...deniedToolSet];
+        for (let index = 0; index < written.length; index++) {
+          const reserved = reservedRenamedPlatformToolNames(written[index]!);
+          for (let nameIndex = 0; nameIndex < reserved.length; nameIndex++) {
+            deniedToolSet.add(reserved[nameIndex]!);
+          }
+        }
+      };
+      appendNormalizedDenials();
       const deniedToolNames = [...deniedToolSet];
       const remoteToolSources: RemoteToolSource[] = [];
       const remoteToolCatalogs = new Map<RemoteToolSource, Promise<readonly ToolDefinition[]>>();
-      for (let index = 0; index < grant.remoteToolSourceIds.length; index++) {
-        const id = grant.remoteToolSourceIds[index];
-        if (id === undefined) continue;
-        let remoteToolSource = privateMapGet(facades.remoteToolSources, id)!;
-        const servers = filter(
-          definition.mcpServers ?? [],
-          (server) => (server.id ?? server.kind) === id,
-        );
-        for (let serverIndex = 0; serverIndex < servers.length; serverIndex++) {
-          const server = servers[serverIndex];
-          if (server !== undefined) {
-            remoteToolSource = wrapRemoteToolSourceWithMcpPolicy(
-              remoteToolSource,
-              server.toolPolicy,
-            );
+      const populateRemoteToolSources = () => {
+        for (let index = 0; index < grant!.remoteToolSourceIds.length; index++) {
+          const id = grant!.remoteToolSourceIds[index];
+          if (id === undefined) continue;
+          let remoteToolSource = privateMapGet(facades.remoteToolSources, id)!;
+          const isPlatformSource = hasTrustedPlatformSource(remoteToolSource);
+          if (isPlatformSource) {
+            remoteToolSource = createLivePlatformMcpSource(remoteToolSource);
           }
+          const servers = filter(
+            definition.mcpServers ?? [],
+            (server) => (server.id ?? server.kind) === id,
+          );
+          for (let serverIndex = 0; serverIndex < servers.length; serverIndex++) {
+            const server = servers[serverIndex];
+            if (server !== undefined) {
+              remoteToolSource = wrapRemoteToolSourceWithMcpPolicy(
+                remoteToolSource,
+                isPlatformSource
+                  ? withPlatformMcpPolicyAliases(server.toolPolicy)
+                  : server.toolPolicy,
+              );
+            }
+          }
+          defineOwnDataProperty(
+            remoteToolSources,
+            remoteToolSources.length,
+            remoteToolSource,
+            { enumerable: true, configurable: true, writable: true },
+          );
         }
-        defineOwnDataProperty(
-          remoteToolSources,
-          remoteToolSources.length,
-          remoteToolSource,
-          { enumerable: true, configurable: true, writable: true },
-        );
+      };
+      // A closed selector calls no tools, so no remote source is connected or listed.
+      if (
+        !isHostedToolSelectionClosed(
+          definition.tools,
+          request.allowedToolNames,
+          definition.deniedTools,
+        )
+      ) {
+        populateRemoteToolSources();
       }
       if (remoteToolSources.length > 0) resourcesStarted = true;
-      const sourceToolNames = resolveHostedRuntimeAllowedTools({
-        configuredTools: definition.tools,
-        configuredDeniedTools: definition.deniedTools,
-        configuredDelegates: definition.delegates,
-        configuredSkills: definition.skills,
-        configuredKnowledge: definition.knowledge,
-        requestedTools: undefined,
-      });
-      let allowedToolNames = intersectNames(
-        normalizeGrantedToolNames(grant.allowedToolNames),
-        arrayIsArray(sourceToolNames) ? normalizeToolNames(sourceToolNames) : sourceToolNames,
-        request.allowedToolNames === undefined
-          ? undefined
-          : normalizeToolNames(request.allowedToolNames),
-        deniedToolNames,
-      );
+      const resolveInitialToolSelection = () => {
+        const authoredToolNames = resolveHostedRuntimeAllowedTools({
+          configuredTools: definition.tools,
+          configuredDeniedTools: definition.deniedTools,
+          configuredDelegates: definition.delegates,
+          configuredSkills: definition.skills,
+          configuredKnowledge: definition.knowledge,
+          requestedTools: undefined,
+        });
+        const sourceToolNames = authoredToolNames === undefined ||
+            isHostedToolSelectionClosed(definition.tools, undefined, definition.deniedTools)
+          ? authoredToolNames
+          : [...createPrivateSet([...authoredToolNames, ...(facades.callerToolNames ?? [])])];
+        const allowedToolNames = intersectNames(
+          normalizeGrantedToolNames(grant!.allowedToolNames),
+          arrayIsArray(sourceToolNames) ? normalizeToolNames(sourceToolNames) : sourceToolNames,
+          request.allowedToolNames === undefined
+            ? undefined
+            : normalizeToolNames(request.allowedToolNames),
+          deniedToolNames,
+        );
+        return { sourceToolNames, allowedToolNames };
+      };
+      const { sourceToolNames, allowedToolNames: initialAllowedToolNames } =
+        resolveInitialToolSelection();
+      let allowedToolNames = initialAllowedToolNames;
       allowedToolNames = await pruneUnavailableOptionalStudioToolNames(
         allowedToolNames,
         definition,
@@ -753,7 +900,10 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         remoteToolCatalogs,
         context.signal,
       );
-      if (includes(allowedToolNames, "studio_open_project")) {
+      if (
+        includes(allowedToolNames, "studio_open_project") ||
+        includes(allowedToolNames, "veryfront__studio_open_project")
+      ) {
         refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
       }
       const providerToolNames = intersectNames(
@@ -786,59 +936,74 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           signal: context.signal,
         }))
         : undefined;
-      const steering = steeringResult === undefined ? undefined : parseRuntimePreparationData(
-        getExecutorRuntimeSteeringSchema(),
-        steeringResult,
-      );
-      assertActive();
-      if (steering && steering.agent.id !== definition.id) refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
-      const skills = resolveRuntimeSkillSelectorForAgent({
-        skills: steering?.initialSkills ?? [],
-        agentId: definition.id,
-        selector: definition.skills === false ? [] : definition.skills,
-      });
+      const resolveSteering = () => {
+        const steering = steeringResult === undefined ? undefined : parseRuntimePreparationData(
+          getExecutorRuntimeSteeringSchema(),
+          steeringResult,
+        );
+        assertActive();
+        if (steering && steering.agent.id !== definition.id) {
+          refuse("EXECUTOR_RUNTIME_NOT_GRANTED");
+        }
+        return steering;
+      };
+      const steering = resolveSteering();
+      const selectRuntimeSkills = () => {
+        return resolveRuntimeSkillSelectorForAgent({
+          skills: steering?.initialSkills ?? [],
+          agentId: definition.id,
+          selector: definition.skills === false ? [] : definition.skills,
+        });
+      };
+      const skills = selectRuntimeSkills();
       const availableSkillIds = skills.allowedSkillIds;
       const hasKnownEmptySkillManifest = availableSkillIds?.length === 0;
       if (
         sourceToolNames !== undefined || request.allowedToolNames === undefined ||
         hasKnownEmptySkillManifest
       ) {
-        const grantedLocalToolNames = filter(
-          normalizeGrantedToolNames(grant.allowedToolNames),
-          (name) => hasOwn(localTools, name),
-        );
-        const trustedGrantedLocalToolNames = filter(
-          grantedLocalToolNames,
-          (name) => hasTrustedHostToolProvenance(localTools[name]),
-        );
-        const effectiveSourceTools = resolveHostedRuntimeAllowedToolNames({
-          allowedToolNames: normalizeToolNames(sourceToolNames ?? allowedToolNames),
-          localToolNames: grantedLocalToolNames,
-          trustedLocalToolNames: trustedGrantedLocalToolNames,
-          availableSkillIds,
-          configDerivedSelector: request.allowedToolNames === undefined &&
-            !(definition.tools === true && (definition.deniedTools?.length ?? 0) > 0),
-        });
-        if (
-          hasKnownEmptySkillManifest && request.allowedToolNames !== undefined &&
-          effectiveSourceTools !== null
-        ) {
-          const requestedToolNames = normalizeToolNames(request.allowedToolNames);
-          forEachPrivateArray(requestedToolNames, (name) => {
-            if (
-              name !== undefined && includes(EMPTY_SKILL_MANIFEST_TOOL_NAMES, name) &&
-              includes(trustedGrantedLocalToolNames, name) && !effectiveSourceTools.has(name)
-            ) refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+        const applySkillToolSelection = () => {
+          const grantedLocalToolNames = filter(
+            normalizeGrantedToolNames(grant!.allowedToolNames),
+            (name) => hasOwn(localTools, name),
+          );
+          const trustedGrantedLocalToolNames = filter(
+            grantedLocalToolNames,
+            (name) => hasTrustedHostToolProvenance(localTools[name]),
+          );
+          const effectiveSourceTools = resolveHostedRuntimeAllowedToolNames({
+            allowedToolNames: normalizeToolNames(sourceToolNames ?? allowedToolNames),
+            localToolNames: grantedLocalToolNames,
+            trustedLocalToolNames: trustedGrantedLocalToolNames,
+            availableSkillIds,
+            configDerivedSelector: request.allowedToolNames === undefined &&
+              !(definition.tools === true && (definition.deniedTools?.length ?? 0) > 0),
           });
-        }
-        allowedToolNames = intersectNames(
-          normalizeGrantedToolNames(grant.allowedToolNames),
-          effectiveSourceTools === null ? undefined : [...effectiveSourceTools],
-          request.allowedToolNames === undefined
-            ? undefined
-            : normalizeToolNames(request.allowedToolNames),
-          deniedToolNames,
-        );
+          const assertEmptySkillSelection = () => {
+            if (
+              hasKnownEmptySkillManifest && request.allowedToolNames !== undefined &&
+              effectiveSourceTools !== null
+            ) {
+              const requestedToolNames = normalizeToolNames(request.allowedToolNames);
+              forEachPrivateArray(requestedToolNames, (name) => {
+                if (
+                  name !== undefined && includes(EMPTY_SKILL_MANIFEST_TOOL_NAMES, name) &&
+                  includes(trustedGrantedLocalToolNames, name) && !effectiveSourceTools.has(name)
+                ) refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+              });
+            }
+          };
+          assertEmptySkillSelection();
+          allowedToolNames = intersectNames(
+            normalizeGrantedToolNames(grant!.allowedToolNames),
+            effectiveSourceTools === null ? undefined : [...effectiveSourceTools],
+            request.allowedToolNames === undefined
+              ? undefined
+              : normalizeToolNames(request.allowedToolNames),
+            deniedToolNames,
+          );
+        };
+        applySkillToolSelection();
         allowedToolNames = await pruneUnavailableOptionalStudioToolNames(
           allowedToolNames,
           definition,
@@ -849,22 +1014,22 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           context.signal,
         );
       }
-      const taskContext = {
-        ...execution,
-        steeringRevision: 0,
-        agentId: definition.id,
-        model: modelId,
-        availableSkillIds,
-        ...(execution.kind === "canonical"
-          ? { parentRunId: execution.runId, parentMessageId: execution.messageId }
-          : {}),
+      const createTaskContext = () => {
+        return {
+          ...execution,
+          steeringRevision: 0,
+          agentId: definition.id,
+          model: modelId,
+          availableSkillIds,
+          ...(execution.kind === "canonical"
+            ? { parentRunId: execution.runId, parentMessageId: execution.messageId }
+            : {}),
+        };
       };
+      const taskContext = createTaskContext();
       objectSetPrototypeOf(taskContext, null);
-      const options: PreparedHostedRuntimeAgentOptions["options"] = {
-        ...execution,
-        agentId: definition.id,
-        model: modelId,
-        instructions: request.instructions ??
+      const resolveInstructions = () =>
+        request.instructions ??
           (steering
             ? buildInteractiveVeryfrontCloudRuntimeInstructions({
               agentConfig: definition,
@@ -879,40 +1044,30 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               availableToolNames: allowedToolNames,
               skillLoaderToolName: resolveHostedRuntimeSkillLoaderToolName(allowedToolNames),
             })
-            : definition.system ?? definition.instructions),
-        temperature: request.temperature ?? definition.temperature,
-        ...(definition.parallelToolCalls === undefined
-          ? {}
-          : { parallelToolCalls: definition.parallelToolCalls }),
-        thinking,
-        maxSteps: mathMin(
-          request.maxSteps ?? grant.maxSteps,
-          definition.maxSteps ?? grant.maxSteps,
-          grant.maxSteps,
-        ),
-        maxOutputTokens,
-        allowedTools: allowedToolNames,
-        allowedProviderTools: providerToolNames,
-        availableSkillIds,
+            : renderVeryfrontDocsOrigin(definition.system ?? definition.instructions));
+      const definitionToolOptions = () => ({
         ...(definition.toolLoading !== undefined ? { toolLoading: definition.toolLoading } : {}),
+        ...(definition.bootstrapTools !== undefined
+          ? { bootstrapTools: definition.bootstrapTools }
+          : {}),
+        ...(definition.optionalBootstrapTools !== undefined
+          ? { optionalBootstrapTools: definition.optionalBootstrapTools }
+          : {}),
+        ...(definition.bootstrapSkill !== undefined
+          ? { bootstrapSkill: definition.bootstrapSkill }
+          : {}),
         ...(definition.toolResultContext !== undefined
           ? { toolResultContext: definition.toolResultContext }
           : {}),
         ...(definition.knowledge !== undefined ? { knowledge: definition.knowledge } : {}),
-        skillSelectorPolicy: skills.policy,
-        skillSourcePaths: skills.skillSourcePaths,
-        ...(request.serverResolvedResumeToolCall
-          ? { serverResolvedResumeToolCall: request.serverResolvedResumeToolCall }
+        ...(definition.knowledgeSearchFirst !== undefined
+          ? { knowledgeSearchFirst: definition.knowledgeSearchFirst }
           : {}),
-        ...(steering
-          ? {
-            liveProjectSteering: {
-              ...steering,
-              agent: definition,
-              initialSkills: skills.definitions,
-            },
-          }
+        ...(definition.toolApproval !== undefined
+          ? { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }
           : {}),
+      });
+      const canonicalPersistenceOptions = () => ({
         ...(execution.kind === "canonical"
           ? {
             parentRunId: execution.runId,
@@ -920,29 +1075,72 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
             publishParentRunEvents: facades.publishParentRunEvents,
             persistToolExposureCheckpoint: facades.toolExposureCheckpoint!.persist,
             serverResolvedToolExposureCheckpoint: facades.toolExposureCheckpoint!.initial,
-            requireToolExposureCheckpointPersistence: true,
+            requireToolExposureCheckpointPersistence: true as const,
             ...(execution.providerReplay === "required"
               ? {
                 persistProviderReplayCheckpoint: facades.providerReplayCheckpoint!.persist,
                 serverResolvedProviderReplayCheckpoints: facades.providerReplayCheckpoint!.initial,
                 providerReplayCheckpointMessageId: execution.messageId,
-                requireProviderReplayCheckpointPersistence: true,
+                requireProviderReplayCheckpointPersistence: true as const,
               }
               : {}),
           }
           : {}),
+      });
+      const buildPreparedOptions = (): PreparedHostedRuntimeAgentOptions["options"] => {
+        return {
+          ...execution,
+          agentId: definition.id,
+          model: modelId,
+          instructions: resolveInstructions(),
+          temperature: request.temperature ?? definition.temperature,
+          ...(definition.parallelToolCalls === undefined
+            ? {}
+            : { parallelToolCalls: definition.parallelToolCalls }),
+          thinking,
+          maxSteps: mathMin(
+            request.maxSteps ?? grant!.maxSteps,
+            definition.maxSteps ?? grant!.maxSteps,
+            grant!.maxSteps,
+          ),
+          maxOutputTokens,
+          maxOutputTokensExplicit: request.maxOutputTokens !== undefined,
+          allowedTools: allowedToolNames,
+          allowedProviderTools: providerToolNames,
+          availableSkillIds,
+          ...definitionToolOptions(),
+          skillSelectorPolicy: skills.policy,
+          skillSourcePaths: skills.skillSourcePaths,
+          ...(request.serverResolvedResumeToolCall
+            ? { serverResolvedResumeToolCall: request.serverResolvedResumeToolCall }
+            : {}),
+          ...(steering
+            ? {
+              liveProjectSteering: {
+                ...steering,
+                agent: definition,
+                initialSkills: skills.definitions,
+              },
+            }
+            : {}),
+          ...canonicalPersistenceOptions(),
+        };
       };
+      const options = buildPreparedOptions();
       objectSetPrototypeOf(options, null);
-      const facadeAllowedToolSet = createPrivateSet<string>();
-      for (let index = 0; index < allowedToolNames.length; index++) {
-        const name = allowedToolNames[index];
-        if (name !== undefined) facadeAllowedToolSet.add(name);
-      }
-      for (let index = 0; index < providerToolNames.length; index++) {
-        const name = providerToolNames[index];
-        if (name !== undefined) facadeAllowedToolSet.add(name);
-      }
-      const facadeAllowedToolNames = [...facadeAllowedToolSet];
+      const collectFacadeAllowedToolNames = () => {
+        const facadeAllowedToolSet = createPrivateSet<string>();
+        for (let index = 0; index < allowedToolNames.length; index++) {
+          const name = allowedToolNames[index];
+          if (name !== undefined) facadeAllowedToolSet.add(name);
+        }
+        for (let index = 0; index < providerToolNames.length; index++) {
+          const name = providerToolNames[index];
+          if (name !== undefined) facadeAllowedToolSet.add(name);
+        }
+        return [...facadeAllowedToolSet];
+      };
+      const facadeAllowedToolNames = collectFacadeAllowedToolNames();
       const assemblyInput: Parameters<typeof prepareFacadedHostedChatRuntimeToolAssembly>[0] = {
         signal: context.signal,
         taskContext,
@@ -953,13 +1151,22 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
         allowedToolNames,
         deniedToolNames,
         allowedProviderToolNames: providerToolNames,
+        ...(definition.tools === false ? { closedToolSelector: true } : {}),
         toolLoading: definition.toolLoading,
+        bootstrapTools: definition.bootstrapTools,
+        optionalBootstrapTools: definition.optionalBootstrapTools,
         knowledge: definition.knowledge,
         hostedKnowledgeContext: facades.hostedKnowledgeContext,
         // Executor models run through Veryfront Cloud whatever their id form.
         providerNativeToolNames: withServedFacts(() =>
           getProviderNativeToolNames({ model: modelId, hosted: true })
         ),
+        // Granted IDs are always `veryfront-cloud/...`, so the target keeps
+        // that route; the broker-loaded catalog names its wire surface. The
+        // executor's model proxy carries no cloud facts, so the runtime
+        // converts tools for this target too.
+        toolSchemaTarget: withServedFacts(() => resolveProviderToolSchemaTarget(modelId)),
+        reservedToolSlots: getToolResultReaderReservedToolSlots(definition.toolResultContext),
         sourceProviderToolNames: definition.providerTools,
         prepareRemoteToolInput: ({ toolName, toolInput }) =>
           applyDefaultResearchArtifactPath(toolName, toolInput, taskContext),
@@ -989,26 +1196,46 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
           : prepareFacadedHostedChatRuntimeToolAssembly(assemblyInput),
       );
       assertActive();
-      for (const name of toolAssembly.normalizedAllowedToolNames ?? []) {
-        if (!includes(toolAssembly.authorizedToolNames, name)) {
-          refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+      const assertToolAssemblyCoverage = () => {
+        for (const name of toolAssembly.normalizedAllowedToolNames ?? []) {
+          if (includes(toolAssembly.authorizedToolNames, name)) continue;
+          const localToolDescriptor = objectGetOwnPropertyDescriptor(
+            assemblyInput.localTools,
+            name,
+          );
+          const localTool = localToolDescriptor && hasOwn(localToolDescriptor, "value")
+            ? localToolDescriptor.value
+            : undefined;
+          const isBareTrustedHostTool = apply(stringIndexOf, name, ["__"]) === -1 &&
+            hasTrustedHostToolProvenance(localTool);
+          if (
+            !isBareTrustedHostTool ||
+            !includes(toolAssembly.authorizedToolNames, `veryfront__${name}`)
+          ) {
+            refuse("EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE");
+          }
         }
-      }
+      };
+      assertToolAssemblyCoverage();
       const scopedAssembly = {
         ...toolAssembly,
         runtimeTools: scopeHostedRuntimeToolResults(toolAssembly.runtimeTools),
       };
       objectSetPrototypeOf(scopedAssembly, null);
-      const runtimeInput: PreparedHostedRuntimeAgentOptions = {
-        options,
-        taskContext,
-        toolAssembly: scopedAssembly,
-        modelId,
-        sourceIntegrationPolicy: preparedSource.sourceIntegrationPolicy,
-        refreshSystem: facades.projectSteering
-          ? () => facades.projectSteering!.refresh(streamSignal, toolAssembly.modelVisibleToolNames)
-          : undefined,
+      const createRuntimeInput = (): PreparedHostedRuntimeAgentOptions => {
+        return {
+          options,
+          taskContext,
+          toolAssembly: scopedAssembly,
+          modelId,
+          sourceIntegrationPolicy: preparedSource.sourceIntegrationPolicy,
+          refreshSystem: facades.projectSteering
+            ? () =>
+              facades.projectSteering!.refresh(streamSignal, toolAssembly.modelVisibleToolNames)
+            : undefined,
+        };
       };
+      const runtimeInput = createRuntimeInput();
       const runtimeOptions: NonNullable<Parameters<typeof createPreparedHostedRuntimeAgent>[1]> = {
         resolveModelRuntime,
         manualPause: getHostedAgentPauseCreationOptions(input.project),
@@ -1040,7 +1267,9 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
               ...(execution.kind === "canonical"
                 ? { runId: execution.runId, conversationId: execution.conversationId }
                 : {}),
-              maxOutputTokens: options.maxOutputTokens,
+              ...(options.maxOutputTokensExplicit === false
+                ? {}
+                : { maxOutputTokens: options.maxOutputTokens }),
               ...(catalogContext
                 ? {
                   runStream: <T>(operation: () => Promise<T>) =>
@@ -1048,6 +1277,19 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
                 }
                 : {}),
             };
+            if (execution.kind === "canonical") {
+              inheritHostedToolApprovalCapability(streamOptions, input.project);
+              // An account chat has no current project: its tools bind with none, which matches only
+              // a tool context that names none. The hosted runtime proves the run has no current
+              // project from its credential; here the host-built, validated grant is that proof: the
+              // installed agent service fills `projectId` from the verified run, never from the
+              // request, and the managed executor broker (`snapshotTrustedRuntime`) refuses a grant
+              // with no project unless its owner's scope is global.
+              registerHostedToolRunAuthorization(streamOptions, {
+                projectId: execution.projectId ?? undefined,
+                runId: execution.runId,
+              });
+            }
             objectSetPrototypeOf(streamOptions, null);
             return createHostedChatRuntimeDataStream(streamOptions, streamInput);
           });
@@ -1066,14 +1308,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
       } catch {
         return { ok: false, code: "EXECUTOR_RUNTIME_CLEANUP_FAILED" };
       }
-      const knownFailure = executorAgentFailureCode(error, "EXECUTOR_AGENT_SETUP_FAILED");
-      const code = lifetime.signal.aborted
-        ? "ABORTED"
-        : error instanceof ExecutorRuntimePreparationError
-        ? error.code
-        : knownFailure === "EXECUTOR_AGENT_SETUP_FAILED"
-        ? "EXECUTOR_RUNTIME_PREPARATION_FAILED"
-        : knownFailure;
+      const code = runtimePreparationFailureCode(error, lifetime.signal);
       return { ok: false, code };
     }
   }
@@ -1084,7 +1319,7 @@ export function createRuntimePreparationCore(input: RuntimePreparationCoreOption
     async handle(value, context) {
       try {
         assertActive();
-        if (preparation) refuse("EXECUTOR_RUNTIME_ALREADY_PREPARED");
+        if (preparation !== undefined) refuse("EXECUTOR_RUNTIME_ALREADY_PREPARED");
         const request = parseRuntimePreparationData(
           getExecutorRuntimePrepareRequestSchema(),
           value,

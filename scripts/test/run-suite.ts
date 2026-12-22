@@ -1,3 +1,4 @@
+import nodeDurations from "./node-durations.json" with { type: "json" };
 import integrationDurations from "./integration-durations.json" with {
   type: "json",
 };
@@ -12,6 +13,7 @@ import { DENO_ONLY_TESTS } from "../../tests/deno-only-tests.mjs";
 import { discoverTests } from "./test-layout.ts";
 import {
   LEAF_TEST_SUITES,
+  UNIT_CWD_EXCLUSION_FILES,
   UNIT_CWD_FILES,
   UNIT_SERIAL_FILES,
 } from "./suites.ts";
@@ -77,10 +79,6 @@ const UNIT_ROOTS = (() => {
   }
   return unit.pathSelectors.filter((root) => !UNPLANNABLE_UNIT_ROOTS.has(root));
 })();
-const UNIT_CWD_EXCLUSION_FILES = [
-  "src/testing/cwd-exclusion-a.test.ts",
-  "src/testing/cwd-exclusion-b.test.ts",
-];
 // Chromium-backed hydration regressions; each spawns a real server and drives
 // a browser page, so they run through their own serial lane rather than the
 // parallel integration root.
@@ -108,9 +106,14 @@ const SSR_PIPELINE_RUNTIME_FIXTURE =
   "tests/integration/semantic-unit-boundary/src/transforms/pipeline/__fixtures__/fixture-runner-ssr.test.ts";
 const HOSTED_EXECUTOR_MODEL_DISPATCH_INTRINSICS =
   "tests/integration/semantic-unit-boundary/src/agent/hosted/executor-model-dispatch-intrinsics.test.ts";
+const RUN_STREAM_PREVIEW_CONTEXT =
+  "tests/integration/semantic-unit-boundary/internal-agents/run-stream-preview-context.test.ts";
 const RUNTIME_PATTERNS = {
   node: [
     "src/**/*.test.ts",
+    "tests/integration/runtime/compat/react-paths.test.ts",
+    "tests/integration/runtime/compat/renderer-peer-cache.test.ts",
+    "tests/integration/transforms/ssr-local-react.test.ts",
     "extensions/ext-bundler-esbuild/src/binary.test.ts",
     "tests/ensure-npm-links.test.mjs",
     "tests/test-file-utils.test.mjs",
@@ -122,25 +125,40 @@ const RUNTIME_PATTERNS = {
     "tests/integration/runtime/compat/spawn-missing-executable.test.ts",
     "tests/integration/security/sandbox-runtime-guard.test.ts",
     "tests/integration/security/host-api-http.test.ts",
+    "tests/integration/security/eval-agent-service-failure-intrinsics.test.ts",
     "tests/integration/server/dependency-snapshot-intrinsics.test.ts",
+    "tests/integration/server/runtime-file-mutation-authority-intrinsics.test.ts",
+    "tests/integration/agent/external-worker-client-intrinsics.test.ts",
     "tests/integration/server/dependency-snapshot-error-boundary.test.ts",
     "tests/integration/server/dependency-snapshot-stream.test.ts",
     "tests/integration/server/package-registry-shared.test.ts",
     "tests/integration/agent/service-response-init.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
     "tests/integration/agent/service-header-boundary.test.ts",
     "tests/integration/agent/service-request-defaults.test.ts",
     "tests/integration/agent/service-native-invocation.test.ts",
+    "tests/integration/agent/invocation-ingress-credentials.test.ts",
     "tests/integration/agent/run-cancellation-authorization.test.ts",
     "tests/integration/agent/run-cancellation-authorization-intrinsics.test.ts",
     "tests/integration/agent/executor-tool-promise-intrinsics.test.ts",
     "tests/integration/agent/executor-project-policy-intrinsics.test.ts",
     "tests/integration/agent/executor-discovery-request-intrinsics.test.ts",
     "tests/integration/security/application-request.test.ts",
+    "tests/integration/security/request-body-read-intrinsics.test.ts",
     HOSTED_EXECUTOR_MODEL_DISPATCH_INTRINSICS,
+    RUN_STREAM_PREVIEW_CONTEXT,
     SSR_PIPELINE_RUNTIME_FIXTURE,
   ],
   bun: [
     "src/",
+    "tests/integration/runtime/compat/react-paths.test.ts",
+    "tests/integration/runtime/compat/renderer-peer-cache.test.ts",
+    "tests/integration/transforms/ssr-local-react.test.ts",
     "tests/bun/dynamic-alias-resolution.test.ts",
     "tests/bun/npm-protocol-resolution.test.ts",
     "tests/bun/workspace-resolution.test.ts",
@@ -153,14 +171,24 @@ const RUNTIME_PATTERNS = {
     "tests/integration/runtime/compat/spawn-missing-executable.test.ts",
     "tests/integration/security/sandbox-runtime-guard.test.ts",
     "tests/integration/security/host-api-http.test.ts",
+    "tests/integration/security/eval-agent-service-failure-intrinsics.test.ts",
     "tests/integration/server/dependency-snapshot-intrinsics.test.ts",
+    "tests/integration/server/runtime-file-mutation-authority-intrinsics.test.ts",
+    "tests/integration/agent/external-worker-client-intrinsics.test.ts",
     "tests/integration/server/dependency-snapshot-error-boundary.test.ts",
     "tests/integration/server/dependency-snapshot-stream.test.ts",
     "tests/integration/server/package-registry-shared.test.ts",
     "tests/integration/agent/service-response-init.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts",
+    "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts",
     "tests/integration/agent/service-header-boundary.test.ts",
     "tests/integration/agent/service-request-defaults.test.ts",
     "tests/integration/agent/service-native-invocation.test.ts",
+    "tests/integration/agent/invocation-ingress-credentials.test.ts",
     "tests/integration/agent/run-cancellation-authorization.test.ts",
     "tests/integration/agent/run-cancellation-authorization-intrinsics.test.ts",
     "tests/integration/agent/executor-tool-promise-intrinsics.test.ts",
@@ -168,6 +196,7 @@ const RUNTIME_PATTERNS = {
     "tests/integration/agent/executor-discovery-request-intrinsics.test.ts",
     "tests/integration/security/application-request.test.ts",
     HOSTED_EXECUTOR_MODEL_DISPATCH_INTRINSICS,
+    RUN_STREAM_PREVIEW_CONTEXT,
     SSR_PIPELINE_RUNTIME_FIXTURE,
   ],
 } as const;
@@ -230,7 +259,16 @@ export async function planSuiteFiles(
   files = sortedUnique(files);
 
   if (options.shard) {
-    files = selectOrdinalShard(files, options.shard);
+    // Node files vary from under a second to about a minute, so ordinal
+    // round-robin left one shard minutes behind the rest (#5642).
+    files = options.suite === "runtime:node"
+      ? selectDurationShard(
+        files,
+        options.shard,
+        nodeDurations,
+        medianDuration(nodeDurations),
+      )
+      : selectOrdinalShard(files, options.shard);
   }
 
   const filteredNodeEmpty = options.suite === "runtime:node" &&
@@ -254,6 +292,13 @@ export function selectOrdinalShard(
   files: readonly string[],
   shard: SuiteShard,
 ): string[] {
+  assertValidShard(shard);
+  return sortedUnique(files).filter(
+    (_, index) => index % shard.total === shard.index - 1,
+  );
+}
+
+function assertValidShard(shard: SuiteShard): void {
   if (
     !Number.isInteger(shard.index) || !Number.isInteger(shard.total) ||
     shard.total < 1 || shard.index < 1 || shard.index > shard.total
@@ -263,24 +308,37 @@ export function selectOrdinalShard(
       "Invalid shard: expected 1 <= index <= total",
     );
   }
-  return sortedUnique(files).filter(
-    (_, index) => index % shard.total === shard.index - 1,
-  );
 }
 
-/** Longest-first allocation; unknown files retain coverage with a one-second estimate. */
+/**
+ * Longest-first allocation; unknown files retain coverage with the fallback
+ * estimate (one second unless the caller passes one).
+ */
 export function selectDurationShard(
   files: readonly string[],
   shard: SuiteShard,
   durations: Readonly<Record<string, number>>,
+  fallback = 1,
 ): string[] {
-  // Reuse the planner's fail-closed shard validation.
-  selectOrdinalShard([], shard);
+  assertValidShard(shard);
+  return planDurationShards(files, shard.total, durations, fallback)[
+    shard.index - 1
+  ]!.files;
+}
+
+/** Every shard of a longest-first allocation, with its estimated load. */
+export function planDurationShards(
+  files: readonly string[],
+  total: number,
+  durations: Readonly<Record<string, number>>,
+  fallback = 1,
+): { files: string[]; load: number }[] {
+  assertValidShard({ index: 1, total });
   const ordered = sortedUnique(files);
-  const weight = (path: string) => durations[path] ?? 1;
+  const weight = (path: string) => durations[path] ?? fallback;
   ordered.sort((a, b) => weight(b) - weight(a));
   const shards = Array.from(
-    { length: shard.total },
+    { length: total },
     () => ({ files: [] as string[], load: 0 }),
   );
   for (const path of ordered) {
@@ -291,7 +349,22 @@ export function selectDurationShard(
     target.files.push(path);
     target.load += weight(path);
   }
-  return sortedUnique(shards[shard.index - 1]!.files);
+  return shards.map((entry) => ({
+    files: sortedUnique(entry.files),
+    load: entry.load,
+  }));
+}
+
+/** Median recorded duration, the estimate for files without a measurement. */
+export function medianDuration(
+  durations: Readonly<Record<string, number>>,
+): number {
+  const values = Object.values(durations).sort((a, b) => a - b);
+  if (values.length === 0) return 1;
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 === 1
+    ? values[middle]!
+    : (values[middle - 1]! + values[middle]!) / 2;
 }
 
 /**

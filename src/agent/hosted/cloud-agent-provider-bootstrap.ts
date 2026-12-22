@@ -18,16 +18,20 @@ import {
   SandboxShellToolsProviderName,
 } from "#veryfront/extensions/sandbox/index.ts";
 import { getRuntimeAgentSourceContextSchema } from "../runtime/agent-invocation-contract.ts";
+import { resolveVeryfrontDocsOrigin } from "./docs-origin.ts";
 import {
   type HostedRuntimeSourceIdentity,
   snapshotHostedRuntimeSourceIdentity,
 } from "./runtime-source-binding.ts";
 import type { CreateNodeAgentServiceRuntimeInfrastructureOptions } from "../service/node-runtime-infrastructure.ts";
+import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
+import { resolveNodeAgentServiceTelemetryConfig } from "../service/node-telemetry.ts";
 import type { RunAgentServiceMainOptions } from "../service/bootstrap.ts";
 import { snapshotOwnDeploymentArtifactOption } from "../service/deployment-artifact.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import type { ProjectAgentRuntimeAgentSource } from "../project/agent-runtime.ts";
 import type { HostedHostToolPolicy } from "./chat-runtime-tool-assembly.ts";
+import type { HostedProjectDefinitionBootstrapPolicy } from "./project-definition-bootstrap.ts";
 import {
   type AgentServicePathOption,
   resolveEnvironment,
@@ -46,8 +50,14 @@ type SchemaZodExtensionModule = {
   createZodAdapter: () => SchemaValidator;
 };
 
+type NodeTracingAPI = CreateNodeAgentServiceRuntimeInfrastructureOptions["nodeTracingAPI"];
+
+type HostedTelemetryProvider = NodeTelemetryProvider & {
+  loadTracingAPI?: () => Promise<NodeTracingAPI>;
+};
+
 type OpenTelemetryExtensionModule = {
-  OpenTelemetryNodeTelemetryProvider: new () => NodeTelemetryProvider;
+  OpenTelemetryNodeTelemetryProvider: new () => HostedTelemetryProvider;
 };
 
 /**
@@ -56,6 +66,7 @@ type OpenTelemetryExtensionModule = {
  */
 export type ResolvedNodeVeryfrontCloudAgentServiceOptions = {
   serviceName: string;
+  nodeTracingAPI?: NodeTracingAPI;
   agentId?: string;
   baseDir?: AgentServicePathOption;
   projectDir?: string;
@@ -66,6 +77,7 @@ export type ResolvedNodeVeryfrontCloudAgentServiceOptions = {
   mcpServers?: readonly AgentServiceMcpServerConfig[];
   forwardedConfigNamespace?: string;
   hostToolPolicy?: HostedHostToolPolicy;
+  projectDefinitionBootstrap?: HostedProjectDefinitionBootstrapPolicy;
   hostedModelCallCapture?: boolean;
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   createBashTool: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -84,7 +96,10 @@ export type ResolvedNodeVeryfrontCloudAgentServiceOptions = {
 
 /** Minimum shape required by the bootstrap resolver. serviceName is optional here — it is resolved and guaranteed in the output. */
 type BootstrapInput =
-  & Omit<ResolvedNodeVeryfrontCloudAgentServiceOptions, "createBashTool" | "serviceName">
+  & Omit<
+    ResolvedNodeVeryfrontCloudAgentServiceOptions,
+    "createBashTool" | "serviceName" | "nodeTracingAPI"
+  >
   & {
     createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
     serviceName?: string;
@@ -141,25 +156,29 @@ async function ensureDefaultAuthProvider(): Promise<void> {
   register<AuthProvider>("AuthProvider", createAuthProvider({}));
 }
 
-async function ensureDefaultNodeTelemetryProvider(): Promise<void> {
-  if (tryResolve<NodeTelemetryProvider>(NodeTelemetryProviderName)) return;
-  const OpenTelemetryNodeTelemetryProvider = await importOpenTelemetryNodeTelemetryProvider();
-  if (!OpenTelemetryNodeTelemetryProvider) return;
-  register<NodeTelemetryProvider>(
-    NodeTelemetryProviderName,
-    new OpenTelemetryNodeTelemetryProvider(),
-  );
+async function ensureDefaultNodeTelemetryProvider(
+  env: CreateNodeAgentServiceRuntimeInfrastructureOptions["env"],
+  defaultServiceName: string,
+): Promise<NodeTracingAPI> {
+  let provider = tryResolve<HostedTelemetryProvider>(NodeTelemetryProviderName);
+  if (!provider) {
+    const extension = await importOpenTelemetryExtension();
+    if (!extension) return;
+    provider = new extension.OpenTelemetryNodeTelemetryProvider();
+    register<NodeTelemetryProvider>(NodeTelemetryProviderName, provider);
+  }
+  const telemetry = resolveNodeAgentServiceTelemetryConfig({ env, defaultServiceName });
+  if (telemetry.tracesEnabled && !isGlobalTracerProviderInstalled()) {
+    return await provider.loadTracingAPI?.();
+  }
 }
 
-async function importOpenTelemetryNodeTelemetryProvider() {
+async function importOpenTelemetryExtension() {
   try {
-    const { OpenTelemetryNodeTelemetryProvider } = await importFirstPartyExtensionModule<
-      OpenTelemetryExtensionModule
-    >(
+    return await importFirstPartyExtensionModule<OpenTelemetryExtensionModule>(
       "ext-observability-opentelemetry",
       "@veryfront/ext-observability-opentelemetry",
     );
-    return OpenTelemetryNodeTelemetryProvider;
   } catch (error) {
     if (!isMissingOpenTelemetryNodeTelemetryProviderError(error)) {
       throw error;
@@ -202,20 +221,24 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
 ): Promise<ResolvedNodeVeryfrontCloudAgentServiceOptions> {
   const deploymentArtifact = snapshotOwnDeploymentArtifactOption(options);
   const environment = resolveEnvironment(options);
+  // Hosted agent instructions render this origin; fail at startup on a bad value.
+  resolveVeryfrontDocsOrigin();
 
   await ensureDefaultSchemaValidator();
   await ensureDefaultAuthProvider();
-  await ensureDefaultNodeTelemetryProvider();
+  const serviceName = resolveServiceName({
+    serviceName: options.serviceName,
+    baseDir: options.baseDir,
+    entrypointUrl: options.entrypointUrl,
+    projectDir: options.projectDir,
+    env: environment,
+    processTarget: options.processTarget,
+  });
+  const nodeTracingAPI = await ensureDefaultNodeTelemetryProvider(environment, serviceName);
 
   return {
-    serviceName: resolveServiceName({
-      serviceName: options.serviceName,
-      baseDir: options.baseDir,
-      entrypointUrl: options.entrypointUrl,
-      projectDir: options.projectDir,
-      env: environment,
-      processTarget: options.processTarget,
-    }),
+    serviceName,
+    nodeTracingAPI,
     agentId: options.agentId,
     baseDir: options.baseDir,
     projectDir: options.projectDir,
@@ -226,6 +249,7 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
     mcpServers: options.mcpServers,
     forwardedConfigNamespace: options.forwardedConfigNamespace,
     hostToolPolicy: options.hostToolPolicy,
+    projectDefinitionBootstrap: options.projectDefinitionBootstrap,
     hostedModelCallCapture: options.hostedModelCallCapture,
     createRemoteToolSource: options.createRemoteToolSource,
     createBashTool: options.createBashTool ?? await loadDefaultCreateBashTool(),

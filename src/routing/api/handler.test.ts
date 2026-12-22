@@ -10,7 +10,10 @@ import {
   sanitizeLoadErrorForResponse,
 } from "./handler.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
-import { __setCompiledBinaryForTests } from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "#veryfront/security/sandbox/isolation-capability.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
@@ -19,6 +22,12 @@ import { markTrustedProxyApplicationAuthAdmittedRequest } from "#veryfront/secur
 import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 const handlers: APIRouteHandler[] = [];
 const workerDenoEnvGet = "Deno" + ".env.get";
@@ -277,6 +286,72 @@ describe("APIRouteHandler", () => {
         email: null,
         authorization: "Bearer application-token",
       });
+    });
+  });
+
+  describe("route loading", () => {
+    it("builds a route once for concurrent requests", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/test/project/app/api/shared/route.ts",
+        "export function GET() { return new Response('unused'); }",
+      );
+      let loads = 0;
+      let finishLoad: () => void = () => {};
+      const loadGate = new Promise<void>((resolve) => {
+        finishLoad = resolve;
+      });
+      __injectDepsForTests({
+        loadHandlerModule: async () => {
+          loads++;
+          await loadGate;
+          return { GET: () => new Response("shared") };
+        },
+      });
+
+      const handler = await createInitializedHandler("/test/project", adapter);
+      const responses = Array.from(
+        { length: 5 },
+        () => handler.handle(new Request("http://localhost/api/shared"), localContext(adapter)),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      finishLoad();
+      const bodies = await Promise.all(
+        (await Promise.all(responses)).map((response) => response?.text()),
+      );
+
+      assertEquals(bodies, ["shared", "shared", "shared", "shared", "shared"]);
+      assertEquals(loads, 1);
+    });
+
+    it("answers 503 when the project's build limits refuse the route build", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set(
+        "/test/project/app/api/limited/route.ts",
+        "export function GET() { return new Response('unused'); }",
+      );
+      let loads = 0;
+      __injectDepsForTests({
+        loadHandlerModule: () => {
+          loads++;
+          return Promise.reject(
+            new ProjectBuildLimitError("API route build exceeded its 60000 ms budget"),
+          );
+        },
+      });
+
+      const handler = await createInitializedHandler("/test/project", adapter);
+      const response = await handler.handle(
+        new Request("http://localhost/api/limited"),
+        localContext(adapter),
+      );
+
+      assertEquals(response?.status, 503);
+      assertEquals(response?.headers.get("cache-control"), "no-store");
+      assertEquals(response?.headers.get("retry-after"), "5");
+      // A refused build is not cached: the next request builds again.
+      await handler.handle(new Request("http://localhost/api/limited"), localContext(adapter));
+      assertEquals(loads, 2);
     });
   });
 
@@ -711,6 +786,7 @@ describe("APIRouteHandler", () => {
     describe("when the runtime cannot prepare an isolated module", () => {
       afterEach(() => {
         __setCompiledBinaryForTests(undefined);
+        __setFrameworkResolverForTests(undefined);
         deleteEnv(HOST_PROJECT_EXECUTION_OVERRIDE_ENV);
       });
 
@@ -738,6 +814,7 @@ describe("APIRouteHandler", () => {
         setEnv("WORKER_ISOLATION_API", "1");
         setEnv(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
         __setCompiledBinaryForTests(true);
+        __setFrameworkResolverForTests(unlinkableFramework);
         await __resetPoolForTests();
 
         const handler = await createInitializedHandler("/test/project", adapter);
@@ -784,6 +861,7 @@ describe("APIRouteHandler", () => {
         setEnv("WORKER_ISOLATION_API", "1");
         // Deliberately no VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION.
         __setCompiledBinaryForTests(true);
+        __setFrameworkResolverForTests(unlinkableFramework);
         await __resetPoolForTests();
 
         const handler = await createInitializedHandler("/test/project", adapter);
@@ -1498,6 +1576,7 @@ describe("APIRouteHandler", () => {
         assertEquals(body.title, "Unknown/unclassified error");
       } finally {
         __setCompiledBinaryForTests(undefined);
+        __setFrameworkResolverForTests(undefined);
       }
     });
 

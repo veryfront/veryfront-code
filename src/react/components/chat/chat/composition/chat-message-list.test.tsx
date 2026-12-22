@@ -1,6 +1,11 @@
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { assert, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { JSDOM } from "npm:jsdom@28.0.0";
+import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { installComponentDom } from "#veryfront/testing/dom-globals.ts";
 import type { ChatMessage } from "#veryfront/agent/react";
 import { ChatMessageList } from "./chat-message-list.tsx";
 
@@ -56,6 +61,77 @@ describe("ChatMessageList", () => {
     assertStringIncludes(html, "Compose the transcript.");
   });
 
+  it("ends the transcript with a failed turn's notice, inside the column, as Studio does", () => {
+    const html = renderToString(
+      <ChatMessageList
+        messages={[message]}
+        error={new Error("The agent stopped answering.")}
+        onRetry={() => {}}
+      />,
+    );
+
+    const column = html.indexOf("max-w-[850px] mx-auto px-9 py-6");
+    const lastMessage = html.indexOf("Compose the transcript.");
+    const notice = html.indexOf("The agent stopped answering.");
+    assert(column >= 0 && lastMessage > column, "the transcript column renders the message");
+    assert(notice > lastMessage, "the notice follows the last message");
+    assert(
+      !html.slice(column, notice).includes("max-w-[850px] mx-auto px-9 pb-6"),
+      "no second column wrapper",
+    );
+    assertStringIncludes(html, 'data-alert-tone="text"');
+    assertStringIncludes(html, "Try again");
+  });
+
+  it("scrolls each new failure into view once, for a reader who scrolled up", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+    const restore = installComponentDom(dom, { windowGlobals: ["Event"] });
+    const proto = dom.window.HTMLElement.prototype;
+    const originalScrollTo = proto.scrollTo;
+    const smoothScrolls: number[] = [];
+    proto.scrollTo = function (this: HTMLElement, options?: ScrollToOptions | number) {
+      if (typeof options === "object" && options?.behavior === "smooth") {
+        smoothScrolls.push(options.top ?? 0);
+      }
+    } as typeof proto.scrollTo;
+    let root: Root | undefined;
+
+    try {
+      const rootElement = document.getElementById("root");
+      assert(rootElement, "root element exists");
+      const createdRoot = createRoot(rootElement);
+      root = createdRoot;
+      const assistant: ChatMessage = { ...message, id: "message-answer", role: "assistant" };
+      const render = (error: Error | null) =>
+        flushSync(() => {
+          createdRoot.render(<ChatMessageList messages={[assistant]} error={error} />);
+        });
+
+      render(null);
+      assertEquals(smoothScrolls.length, 0, "no failure, nothing to bring into view");
+
+      const failure = new Error("The agent stopped answering.");
+      render(failure);
+      assertEquals(smoothScrolls.length, 1, "a new failure scrolls the transcript to its end");
+
+      render(failure);
+      assertEquals(smoothScrolls.length, 1, "the same failure does not scroll again");
+
+      render(null);
+      render(new Error("It failed again."));
+      assertEquals(smoothScrolls.length, 2, "the next failure scrolls again");
+    } finally {
+      if (root) await unmountReactRoot(root);
+      proto.scrollTo = originalScrollTo;
+      restore();
+    }
+  });
+
+  it("draws no notice without an error", () => {
+    const html = renderToString(<ChatMessageList messages={[message]} error={null} />);
+    assert(!html.includes('role="alert"'));
+  });
+
   it("lets Content children replace the default transcript anatomy", () => {
     const html = renderToString(
       <ChatMessageList messages={[message]}>
@@ -89,7 +165,8 @@ describe("ChatMessageList", () => {
   it("keeps the canonical tool rendering in the default transcript", () => {
     const html = renderToString(<ChatMessageList messages={[toolMessage]} />);
 
-    assertStringIncludes(html, "search_docs");
+    // Production (the unit-test env) shows each tool call as one plain line.
+    assertStringIncludes(html, "Searched docs");
   });
 
   it("forwards source selection to the default Message anatomy", () => {

@@ -6,6 +6,7 @@ import {
   getErrorBySlug,
   VeryfrontError,
 } from "#veryfront/errors";
+import { OutboundRequestBlockedError } from "#veryfront/security/http/outbound-fetch.ts";
 import { createVeryfrontApiRequestUrlResolver } from "#veryfront/platform/adapters/veryfront-api-url.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import {
@@ -74,6 +75,7 @@ export class IntegrationApiError extends VeryfrontError {
     readonly kind:
       | "http"
       | "transport"
+      | "egress_blocked"
       | "invalid_response"
       | "project_binding"
       | "unsupported_precondition",
@@ -90,19 +92,11 @@ export class IntegrationApiError extends VeryfrontError {
       category: existing.category,
       status: httpStatus !== undefined && httpStatus >= 400 ? httpStatus : existing.status,
       title: existing.title,
-      suggestion: outcomeUnknown
-        ? "Check the provider outcome before retrying this operation"
-        : kind === "unsupported_precondition"
-        ? "Use an API deployment that confirms connection-generation precondition support"
-        : existing.suggestion,
+      suggestion: integrationFailureSuggestion(kind, outcomeUnknown, existing),
       ...(existing.exitCode === undefined ? {} : { exitCode: existing.exitCode }),
     });
     super(
-      kind === "unsupported_precondition"
-        ? "The API did not confirm connection-generation precondition support"
-        : kind === "http"
-        ? `Integration API request failed (${httpStatus})`
-        : `Integration API ${kind.replaceAll("_", " ")} failure`,
+      integrationFailureMessage(kind, httpStatus),
       {
         ...definition,
         context: createIntegrationErrorContext({
@@ -117,6 +111,32 @@ export class IntegrationApiError extends VeryfrontError {
     this.httpProblem = httpProblem;
     if (problem) Object.defineProperty(this, "problem", { value: problem, enumerable: false });
   }
+}
+
+function integrationFailureSuggestion(
+  kind: IntegrationApiError["kind"],
+  outcomeUnknown: boolean,
+  existing: Pick<typeof API_CLIENT_ERROR, "suggestion">,
+): string | undefined {
+  if (outcomeUnknown) return "Check the provider outcome before retrying this operation";
+  if (kind === "unsupported_precondition") {
+    return "Use an API deployment that confirms connection-generation precondition support";
+  }
+  return existing.suggestion;
+}
+
+function integrationFailureMessage(
+  kind: IntegrationApiError["kind"],
+  httpStatus: number | undefined,
+): string {
+  if (kind === "unsupported_precondition") {
+    return "The API did not confirm connection-generation precondition support";
+  }
+  if (kind === "http") return `Integration API request failed (${httpStatus})`;
+  if (kind === "egress_blocked") {
+    return "Integration API request was blocked by the outbound egress policy";
+  }
+  return `Integration API ${kind.replaceAll("_", " ")} failure`;
 }
 
 function record(value: unknown): value is IntegrationJsonObject {
@@ -163,9 +183,13 @@ function requireRedirectUri(redirectUri: unknown): string {
   }
   return redirectUri;
 }
-function boundedObject(value: unknown, responseBytes?: number): IntegrationJsonObject {
+function boundedObject(
+  value: unknown,
+  responseBytes?: number,
+  maxStringBytes?: number,
+): IntegrationJsonObject {
   const snapshot = responseBytes === undefined
-    ? snapshotBoundedJsonValue(value)
+    ? snapshotBoundedJsonValue(value, maxStringBytes)
     : snapshotBoundedParsedJsonValue(value, responseBytes);
   if (!snapshot.success || !record(snapshot.value)) {
     throw new TypeError("Expected a bounded JSON object without accessors or cycles");
@@ -236,6 +260,69 @@ function nextCursor(page: IntegrationJsonObject, legacyTools: boolean): string |
     throw new IntegrationApiError("invalid_response", 200, false);
   }
   return next;
+}
+
+function validateToolConnectionPrecondition(
+  options: IntegrationCallOptions,
+  generationPreconditionSupported: boolean,
+): void {
+  if (options.connectionId !== undefined && !uuid(options.connectionId)) {
+    throw new TypeError("connectionId must be a UUID");
+  }
+  if (options.expectedConnectionGenerationId !== undefined) {
+    if (!options.connectionId || !uuid(options.expectedConnectionGenerationId)) {
+      throw new TypeError(
+        "expectedConnectionGenerationId requires connectionId and both must be UUIDs",
+      );
+    }
+    if (!generationPreconditionSupported) {
+      throw new IntegrationApiError("unsupported_precondition", undefined, false);
+    }
+  }
+}
+
+function rememberPaginationCursor(next: string | undefined, seen: Set<string>): void {
+  if (next && seen.has(next)) throw new Error("Integration API repeated a pagination cursor");
+  if (next) seen.add(next);
+}
+
+function assertIntegrationProjectBinding(
+  response: Response,
+  project: Readonly<{ id: string; slug: string }> | undefined,
+  requireProjectBinding: boolean,
+  outcomeUnknown: boolean,
+): void {
+  const effectiveProject = response.headers.get("x-veryfront-project-id");
+  if (
+    project && ((requireProjectBinding && effectiveProject === null) ||
+      (effectiveProject !== null &&
+        (!uuid(effectiveProject) || effectiveProject.toLowerCase() !== project.id)))
+  ) {
+    discardResponseBody(response);
+    throw new IntegrationApiError("project_binding", response.status, outcomeUnknown);
+  }
+}
+
+function throwIntegrationRequestError(
+  error: unknown,
+  signal: AbortSignal,
+  response: Response | undefined,
+  outcomeUnknown: boolean,
+): never {
+  if (error instanceof IntegrationApiError) throw error;
+  // Keep the egress policy refusal and dispatch uncertainty distinct.
+  if (error instanceof OutboundRequestBlockedError) {
+    throw new IntegrationApiError("egress_blocked", undefined, outcomeUnknown);
+  }
+  if (signal.aborted) {
+    if (!outcomeUnknown) throw signal.reason;
+    throw new IntegrationApiError("transport", response?.status, true);
+  }
+  throw new IntegrationApiError(
+    response ? "invalid_response" : "transport",
+    response?.status,
+    outcomeUnknown,
+  );
 }
 
 /**
@@ -316,15 +403,7 @@ export async function createIntegrationClient(
           problem,
         );
       }
-      const effectiveProject = response.headers.get("x-veryfront-project-id");
-      if (
-        project && ((requireProjectBinding && effectiveProject === null) ||
-          (effectiveProject !== null &&
-            (!uuid(effectiveProject) || effectiveProject.toLowerCase() !== project.id)))
-      ) {
-        discardResponseBody(response);
-        throw new IntegrationApiError("project_binding", response.status, outcomeUnknown);
-      }
+      assertIntegrationProjectBinding(response, project, requireProjectBinding, outcomeUnknown);
       const advertised = response.headers.get("x-veryfront-tool-preconditions")?.split(",")
         .map((value) => value.trim()).includes("connection_generation_id") ?? false;
       if (options.capturePreconditions) generationPreconditionSupported = advertised;
@@ -343,16 +422,7 @@ export async function createIntegrationClient(
         call ? MAX_INTEGRATION_TOOL_CALL_RESPONSE_BYTES : MAX_INTEGRATION_TOOL_LIST_RESPONSE_BYTES,
       );
     } catch (error) {
-      if (error instanceof IntegrationApiError) throw error;
-      if (scope.signal.aborted) {
-        if (!outcomeUnknown) throw scope.signal.reason;
-        throw new IntegrationApiError("transport", response?.status, true);
-      }
-      throw new IntegrationApiError(
-        response ? "invalid_response" : "transport",
-        response?.status,
-        outcomeUnknown,
-      );
+      throwIntegrationRequestError(error, scope.signal, response, outcomeUnknown);
     } finally {
       scope.dispose();
     }
@@ -417,8 +487,7 @@ export async function createIntegrationClient(
           throw new IntegrationApiError("invalid_response", 200, false);
         }
         const next = nextCursor(page, key === "tools");
-        if (next && seen.has(next)) throw new Error("Integration API repeated a pagination cursor");
-        if (next) seen.add(next);
+        rememberPaginationCursor(next, seen);
         for (const item of page[key]) {
           scope.signal.throwIfAborted();
           yield requireShape<T>(item, valid);
@@ -435,7 +504,9 @@ export async function createIntegrationClient(
     result: IntegrationJsonObject,
     integration: string,
   ): { sessionToken: string; connectUrl: string; expiresAt: string } {
-    const expires = typeof result.expires_at === "string" ? Date.parse(result.expires_at) : NaN;
+    const expires = typeof result.expires_at === "string"
+      ? Date.parse(result.expires_at)
+      : Number.NaN;
     let connectUrl: URL;
     try {
       connectUrl = new URL(
@@ -578,18 +649,11 @@ export async function createIntegrationClient(
         ? await options.redirectUri()
         : options.redirectUri;
       signal?.throwIfAborted();
-      requireRedirectUri(redirectUri);
-      const body = JSON.stringify({
-        integration,
-        project_reference: selectedProject.id,
+      const session = await client.createConnectSession(integration, {
         scope,
-        redirect_uri: redirectUri,
+        redirectUri: requireRedirectUri(redirectUri),
+        ...(signal ? { abortSignal: signal } : {}),
       });
-      if (new TextEncoder().encode(body).byteLength > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
-        throw new RangeError("Integration connect request exceeds the byte limit");
-      }
-      const result = await request("/oauth/connect/session", { method: "POST", body, signal });
-      const session = readConnectSession(result, integration);
       const handoff: IntegrationOAuthHandoff = {
         status: "oauth_handoff",
         integration,
@@ -607,7 +671,8 @@ export async function createIntegrationClient(
         "tools",
         {
           integration: integrationName(integration),
-          order: options.order ?? "asc",
+          sort_by: "name",
+          sort_order: options.order ?? "asc",
           ...(options.name ? { name: options.name } : {}),
         },
         (item) =>
@@ -637,22 +702,23 @@ export async function createIntegrationClient(
       if (scope !== "user" && scope !== "project") {
         throw new TypeError("OAuth status requires an explicit user or project scope");
       }
-      const params = new URLSearchParams({ project_reference: selectedProject.id, scope });
-      const status = requireShape<IntegrationConnectionStatus>(
-        await request(`/oauth/status/${integrationPath(integration)}?${params}`, {
-          signal: options.abortSignal,
-        }),
-        (item) =>
-          typeof item.connected === "boolean" && item.integration === integration &&
-          ["connection_id", "connection_generation_id", "connectionId", "connectionGenerationId"]
-            .every((key) => item[key] === undefined || uuid(item[key])) &&
-          (item.connection_id === undefined || item.connectionId === undefined ||
-            item.connection_id === item.connectionId) &&
-          (item.connection_generation_id === undefined ||
-            item.connectionGenerationId === undefined ||
-            item.connection_generation_id === item.connectionGenerationId),
-      );
-      return { ...status, scope };
+      const current = await client.getConnectionStatus(integration, scope, options);
+      // Keep the legacy status shape: both ID spellings when connected, neither when not.
+      const ids: Record<string, string> = current.connectionId && current.connectionGenerationId
+        ? {
+          connectionId: current.connectionId,
+          connectionGenerationId: current.connectionGenerationId,
+          connection_id: current.connectionId,
+          connection_generation_id: current.connectionGenerationId,
+        }
+        : {};
+      const status: IntegrationConnectionStatus = {
+        connected: current.connected,
+        ...ids,
+        integration,
+        scope,
+      };
+      return status;
     },
     async createConnectSession(
       name: string,
@@ -717,13 +783,12 @@ export async function createIntegrationClient(
           signal: options.abortSignal,
           mutation: true,
         }),
-        (item) =>
-          typeof item.id === "string" && item.id.toLowerCase() === connectionId.toLowerCase() &&
-          item.status === "deleted" && typeof item.provider_revoked === "boolean",
+        // The acknowledgement names no connection: ok confirms the delete of this one.
+        (item) => item.ok === true && typeof item.provider_revoked === "boolean",
         true,
       );
       return Object.freeze({
-        id: deletion.id as string,
+        id: connectionId,
         status: "deleted" as const,
         providerRevoked: deletion.provider_revoked as boolean,
       });
@@ -743,25 +808,13 @@ export async function createIntegrationClient(
       if (!identity) {
         throw new TypeError("Tool name must use canonical integration__tool_id format");
       }
-      if (options.connectionId !== undefined && !uuid(options.connectionId)) {
-        throw new TypeError("connectionId must be a UUID");
-      }
-      if (options.expectedConnectionGenerationId !== undefined) {
-        if (!options.connectionId || !uuid(options.expectedConnectionGenerationId)) {
-          throw new TypeError(
-            "expectedConnectionGenerationId requires connectionId and both must be UUIDs",
-          );
-        }
-        if (!generationPreconditionSupported) {
-          throw new IntegrationApiError("unsupported_precondition", undefined, false);
-        }
-      }
+      validateToolConnectionPrecondition(options, generationPreconditionSupported);
       const signal = context.abortSignal && options.abortSignal
         ? AbortSignal.any([context.abortSignal, options.abortSignal])
         : context.abortSignal ?? options.abortSignal;
       signal?.throwIfAborted();
       const body = JSON.stringify({
-        arguments: boundedObject(args),
+        arguments: boundedObject(args, undefined, MAX_INTEGRATION_CALL_REQUEST_BYTES),
         ...(options.connectionId !== undefined ? { connection_id: options.connectionId } : {}),
         ...(options.expectedConnectionGenerationId !== undefined
           ? { expected_connection_generation_id: options.expectedConnectionGenerationId }

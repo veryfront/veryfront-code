@@ -1,7 +1,9 @@
+import { buildRuntimeShuttingDownResponse } from "#veryfront/server/handlers/request/runtime-shutdown-response.ts";
 import { jsonErrorResponse } from "./error-response.ts";
 
 export const UPSTREAM_TIMEOUT_STATUS = 504;
 export const UPSTREAM_FAILURE_STATUS = 502;
+export const UPSTREAM_NOT_STARTED_STATUS = 503;
 
 export function createUpstreamTimeoutResponse(timeoutMs: number): Response {
   return jsonErrorResponse(UPSTREAM_TIMEOUT_STATUS, {
@@ -18,6 +20,16 @@ export function createUpstreamFailureResponse(_error: unknown): Response {
     error: "Bad Gateway",
     message: "Bad Gateway",
   });
+}
+
+/**
+ * The upstream runtime refused the connection, so the request was never
+ * delivered. Answers with the runtime's own not-started rejection, which run
+ * dispatchers already treat as safe to dispatch again; for example while a
+ * single-replica runtime pod is being replaced. The body stays generic.
+ */
+export function createUpstreamNotStartedResponse(): Response {
+  return buildRuntimeShuttingDownResponse();
 }
 
 export function createClientClosedRequestResponse(): Response {

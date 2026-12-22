@@ -9,6 +9,15 @@ import type { RuntimeSkillLoaderToolName } from "./skill-prompt.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
 import { normalizeAgentDelegateIds } from "./agent-delegation-names.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
+import { parseAgentListed, parseAgentVisibility } from "../agent-visibility.ts";
+import {
+  copyActsForPeopleDeclaration,
+  snapshotActsForPeople,
+} from "#veryfront/tool/acts-for-person.ts";
+import {
+  type EagerLoadingConfigFields,
+  normalizeEagerLoadingConfig,
+} from "../eager-loading-config.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 
@@ -30,11 +39,50 @@ export type RuntimeAgentThinkingConfig = InferSchema<
   ReturnType<typeof getRuntimeAgentThinkingConfigSchema>
 >;
 
+/** Schema for which calls to one MCP server's tools wait for human approval. */
+export const getRuntimeAgentMcpToolApprovalSchema = defineSchema((v) =>
+  v.union([
+    v.literal("never"),
+    v.literal("always"),
+    v.object({ tools: v.array(v.string().min(1)) }).strict(),
+  ])
+);
+
+/**
+ * Schema for approver settings of gated MCP tool calls. It mirrors a local tool's `approval` policy
+ * without `summary`; the runtime re-validates it with the same rules when the server is configured.
+ */
+export const getRuntimeAgentMcpToolApprovalPolicySchema = defineSchema((v) =>
+  v.object({
+    approvers: v.array(
+      v.union([
+        v.object({
+          kind: v.literal("user"),
+          userId: v.string().regex(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+          ),
+        }).strict(),
+        v.object({
+          kind: v.literal("role"),
+          role: v.enum(["owner", "admin", "developer", "member"] as const),
+        }).strict(),
+        v.object({
+          kind: v.literal("list"),
+          name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+        }).strict(),
+      ]),
+    ).min(1).max(20).optional(),
+    stepUpSeconds: v.number().int().min(1).max(86_400).optional(),
+    expiresInSeconds: v.number().int().min(1).max(7 * 86_400).optional(),
+  }).strict()
+);
+
 const getRuntimeAgentMcpToolPolicySchema = defineSchema((v) =>
   v.object({
     allow: v.array(v.string().min(1)).optional(),
     deny: v.array(v.string().min(1)).optional(),
-    approval: v.literal("never").optional(),
+    approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+    approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
   })
 );
 
@@ -76,6 +124,9 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     id: v.string().min(1),
     name: v.string().min(1),
     description: v.string(),
+    /** @deprecated Ignored. The account publication controls availability. */
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    listed: v.boolean().optional(),
     avatarUrl: v.string().url().optional(),
     instructions: v.string(),
     system: v.array(getRuntimeAgentSystemMessageSchema()).optional(),
@@ -91,8 +142,11 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       v.array(v.string().min(1)),
       v.record(v.string().min(1), v.boolean()),
     ]).optional(),
-    tools: v.union([v.literal(true), v.array(v.string().min(1))]).optional(),
+    tools: v.union([v.boolean(), v.array(v.string().min(1))]).optional(),
     toolLoading: v.union([v.literal("eager"), v.literal("deferred")]).optional(),
+    bootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
+    optionalBootstrapTools: v.array(v.string().min(1).max(512)).max(16).optional(),
+    bootstrapSkill: v.string().min(1).max(256).optional(),
     toolResultContext: v.union([
       v.boolean(),
       v.object({
@@ -111,6 +165,24 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
         "Knowledge selector exceeds 1024 entries",
       ),
     ]).optional(),
+    knowledgeSearchFirst: v.boolean().optional(),
+    /** Agent-wide tool approval rules; the runtime checks each rule in full when the agent runs. */
+    toolApproval: v.array(
+      v.object({
+        tools: v.array(v.string().min(1).max(128)).min(1).max(100).optional(),
+        destructive: v.literal(true).optional(),
+        approvers: v.array(
+          v.union([
+            v.object({ kind: v.literal("user"), userId: v.string().min(1).max(256) }).strict(),
+            v.object({ kind: v.literal("role"), role: v.string().min(1).max(64) }).strict(),
+            v.object({ kind: v.literal("list"), name: v.string().min(1).max(64) }).strict(),
+          ]),
+        ).max(100).optional(),
+        stepUpSeconds: v.number().int().positive().optional(),
+        quorum: v.number().int().min(1).max(10).optional(),
+        expiresInSeconds: v.number().int().positive().optional(),
+      }).strict(),
+    ).min(1).max(50).optional(),
     /**
      * Tool names an agent author explicitly switched off with `false`. The
      * positive `tools` selector cannot express a denial, so hosted preparation
@@ -122,6 +194,15 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     deniedTools: v.array(v.string().min(1)).optional(),
     delegates: v.array(v.string().min(1)).optional(),
     mcpServers: v.array(getRuntimeAgentMcpServerConfigSchema()).optional(),
+    /**
+     * Preview, not yet active: delegated capabilities the agent may use for the person a run acts
+     * for. `agent()` checks each name and its group when the definition becomes an agent.
+     */
+    actsForPeople: v.object({
+      read: v.array(v.string().min(1).max(128)).max(64).optional(),
+      write: v.array(v.string().min(1).max(128)).max(64).optional(),
+      sensitive: v.array(v.string().min(1).max(128)).max(64).optional(),
+    }).strict().optional(),
   })
 );
 
@@ -206,7 +287,8 @@ function parseCapabilitySelector(value: unknown, field: string): true | string[]
   return parseStringArray(value, field);
 }
 
-function parseToolSelector(value: unknown): { tools: true | string[]; deniedTools: string[] } {
+function parseToolSelector(value: unknown): { tools: boolean | string[]; deniedTools: string[] } {
+  if (value === false) return { tools: false, deniedTools: [] };
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return { tools: parseCapabilitySelector(value, "tools"), deniedTools: [] };
   }
@@ -253,6 +335,8 @@ export function parseRuntimeAgentMarkdownDefinition(
   const { attrs, body } = extract<Record<string, unknown>>(parsedInput.content);
   const name = typeof attrs.name === "string" && attrs.name.trim() ? attrs.name : parsedInput.id;
   const description = typeof attrs.description === "string" ? attrs.description : "";
+  const visibility = parseAgentVisibility(attrs.visibility, parsedInput.id);
+  const listed = parseAgentListed(attrs.listed, parsedInput.id);
   const avatarUrl = typeof attrs["avatar-url"] === "string" && attrs["avatar-url"].trim()
     ? attrs["avatar-url"]
     : typeof attrs.avatarUrl === "string" && attrs.avatarUrl.trim()
@@ -272,7 +356,27 @@ export function parseRuntimeAgentMarkdownDefinition(
     ? Array.isArray(attrs.skills) ? parseStringArray(attrs.skills, "skills") : attrs.skills
     : undefined;
   const knowledge = Object.hasOwn(attrs, "knowledge") ? attrs.knowledge : undefined;
+  const knowledgeSearchFirst = readOptionalAlias(
+    attrs,
+    "knowledge-search-first",
+    "knowledgeSearchFirst",
+  );
   const toolLoading = readOptionalAlias(attrs, "tool-loading", "toolLoading");
+  const toolApproval = readOptionalAlias(attrs, "tool-approval", "toolApproval");
+  // The serialized definition keeps the startup field names; `eager-*` keys
+  // resolve to them here, and a key set under both names must agree.
+  const { bootstrapTools, optionalBootstrapTools, bootstrapSkill } = normalizeEagerLoadingConfig({
+    eagerTools: readOptionalAlias(attrs, "eager-tools", "eagerTools"),
+    optionalEagerTools: readOptionalAlias(attrs, "optional-eager-tools", "optionalEagerTools"),
+    eagerSkills: readOptionalAlias(attrs, "eager-skills", "eagerSkills"),
+    bootstrapTools: readOptionalAlias(attrs, "bootstrap-tools", "bootstrapTools"),
+    optionalBootstrapTools: readOptionalAlias(
+      attrs,
+      "optional-bootstrap-tools",
+      "optionalBootstrapTools",
+    ),
+    bootstrapSkill: readOptionalAlias(attrs, "bootstrap-skill", "bootstrapSkill"),
+  } as EagerLoadingConfigFields);
   const toolResultContext = readOptionalAlias(attrs, "tool-result-context", "toolResultContext");
   const toolSelection = Object.hasOwn(attrs, "tools") ? parseToolSelector(attrs.tools) : undefined;
   const tools = toolSelection?.tools;
@@ -311,10 +415,15 @@ export function parseRuntimeAgentMarkdownDefinition(
     ? parseMcpServers(attrs.mcpServers)
     : undefined;
 
+  const actsForPeopleValue = readOptionalAlias(attrs, "acts-for-people", "actsForPeople");
+  const actsForPeople = snapshotActsForPeople(actsForPeopleValue, parsedInput.id);
+
   const definition = {
     id: parsedInput.id,
     name,
     description,
+    ...(visibility === undefined ? {} : { visibility }),
+    ...(listed === undefined ? {} : { listed }),
     ...(avatarUrl ? { avatarUrl } : {}),
     instructions: body.trim(),
     ...(model ? { model } : {}),
@@ -325,16 +434,67 @@ export function parseRuntimeAgentMarkdownDefinition(
     ...(providerTools ? { providerTools } : {}),
     ...(skills === undefined ? {} : { skills }),
     ...(knowledge === undefined ? {} : { knowledge }),
+    ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+    ...(toolApproval === undefined ? {} : { toolApproval }),
     ...(toolLoading === undefined ? {} : { toolLoading }),
+    ...(bootstrapTools === undefined ? {} : { bootstrapTools }),
+    ...(optionalBootstrapTools === undefined ? {} : { optionalBootstrapTools }),
+    ...(bootstrapSkill === undefined ? {} : { bootstrapSkill }),
     ...(toolResultContext === undefined ? {} : { toolResultContext }),
     ...(tools === undefined ? {} : { tools }),
     ...(deniedTools === undefined ? {} : { deniedTools }),
     ...(delegates === undefined ? {} : { delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(actsForPeople) }),
   };
   objectSetPrototypeOf(definition, null);
   return getRuntimeAgentMarkdownDefinitionSchema().parse(definition);
 }
+
+/**
+ * Apply the closed `tools: false` selector to a serialized agent definition,
+ * mirroring the factory: no startup tools or skill, no knowledge, delegates,
+ * skills or MCP servers, no tool-result reader, and eager loading (deferred
+ * loading would synthesize a callable `tool_search`). Any other selector is
+ * returned unchanged. Hosted construction paths that do not go through the
+ * factory must apply this before reading those fields.
+ */
+export function applyClosedRuntimeToolSelector<T extends ClosableRuntimeToolSelectorFields>(
+  definition: T,
+): T {
+  if (definition.tools !== false) return definition;
+  const closed = { ...definition };
+  delete closed.bootstrapTools;
+  delete closed.optionalBootstrapTools;
+  delete closed.bootstrapSkill;
+  delete closed.knowledge;
+  delete closed.delegates;
+  return Object.assign(
+    closed,
+    {
+      skills: false,
+      mcpServers: [],
+      toolResultContext: false,
+      toolLoading: "eager",
+    } as const,
+  );
+}
+
+/** Fields a closed `tools: false` selector clears or pins. */
+type ClosableRuntimeToolSelectorFields = {
+  tools?: unknown;
+  skills?: unknown;
+  mcpServers?: unknown;
+  toolResultContext?: unknown;
+  toolLoading?: unknown;
+  bootstrapTools?: unknown;
+  optionalBootstrapTools?: unknown;
+  bootstrapSkill?: unknown;
+  knowledge?: unknown;
+  delegates?: unknown;
+};
 
 const reflectApply = Reflect.apply;
 const arrayIncludes = Array.prototype.includes;

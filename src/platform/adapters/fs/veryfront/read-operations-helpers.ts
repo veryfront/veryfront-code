@@ -3,6 +3,7 @@ import { FILE_NOT_FOUND, INVALID_IMPORT } from "#veryfront/errors";
 import { buildFileCacheKeyPrefix } from "./cache-keys.ts";
 import { scopeFileOperationCacheKeyPrefix } from "#veryfront/cache/keys/builders/file.ts";
 import { READ_OPERATION_EXTENSION_PRIORITY } from "./extension-priority.ts";
+import { namesInvalidatedFile } from "./invalidation-state.ts";
 import type { ResolvedContentContext } from "./types.ts";
 
 export { READ_OPERATION_EXTENSION_PRIORITY };
@@ -12,6 +13,9 @@ export type NotFoundLikeError = Error & { code?: string };
 interface ReadContextProviderLike {
   isProductionMode: () => boolean;
   isPersistentCacheInvalidated?: (prefix: string) => boolean;
+  getInvalidatedPaths?: (
+    contentContext: ResolvedContentContext | null | undefined,
+  ) => readonly string[];
   isReleaseBeingInvalidated?: (releaseId: string) => boolean;
 }
 
@@ -47,6 +51,18 @@ export function assertProjectSourcePath(normalizedPath: string): void {
     detail: `[ReadOperations] Framework path "${normalizedPath}" cannot be fetched from API. ` +
       `Framework modules must be served from local filesystem.`,
   });
+}
+
+/** Whether this file, or a file this extensionless path may name, is being invalidated. */
+export function isReadPathInvalidated(
+  contextProvider: ReadContextProviderLike | undefined,
+  contentContext: ResolvedContentContext | null,
+  normalizedPath: string,
+): boolean {
+  return namesInvalidatedFile(
+    contextProvider?.getInvalidatedPaths?.(contentContext) ?? [],
+    normalizedPath,
+  );
 }
 
 export function buildReadFetchState(options: BuildReadFetchStateOptions): ReadFetchState {
@@ -86,7 +102,8 @@ export function buildReadFetchState(options: BuildReadFetchStateOptions): ReadFe
     releaseId,
     isPrefixInvalidated,
     isReleaseInvalidated,
-    skipPersistentCaches: !!(isPrefixInvalidated || isReleaseInvalidated),
+    skipPersistentCaches: !!(isPrefixInvalidated || isReleaseInvalidated) ||
+      isReadPathInvalidated(contextProvider, effectiveContentContext, normalizedPath),
     effectiveContentContext,
   };
 }

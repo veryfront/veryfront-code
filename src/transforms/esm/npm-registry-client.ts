@@ -1,3 +1,4 @@
+export { isExactSemver } from "#veryfront/platform/compat/semver.ts";
 /**
  * Platform dependency-resolution scheduler.
  *
@@ -31,14 +32,6 @@ const stringTrim = String.prototype.trim;
 function isBlank(value: string | undefined): boolean {
   return value === undefined || (applyIntrinsic(stringTrim, value, []) as string) === "";
 }
-const SEMVER_NUMERIC_IDENTIFIER = "(?:0|[1-9]\\d*)";
-const SEMVER_PRERELEASE_IDENTIFIER =
-  `(?:${SEMVER_NUMERIC_IDENTIFIER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`;
-const SEMVER_PRERELEASE = `${SEMVER_PRERELEASE_IDENTIFIER}(?:\\.${SEMVER_PRERELEASE_IDENTIFIER})*`;
-const SEMVER_BUILD_IDENTIFIER = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*";
-const EXACT_SEMVER_RE = new RegExp(
-  `^v?${SEMVER_NUMERIC_IDENTIFIER}\\.${SEMVER_NUMERIC_IDENTIFIER}\\.${SEMVER_NUMERIC_IDENTIFIER}(?:-${SEMVER_PRERELEASE})?(?:\\+${SEMVER_BUILD_IDENTIFIER})?$`,
-);
 /**
  * Best-effort platform resolver attempts, keyed by project/package/declaration.
  * A short retry window deduplicates repeated transforms while still allowing a
@@ -187,16 +180,32 @@ function pruneExpiredPlatformResolutionAttempts(now: number): void {
   }
 }
 
-/** True when the string is a bare three-part semver version (no range prefix). */
-export function isExactSemver(s: string): boolean {
-  return EXACT_SEMVER_RE.test(s);
-}
-
 /**
  * True when the VERYFRONT_DEPENDENCY_PINNING env flag is set to "1".
  */
 export function isDependencyPinningEnabled(): boolean {
   return getHostEnv(DEPENDENCY_PINNING_ENV_FLAG) === "1";
+}
+
+function prepareQueuedResolutionBatch(
+  queueKey: string,
+  queuedBatch: QueuedPlatformResolutionBatch | undefined,
+  projectId: string,
+  target: DependencyWritebackTarget,
+  options: DependencyResolutionScheduleOptions,
+): QueuedPlatformResolutionBatch {
+  if (!queuedBatch) {
+    queuedBatch = {
+      projectId,
+      target,
+      authToken: options.authToken,
+      resolutions: new Map(),
+    };
+    queuedPlatformResolutions.set(queueKey, queuedBatch);
+  } else if (options.authToken) {
+    queuedBatch.authToken = options.authToken;
+  }
+  return queuedBatch;
 }
 
 /**
@@ -264,17 +273,7 @@ export function schedulePlatformDependencyResolution(
   platformResolutionAttempts.set(key, now);
   pendingPlatformResolutionAttempts.add(key);
 
-  if (!queuedBatch) {
-    queuedBatch = {
-      projectId,
-      target,
-      authToken: options.authToken,
-      resolutions: new Map(),
-    };
-    queuedPlatformResolutions.set(queueKey, queuedBatch);
-  } else if (options.authToken) {
-    queuedBatch.authToken = options.authToken;
-  }
+  queuedBatch = prepareQueuedResolutionBatch(queueKey, queuedBatch, projectId, target, options);
   queuedBatch.resolutions.set(packageName, {
     packageName,
     rawSpecifier,

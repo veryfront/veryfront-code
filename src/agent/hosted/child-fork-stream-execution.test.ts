@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "#veryfront/chat/knowledge-source-document.ts";
 import {
   assertEquals,
   assertExists,
@@ -441,7 +442,7 @@ describe("hosted child fork stream execution", () => {
           },
           {
             type: "source",
-            id: knowledgePath,
+            id: knowledgeDocumentSourceId(knowledgePath),
             sourceType: "document",
             mediaType: "text/x-markdown",
             title: "Curated product limits",
@@ -456,7 +457,7 @@ describe("hosted child fork stream execution", () => {
           },
           {
             type: "source",
-            id: knowledgePath,
+            id: knowledgeDocumentSourceId(knowledgePath),
             sourceType: "document",
             mediaType: "text/x-markdown",
             title: "Later duplicate metadata",
@@ -503,13 +504,12 @@ describe("hosted child fork stream execution", () => {
       ),
       [{
         type: "source-document",
-        sourceId: knowledgePath,
+        sourceId: knowledgeDocumentSourceId(knowledgePath),
         mediaType: "text/markdown",
-        title: knowledgePath,
-        filename: knowledgePath,
+        title: "Limits",
       }, {
         type: "source-document",
-        sourceId: knowledgePath,
+        sourceId: knowledgeDocumentSourceId(knowledgePath),
         mediaType: "text/x-markdown",
         title: "Curated product limits",
         filename: "limits.md",

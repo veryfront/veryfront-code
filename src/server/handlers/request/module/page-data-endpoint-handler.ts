@@ -7,6 +7,11 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
 import { HTTP_GATEWAY_TIMEOUT } from "#veryfront/utils/constants/http.ts";
 import { serverLogger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
 import {
@@ -57,6 +62,8 @@ interface PageDataCacheEntry {
   etag: string;
   expiresAt: number;
   staleUntil: number;
+  /** False when the payload came from `getServerData`: it must not be reused. */
+  cacheable: boolean;
 }
 
 const pageDataCache = new Map<string, PageDataCacheEntry>();
@@ -114,6 +121,7 @@ async function resolvePageDataWithinDeadline(
       abortSignal: controller.signal,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
+      dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
       dependencyPinningSource,
       applicationIdentity,
     }),
@@ -218,7 +226,8 @@ export function handlePageDataEndpoint(
               ctx.applicationIdentity ?? null,
             )
           );
-        const cacheStrategy = cacheKey && resolvedDependencySnapshot.cacheKey === "off"
+        const cacheStrategy = cacheKey && payload.cacheable &&
+            resolvedDependencySnapshot.cacheKey === "off"
           ? {
             maxAge: cachePolicy!.maxAgeSeconds,
             public: true,
@@ -246,6 +255,10 @@ export function handlePageDataEndpoint(
             .build(payload.body, 200),
         );
       } catch (e) {
+        if (isClientDisconnectedError(e)) {
+          serverLogger.info("[page-data] Stopped: the client disconnected", { pathname });
+          return respondPageData(clientClosedRequestResponse());
+        }
         const unavailable = snapshotStoreFailureResponse(
           e,
           createResponseBuilder(ctx),
@@ -269,6 +282,30 @@ export function handlePageDataEndpoint(
               },
             ),
           );
+        }
+
+        // The project's own code went past an execution limit: answer with
+        // that error's status and title instead of a generic 500.
+        if (e instanceof WorkerPoolLimitError && e.budgetOutcome !== undefined) {
+          serverLogger.warn("[page-data] Project code exceeded an execution limit", {
+            pathname,
+            reason: e.reason,
+            status: e.status,
+          });
+          const limited = ResponseBuilder.json(
+            { error: e.title, status: e.status },
+            req,
+            {
+              securityConfig: ctx.securityConfig,
+              corsConfig: ctx.securityConfig?.cors,
+              status: e.status,
+            },
+          );
+          if (e.retryAfterSeconds !== undefined) {
+            limited.headers.set("retry-after", String(e.retryAfterSeconds));
+          }
+          limited.headers.set("cache-control", "no-store");
+          return respondPageData(limited);
         }
 
         // The full-page render path turns a control outcome into a 302 or a 404
@@ -358,7 +395,8 @@ async function resolveCachedPageData(
   }
 
   markRequestProfilePhase("page_data.cache_miss");
-  return await pageDataFlight.do(cacheKey, async () => {
+  const isFollower = pageDataFlight.has(cacheKey);
+  const shared = await pageDataFlight.do(cacheKey, async () => {
     const concurrentCached = getCachedPageData(cacheKey);
     if (concurrentCached?.state === "fresh") {
       markRequestProfilePhase("page_data.cache_hit_after_wait");
@@ -375,6 +413,12 @@ async function resolveCachedPageData(
     setCachedPageData(cacheKey, payload);
     return payload;
   });
+  // A getServerData payload belongs to the request that produced it; a
+  // request that joined that flight resolves its own.
+  if (isFollower && !shared.cacheable) {
+    return await resolveUncachedPageData(resolve, cachePolicy);
+  }
+  return shared;
 }
 
 async function resolveUncachedPageData(
@@ -386,7 +430,8 @@ async function resolveUncachedPageData(
   markRequestProfilePhase("page_data.resolve", performance.now() - startedAt);
 
   const bodyStart = performance.now();
-  const body = JSON.stringify(pageData);
+  const { serverData, ...clientPageData } = pageData;
+  const body = JSON.stringify(clientPageData);
   const etag = computeEtag(body);
   markRequestProfilePhase("page_data.serialize", performance.now() - bodyStart);
 
@@ -395,6 +440,7 @@ async function resolveUncachedPageData(
     etag,
     expiresAt: Date.now() + cachePolicy.ttlMs,
     staleUntil: Date.now() + cachePolicy.ttlMs + cachePolicy.staleMs,
+    cacheable: serverData !== true,
   };
 }
 
@@ -424,6 +470,11 @@ function getCachedPageData(
 
 function setCachedPageData(cacheKey: string, entry: PageDataCacheEntry): void {
   if (!isPageDataCacheEnabled()) return;
+  if (!entry.cacheable) {
+    // The page now runs getServerData; drop any entry an earlier version left.
+    pageDataCache.delete(cacheKey);
+    return;
+  }
 
   if (pageDataCache.size >= PAGE_DATA_CACHE_MAX_ENTRIES && !pageDataCache.has(cacheKey)) {
     const oldestKey = pageDataCache.keys().next().value;

@@ -9,7 +9,7 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { dirname, isAbsolute, join, normalize, relative, resolve } from "veryfront/platform/path";
+import { dirname, isAbsolute, join, relative, resolve } from "veryfront/platform/path";
 import { isNotFoundError, lstat } from "veryfront/fs";
 import { cliLogger } from "#cli/utils";
 import { env } from "#cli/process-env";
@@ -28,6 +28,7 @@ import { createNoopSpinner, createSpinner } from "#cli/ui";
 import { isInteractive } from "../../shared/interactive.ts";
 import { getEnvironmentConfig } from "veryfront/config";
 import {
+  AUTHENTICATION_REQUIRED,
   ERROR_REGISTRY,
   type ErrorSlug,
   getErrorBySlug,
@@ -37,7 +38,7 @@ import {
   VeryfrontError,
 } from "veryfront/errors";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { inspectOkfDocument } from "veryfront/knowledge";
+import { collectReferencedOkfCompanions } from "../../sync/okf-companions.ts";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";
 import { getProjectTarget } from "../../shared/deployment-provenance.ts";
@@ -46,10 +47,12 @@ import {
   isPulledProjectBootstrapPath,
   planPulledProjectBootstrap,
   preflightPulledProjectBootstrap,
+  SHARED_ASSOCIATION_PATH,
 } from "./project-bootstrap.ts";
 import {
   computeContentDigest,
   preflightSyncState,
+  readSyncTarget,
   SYNC_STATE_RELATIVE_PATH,
   type SyncFileSnapshot,
   writeSyncTarget,
@@ -69,6 +72,7 @@ export const getPullArgsSchema = defineSchema((v) =>
     force: v.boolean().default(false),
     dryRun: v.boolean().default(false),
     prune: v.boolean().default(false),
+    overwriteLocal: v.boolean().default(false),
     quiet: v.boolean().default(false),
   })
 );
@@ -90,6 +94,7 @@ export const parsePullArgs = createArgParser(PullArgsSchema, {
   force: CommonArgs.force,
   dryRun: CommonArgs.dryRun,
   prune: { keys: ["prune"], type: "boolean" },
+  overwriteLocal: { keys: ["overwrite-local"], type: "boolean" },
   quiet: CommonArgs.quiet,
 });
 
@@ -106,6 +111,8 @@ export type PullSource =
  * Pull command options
  */
 export interface PullOptions {
+  /** Internal host transport supplied by an embedding command after project configuration. */
+  transport?: typeof fetch;
   /** Project slug to pull from */
   projectSlug?: string;
   /** List of project slugs to pull (each into its own directory) */
@@ -124,6 +131,11 @@ export interface PullOptions {
   dryRun?: boolean;
   /** Delete managed local files that are absent from the selected source */
   prune?: boolean;
+  /**
+   * Allow pull to replace local files edited since the last sync. Without it,
+   * pull refuses and changes nothing; --yes and --force never imply it.
+   */
+  overwriteLocal?: boolean;
   /** Quiet mode - suppress spinner/progress output */
   quiet?: boolean;
 }
@@ -132,9 +144,16 @@ export interface PullOptions {
  * Resolve pull source from options
  * Priority: env > release > branch > main
  */
+/** Releases are stored by bare version (0.0.1); accept the common "v0.0.1" form too. */
+function normalizeReleaseVersion(version: string): string {
+  return version.trim().replace(/^[vV](?=\d)/, "");
+}
+
 export function resolvePullSource(options: PullOptions): PullSource {
   if (options.env) return { type: "environment", name: options.env };
-  if (options.release) return { type: "release", version: options.release };
+  if (options.release) {
+    return { type: "release", version: normalizeReleaseVersion(options.release) };
+  }
   if (options.branch && options.branch !== "main") return { type: "branch", name: options.branch };
   return { type: "main" };
 }
@@ -147,6 +166,7 @@ interface ProjectFile {
   created_at: string;
   updated_at: string;
   version_id?: string;
+  binary?: unknown;
 }
 
 interface ListFilesResponse {
@@ -272,7 +292,9 @@ export function buildFilesListUrl(projectSlug: string, source: PullSource): stri
     case "release":
       return `/projects/${encodedProjectSlug}/releases/${encodeURIComponent(source.version)}/files`;
     case "branch":
-      return `/projects/${encodedProjectSlug}/files?branch=${encodeURIComponent(source.name)}`;
+      return `/projects/${encodedProjectSlug}/files?ref=${
+        encodeURIComponent(`branch:${source.name}`)
+      }`;
     case "main":
       return `/projects/${encodedProjectSlug}/files`;
   }
@@ -325,8 +347,8 @@ export function buildFileContentUrl(projectSlug: string, path: string, source: P
         encodeURIComponent(source.version)
       }/files/${encodedPath}`;
     case "branch":
-      return `/projects/${encodedProjectSlug}/files/${encodedPath}?branch=${
-        encodeURIComponent(source.name)
+      return `/projects/${encodedProjectSlug}/files/${encodedPath}?ref=${
+        encodeURIComponent(`branch:${source.name}`)
       }`;
     case "main":
       return `/projects/${encodedProjectSlug}/files/${encodedPath}`;
@@ -344,8 +366,13 @@ export async function getFileContent(
   source: PullSource,
 ): Promise<string> {
   const url = buildFileContentUrl(projectSlug, path, source);
-  const response = await client.get<{ path: string; content: string; size: number }>(url);
+  const response = await client.get<
+    { path: string; content: string; size: number; binary?: unknown }
+  >(url);
 
+  if (response.binary !== undefined && response.binary !== null) {
+    throw INVALID_ARGUMENT.create({ detail: `Cannot read binary file "${path}" as text.` });
+  }
   return response.content;
 }
 
@@ -422,18 +449,36 @@ function compareCodeUnits(left: string, right: string): number {
  * is not reported. An existing path that cannot be read is conservatively
  * reported as an overwrite: the subsequent write may still succeed and destroy
  * content that could not be compared.
+ *
+ * A local file whose content is exactly the last synced copy for this target
+ * (`syncedFiles`) holds no local edit: only the remote moved, and replacing it
+ * loses nothing. Without such a baseline every differing file counts as an
+ * edit, which keeps the check meaningful outside Git and on first pulls.
  */
-async function findOverwrittenLocalEdits(ops: readonly WriteOp[]): Promise<string[]> {
+async function findOverwrittenLocalEdits(
+  ops: readonly WriteOp[],
+  syncedFiles: Readonly<Record<string, SyncFileSnapshot>> = {},
+): Promise<string[]> {
   const fs = createFileSystem();
   const modified: string[] = [];
   for (let i = 0; i < ops.length; i += CONCURRENCY) {
     const batch = ops.slice(i, i + CONCURRENCY);
     const results = await Promise.all(batch.map(async (op) => {
+      let local: string;
       try {
-        return await fs.readTextFile(op.path) === op.content ? null : op.relativePath;
+        local = await fs.readTextFile(op.path);
       } catch (error) {
         return isNotFoundError(error) ? null : op.relativePath;
       }
+      if (local === op.content) return null;
+      const synced = Object.hasOwn(syncedFiles, op.relativePath)
+        ? syncedFiles[op.relativePath]
+        : undefined;
+      if (synced) {
+        const localDigest = await computeContentDigest(local);
+        if (synced.digest === localDigest || synced.localDigest === localDigest) return null;
+      }
+      return op.relativePath;
     }));
     for (const path of results) {
       if (path !== null) modified.push(path);
@@ -450,215 +495,6 @@ function formatOverwrittenPaths(paths: readonly string[]): string {
     .join(", ");
   const remaining = paths.length - OVERWRITE_LIST_LIMIT;
   return remaining > 0 ? `${shown} and ${remaining} more` : shown;
-}
-
-const OKF_COMPANION_REFERENCE_KEYS = new Set([
-  "attester",
-  "computation",
-  "executor",
-  "resource",
-  "sources",
-]);
-const OKF_COMPANION_PATH_KEYS = new Set(["path", "resource"]);
-
-function looksLikeExternalOkfReference(value: string): boolean {
-  return /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("#");
-}
-
-function isMarkdownPullPath(path: string): boolean {
-  return path.toLowerCase().endsWith(".md");
-}
-
-function hasOkfVersionDeclaration(metadata: Record<string, unknown>): boolean {
-  const version = Object.getOwnPropertyDescriptor(metadata, "okf_version")?.value;
-  return (typeof version === "string" && version.trim().length > 0) ||
-    (typeof version === "number" && Number.isFinite(version));
-}
-
-function hasOkfPullDocumentClassification(metadata: Record<string, unknown>): boolean {
-  const type = Object.getOwnPropertyDescriptor(metadata, "type")?.value;
-  return hasOkfVersionDeclaration(metadata) || (typeof type === "string" && type.trim().length > 0);
-}
-
-function collectOkfPullBundleRoots(
-  files: readonly { file: ProjectFile; op: ValidatedFilePath }[],
-): Set<string> {
-  const roots = new Set<string>();
-  for (const { file, op } of files) {
-    if (!op.relativePath.endsWith("/index.md") && op.relativePath !== "index.md") continue;
-    if (typeof file.content !== "string") continue;
-    const inspected = inspectOkfDocument(op.relativePath, file.content);
-    if (!hasOkfVersionDeclaration(inspected.metadata)) continue;
-    const root = dirname(op.relativePath).replace(/\\/g, "/");
-    roots.add(root === "." ? "" : root);
-  }
-  return roots;
-}
-
-function collectOkfPullBundleRootCandidates(
-  documentPath: string,
-  declaredBundleRoots: ReadonlySet<string>,
-  availablePaths: ReadonlySet<string>,
-): string[] {
-  const segments = documentPath.split("/");
-  for (let length = segments.length - 1; length >= 0; length--) {
-    const prefix = segments.slice(0, length).join("/");
-    if (declaredBundleRoots.has(prefix)) return [prefix];
-  }
-
-  const candidates: string[] = [];
-  for (let length = 1; length < segments.length; length++) {
-    const prefix = segments.slice(0, length).join("/");
-    if (availablePaths.has(`${prefix}/index.md`) && !candidates.includes(prefix)) {
-      candidates.push(prefix);
-    }
-  }
-  const topLevelRoot = segments.length > 1 ? segments[0] ?? "" : "";
-  if (candidates.length === 0) {
-    return topLevelRoot ? [topLevelRoot, ""] : [""];
-  }
-
-  if (
-    availablePaths.has("index.md") && candidates[0] === topLevelRoot && !candidates.includes("")
-  ) {
-    candidates.push("");
-  }
-  if (topLevelRoot && !candidates.includes(topLevelRoot)) candidates.push(topLevelRoot);
-  return candidates;
-}
-
-function isInsideOkfPullRoot(path: string, root: string): boolean {
-  return !root || path === root || path.startsWith(`${root}/`);
-}
-
-function isInsideAnyOkfPullRoot(path: string, roots: readonly string[]): boolean {
-  if (roots.includes("")) return true;
-  const scopedRoots = roots.filter((root) => root.length > 0);
-  if (scopedRoots.length === 0) return true;
-  return scopedRoots.some((root) => isInsideOkfPullRoot(path, root));
-}
-
-function resolveOkfPullCompanionCandidates(
-  documentPath: string,
-  reference: string,
-  bundleRoots: readonly string[],
-): string[] {
-  const trimmed = reference.trim();
-  if (!trimmed || looksLikeExternalOkfReference(trimmed)) return [];
-
-  const [withoutHash] = trimmed.split("#", 1);
-  const [withoutQuery] = (withoutHash ?? "").split("?", 1);
-  const path = withoutQuery?.trim();
-  if (!path) return [];
-
-  const referencePath = path.replace(/^\/+/, "");
-  const rootFallbacks = bundleRoots.map((root) => ({
-    root,
-    rawPath: root ? join(root, referencePath) : referencePath,
-  }));
-  const documentDir = dirname(documentPath).replace(/\\/g, "/");
-  const rawPaths: { rawPath: string; root?: string }[] = path.startsWith("/")
-    ? rootFallbacks
-    : documentDir === "."
-    ? rootFallbacks
-    : [{ rawPath: join(documentDir, path) }, ...rootFallbacks];
-  const candidates: string[] = [];
-  for (const entry of rawPaths) {
-    const normalized = normalize(entry.rawPath).replace(/\\/g, "/").replace(/^\/+/, "");
-    if (
-      !normalized || normalized === "." || normalized === ".." || normalized.startsWith("../") ||
-      normalized.split("/").includes("..")
-    ) {
-      continue;
-    }
-    if (
-      entry.root === undefined
-        ? !isInsideAnyOkfPullRoot(normalized, bundleRoots)
-        : !isInsideOkfPullRoot(normalized, entry.root)
-    ) {
-      continue;
-    }
-    if (!candidates.includes(normalized)) candidates.push(normalized);
-  }
-  return candidates;
-}
-
-function collectOkfPullReferencesFromValue(input: {
-  documentPath: string;
-  value: unknown;
-  key?: string;
-  insideCompanionField: boolean;
-  referencedPaths: Set<string>;
-  availablePaths: Set<string>;
-  bundleRoots: readonly string[];
-}): void {
-  const insideCompanionField = input.insideCompanionField ||
-    (input.key !== undefined && OKF_COMPANION_REFERENCE_KEYS.has(input.key));
-  if (typeof input.value === "string") {
-    if (insideCompanionField) {
-      const candidates = resolveOkfPullCompanionCandidates(
-        input.documentPath,
-        input.value,
-        input.bundleRoots,
-      );
-      const existingCandidate = candidates.find((candidate) => input.availablePaths.has(candidate));
-      const referencedPath = existingCandidate ?? candidates[0];
-      if (referencedPath !== undefined) input.referencedPaths.add(referencedPath);
-    }
-    return;
-  }
-  if (Array.isArray(input.value)) {
-    for (const item of input.value) {
-      collectOkfPullReferencesFromValue({
-        documentPath: input.documentPath,
-        value: item,
-        insideCompanionField,
-        referencedPaths: input.referencedPaths,
-        availablePaths: input.availablePaths,
-        bundleRoots: input.bundleRoots,
-      });
-    }
-    return;
-  }
-  if (input.value == null || typeof input.value !== "object") return;
-  for (const [key, value] of Object.entries(input.value)) {
-    collectOkfPullReferencesFromValue({
-      documentPath: input.documentPath,
-      value,
-      key,
-      insideCompanionField: insideCompanionField && OKF_COMPANION_PATH_KEYS.has(key),
-      referencedPaths: input.referencedPaths,
-      availablePaths: input.availablePaths,
-      bundleRoots: input.bundleRoots,
-    });
-  }
-}
-
-function collectReferencedOkfPullCompanions(
-  files: readonly { file: ProjectFile; op: ValidatedFilePath }[],
-  ignoreChecker: IgnoreChecker,
-): Set<string> {
-  const availablePaths = new Set(files.map(({ op }) => op.relativePath));
-  const bundleRoots = collectOkfPullBundleRoots(files);
-  const referencedPaths = new Set<string>();
-  for (const { file, op } of files) {
-    if (
-      ignoreChecker.isIgnored(op.relativePath) ||
-      !isMarkdownPullPath(op.relativePath) ||
-      typeof file.content !== "string"
-    ) continue;
-    const inspected = inspectOkfDocument(op.relativePath, file.content);
-    if (!hasOkfPullDocumentClassification(inspected.metadata)) continue;
-    collectOkfPullReferencesFromValue({
-      documentPath: op.relativePath,
-      value: inspected.metadata,
-      insideCompanionField: false,
-      referencedPaths,
-      availablePaths,
-      bundleRoots: collectOkfPullBundleRootCandidates(op.relativePath, bundleRoots, availablePaths),
-    });
-  }
-  return referencedPaths;
 }
 
 function isPullSupportedFile(
@@ -912,13 +748,22 @@ async function confirmPullWrite(
   // The overwrite list goes above the prompt rather than inside it: the answer
   // to "continue?" depends on which of the user's own edits are in it.
   if (!quiet && overwrittenLocalEdits.length > 0) {
-    warnOverwrittenLocalEdits(overwrittenLocalEdits);
+    // Under --yes no real prompt follows, so "commit first" could not be acted on.
+    warnOverwrittenLocalEdits(overwrittenLocalEdits, { offerKeepHint: isInteractive() });
   }
   return await confirmPrompt(`This will ${action} in ${projectDir}. Continue?`, false);
 }
 
-/** Name the local edits a pull is about to discard, so it never does so silently. */
-function warnOverwrittenLocalEdits(paths: readonly string[], dryRun = false): void {
+/**
+ * Name the local edits a pull is about to discard, so it never does so
+ * silently. The "commit first" hint is only offered while the user can still
+ * act on it: before a prompt or in a dry run, not after --overwrite-local with
+ * the prompt skipped, when the files are about to be replaced.
+ */
+function warnOverwrittenLocalEdits(
+  paths: readonly string[],
+  { dryRun = false, offerKeepHint = true }: { dryRun?: boolean; offerKeepHint?: boolean } = {},
+): void {
   logWarning(
     `Pull ${dryRun ? "would" : "will"} overwrite ${paths.length} local file${
       paths.length === 1 ? "" : "s"
@@ -926,7 +771,46 @@ function warnOverwrittenLocalEdits(paths: readonly string[], dryRun = false): vo
       formatOverwrittenPaths(paths)
     }.`,
   );
-  logInfo("Commit or stash those changes first to keep them.");
+  if (offerKeepHint) logInfo("Commit or stash those changes first to keep them.");
+}
+
+/**
+ * Refuse a pull that would replace local edits. Skipping the prompt (--yes,
+ * --force) or silencing output (--quiet) is not consent to discard work, so
+ * only the dedicated --overwrite-local flag lets the pull continue.
+ */
+function localEditsRefusal(projectSlug: string, paths: readonly string[]): Error {
+  const count = `${paths.length} local file${paths.length === 1 ? "" : "s"}`;
+  return INVALID_ARGUMENT.create({
+    detail:
+      `Pull from ${projectSlug} would overwrite ${count} edited since the last sync: ${
+        formatOverwrittenPaths(paths)
+      }. No local files were changed. Keep a copy of those changes (for example, commit them ` +
+      `in Git), then re-run the pull from a terminal with --overwrite-local to replace them with the ` +
+      `remote copy.`,
+  });
+}
+
+/**
+ * The last synced snapshot for this pull's target, used to tell a local edit
+ * from a file the remote changed since the last sync. Environment and release
+ * pulls record no sync baseline, so every differing file counts as an edit.
+ * An unreadable sync state fails the pull instead of being treated as empty.
+ */
+async function readPullSyncBaseline(
+  projectDir: string,
+  config: ResolvedConfig,
+  project: { id: string },
+  source: PullSource,
+): Promise<Record<string, SyncFileSnapshot>> {
+  const branch = syncBranchForPullSource(source);
+  if (!branch) return {};
+  const target = await readSyncTarget(projectDir, {
+    controlPlane: config.apiUrl,
+    projectId: project.id,
+    branch,
+  });
+  return target?.files ?? {};
 }
 
 function syncBranchForPullSource(source: PullSource): string | null {
@@ -938,6 +822,24 @@ function syncBranchForPullSource(source: PullSource): string | null {
     case "environment":
     case "release":
       return null;
+  }
+}
+
+/**
+ * The content this pull leaves in a synced file. Bootstrap may rewrite a
+ * pulled veryfront.json right after the write (adding the resolved apiUrl).
+ * That copy is recorded as the local baseline next to the remote digest, which
+ * push conflict detection still needs: otherwise the next pull would take the
+ * CLI's own change for a local edit and refuse. Any other file, or a
+ * veryfront.json that cannot be read, keeps the remote copy, which at worst
+ * makes a later pull refuse rather than discard an edit.
+ */
+async function syncedContentFor(op: WriteOp): Promise<string> {
+  if (op.relativePath !== SHARED_ASSOCIATION_PATH) return op.content;
+  try {
+    return await createFileSystem().readTextFile(op.path);
+  } catch {
+    return op.content;
   }
 }
 
@@ -953,9 +855,12 @@ async function recordPullSyncTarget(
 
   const files: Record<string, SyncFileSnapshot> = {};
   for (const op of writeOps) {
+    const digest = await computeContentDigest(op.content);
+    const localDigest = await computeContentDigest(await syncedContentFor(op));
     files[op.relativePath] = {
-      digest: await computeContentDigest(op.content),
+      digest,
       ...(op.versionId ? { versionId: op.versionId } : {}),
+      ...(localDigest !== digest ? { localDigest } : {}),
     };
   }
   await writeSyncTarget(projectDir, {
@@ -976,13 +881,15 @@ async function pullSingleProject(
   prune: boolean,
   config: ResolvedConfig,
   quiet = false,
+  transport?: typeof fetch,
+  overwriteLocal = false,
 ): Promise<PullProjectResult> {
   const sourceLabel = formatPullSource(source);
   let spinner = quiet
     ? createNoopSpinner()
     : createSpinner(`Fetching files from ${projectSlug} (${sourceLabel})...`);
 
-  const client = createApiClient({ ...config, projectSlug });
+  const client = createApiClient({ ...config, projectSlug }, transport);
 
   let files: ProjectFile[];
   try {
@@ -1019,7 +926,10 @@ async function pullSingleProject(
   // ignores, which `.vfignore` rules already prevent.
   const ignoreChecker = await loadIgnoreChecker(projectDir);
   await ignoreChecker.resolveGitIgnoredCandidates(remotePaths);
-  const referencedOkfCompanions = collectReferencedOkfPullCompanions(validatedFiles, ignoreChecker);
+  const referencedOkfCompanions = collectReferencedOkfCompanions(
+    validatedFiles.map(({ file }) => file),
+    ignoreChecker,
+  );
   const writeOps: WriteOp[] = [];
   for (const { file, op } of validatedFiles) {
     if (
@@ -1027,6 +937,12 @@ async function pullSingleProject(
       !isPullSupportedFile(op.relativePath, ignoreChecker, referencedOkfCompanions)
     ) {
       continue;
+    }
+    if (file.binary !== undefined && file.binary !== null) {
+      throw INVALID_ARGUMENT.create({
+        detail:
+          `Cannot pull binary file "${file.path}" as text. No files in this project were changed.`,
+      });
     }
     if (typeof file.content !== "string") {
       throw INVALID_ARGUMENT.create({
@@ -1081,10 +997,18 @@ async function pullSingleProject(
   }
 
   // Which local edits this pull discards is the one thing a count cannot say,
-  // and --yes is consent to skip the prompt, not consent to lose work unseen.
+  // and --yes is consent to skip the prompt, not consent to lose work at all:
+  // only --overwrite-local lets a pull replace them.
   const overwrittenLocalEdits = writeOps.length > 0
-    ? await findOverwrittenLocalEdits(writeOps)
+    ? await findOverwrittenLocalEdits(
+      writeOps,
+      await readPullSyncBaseline(projectDir, config, project, source),
+    )
     : [];
+
+  if (!dryRun && !overwriteLocal && overwrittenLocalEdits.length > 0) {
+    throw localEditsRefusal(projectSlug, overwrittenLocalEdits);
+  }
 
   if (
     !force &&
@@ -1104,7 +1028,12 @@ async function pullSingleProject(
       return { written: 0, deleted: 0, cancelled: true };
     }
   } else if (overwrittenLocalEdits.length > 0 && !quiet) {
-    warnOverwrittenLocalEdits(overwrittenLocalEdits, dryRun);
+    // Outside a dry run this branch is only reached with --overwrite-local and
+    // the prompt skipped, so the files are replaced next: no "keep them" hint.
+    warnOverwrittenLocalEdits(overwrittenLocalEdits, { dryRun, offerKeepHint: dryRun });
+    if (dryRun && !overwriteLocal) {
+      logInfo("Without --overwrite-local, pull refuses and leaves every local file unchanged.");
+    }
   }
 
   if (!dryRun && syncBranchForPullSource(source)) {
@@ -1226,6 +1155,7 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
         force = false,
         dryRun = false,
         prune = false,
+        overwriteLocal = false,
         quiet = false,
       } = options;
 
@@ -1237,7 +1167,9 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
       let config: ResolvedConfig;
       try {
         // Use interactive auth - prompts for login if not authenticated
-        config = await resolveConfigWithAuth(projectDir);
+        config = await resolveConfigWithAuth(projectDir, undefined, {
+          transport: options.transport,
+        });
         if (slugOverride) config = { ...config, projectSlug: slugOverride };
       } catch (error) {
         spinner.stop();
@@ -1268,8 +1200,12 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
           const env = getEnvironmentConfig();
           const { apiUrl, apiToken } = await resolveApiCredentialForFallback(env, configFile);
           if (!apiToken) {
+            // No credential anywhere: keep the resolver's classification.
+            if (error instanceof VeryfrontError && error.slug === AUTHENTICATION_REQUIRED.slug) {
+              throw error;
+            }
             throw new Error(
-              "VERYFRONT_API_TOKEN environment variable or apiToken in veryfront.json is required when using --projects",
+              "VERYFRONT_API_KEY or `veryfront login` is required when using --projects",
             );
           }
 
@@ -1302,6 +1238,8 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
           prune,
           config,
           quiet,
+          options.transport,
+          overwriteLocal,
         );
         return;
       }
@@ -1335,6 +1273,8 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
             prune,
             config,
             quiet,
+            options.transport,
+            overwriteLocal,
           );
           totalWritten += result.written;
           totalDeleted += result.deleted;

@@ -1,6 +1,11 @@
+import { readStructuredAgentOutput } from "#veryfront/agent/output-schema.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Agent, AgentResponse } from "#veryfront/agent/types.ts";
-import type { Tool } from "#veryfront/tool/types.ts";
+import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
+import {
+  markWorkflowToolStepContext,
+  WORKFLOW_TOOL_CALL_REFUSED_SLUG,
+} from "#veryfront/tool/workflow-step-context.ts";
 import {
   type CacheKeyContext,
   runWithCacheKeyContext,
@@ -16,6 +21,7 @@ import {
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
 } from "#veryfront/errors";
+import { isVeryfrontErrorInstance } from "#veryfront/errors/types.ts";
 import { sleep } from "#veryfront/utils";
 import {
   calculateRetryDelay,
@@ -152,10 +158,39 @@ export interface StepExecutorConfig {
    * runs interleave with no way to tell them apart. It is optional because a
    * StepExecutor can be driven outside a run (tests, ad-hoc execution).
    * A promise returned by onStepStart is acknowledged before execution begins.
+   * A promise returned by onStepComplete or onStepError is awaited before the
+   * step's result is returned, so what a hook records is ordered before
+   * whatever runs next. The return type is open so a hook written as a bare
+   * expression (`(id) => seen.push(id)`) keeps compiling.
    */
-  onStepStart?: (nodeId: string, input: unknown, runId?: string) => void;
-  onStepComplete?: (nodeId: string, output: unknown, runId?: string) => void;
-  onStepError?: (nodeId: string, error: Error, runId?: string) => void;
+  onStepStart?: (
+    nodeId: string,
+    input: unknown,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+  onStepComplete?: (
+    nodeId: string,
+    output: unknown,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+  onStepError?: (
+    nodeId: string,
+    error: Error,
+    runId?: string,
+    step?: StepLifecycleInfo,
+  ) => unknown;
+}
+
+/** Which step a lifecycle hook is reporting on, beyond its node id. */
+export interface StepLifecycleInfo {
+  /** Whether the step runs an agent or a tool (a code step). */
+  kind: "agent" | "tool";
+  /** Enclosing composite nodes, outermost first; empty for a top-level step. */
+  executionPath: readonly string[];
+  /** 1-based attempt; a retried step starts once per attempt and settles once. */
+  attempt: number;
 }
 
 export interface StepResult {
@@ -242,6 +277,17 @@ export class StepExecutor {
         detail: `Step "${node.id}" must configure exactly one of 'agent' or 'tool'`,
       });
     }
+    // A delegated agent node is admitted as a child run before the agent is resolved,
+    // so an unknown agent would surface as the admission's refusal. Refuse it here,
+    // naming the step and the agent, before anything is admitted.
+    if (
+      !prepared && typeof config.agent === "string" && this.config.runAgentNode &&
+      this.config.agentRegistry && !this.config.agentRegistry.get(config.agent)
+    ) {
+      throw AGENT_NOT_FOUND.create({
+        detail: `Step ${node.id} calls agent ${config.agent}, which does not exist in this project`,
+      });
+    }
 
     if (config.retry) {
       validateRetryConfig(config.retry);
@@ -259,6 +305,7 @@ export class StepExecutor {
 
     let lastError: Error | undefined;
     const tenant = context._tenant;
+    const stepKind = hasAgent ? "agent" as const : "tool" as const;
 
     for (let attempt = prepared?.attempt ?? 1; attempt <= maxAttempts; attempt++) {
       abortSignal?.throwIfAborted();
@@ -312,7 +359,11 @@ export class StepExecutor {
             });
             return { kind: "wrapped" as const, result };
           }
-          await this.config.onStepStart?.(node.id, resolvedInput, runId);
+          await this.config.onStepStart?.(node.id, resolvedInput, runId, {
+            kind: stepKind,
+            executionPath,
+            attempt,
+          });
 
           const output = await this.executeWithTimeout(
             (attemptSignal) => this.executeStep(config, resolvedInput, context, attemptSignal),
@@ -329,7 +380,11 @@ export class StepExecutor {
         abortSignal?.throwIfAborted();
         operationCompleted = true;
         setActiveSpanAttributes({ "workflow.node.attempts": attempt });
-        this.config.onStepComplete?.(node.id, output, runId);
+        await this.config.onStepComplete?.(node.id, output, runId, {
+          kind: stepKind,
+          executionPath,
+          attempt,
+        });
 
         return {
           success: true,
@@ -355,7 +410,11 @@ export class StepExecutor {
         }
 
         setActiveSpanAttributes({ "workflow.node.attempts": attempt });
-        this.config.onStepError?.(node.id, lastError, runId);
+        await this.config.onStepError?.(node.id, lastError, runId, {
+          kind: stepKind,
+          executionPath,
+          attempt,
+        });
 
         return {
           success: false,
@@ -409,6 +468,11 @@ export class StepExecutor {
       () => nodeOperations?.delete(operation),
       () => nodeOperations?.delete(operation),
     );
+    // Recorded before the grace wait observes settlement, so it is set when that wait ends.
+    let operationRejection: { error: unknown } | undefined;
+    void operation.then(undefined, (error: unknown) => {
+      operationRejection = { error };
+    });
     const fencedOperation = operation.then((value) => {
       attemptController.signal.throwIfAborted();
       return value;
@@ -431,6 +495,18 @@ export class StepExecutor {
       if (attemptController.signal.aborted) {
         const settled = await this.waitForCancellationGrace(fencedOperation);
         if (!settled && error instanceof Error) this.nonCooperativeErrors.add(error);
+        // An integration call that was already sent when its step timed out reports a
+        // refusal the retry policy must not replay, so that one error replaces the
+        // timeout. Any other error a tool raises while cancelling keeps the timeout,
+        // and run cancellation keeps its reason.
+        const rejection = operationRejection?.error;
+        if (
+          settled && attemptController.signal.reason === timeoutError &&
+          isVeryfrontErrorInstance(rejection) &&
+          rejection.slug === WORKFLOW_TOOL_CALL_REFUSED_SLUG
+        ) {
+          throw rejection;
+        }
       }
       throw error;
     } finally {
@@ -537,7 +613,7 @@ export class StepExecutor {
       toolCalls: response.toolCalls,
       status: response.status,
       usage: response.usage,
-      object: response.object,
+      ...readStructuredAgentOutput(response),
     });
   }
 
@@ -550,18 +626,31 @@ export class StepExecutor {
     const resolvedTool = typeof tool === "string" ? this.getTool(tool) : tool;
     const tenant = context._tenant ?? getWorkflowTenant();
 
-    return resolvedTool.execute(input as Record<string, unknown>, {
+    // An own `authToken` claims the credential, even when it is undefined:
+    // integration calls then never fall back to the runtime's token. A run with
+    // no tenant (a local `veryfront workflow run`) has no credential to claim.
+    const toolContext: ToolExecutionContext = {
       agentId: "workflow",
       blobStorage: this.config.blobStorage,
-      projectId: tenant?.projectId,
-      projectSlug: tenant?.projectSlug,
-      authToken: tenant?.token,
-      productionMode: tenant?.productionMode,
-      releaseId: tenant?.releaseId,
-      branch: tenant?.branch,
-      environmentName: tenant?.environmentName,
+      ...(tenant
+        ? {
+          projectId: tenant.projectId,
+          projectSlug: tenant.projectSlug,
+          authToken: tenant.token,
+          productionMode: tenant.productionMode,
+          releaseId: tenant.releaseId,
+          branch: tenant.branch,
+          environmentName: tenant.environmentName,
+        }
+        : {}),
       abortSignal,
-    });
+    };
+    // A refused integration call then throws with the reason instead of returning
+    // an error result that a step would read as empty output.
+    return resolvedTool.execute(
+      input as Record<string, unknown>,
+      markWorkflowToolStepContext(toolContext),
+    );
   }
 
   private formatAvailableItems(items: string[]): string {

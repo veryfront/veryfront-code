@@ -32,6 +32,14 @@ describe("Sources", () => {
     assertStringIncludes(html, "flex flex-wrap gap-2");
   });
 
+  it("names a document source by its title and page", () => {
+    const html = renderToString(
+      <Sources sources={[{ title: "moby-dick-100.pdf", page: 52 }]} />,
+    );
+    assertStringIncludes(html, "moby-dick-100.pdf");
+    assertStringIncludes(html, "p. 52");
+  });
+
   it("renders custom items through the canonical collection callback", () => {
     const rendered: string[] = [];
     const html = renderToString(

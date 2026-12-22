@@ -11,16 +11,16 @@ import {
 } from "../shared-initialization.ts";
 import {
   type DependencyResolution,
-  type EnsureStyleArtifactBuildInput,
   type FileDetail,
   type FileListResult,
   type GetFileOptions,
+  type GetStyleArtifactInput,
   type ListFilesOptions,
-  type ProjectStyleArtifactResolution,
   type ResolveDependenciesInput,
-  type ResolveStyleArtifactInput,
+  type StartStyleArtifactBuildInput,
+  type StyleArtifact,
   type TokenProvider,
-  type UpsertStyleArtifactInput,
+  type UpdateStyleArtifactInput,
   VeryfrontAPIOperations,
 } from "./operations.ts";
 import { API_CLIENT_ERROR, type VeryfrontAPIConfig, VeryfrontError } from "./types.ts";
@@ -94,9 +94,42 @@ export interface VeryfrontApiDependencies {
 }
 
 /**
+ * Style artifact operations of a {@linkcode VeryfrontApiClient}. A style
+ * artifact is the compiled-CSS record for one style profile and one branch,
+ * environment or release. The Veryfront runtime uses these operations; the
+ * project reference defaults to the client's project.
+ */
+export interface VeryfrontApiStyleArtifacts {
+  /** Get the current record. A missing record has `status: "missing"`. */
+  get(input: GetStyleArtifactInput, projectRef?: string): Promise<StyleArtifact>;
+  /** Record the state of the compiled CSS. This does not upload the CSS file. */
+  update(
+    input: UpdateStyleArtifactInput,
+    projectRef?: string,
+    signal?: AbortSignal,
+  ): Promise<StyleArtifact>;
+  /** Start a background CSS build, or return the record that is ready or building. */
+  startBuild(input: StartStyleArtifactBuildInput, projectRef?: string): Promise<StyleArtifact>;
+}
+
+/**
  * Typed client for the Veryfront API. `dependencies.getHistory()` and
  * `dependencies.resolve()` read and pin a project's npm dependencies;
  * `readDependencyMetadataHistory()` is a deprecated alias of `dependencies.getHistory()`.
+ * `styleArtifacts.get()`, `styleArtifacts.update()` and `styleArtifacts.startBuild()`
+ * manage the compiled-CSS record that the Veryfront runtime uses;
+ * `resolveStyleArtifact()`, `upsertStyleArtifact()` and `ensureStyleArtifactBuild()`
+ * are their deprecated aliases.
+ * `listReleaseFiles()`, `listAllReleaseFiles()` and `getReleaseFile()` read the files a
+ * release pins; the release is an ID, a version or `latest`, and the results keep their
+ * snake_case fields. `startReleaseAssetManifestBuild()`, `writeReleaseAsset()`,
+ * `writeReleaseAssetManifest()` and `updateReleaseAssetManifestState()` build a release's
+ * asset manifest; `beginReleaseAssetManifestBuild()`, `uploadReleaseAsset()`,
+ * `putReleaseAssetManifest()` and `reportReleaseAssetManifestState()` are their deprecated
+ * aliases. `listEnvironmentFiles()`, `listAllEnvironmentFiles()` and
+ * `getEnvironmentFile()` read the files an environment serves, addressed by environment
+ * name; `lookupProjectByDomain()` finds the project and environment behind a custom
+ * domain. See https://veryfront.com/docs/cloud/apis/environments.
  */
 export class VeryfrontApiClient {
   private config: VeryfrontAPIConfig & {
@@ -114,6 +147,7 @@ export class VeryfrontApiClient {
   /** Kept off `config`: a plain property is readable by any code holding the client. */
   readonly #apiToken: string | undefined;
   #dependencies?: VeryfrontApiDependencies;
+  #styleArtifacts?: VeryfrontApiStyleArtifacts;
 
   constructor(config: VeryfrontAPIConfig) {
     const retryConfig = {
@@ -365,10 +399,18 @@ export class VeryfrontApiClient {
   // Project Operations
   // =============================================================================
 
+  /**
+   * Lists the projects the credential can read (`listProjects`, `GET /projects`).
+   * Returns the first page only; the response's page cursor is not followed.
+   */
   listProjects() {
     return this.operations.listProjects();
   }
 
+  /**
+   * Reads one project by UUID or slug (`getProject`, `GET /projects/{project_reference}`).
+   * Defaults to the client's configured project slug.
+   */
   getProject(projectRef?: string, signal?: AbortSignal) {
     return this.operations.getProject(projectRef ?? this.requireProjectSlug(), signal);
   }
@@ -523,6 +565,11 @@ export class VeryfrontApiClient {
   // Environment-specific Operations
   // =============================================================================
 
+  /**
+   * List one page of the files an environment serves (its deployed release).
+   * Calls `GET /projects/{project_reference}/environments/{environment_name}/files`
+   * for the client's project; the environment is addressed by name.
+   */
   listEnvironmentFiles(environmentName = "production", options: ListFilesOptions = {}) {
     return this.operations.listEnvironmentFiles(
       this.requireProjectSlug(),
@@ -531,6 +578,7 @@ export class VeryfrontApiClient {
     );
   }
 
+  /** List every file an environment serves, following `page_info` cursors. */
   listAllEnvironmentFiles(
     environmentName = "production",
     options: Omit<ListFilesOptions, "cursor"> = {},
@@ -542,6 +590,10 @@ export class VeryfrontApiClient {
     );
   }
 
+  /**
+   * Read one file an environment serves, by path or file ID. Calls
+   * `GET /projects/{project_reference}/environments/{environment_name}/files/{file_path}`.
+   */
   getEnvironmentFile(environmentName: string, pathOrId: string) {
     return this.operations.getEnvironmentFile(this.requireProjectSlug(), environmentName, pathOrId);
   }
@@ -570,30 +622,62 @@ export class VeryfrontApiClient {
   // Domain Lookup
   // =============================================================================
 
+  /**
+   * Find the project and environment a custom domain serves. Passes the domain
+   * (without a port) as `project_reference` to `GET /projects/{project_reference}`
+   * and resolves `null` when the API answers 404.
+   */
   lookupProjectByDomain(domain: string, options: { signal?: AbortSignal } = {}) {
     return this.operations.lookupProjectByDomain(domain, options);
   }
 
+  /**
+   * Style artifacts: the compiled-CSS record for one style profile and one
+   * branch, environment or release. The Veryfront runtime uses these operations.
+   *
+   * - `get(input)` returns the current record (ready, building, failed or missing).
+   * - `update(input)` records the state of the compiled CSS. It does not upload the file.
+   * - `startBuild(input)` starts a background build unless the record is ready or building.
+   */
+  get styleArtifacts(): VeryfrontApiStyleArtifacts {
+    if (!this.#styleArtifacts) {
+      // Dispatch through the instance methods so a replacement installed on a
+      // deprecated name applies to both names.
+      this.#styleArtifacts = IntrinsicObjectFreeze({
+        get: (input: GetStyleArtifactInput, projectRef?: string) =>
+          this.resolveStyleArtifact(input, projectRef),
+        update: (input: UpdateStyleArtifactInput, projectRef?: string, signal?: AbortSignal) =>
+          this.upsertStyleArtifact(input, projectRef, signal),
+        startBuild: (input: StartStyleArtifactBuildInput, projectRef?: string) =>
+          this.ensureStyleArtifactBuild(input, projectRef),
+      });
+    }
+    return this.#styleArtifacts;
+  }
+
+  /** @deprecated Use `client.styleArtifacts.get(input, projectRef)`. */
   resolveStyleArtifact(
-    input: ResolveStyleArtifactInput,
+    input: GetStyleArtifactInput,
     projectRef = this.requireProjectSlug(),
-  ): Promise<ProjectStyleArtifactResolution> {
-    return this.operations.resolveStyleArtifact(projectRef, input);
+  ): Promise<StyleArtifact> {
+    return this.operations.getStyleArtifact(projectRef, input);
   }
 
+  /** @deprecated Use `client.styleArtifacts.startBuild(input, projectRef)`. */
   ensureStyleArtifactBuild(
-    input: EnsureStyleArtifactBuildInput,
+    input: StartStyleArtifactBuildInput,
     projectRef = this.requireProjectSlug(),
-  ): Promise<ProjectStyleArtifactResolution> {
-    return this.operations.ensureStyleArtifactBuild(projectRef, input);
+  ): Promise<StyleArtifact> {
+    return this.operations.startStyleArtifactBuild(projectRef, input);
   }
 
+  /** @deprecated Use `client.styleArtifacts.update(input, projectRef, signal)`. */
   upsertStyleArtifact(
-    input: UpsertStyleArtifactInput,
+    input: UpdateStyleArtifactInput,
     projectRef = this.requireProjectSlug(),
     signal?: AbortSignal,
-  ): Promise<ProjectStyleArtifactResolution> {
-    return this.operations.upsertStyleArtifact(projectRef, input, signal);
+  ): Promise<StyleArtifact> {
+    return this.operations.updateStyleArtifact(projectRef, input, signal);
   }
 
   // =============================================================================
@@ -665,15 +749,15 @@ export class VeryfrontApiClient {
   // Release Asset Manifest Operations
   // =============================================================================
 
-  beginReleaseAssetManifestBuild(
+  startReleaseAssetManifestBuild(
     version: string,
     projectRef = this.requireProjectSlug(),
     signal?: AbortSignal,
   ) {
-    return this.operations.beginReleaseAssetManifestBuild(projectRef, version, signal);
+    return this.operations.startReleaseAssetManifestBuild(projectRef, version, signal);
   }
 
-  uploadReleaseAsset(
+  writeReleaseAsset(
     version: string,
     contentHash: string,
     contentType: string,
@@ -681,7 +765,7 @@ export class VeryfrontApiClient {
     projectRef = this.requireProjectSlug(),
     signal?: AbortSignal,
   ) {
-    return this.operations.uploadReleaseAsset(
+    return this.operations.writeReleaseAsset(
       projectRef,
       version,
       contentHash,
@@ -691,28 +775,80 @@ export class VeryfrontApiClient {
     );
   }
 
-  putReleaseAssetManifest(
+  writeReleaseAssetManifest(
     version: string,
     manifest: unknown,
     projectRef = this.requireProjectSlug(),
     signal?: AbortSignal,
   ) {
-    return this.operations.putReleaseAssetManifest(projectRef, version, manifest, signal);
+    return this.operations.writeReleaseAssetManifest(projectRef, version, manifest, signal);
   }
 
+  updateReleaseAssetManifestState(
+    version: string,
+    state: "partial" | "failed",
+    error?: string,
+    projectRef = this.requireProjectSlug(),
+    signal?: AbortSignal,
+    manifestVersion?: number,
+  ) {
+    return this.operations.updateReleaseAssetManifestState(
+      projectRef,
+      version,
+      state,
+      error,
+      signal,
+      manifestVersion,
+    );
+  }
+
+  /** @deprecated Use `client.startReleaseAssetManifestBuild(...)`. */
+  beginReleaseAssetManifestBuild(
+    version: string,
+    projectRef = this.requireProjectSlug(),
+    signal?: AbortSignal,
+  ): ReturnType<VeryfrontApiClient["startReleaseAssetManifestBuild"]> {
+    return this.startReleaseAssetManifestBuild(version, projectRef, signal);
+  }
+
+  /** @deprecated Use `client.writeReleaseAsset(...)`. */
+  uploadReleaseAsset(
+    version: string,
+    contentHash: string,
+    contentType: string,
+    bytes: Uint8Array,
+    projectRef = this.requireProjectSlug(),
+    signal?: AbortSignal,
+  ): ReturnType<VeryfrontApiClient["writeReleaseAsset"]> {
+    return this.writeReleaseAsset(version, contentHash, contentType, bytes, projectRef, signal);
+  }
+
+  /** @deprecated Use `client.writeReleaseAssetManifest(...)`. */
+  putReleaseAssetManifest(
+    version: string,
+    manifest: unknown,
+    projectRef = this.requireProjectSlug(),
+    signal?: AbortSignal,
+  ): ReturnType<VeryfrontApiClient["writeReleaseAssetManifest"]> {
+    return this.writeReleaseAssetManifest(version, manifest, projectRef, signal);
+  }
+
+  /** @deprecated Use `client.updateReleaseAssetManifestState(...)`. */
   reportReleaseAssetManifestState(
     version: string,
     state: "partial" | "failed",
     error?: string,
     projectRef = this.requireProjectSlug(),
     signal?: AbortSignal,
-  ) {
-    return this.operations.reportReleaseAssetManifestState(
-      projectRef,
+    manifestVersion?: number,
+  ): ReturnType<VeryfrontApiClient["updateReleaseAssetManifestState"]> {
+    return this.updateReleaseAssetManifestState(
       version,
       state,
       error,
+      projectRef,
       signal,
+      manifestVersion,
     );
   }
 

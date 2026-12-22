@@ -1,3 +1,7 @@
+import {
+  readEmbeddingCallDescriptor,
+  selectRunEventAppendEndpoint,
+} from "#veryfront/runtime/embedding-model-call-context.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
@@ -6,10 +10,10 @@ import { terminalRoute } from "./terminal-route.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { createInstrumentedFetch } from "#veryfront/observability/auto-instrument/http-instrumentation.ts";
 import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
-import { isVeryfrontError, NETWORK_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
+import { isVeryfrontError, NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
-  AppendConversationRunEventsResponseSchema,
   FinalizedCanonicalRunSchema,
+  getAppendConversationRunEventsResponseSchema,
 } from "./durable-contracts.ts";
 import type {
   ActiveConversationRunStatus,
@@ -25,7 +29,10 @@ import type {
   FinalizeConversationAgentRunInput,
   TerminalConversationRunStatus,
 } from "./durable-contracts.ts";
-import type { AgentRunModelCallCaptureReceipt } from "#veryfront/runtime/model-call-capture-receipt.ts";
+import {
+  type AgentRunModelCallCaptureReceipt,
+  getModelCallCaptureWireReceiptSchema,
+} from "#veryfront/runtime/model-call-capture-receipt.ts";
 import {
   type AgentRunToolCallAdmissionReceipt,
   getToolCallAdmissionWireReceiptSchema,
@@ -276,6 +283,14 @@ function validateAppendModelCallCaptureReceipts(input: {
     );
   }
 
+  validateModelCallCaptureReceiptIdentities(input, receipts, expectedIds);
+}
+
+function validateModelCallCaptureReceiptIdentities(
+  input: Parameters<typeof validateAppendModelCallCaptureReceipts>[0],
+  receipts: NonNullable<AppendConversationRunEventsResponse["modelCallCaptures"]>,
+  expectedIds: ReturnType<typeof createPrivateSet<string>>,
+): void {
   const receivedIds = createPrivateSet<string>();
   const receivedEventIds = createPrivateSet<string>();
   const canonicalRunId = normalizeReceiptId(input.canonicalRunId);
@@ -474,6 +489,14 @@ function validateAppendToolCallAdmissionReceipts(input: {
     );
   }
 
+  validateToolCallAdmissionReceiptIdentities(input, receipts, expectedByOccurrence);
+}
+
+function validateToolCallAdmissionReceiptIdentities(
+  input: Parameters<typeof validateAppendToolCallAdmissionReceipts>[0],
+  receipts: NonNullable<AppendConversationRunEventsResponse["toolCallAdmissions"]>,
+  expectedByOccurrence: Map<string, SubmittedToolCallAdmissionStart>,
+): void {
   const seenOccurrences = createPrivateSet<string>();
   const seenDurableEventIds = createPrivateSet<string>();
   const canonicalRunId = normalizeReceiptId(input.canonicalRunId);
@@ -648,8 +671,7 @@ export function isAppendableConversationRunProjection(run: ConversationRunProjec
 /**
  * The run reached a terminal status server-side. Both this and a `waiting_for_tool`
  * projection are non-appendable, but only this one means the run can never be
- * completed either, so the two must not share a stop reason
- * (veryfront-issue-inbox#743).
+ * completed either, so the two must not share a stop reason.
  */
 export function isTerminalConversationRunProjection(run: ConversationRunProjection): boolean {
   return (
@@ -775,6 +797,52 @@ export async function recoverConversationRunCursorMismatch(input: {
   };
 }
 
+type ConversationRunAppendDisableReason =
+  | "cursor_resyncs_exhausted"
+  | "cursor_mismatch_ambiguous"
+  | "non_appendable"
+  | "ignorable_append_rejection"
+  | "run_terminal"
+  | "payload_too_large"
+  | "auth_rejected"
+  | "invalid_acknowledgement"
+  | "invalid_event_batch";
+
+/** A known local route-contract violation occurred before any append HTTP request. */
+class InvalidConversationRunEventBatchError extends Error {
+  constructor(cause: unknown) {
+    super("Run event batch violates its append endpoint contract", { cause });
+    this.name = "InvalidConversationRunEventBatchError";
+  }
+}
+
+/** Accepted transport bytes cannot safely be retried after their acknowledgement fails validation. */
+class InvalidConversationRunAppendAcknowledgementError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : "Accepted append acknowledgement is invalid", {
+      cause,
+    });
+    this.name = "InvalidConversationRunAppendAcknowledgementError";
+  }
+}
+
+function stoppedAppendFailureReason(
+  input: { error: unknown },
+): ConversationRunAppendDisableReason | undefined {
+  if (input.error instanceof InvalidConversationRunEventBatchError) return "invalid_event_batch";
+  if (input.error instanceof InvalidConversationRunAppendAcknowledgementError) {
+    return "invalid_acknowledgement";
+  }
+  // Terminal runs cannot be finalized, whereas other
+  // ignorable rejections retain the generic stop reason.
+  if (isTerminalRunConversationRunAppendError(input.error)) return "run_terminal";
+  if (isIgnorableConversationRunAppendError(input.error)) return "ignorable_append_rejection";
+  if (isPermanentAuthConversationRunAppendError(input.error)) return "auth_rejected";
+  // The same oversized bytes fail every retry, so stop instead of retrying.
+  if (isPayloadTooLargeConversationRunAppendError(input.error)) return "payload_too_large";
+  return undefined;
+}
+
 /** Recover conversation run append failure helper. */
 export async function recoverConversationRunAppendFailure(input: {
   error: unknown;
@@ -794,14 +862,7 @@ export async function recoverConversationRunAppendFailure(input: {
   outcome: ConversationRunAppendFailureOutcome;
   latestEventId: number;
   latestExternalEventSequence: number;
-  disableReason?:
-    | "cursor_resyncs_exhausted"
-    | "cursor_mismatch_ambiguous"
-    | "non_appendable"
-    | "ignorable_append_rejection"
-    | "run_terminal"
-    | "payload_too_large"
-    | "auth_rejected";
+  disableReason?: ConversationRunAppendDisableReason;
   errorMessage?: string;
   retryCause?: "timeout";
   run?: ConversationRunProjection;
@@ -840,50 +901,13 @@ export async function recoverConversationRunAppendFailure(input: {
     };
   }
 
-  // veryfront-issue-inbox#743: a terminal-run rejection is the API telling the
-  // runtime the run is finished and its row may already be gone (a project delete
-  // cancels its in-flight runs first). Classify it distinctly from the other
-  // ignorable rejections so finalization can skip completing a run that can only
-  // 400 -- other missing-resource responses and runs waiting for a tool result
-  // keep the generic stop; every other rejection must still retry or surface.
-  if (isTerminalRunConversationRunAppendError(input.error)) {
+  const disableReason = stoppedAppendFailureReason(input);
+  if (disableReason) {
     return {
       outcome: "stopped",
       latestEventId: cursorRecovery.latestEventId,
       latestExternalEventSequence: cursorRecovery.latestExternalEventSequence,
-      disableReason: "run_terminal",
-      ...(cursorRecovery.run ? { run: cursorRecovery.run } : {}),
-    };
-  }
-
-  if (isIgnorableConversationRunAppendError(input.error)) {
-    return {
-      outcome: "stopped",
-      latestEventId: cursorRecovery.latestEventId,
-      latestExternalEventSequence: cursorRecovery.latestExternalEventSequence,
-      disableReason: "ignorable_append_rejection",
-      ...(cursorRecovery.run ? { run: cursorRecovery.run } : {}),
-    };
-  }
-
-  if (isPermanentAuthConversationRunAppendError(input.error)) {
-    return {
-      outcome: "stopped",
-      latestEventId: cursorRecovery.latestEventId,
-      latestExternalEventSequence: cursorRecovery.latestExternalEventSequence,
-      disableReason: "auth_rejected",
-      ...(cursorRecovery.run ? { run: cursorRecovery.run } : {}),
-    };
-  }
-
-  // Permanent: the same bytes fail every retry. Stop instead of retry-storming the
-  // API (the runtime normalizes under the limit before appending, so this is a bug).
-  if (isPayloadTooLargeConversationRunAppendError(input.error)) {
-    return {
-      outcome: "stopped",
-      latestEventId: cursorRecovery.latestEventId,
-      latestExternalEventSequence: cursorRecovery.latestExternalEventSequence,
-      disableReason: "payload_too_large",
+      disableReason,
       ...(cursorRecovery.run ? { run: cursorRecovery.run } : {}),
     };
   }
@@ -936,14 +960,7 @@ export async function recoverConversationRunAppendExecution(input: {
     outcome: "stopped";
     latestEventId: number;
     latestExternalEventSequence: number;
-    disableReason?:
-      | "cursor_resyncs_exhausted"
-      | "cursor_mismatch_ambiguous"
-      | "non_appendable"
-      | "ignorable_append_rejection"
-      | "run_terminal"
-      | "payload_too_large"
-      | "auth_rejected";
+    disableReason?: ConversationRunAppendDisableReason;
   }
   | {
     outcome: "retry_scheduled";
@@ -1015,9 +1032,57 @@ export async function recoverConversationRunAppendExecution(input: {
   };
 }
 
+function notifyConversationRunAppendAcknowledged(
+  input: Parameters<typeof flushConversationRunEventBatches>[0],
+  response: AppendConversationRunEventsResponse,
+): void {
+  if (response.modelCallCaptures && response.modelCallCaptures.length > 0) {
+    input.onModelCallCaptureReceipts?.(response.modelCallCaptures);
+  }
+  if (response.toolCallAdmissions && response.toolCallAdmissions.length > 0) {
+    input.onToolCallAdmissionReceipts?.(response.toolCallAdmissions);
+  }
+  input.onAppendAcknowledged?.(response);
+}
+
+function formatConversationRunBatchRecovery(
+  recovered: Awaited<ReturnType<typeof recoverConversationRunAppendExecution>>,
+): Exclude<Awaited<ReturnType<typeof flushConversationRunEventBatches>>, { outcome: "flushed" }> {
+  if (recovered.outcome === "stopped") {
+    return {
+      outcome: "stopped",
+      latestEventId: recovered.latestEventId,
+      latestExternalEventSequence: recovered.latestExternalEventSequence,
+      ...(recovered.disableReason ? { disableReason: recovered.disableReason } : {}),
+    };
+  }
+
+  return {
+    outcome: recovered.outcome,
+    latestEventId: recovered.latestEventId,
+    latestExternalEventSequence: recovered.latestExternalEventSequence,
+    pendingEvents: recovered.pendingEvents,
+    ...(recovered.pendingToolCallStarts && recovered.pendingToolCallStarts.length > 0
+      ? { pendingToolCallStarts: recovered.pendingToolCallStarts }
+      : {}),
+    ...(recovered.pendingRuntimeObservations && recovered.pendingRuntimeObservations.length > 0
+      ? { pendingRuntimeObservations: recovered.pendingRuntimeObservations }
+      : {}),
+    consecutiveFailures: recovered.consecutiveFailures,
+    ...(recovered.outcome === "retry_scheduled"
+      ? {
+        errorMessage: recovered.errorMessage,
+        ...(recovered.retryCause ? { retryCause: recovered.retryCause } : {}),
+      }
+      : {}),
+  };
+}
+
 /** Flush conversation run event batches. */
 export async function flushConversationRunEventBatches(input: {
   authToken: string;
+  /** Resolve the current exact-run writer credential before each append request. */
+  getAuthToken?: () => string;
   apiUrl: string;
   conversationId: string;
   runId: string;
@@ -1039,6 +1104,8 @@ export async function flushConversationRunEventBatches(input: {
   onAppendRequest?: () => void;
   onModelCallCaptureReceipts?: (receipts: AgentRunModelCallCaptureReceipt[]) => void;
   onToolCallAdmissionReceipts?: (receipts: AgentRunToolCallAdmissionReceipt[]) => void;
+  /** Original accepted/replayed row identities; never inferred from the latest cursor. */
+  onAppendAcknowledged?: (receipt: AppendConversationRunEventsResponse) => void;
   /** Host-owned transport used by trusted capability-backed callers. */
   fetch?: ConversationRunApiFetch;
 }): Promise<
@@ -1062,14 +1129,7 @@ export async function flushConversationRunEventBatches(input: {
     outcome: "stopped";
     latestEventId: number;
     latestExternalEventSequence: number;
-    disableReason?:
-      | "cursor_resyncs_exhausted"
-      | "cursor_mismatch_ambiguous"
-      | "non_appendable"
-      | "ignorable_append_rejection"
-      | "run_terminal"
-      | "payload_too_large"
-      | "auth_rejected";
+    disableReason?: ConversationRunAppendDisableReason;
   }
 > {
   const batches = buildConversationRunEventBatches({
@@ -1106,7 +1166,7 @@ export async function flushConversationRunEventBatches(input: {
     try {
       input.onAppendRequest?.();
       const response = await appendConversationRunEvents({
-        authToken: input.authToken,
+        authToken: input.getAuthToken?.() ?? input.authToken,
         apiUrl: input.apiUrl,
         conversationId: input.conversationId,
         runId: input.runId,
@@ -1119,12 +1179,7 @@ export async function flushConversationRunEventBatches(input: {
         abortSignal: input.abortSignal,
         fetch: input.fetch,
       });
-      if (response.modelCallCaptures && response.modelCallCaptures.length > 0) {
-        input.onModelCallCaptureReceipts?.(response.modelCallCaptures);
-      }
-      if (response.toolCallAdmissions && response.toolCallAdmissions.length > 0) {
-        input.onToolCallAdmissionReceipts?.(response.toolCallAdmissions);
-      }
+      notifyConversationRunAppendAcknowledged(input, response);
       latestEventId = response.latestEventId;
       latestExternalEventSequence = response.latestExternalEventSequence;
       batchStartIndex += batch.length;
@@ -1163,34 +1218,7 @@ export async function flushConversationRunEventBatches(input: {
         fetch: input.fetch,
       });
 
-      if (recovered.outcome === "stopped") {
-        return {
-          outcome: "stopped",
-          latestEventId: recovered.latestEventId,
-          latestExternalEventSequence: recovered.latestExternalEventSequence,
-          ...(recovered.disableReason ? { disableReason: recovered.disableReason } : {}),
-        };
-      }
-
-      return {
-        outcome: recovered.outcome,
-        latestEventId: recovered.latestEventId,
-        latestExternalEventSequence: recovered.latestExternalEventSequence,
-        pendingEvents: recovered.pendingEvents,
-        ...(recovered.pendingToolCallStarts && recovered.pendingToolCallStarts.length > 0
-          ? { pendingToolCallStarts: recovered.pendingToolCallStarts }
-          : {}),
-        ...(recovered.pendingRuntimeObservations && recovered.pendingRuntimeObservations.length > 0
-          ? { pendingRuntimeObservations: recovered.pendingRuntimeObservations }
-          : {}),
-        consecutiveFailures: recovered.consecutiveFailures,
-        ...(recovered.outcome === "retry_scheduled"
-          ? {
-            errorMessage: recovered.errorMessage,
-            ...(recovered.retryCause ? { retryCause: recovered.retryCause } : {}),
-          }
-          : {}),
-      };
+      return formatConversationRunBatchRecovery(recovered);
     }
   }
 
@@ -1201,9 +1229,43 @@ export async function flushConversationRunEventBatches(input: {
   };
 }
 
+function formatConversationRunQueueFailure(
+  flushed: Exclude<
+    Awaited<ReturnType<typeof flushConversationRunEventBatches>>,
+    { outcome: "flushed" }
+  >,
+): Exclude<Awaited<ReturnType<typeof flushConversationRunEventQueue>>, { outcome: "flushed" }> {
+  if (flushed.outcome === "stopped") {
+    return {
+      outcome: "stopped",
+      latestEventId: flushed.latestEventId,
+      latestExternalEventSequence: flushed.latestExternalEventSequence,
+      ...(flushed.disableReason ? { disableReason: flushed.disableReason } : {}),
+    };
+  }
+
+  return {
+    outcome: "retry_scheduled",
+    latestEventId: flushed.latestEventId,
+    latestExternalEventSequence: flushed.latestExternalEventSequence,
+    pendingEvents: flushed.pendingEvents,
+    ...(flushed.pendingToolCallStarts && flushed.pendingToolCallStarts.length > 0
+      ? { pendingToolCallStarts: flushed.pendingToolCallStarts }
+      : {}),
+    ...(flushed.pendingRuntimeObservations && flushed.pendingRuntimeObservations.length > 0
+      ? { pendingRuntimeObservations: flushed.pendingRuntimeObservations }
+      : {}),
+    consecutiveFailures: flushed.consecutiveFailures,
+    errorMessage: flushed.errorMessage ?? "Conversation run append failed",
+    ...(flushed.retryCause ? { retryCause: flushed.retryCause } : {}),
+  };
+}
+
 /** Flush conversation run event queue. */
 export async function flushConversationRunEventQueue(input: {
   authToken: string;
+  /** Resolve the current exact-run writer credential before each append request. */
+  getAuthToken?: () => string;
   apiUrl: string;
   conversationId: string;
   runId: string;
@@ -1233,14 +1295,7 @@ export async function flushConversationRunEventQueue(input: {
     outcome: "stopped";
     latestEventId: number;
     latestExternalEventSequence: number;
-    disableReason?:
-      | "cursor_resyncs_exhausted"
-      | "cursor_mismatch_ambiguous"
-      | "non_appendable"
-      | "ignorable_append_rejection"
-      | "run_terminal"
-      | "payload_too_large"
-      | "auth_rejected";
+    disableReason?: ConversationRunAppendDisableReason;
   }
   | {
     outcome: "retry_scheduled";
@@ -1272,6 +1327,7 @@ export async function flushConversationRunEventQueue(input: {
 
     const flushed = await flushConversationRunEventBatches({
       authToken: input.authToken,
+      getAuthToken: input.getAuthToken,
       apiUrl: input.apiUrl,
       conversationId: input.conversationId,
       runId: input.runId,
@@ -1313,30 +1369,7 @@ export async function flushConversationRunEventQueue(input: {
       continue;
     }
 
-    if (flushed.outcome === "stopped") {
-      return {
-        outcome: "stopped",
-        latestEventId: flushed.latestEventId,
-        latestExternalEventSequence: flushed.latestExternalEventSequence,
-        ...(flushed.disableReason ? { disableReason: flushed.disableReason } : {}),
-      };
-    }
-
-    return {
-      outcome: "retry_scheduled",
-      latestEventId: flushed.latestEventId,
-      latestExternalEventSequence: flushed.latestExternalEventSequence,
-      pendingEvents: flushed.pendingEvents,
-      ...(flushed.pendingToolCallStarts && flushed.pendingToolCallStarts.length > 0
-        ? { pendingToolCallStarts: flushed.pendingToolCallStarts }
-        : {}),
-      ...(flushed.pendingRuntimeObservations && flushed.pendingRuntimeObservations.length > 0
-        ? { pendingRuntimeObservations: flushed.pendingRuntimeObservations }
-        : {}),
-      consecutiveFailures: flushed.consecutiveFailures,
-      errorMessage: flushed.errorMessage ?? "Conversation run append failed",
-      ...(flushed.retryCause ? { retryCause: flushed.retryCause } : {}),
-    };
+    return formatConversationRunQueueFailure(flushed);
   }
 
   return {
@@ -1349,6 +1382,8 @@ export async function flushConversationRunEventQueue(input: {
 /** Create conversation run event queue controller. */
 export function createConversationRunEventQueueController(input: {
   authToken: string;
+  /** Host-owned renewable credential reader; ordinary callers retain the fixed token. */
+  getAuthToken?: () => string;
   apiUrl: string;
   conversationId: string;
   runId: string;
@@ -1385,7 +1420,10 @@ export function createConversationRunEventQueueController(input: {
         if (
           existing.eventId === receipt.eventId &&
           normalizeReceiptId(existing.projectId) === normalizeReceiptId(receipt.projectId) &&
-          normalizeReceiptId(existing.runId) === normalizeReceiptId(receipt.runId)
+          normalizeReceiptId(existing.runId) === normalizeReceiptId(receipt.runId) &&
+          ((!("kind" in existing) && !("kind" in receipt)) ||
+            ("kind" in existing && "kind" in receipt &&
+              existing.kind === receipt.kind && existing.requestSha256 === receipt.requestSha256))
         ) {
           continue;
         }
@@ -1455,6 +1493,7 @@ export function createConversationRunEventQueueController(input: {
     try {
       flushed = await flushConversationRunEventQueue({
         authToken: input.authToken,
+        getAuthToken: input.getAuthToken,
         apiUrl: input.apiUrl,
         conversationId: input.conversationId,
         runId: input.runId,
@@ -1652,6 +1691,28 @@ async function waitForConversationRunPoll(
   });
 }
 
+/** Operation name of the canonical run finalize and cancel requests. */
+export const FINALIZE_CANONICAL_RUN_OPERATION = "Finalize canonical durable run";
+
+/**
+ * A non-2xx control-plane response. The message carries only the operation and
+ * status. The raw response body stays in `detail` and must never be shown to
+ * users or logged; log only `operation` and `responseStatus`.
+ */
+export class ControlPlaneResponseError extends VeryfrontError {
+  constructor(readonly operation: string, readonly responseStatus: number, body: string) {
+    super(`${operation} failed (${responseStatus})`, {
+      slug: NETWORK_ERROR.slug,
+      category: NETWORK_ERROR.category,
+      status: NETWORK_ERROR.status,
+      title: NETWORK_ERROR.title,
+      suggestion: NETWORK_ERROR.suggestion,
+      detail: `${operation} failed (${responseStatus}): ${body}`,
+    });
+    this.name = "ControlPlaneResponseError";
+  }
+}
+
 async function controlPlaneJson<T>(input: {
   authToken: string;
   url: string;
@@ -1685,9 +1746,11 @@ async function controlPlaneJson<T>(input: {
 
     if (!response.ok) {
       const body = await response.text().catch(() => "");
-      throw NETWORK_ERROR.create({
-        detail: `${input.operation} failed (${response.status}): ${body || response.statusText}`,
-      });
+      throw new ControlPlaneResponseError(
+        input.operation,
+        response.status,
+        body || response.statusText,
+      );
     }
 
     return input.responseSchema.parse(await response.json());
@@ -1747,6 +1810,14 @@ export async function getCanonicalRunStatus(input: {
   return { runId: input.runId, status: run.status === "waiting" ? "waiting_for_tool" : run.status };
 }
 
+function shouldStopConversationRunPoll(
+  abortSignal: AbortSignal | undefined,
+  error: unknown,
+): boolean {
+  if (abortSignal?.aborted) return true;
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
 /** Monitor conversation run status helper. */
 export async function monitorConversationRunStatus(input: {
   authToken: string;
@@ -1775,11 +1846,7 @@ export async function monitorConversationRunStatus(input: {
         abortSignal: input.abortSignal,
       });
     } catch (error) {
-      if (input.abortSignal?.aborted) {
-        return;
-      }
-
-      if (error instanceof DOMException && error.name === "AbortError") {
+      if (shouldStopConversationRunPoll(input.abortSignal, error)) {
         return;
       }
 
@@ -1805,6 +1872,134 @@ export async function monitorConversationRunStatus(input: {
     }
     return;
   }
+}
+
+function normalizeModelCallCaptureWireReceipt(receipt: unknown): unknown {
+  return getModelCallCaptureWireReceiptSchema().parse(receipt);
+}
+
+function normalizeModelCallCaptureWireReceipts(receipts: unknown): unknown {
+  if (!Array.isArray(receipts)) return receipts;
+  return receipts.map((receipt) => normalizeModelCallCaptureWireReceipt(receipt));
+}
+
+function normalizeAppendWireResponse(
+  responseBody: unknown,
+  canonicalRunId: string,
+  input: Parameters<typeof appendConversationRunEvents>[0],
+): unknown {
+  if (typeof responseBody === "object" && responseBody !== null && "run_id" in responseBody) {
+    const wireResponse = responseBody as Record<string, unknown>;
+    if (
+      typeof wireResponse.run_id !== "string" ||
+      IntrinsicReflectApply(StringPrototypeToLowerCase, wireResponse.run_id, []) !==
+        IntrinsicReflectApply(StringPrototypeToLowerCase, canonicalRunId, [])
+    ) {
+      throw new DurableRunEventPersistenceError(
+        "Append receipt identifies a different canonical run",
+      );
+    }
+    const hasRawModelCallCaptures = Object.hasOwn(wireResponse, "model_call_captures");
+    const rawModelCallCaptures = wireResponse.model_call_captures;
+    const hasRawToolCallAdmissions = Object.hasOwn(wireResponse, "tool_call_admissions");
+    const rawToolCallAdmissions = wireResponse.tool_call_admissions;
+    return {
+      latestEventId: wireResponse.latest_event_id,
+      latestExternalEventSequence: wireResponse.latest_external_event_sequence ??
+        input.expectedPreviousExternalEventSequence,
+      appendedCount: wireResponse.appended_count,
+      ...(Object.hasOwn(wireResponse, "acknowledged_event_ids")
+        ? { acknowledgedEventIds: wireResponse.acknowledged_event_ids }
+        : {}),
+      ...(hasRawModelCallCaptures
+        ? {
+          modelCallCaptures: normalizeModelCallCaptureWireReceipts(rawModelCallCaptures),
+        }
+        : {}),
+      ...(hasRawToolCallAdmissions
+        ? {
+          toolCallAdmissions: Array.isArray(rawToolCallAdmissions)
+            ? rawToolCallAdmissions.map((receipt) =>
+              getToolCallAdmissionWireReceiptSchema().parse(receipt)
+            )
+            : rawToolCallAdmissions,
+        }
+        : {}),
+      run: {
+        runId: input.runId,
+        conversationId: input.conversationId,
+        latestEventId: wireResponse.latest_event_id,
+        latestExternalEventSequence: wireResponse.latest_external_event_sequence ??
+          input.expectedPreviousExternalEventSequence,
+      },
+    };
+  }
+  return responseBody;
+}
+
+function validateNormalizedAppendSidecars(
+  normalizedEvents: unknown[],
+  submittedToolCallAdmissionStarts: SubmittedToolCallAdmissionStart[],
+  submittedRuntimeObservations: ConversationRunRuntimeObservation[],
+): void {
+  for (const start of submittedToolCallAdmissionStarts) {
+    const normalizedEvent = normalizedEvents[start.eventIndex];
+    if (
+      !isToolCallStartEvent(normalizedEvent) ||
+      normalizedEvent.toolCallId !== start.toolCallId
+    ) {
+      throw new DurableRunEventPersistenceError(
+        "Tool call admission sidecar event_index changed during normalization",
+      );
+    }
+  }
+  for (const observation of submittedRuntimeObservations) {
+    if (normalizedEvents[observation.eventIndex] === undefined) {
+      throw new DurableRunEventPersistenceError(
+        "Runtime observation sidecar event_index changed during normalization",
+      );
+    }
+  }
+}
+
+function serializeConversationRunAppendRequest(
+  input: Parameters<typeof appendConversationRunEvents>[0],
+  requiresDurableCursor: boolean,
+  submittedToolCallAdmissionStarts: SubmittedToolCallAdmissionStart[],
+  submittedRuntimeObservations: ConversationRunRuntimeObservation[],
+  normalizedEvents: unknown[],
+): string {
+  const requestBody = privateJsonStringify(
+    {
+      ...(input.expectedPreviousEventId !== undefined
+        ? { expected_previous_event_id: input.expectedPreviousEventId }
+        : {}),
+      ...(!requiresDurableCursor && input.expectedPreviousExternalEventSequence !== undefined
+        ? {
+          expected_previous_external_event_sequence: input.expectedPreviousExternalEventSequence,
+        }
+        : {}),
+      ...(submittedToolCallAdmissionStarts.length > 0
+        ? { tool_call_starts: toWireToolCallAdmissionStarts(submittedToolCallAdmissionStarts) }
+        : {}),
+      ...(submittedRuntimeObservations.length > 0
+        ? { runtime_observations: toWireRuntimeObservations(submittedRuntimeObservations) }
+        : {}),
+      events: normalizedEvents,
+    },
+    null,
+    undefined,
+    MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
+  );
+  if (
+    privateByteLength(encodePrivateText(requestBody)) >
+      MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES
+  ) {
+    throw new DurableRunEventPersistenceError(
+      "Run event append request exceeds the supported payload size",
+    );
+  }
+  return requestBody;
 }
 
 /** Append conversation run events. */
@@ -1847,23 +2042,24 @@ export async function appendConversationRunEvents(input: {
     hasPrivateSidecars: submittedToolCallAdmissionStarts.length > 0 ||
       submittedRuntimeObservations.length > 0,
   });
-  for (const start of submittedToolCallAdmissionStarts) {
-    const normalizedEvent = normalizedEvents[start.eventIndex];
-    if (
-      !isToolCallStartEvent(normalizedEvent) ||
-      normalizedEvent.toolCallId !== start.toolCallId
-    ) {
-      throw new DurableRunEventPersistenceError(
-        "Tool call admission sidecar event_index changed during normalization",
-      );
-    }
+  validateNormalizedAppendSidecars(
+    normalizedEvents,
+    submittedToolCallAdmissionStarts,
+    submittedRuntimeObservations,
+  );
+  let appendEndpoint: "events" | "embedding-contexts";
+  try {
+    appendEndpoint = selectRunEventAppendEndpoint(normalizedEvents);
+  } catch (error) {
+    throw new InvalidConversationRunEventBatchError(error);
   }
-  for (const observation of submittedRuntimeObservations) {
-    if (normalizedEvents[observation.eventIndex] === undefined) {
-      throw new DurableRunEventPersistenceError(
-        "Runtime observation sidecar event_index changed during normalization",
-      );
-    }
+  if (
+    appendEndpoint === "embedding-contexts" &&
+    (submittedToolCallAdmissionStarts.length > 0 || submittedRuntimeObservations.length > 0)
+  ) {
+    throw new InvalidConversationRunEventBatchError(
+      new Error("Embedding context append cannot include sidecars"),
+    );
   }
   const submittedModelCallCaptureIds = readSubmittedModelCallCaptureIds(normalizedEvents);
   requireUniqueSubmittedModelCallCaptureIds(submittedModelCallCaptureIds);
@@ -1885,42 +2081,20 @@ export async function appendConversationRunEvents(input: {
   }
 
   const timedAbort = createTimedAbortSignal(AGENT_RUN_API_TIMEOUT_MS, input.abortSignal);
+  let accepted = false;
 
   // The timed abort must stay armed while the body is read: a server that
   // stalls mid-body would otherwise hang past the timeout.
   try {
-    const requestBody = privateJsonStringify(
-      {
-        ...(input.expectedPreviousEventId !== undefined
-          ? { expected_previous_event_id: input.expectedPreviousEventId }
-          : {}),
-        ...(!requiresDurableCursor && input.expectedPreviousExternalEventSequence !== undefined
-          ? {
-            expected_previous_external_event_sequence: input.expectedPreviousExternalEventSequence,
-          }
-          : {}),
-        ...(submittedToolCallAdmissionStarts.length > 0
-          ? { tool_call_starts: toWireToolCallAdmissionStarts(submittedToolCallAdmissionStarts) }
-          : {}),
-        ...(submittedRuntimeObservations.length > 0
-          ? { runtime_observations: toWireRuntimeObservations(submittedRuntimeObservations) }
-          : {}),
-        events: normalizedEvents,
-      },
-      null,
-      undefined,
-      MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
+    const requestBody = serializeConversationRunAppendRequest(
+      input,
+      requiresDurableCursor,
+      submittedToolCallAdmissionStarts,
+      submittedRuntimeObservations,
+      normalizedEvents,
     );
-    if (
-      privateByteLength(encodePrivateText(requestBody)) >
-        MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES
-    ) {
-      throw new DurableRunEventPersistenceError(
-        "Run event append request exceeds the supported payload size",
-      );
-    }
     const response = await resolveConversationRunFetch(input.fetch)(
-      `${input.apiUrl}/runs/${canonicalRunId}/events`,
+      `${input.apiUrl}/runs/${canonicalRunId}/${appendEndpoint}`,
       {
         method: "POST",
         headers: {
@@ -1944,62 +2118,9 @@ export async function appendConversationRunEvents(input: {
       });
     }
 
+    accepted = true;
     let responseBody = await response.json();
-    if (typeof responseBody === "object" && responseBody !== null && "run_id" in responseBody) {
-      if (
-        typeof responseBody.run_id !== "string" ||
-        IntrinsicReflectApply(StringPrototypeToLowerCase, responseBody.run_id, []) !==
-          IntrinsicReflectApply(StringPrototypeToLowerCase, canonicalRunId, [])
-      ) {
-        throw new DurableRunEventPersistenceError(
-          "Append receipt identifies a different canonical run",
-        );
-      }
-      const hasRawModelCallCaptures = Object.hasOwn(responseBody, "model_call_captures");
-      const rawModelCallCaptures = responseBody.model_call_captures;
-      const hasRawToolCallAdmissions = Object.hasOwn(responseBody, "tool_call_admissions");
-      const rawToolCallAdmissions = responseBody.tool_call_admissions;
-      responseBody = {
-        latestEventId: responseBody.latest_event_id,
-        latestExternalEventSequence: responseBody.latest_external_event_sequence ??
-          input.expectedPreviousExternalEventSequence,
-        appendedCount: responseBody.appended_count,
-        ...(hasRawModelCallCaptures
-          ? {
-            modelCallCaptures: Array.isArray(rawModelCallCaptures)
-              ? rawModelCallCaptures.map((receipt) => {
-                if (!receipt || typeof receipt !== "object" || Array.isArray(receipt)) {
-                  return receipt;
-                }
-                const rawReceipt = receipt as Record<string, unknown>;
-                return {
-                  eventId: rawReceipt.event_id,
-                  projectId: rawReceipt.project_id,
-                  runId: rawReceipt.run_id,
-                  modelCallId: rawReceipt.model_call_id,
-                };
-              })
-              : rawModelCallCaptures,
-          }
-          : {}),
-        ...(hasRawToolCallAdmissions
-          ? {
-            toolCallAdmissions: Array.isArray(rawToolCallAdmissions)
-              ? rawToolCallAdmissions.map((receipt) =>
-                getToolCallAdmissionWireReceiptSchema().parse(receipt)
-              )
-              : rawToolCallAdmissions,
-          }
-          : {}),
-        run: {
-          runId: input.runId,
-          conversationId: input.conversationId,
-          latestEventId: responseBody.latest_event_id,
-          latestExternalEventSequence: responseBody.latest_external_event_sequence ??
-            input.expectedPreviousExternalEventSequence,
-        },
-      };
-    }
+    responseBody = normalizeAppendWireResponse(responseBody, canonicalRunId, input);
     // Pure private-event appends do not advance the external cursor and the API
     // intentionally omits it. Preserve the caller's known cursor so the shared
     // queue result remains total; mixed batches return the advanced API value.
@@ -2009,7 +2130,39 @@ export async function appendConversationRunEvents(input: {
         input.expectedPreviousExternalEventSequence,
       );
     }
-    const parsed = AppendConversationRunEventsResponseSchema.parse(responseBody);
+    const parsed = getAppendConversationRunEventsResponseSchema().parse(responseBody);
+    for (const receipt of parsed.modelCallCaptures ?? []) {
+      if ((appendEndpoint === "embedding-contexts") !== ("kind" in receipt)) {
+        throw new DurableRunEventPersistenceError(
+          "Append receipt capture kind differs from its endpoint",
+        );
+      }
+    }
+    if (appendEndpoint === "embedding-contexts") {
+      const captures = createPrivateMap<string, AgentRunModelCallCaptureReceipt>();
+      for (const capture of parsed.modelCallCaptures ?? []) {
+        captures.set(normalizeReceiptId(capture.modelCallId), capture);
+      }
+      for (const event of normalizedEvents) {
+        if (
+          !event || typeof event !== "object" || !("modelCallId" in event) ||
+          typeof event.modelCallId !== "string" || !("embedding" in event)
+        ) {
+          throw new DurableRunEventPersistenceError("Submitted embedding capture is invalid");
+        }
+        const descriptor = readEmbeddingCallDescriptor(event.embedding);
+        const modelCallId = normalizeReceiptId(event.modelCallId);
+        const capture = captures.get(modelCallId);
+        if (
+          !descriptor || !capture || !("kind" in capture) || capture.kind !== "embedding" ||
+          !("requestSha256" in capture) || capture.requestSha256 !== descriptor.requestSha256
+        ) {
+          throw new DurableRunEventPersistenceError(
+            "Embedding append receipt hash differs from its submitted request",
+          );
+        }
+      }
+    }
     validateAppendModelCallCaptureReceipts({
       response: parsed,
       submittedModelCallIds: submittedModelCallCaptureIds,
@@ -2022,6 +2175,7 @@ export async function appendConversationRunEvents(input: {
     });
     return parsed;
   } catch (error) {
+    if (accepted) throw new InvalidConversationRunAppendAcknowledgementError(error);
     if (
       timedAbort.signal.aborted &&
       !timedAbort.wasAbortedByCaller()
@@ -2054,6 +2208,27 @@ export function requireBoundConversationAgentRunFinalizer(
   return finalize;
 }
 
+function conversationAgentRunTerminalBody(
+  input: FinalizeConversationAgentRunInput,
+  cancelled: boolean,
+) {
+  if (cancelled) return undefined;
+  if (input.status === "completed") {
+    return {
+      status: "completed",
+      ...(input.output !== undefined ? { output: input.output } : {}),
+      ...(input.finalText !== undefined ? { final_text: input.finalText } : {}),
+    };
+  }
+  return {
+    status: "failed",
+    error: {
+      code: input.terminalErrorCode ?? "RUNTIME_FAILED",
+      message: input.terminalErrorMessage ?? "Runtime execution failed",
+    },
+  };
+}
+
 /** Finalize conversation agent run helper. */
 export async function finalizeConversationAgentRun(
   input: FinalizeConversationAgentRunInput,
@@ -2070,19 +2245,9 @@ export async function finalizeConversationAgentRun(
         `${route.id}:${route.generation}:${input.status}`,
       )}`,
     },
-    body: cancelled
-      ? undefined
-      : input.status === "completed"
-      ? { status: "completed", output: input.output ?? null }
-      : {
-        status: "failed",
-        error: {
-          code: input.terminalErrorCode ?? "RUNTIME_FAILED",
-          message: input.terminalErrorMessage ?? "Runtime execution failed",
-        },
-      },
+    body: conversationAgentRunTerminalBody(input, cancelled),
     responseSchema: FinalizedCanonicalRunSchema,
-    operation: "Finalize canonical durable run",
+    operation: FINALIZE_CANONICAL_RUN_OPERATION,
     fetch: input.fetch,
   });
 }

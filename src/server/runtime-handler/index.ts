@@ -1,3 +1,15 @@
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
+import type { ConfirmProjectRunExecution } from "#veryfront/agent/service/canonical-capabilities.ts";
+import {
+  type ExecutorProjectRunInstall,
+  getExecutorProjectRunInstallSchema,
+  parseExecutorInstallation,
+} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { isManagedAgentBrokerRequest } from "#veryfront/agent/service/managed-broker-route.ts";
+import {
+  createManagedAgentBrokerIngress,
+  type ManagedAgentBrokerIngressOptions,
+} from "#veryfront/agent/service/managed-broker-ingress.ts";
 import {
   createHostedHttpIngress,
   type HostedHttpIngressOptions,
@@ -38,7 +50,7 @@ import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/so
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { isTruthyEnvValue } from "#veryfront/utils/constants/env.ts";
 import {
-  isConfigOptionalControlPlaneRunRequest,
+  isConfigOptionalControlPlaneRequest,
   isSignedChannelDispatch,
   isSignedControlPlaneDispatch,
 } from "#veryfront/channels/control-plane.ts";
@@ -77,6 +89,7 @@ import { MemoryDebugHandler } from "../handlers/monitoring/memory.handler.ts";
 import { DevEndpointsHandler } from "../handlers/dev/endpoints.handler.ts";
 import { DevFileHandler } from "../handlers/dev/files/index.ts";
 import { DebugContextHandler } from "../handlers/dev/debug-context.handler.ts";
+import { DevToolApprovalHandler } from "../handlers/dev/dev-tool-approval.handler.ts";
 import { StylesCSSHandler } from "../handlers/dev/styles-css.handler.ts";
 import { StudioBridgeModulesHandler } from "../handlers/studio/bridge-modules.handler.ts";
 import { CspReportHandler } from "../handlers/request/csp-report.handler.ts";
@@ -94,6 +107,7 @@ import { HMRHandler } from "../handlers/preview/hmr.handler.ts";
 import { MarkdownPreviewHandler } from "../handlers/preview/markdown-preview.handler.ts";
 import { OpenAPIHandler } from "../handlers/request/openapi.handler.ts";
 import { OpenAPIDocsHandler } from "../handlers/request/openapi-docs.handler.ts";
+import { RuntimeCapabilitiesHandler } from "../handlers/request/runtime-capabilities.handler.ts";
 import { InternalAgentsListHandler } from "../handlers/request/internal-agents-list.handler.ts";
 import { PublicAgentMetadataHandler } from "../handlers/request/public-agent-metadata.handler.ts";
 import { PublicAgentsListHandler } from "../handlers/request/public-agents-list.handler.ts";
@@ -248,7 +262,7 @@ function skipsApplicationAuth(
     isCspReportRequest(request.method, pathname) ||
     isSignedControlPlaneDispatch(request) ||
     isSignedChannelDispatch(request) ||
-    isConfigOptionalControlPlaneRunRequest(request.method, pathname);
+    isConfigOptionalControlPlaneRequest(request.method, pathname);
 }
 
 function applyApplicationAuthResult(
@@ -269,6 +283,174 @@ function applyApplicationAuthResult(
   return { response: null, skipProjectMiddleware: false };
 }
 
+interface ProjectApplicationRequestInput {
+  request: Request;
+  url: URL;
+  ctx: _HandlerContext;
+  apiHandler: ApiHandlerWrapper;
+  handleApplicationAuthRequest: ReturnType<typeof createApplicationAuthRequestHandler>;
+  registry: RouteRegistry;
+  sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  isProxyMode: boolean;
+  projectSlug: string | undefined;
+  runInFilesystemContext: <T>(operation: () => Promise<T>) => Promise<T>;
+  runInRequestProjectEnv: ProjectEnvironmentRunner;
+  onFrameworkOwnedPreflight: (value: boolean) => void;
+  onMiddlewareStart: () => void;
+  logDebug: (message: string, extra?: Record<string, unknown>) => void;
+}
+
+async function executeProjectApplicationRequest(
+  input: ProjectApplicationRequestInput,
+): Promise<Response> {
+  const {
+    request,
+    url,
+    ctx,
+    apiHandler,
+    handleApplicationAuthRequest,
+    registry,
+    sourceIntegrationPolicy,
+    isProxyMode,
+    projectSlug,
+    runInFilesystemContext,
+    runInRequestProjectEnv,
+    onFrameworkOwnedPreflight,
+    onMiddlewareStart,
+    logDebug,
+  } = input;
+  // This parser-only inspection intentionally precedes application
+  // auth: it never evaluates project code and keeps framework-owned
+  // automatic preflight public without widening authored-route access.
+  const isFrameworkOwnedPreflight = await apiHandler.prepareFrameworkOwnedPreflight(
+    request,
+    ctx,
+  );
+  onFrameworkOwnedPreflight(isFrameworkOwnedPreflight);
+  const isOptionsRequest = request.method.toUpperCase() === "OPTIONS";
+  const isBrowserPreflight = isOptionsRequest && isPreflightRequest(request);
+  let skipProjectMiddleware = false;
+  if (!skipsApplicationAuth(request, url.pathname, isFrameworkOwnedPreflight)) {
+    const authResult = await runInFilesystemContext(
+      () =>
+        runWithRetainedPreviewDocumentSourceSnapshot(
+          ctx,
+          async () => {
+            const result = await runInRequestProjectEnv(() =>
+              handleApplicationAuthRequest(request, ctx)
+            );
+            if (result?.response) {
+              const terminalResponse = result.response;
+              const response = await runInRequestProjectEnv(() =>
+                applyCORSHeaders({
+                  request,
+                  response: terminalResponse,
+                  config: ctx.securityConfig?.cors,
+                })
+              );
+              return response ?? terminalResponse;
+            }
+            return result;
+          },
+          {
+            retainAfterOperation: (result) => !(result instanceof Response),
+            runDeferredOperation: runInFilesystemContext,
+          },
+        ),
+    );
+    const authOutcome = applyApplicationAuthResult(
+      authResult,
+      ctx,
+      isOptionsRequest,
+      isBrowserPreflight,
+    );
+    if (authOutcome.response) return authOutcome.response;
+    skipProjectMiddleware = authOutcome.skipProjectMiddleware;
+  }
+
+  const optionsAdmission = isFrameworkOwnedPreflight
+    ? "not-applicable"
+    : await prepareOptionsBeforeProjectMiddleware({
+      request,
+      ctx,
+      sourceIntegrationPolicy,
+      runInFilesystemContext,
+      runInRequestProjectEnv,
+    });
+
+  const executeRegistry = async () =>
+    (await registry.execute(request, ctx, { propagateSourceSnapshotChanges: true })) ??
+      undefined;
+  const executeRegistryWithRetainedSnapshot = () =>
+    runInFilesystemContext(() =>
+      runWithRetainedPreviewDocumentSourceSnapshot(
+        ctx,
+        executeRegistry,
+        { runDeferredOperation: runInFilesystemContext },
+      )
+    );
+  const executeProjectRoute = () => {
+    if (optionsAdmission === "bypass-middleware") return executeRegistry();
+    if (optionsAdmission === "bypass-middleware-retained") {
+      return executeRegistryWithRetainedSnapshot();
+    }
+    return projectMiddlewareRuntime.execute({
+      request,
+      handlerContext: ctx,
+      isSharedProxy: isProxyMode,
+      isFrameworkOwnedPreflight,
+      skipProjectMiddleware,
+      next: executeRegistry,
+      onMiddlewareStart: onMiddlewareStart,
+    });
+  };
+  const executeRoute = () =>
+    runWithExactSourceIntegrationPolicy(
+      sourceIntegrationPolicy,
+      executeProjectRoute,
+    );
+  const response = await withSpan(
+    SpanNames.HANDLER_EXECUTE,
+    () =>
+      profilePhase("handler.execute", () => {
+        return runInRequestProjectEnv(executeRoute);
+      }),
+    {
+      "handler.project_slug": projectSlug || "unknown",
+      "handler.path": url.pathname,
+      "handler.method": request.method,
+    },
+  );
+
+  if (response) return response;
+
+  logDebug("[runtime-handler] No handler produced response (unexpected)", {
+    path: url.pathname,
+  });
+  // RFC 9457 error response for no handler case (env-aware filtering)
+  const noHandlerError = UNKNOWN_ERROR.create({
+    detail: "No handler available to process this request",
+    instance: url.pathname,
+  });
+  return errorToRFC9457Response(noHandlerError, ctx, request);
+}
+
+function monitoringNeedsApplicationAuth(
+  req: Request,
+  url: URL,
+  isFrameworkOwnedMonitoringPreflight: boolean,
+): boolean {
+  return !isPlatformLivenessProbe(req.method, url.pathname) &&
+    !skipsApplicationAuth(req, url.pathname, isFrameworkOwnedMonitoringPreflight);
+}
+
+function requestProfileCategory(url: URL): string {
+  if (url.pathname.startsWith("/_vf_styles/")) return "css";
+  if (url.pathname.startsWith("/_vf_modules/")) return "module";
+  if (url.pathname.startsWith("/api/")) return "api";
+  return "html";
+}
+
 /** Handler names in registration order. */
 export const HANDLER_NAMES = [
   "AuthHandler",
@@ -282,9 +464,11 @@ export const HANDLER_NAMES = [
   "DevEndpointsHandler",
   "StylesCSSHandler",
   "DebugContextHandler",
+  "DevToolApprovalHandler",
   "OpenAPIHandler",
   "OpenAPIDocsHandler",
   "InternalAgentsListHandler",
+  "RuntimeCapabilitiesHandler",
   "PublicAgentsListHandler",
   "PublicAgentMetadataHandler",
   "AgentStreamHandler",
@@ -355,9 +539,11 @@ const handlerFactories: Record<
   DevEndpointsHandler: () => new DevEndpointsHandler(),
   StylesCSSHandler: () => new StylesCSSHandler(),
   DebugContextHandler: () => new DebugContextHandler(),
+  DevToolApprovalHandler: () => new DevToolApprovalHandler(),
   OpenAPIHandler: () => new OpenAPIHandler(),
   OpenAPIDocsHandler: () => new OpenAPIDocsHandler(),
   InternalAgentsListHandler: () => new InternalAgentsListHandler(),
+  RuntimeCapabilitiesHandler: () => new RuntimeCapabilitiesHandler(),
   PublicAgentsListHandler: () => new PublicAgentsListHandler(),
   PublicAgentMetadataHandler: () => new PublicAgentMetadataHandler(),
   AgentStreamHandler: () => new AgentStreamHandler(),
@@ -424,11 +610,26 @@ export function createHandlerRegistry(
 }
 
 export interface RuntimeHandlerOptions {
+  /** Host-owned signed task/workflow broker, absent by default; never project configuration. */
+  projectRuns?: {
+    confirmProjectRunExecution?: ConfirmProjectRunExecution;
+    capabilities?: { handle(request: Request): Promise<Response> };
+    handle(
+      request: Request,
+      context: Pick<_HandlerContext, "adapter" | "projectSlug" | "projectId">,
+    ): Promise<Response>;
+    close(): Promise<void>;
+  };
+
+  /** Deployment-owned agent execution; absent by default, never loaded from project configuration. */
+  managedAgents?: ManagedAgentBrokerIngressOptions;
   /** Host-owned immutable-release ingress, admitted before project adapter/configuration loading. */
   hostedHttp?: HostedHttpIngressOptions;
   projectDir: string;
   /** Image-owned immutable release identity; never derived from request metadata. */
   installedProject?: InstalledProjectHttpBinding;
+  /** Executor-owned grant for a single signed canonical attempt; never project configuration. */
+  installedProjectRun?: ExecutorProjectRunInstall;
   /** When true, expose additional debug logging. */
   debug?: boolean;
   /** Module server URL for ESM imports (e.g., 'http://localhost:8765') */
@@ -447,16 +648,34 @@ export interface RuntimeHandlerOptions {
   defaultEnvironment?: "preview" | "production";
   /** Host-owned capability for dedicated single-project runtime execution. */
   allowHostProjectCodeExecution?: boolean;
+  /** Project the operator pinned this runtime to, fixed when the server starts. */
+  dedicatedProjectId?: string;
+  /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
+  sharedAccountAgents?: boolean;
 }
 
 export function createVeryfrontHandler(
   projectDir: string,
   adapter: RuntimeAdapter,
   opts: RuntimeHandlerOptions = { projectDir },
-): ((req: Request) => Promise<Response>) & { ready?: Promise<void> } {
+): ((req: Request) => Promise<Response>) & { ready?: Promise<void>; close(): Promise<void> } {
+  const dedicatedProjectId = opts.dedicatedProjectId;
+  const installedProjectRun = opts.installedProjectRun === undefined
+    ? undefined
+    : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), opts.installedProjectRun);
   const installedProject = opts.installedProject === undefined
     ? undefined
     : snapshotInstalledProjectHttpBinding(opts.installedProject);
+  if (
+    installedProjectRun && (!installedProject || opts.allowHostProjectCodeExecution !== true ||
+      installedProjectRun.owner.scopeKind !== "project" ||
+      installedProjectRun.source.type !== "release" ||
+      installedProjectRun.owner.projectId !== installedProject.projectId ||
+      installedProjectRun.source.releaseId !== installedProject.releaseId ||
+      installedProjectRun.runtimeConfiguration.environmentId !== installedProject.environmentId)
+  ) {
+    throw new TypeError("Installed project run requires its fixed project source");
+  }
   if (
     installedProject && (
       !isAbsolute(projectDir) || isExtendedFSAdapter(adapter.fs) ||
@@ -473,6 +692,42 @@ export function createVeryfrontHandler(
       opts.localProjects !== undefined || opts.allowHostProjectCodeExecution === true
     )
   ) throw new TypeError("Hosted HTTP ingress requires a proxy without host project execution");
+  if (
+    opts.managedAgents && (
+      installedProject || opts.config?.fs?.veryfront?.proxyMode !== true ||
+      opts.localProjects !== undefined || opts.allowHostProjectCodeExecution === true
+    )
+  ) throw new TypeError("Managed agents require a proxy without host project execution");
+  if (
+    opts.projectRuns && (
+      installedProject || opts.config?.fs?.veryfront?.proxyMode !== true ||
+      opts.localProjects !== undefined || opts.allowHostProjectCodeExecution === true ||
+      typeof opts.projectRuns.handle !== "function" || typeof opts.projectRuns.close !== "function"
+    )
+  ) throw new TypeError("Project run broker requires a proxy without host project execution");
+  const projectRunHandle = opts.projectRuns?.handle.bind(opts.projectRuns);
+  const projectRunClose = opts.projectRuns?.close.bind(opts.projectRuns);
+  const projectRunCapabilities = opts.projectRuns?.capabilities?.handle.bind(
+    opts.projectRuns.capabilities,
+  );
+  let managedOptions = opts.managedAgents;
+  if (managedOptions && opts.projectRuns) {
+    const capabilities = managedOptions.handlers.capabilities;
+    const confirm = opts.projectRuns.confirmProjectRunExecution;
+    if (!capabilities?.withProjectRunExecution || typeof confirm !== "function") {
+      throw new TypeError("Combined brokers require composable project run capabilities");
+    }
+    managedOptions = {
+      ...managedOptions,
+      handlers: {
+        ...managedOptions.handlers,
+        capabilities: capabilities.withProjectRunExecution(confirm.bind(opts.projectRuns)),
+      },
+    };
+  }
+  const managedAgents = managedOptions
+    ? createManagedAgentBrokerIngress(managedOptions)
+    : undefined;
   const hostedHttp = opts.hostedHttp ? createHostedHttpIngress(opts.hostedHttp) : undefined;
   const handleApplicationAuthRequest = createApplicationAuthRequestHandler();
   const isDebugEnabled = (): boolean => {
@@ -529,6 +784,18 @@ export function createVeryfrontHandler(
 
   const { registry, apiHandler } = createHandlerRegistry(projectDir, adapter, {
     debug: Boolean(opts.debug),
+    ...(installedProjectRun
+      ? {
+        overrides: {
+          ProjectRunExecuteHandler: new ProjectRunExecuteHandler(
+            undefined,
+            undefined,
+            undefined,
+            installedProjectRun,
+          ),
+        },
+      }
+      : {}),
   });
 
   const isProxyMode = opts.config?.fs?.veryfront?.proxyMode === true;
@@ -545,6 +812,16 @@ export function createVeryfrontHandler(
   if (isProxyMode) {
     logger.debug("Running in proxy mode - lazy initialization enabled");
   }
+
+  const loadSecurity = () =>
+    profilePhase("runtime.security_load", async () => {
+      if (isProxyMode) return;
+      await securityLoader.ensureLoaded();
+    });
+  const loadConfiguration = () =>
+    profilePhase("runtime.config_load", async () => {
+      await configPromise;
+    });
 
   const handler = async (incoming: Request): Promise<Response> => {
     // First, before any header read: project code sharing this isolate may
@@ -577,16 +854,25 @@ export function createVeryfrontHandler(
         await readyPromise;
         if (!isProxyMode) await securityLoader.ensureLoaded();
 
+        if (url.pathname === "/readyz" && managedAgents && req.method !== "OPTIONS") {
+          let ready = false;
+          try {
+            ready = await managedAgents.readiness();
+          } catch (error) {
+            logger.warn("Managed broker readiness failed", { error: getErrorMessage(error) });
+          }
+          if (!ready) return new Response("not-ready", { status: 503 });
+        }
+
         // Monitoring endpoints are always framework-owned; their browser
         // preflights stay public without project or application auth.
         const isFrameworkOwnedMonitoringPreflight = req.method.toUpperCase() === "OPTIONS" &&
           isPreflightRequest(req);
-        const requiresApplicationAuth = !isPlatformLivenessProbe(req.method, url.pathname) &&
-          !skipsApplicationAuth(
-            req,
-            url.pathname,
-            isFrameworkOwnedMonitoringPreflight,
-          );
+        const requiresApplicationAuth = monitoringNeedsApplicationAuth(
+          req,
+          url,
+          isFrameworkOwnedMonitoringPreflight,
+        );
         let requestOrigin: string | null | undefined;
         if (requiresApplicationAuth) {
           const preparedMonitoringRequest = await prepareProjectRequest({
@@ -630,6 +916,64 @@ export function createVeryfrontHandler(
       } finally {
         endRequestLifecycle(lifecycle);
       }
+    }
+
+    if (
+      !managedAgents && projectRunCapabilities && req.method === "POST" &&
+      url.pathname === "/api/control-plane/runtime/capabilities"
+    ) {
+      try {
+        const response = await projectRunCapabilities(req);
+        if (!(response instanceof Response)) {
+          throw new TypeError("Invalid project run capabilities response");
+        }
+        return response;
+      } catch {
+        return Response.json({ errorCode: "BROKER_UNAVAILABLE" }, {
+          status: 503,
+          headers: { "cache-control": "no-store" },
+        });
+      } finally {
+        endRequestLifecycle(lifecycle);
+      }
+    }
+
+    // Agent authority is carried by its authenticated admission, not the application
+    // proxy's source credential. Never resolve a project or borrow x-token here.
+    if (managedAgents && isManagedAgentBrokerRequest(req.method, url.pathname)) {
+      const trackingKey = startRequestTracking(
+        lifecycle.requestId,
+        undefined,
+        url.pathname,
+        req.method,
+        undefined,
+        undefined,
+        opts.defaultEnvironment === "production",
+      );
+      const spanInfo = startRequestTracing(req, url.pathname);
+      let response: Response;
+      try {
+        await readyPromise;
+        response = isServerShuttingDown()
+          ? buildRuntimeShuttingDownResponse()
+          : await managedAgents(req) ??
+            Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
+      } catch {
+        // Do not expose handler/credential details or fall through to project code.
+        logger.error("Managed agent ingress failed");
+        response = Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
+      } finally {
+        endRequestLifecycle(lifecycle);
+      }
+      endRequestTracing(spanInfo.span, response.status);
+      return completeRequestTrackingOnResponseEnd(
+        trackingKey,
+        response,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
     }
 
     const preparedRequest = await prepareProjectRequest({
@@ -695,7 +1039,65 @@ export function createVeryfrontHandler(
         }
       }
 
-      startRequestTracking(
+      if (
+        projectRunHandle && req.method === "POST" &&
+        /^\/api\/control-plane\/runs\/[^/]+\/execute$/.test(url.pathname)
+      ) {
+        // Exact signed execution terminates here, before adapter/configuration discovery.
+        // A refused broker call must never fall back to project code on this host.
+        const trackingKey = startRequestTracking(
+          lifecycle.requestId,
+          preparedRequest.trackingFacts.projectSlug,
+          url.pathname,
+          req.method,
+          preparedRequest.trackingFacts.environment,
+          preparedRequest.trackingFacts.releaseId,
+          opts.defaultEnvironment === "production",
+        );
+        const complete = (response: Response) => {
+          endRequestTracing(spanInfo.span, response.status);
+          return completeRequestTrackingOnResponseEnd(
+            trackingKey,
+            response,
+            false,
+            undefined,
+            undefined,
+            true,
+          );
+        };
+        try {
+          if (
+            !headers.projectId || !headers.projectSlug ||
+            preparedRequest.proxyTrust.identityHeadersTrusted !== true
+          ) {
+            return complete(Response.json({ errorCode: "BROKER_INGRESS_SCOPE_DENIED" }, {
+              status: 403,
+              headers: { "cache-control": "no-store" },
+            }));
+          }
+          const response = await projectRunHandle(req, {
+            adapter,
+            projectId: headers.projectId,
+            projectSlug: headers.projectSlug,
+          });
+          if (!(response instanceof Response)) {
+            throw new TypeError("Invalid project run broker response");
+          }
+          return complete(response);
+        } catch (error) {
+          const response = Response.json({
+            errorCode: error instanceof BrokerIngressError ? error.errorCode : "BROKER_UNAVAILABLE",
+          }, {
+            status: error instanceof BrokerIngressError ? error.status : 503,
+            headers: { "cache-control": "no-store" },
+          });
+          return complete(response);
+        } finally {
+          endRequestLifecycle(lifecycle);
+        }
+      }
+
+      const trackingKey = startRequestTracking(
         lifecycle.requestId,
         preparedRequest.trackingFacts.projectSlug,
         preparedRequest.trackingFacts.pathname,
@@ -719,7 +1121,7 @@ export function createVeryfrontHandler(
           pathname: url.pathname,
           mode: "isolation",
         });
-        completeRequestTracking(lifecycle.requestId, 503, false);
+        completeRequestTracking(trackingKey, 503, false);
         const response = createIsolationErrorResponse(isolationCheck);
         endRequestTracing(spanInfo.span, response.status);
         return response;
@@ -728,13 +1130,7 @@ export function createVeryfrontHandler(
       startIsolatedRequest(headers.projectSlug, lifecycle.shouldCheckIsolation);
 
       try {
-        const profileCategory = url.pathname.startsWith("/_vf_styles/")
-          ? "css"
-          : url.pathname.startsWith("/_vf_modules/")
-          ? "module"
-          : url.pathname.startsWith("/api/")
-          ? "api"
-          : "html";
+        const profileCategory = requestProfileCategory(url);
         let requestProfileRecord: ReturnType<typeof finalizeRequestProfiling> = null;
 
         let requestMetricsIncremented = false;
@@ -742,6 +1138,9 @@ export function createVeryfrontHandler(
         let isFrameworkOwnedPreflightForRetry = false;
         const markProjectMiddlewareStarted = () => {
           projectMiddlewareStarted = true;
+        };
+        const markFrameworkOwnedPreflight = (value: boolean) => {
+          isFrameworkOwnedPreflightForRetry = value;
         };
         const executeHandlerAttempt = async (request: Request): Promise<Response> => {
           isFrameworkOwnedPreflightForRetry = false;
@@ -752,16 +1151,9 @@ export function createVeryfrontHandler(
 
           await profilePhase("runtime.ready", () => readyPromise);
 
-          await timeAsync("security:load", () =>
-            profilePhase("runtime.security_load", async () => {
-              if (isProxyMode) return;
-              await securityLoader.ensureLoaded();
-            }));
+          await timeAsync("security:load", loadSecurity);
 
-          await timeAsync("config:load", () =>
-            profilePhase("runtime.config_load", async () => {
-              await configPromise;
-            }));
+          await timeAsync("config:load", loadConfiguration);
 
           // Browser-controlled WebSocket query parameters cannot select tenant
           // identity. Local development uses the configured default project;
@@ -857,6 +1249,8 @@ export function createVeryfrontHandler(
             requestContext: reqCtx,
             isProxyMode,
             allowHostProjectCodeExecution: opts.allowHostProjectCodeExecution,
+            dedicatedProjectId,
+            sharedAccountAgents: opts.sharedAccountAgents === true,
             proxyTrust: { proxyTrusted },
             securityConfig: securityLoader.getSecurityConfig(),
             debug: isDebugEnabled(),
@@ -902,16 +1296,17 @@ export function createVeryfrontHandler(
               environmentId: ctx.environmentId,
             }
             : undefined;
-          const runInRequestProjectEnv = <T>(operation: () => T): T =>
-            isolatedEnvForRequest === undefined
-              ? operation()
-              : trustedProjectEnvIdentity
-              ? runWithTrustedProjectEnv(
+          const runInRequestProjectEnv = <T>(operation: () => T): T => {
+            if (isolatedEnvForRequest === undefined) return operation();
+            if (trustedProjectEnvIdentity) {
+              return runWithTrustedProjectEnv(
                 isolatedEnvForRequest,
                 trustedProjectEnvIdentity,
                 operation,
-              )
-              : runWithProjectEnv(isolatedEnvForRequest, operation);
+              );
+            }
+            return runWithProjectEnv(isolatedEnvForRequest, operation);
+          };
 
           const runInFilesystemContext = <T>(operation: () => Promise<T>) =>
             runInProjectFilesystemContext(ctx, isProxyMode, operation);
@@ -926,122 +1321,23 @@ export function createVeryfrontHandler(
             runtimeContext.projectTraceConfig,
             { projectId: ctx.projectId, environmentId: ctx.environmentId },
             request,
-            async () => {
-              // This parser-only inspection intentionally precedes application
-              // auth: it never evaluates project code and keeps framework-owned
-              // automatic preflight public without widening authored-route access.
-              const isFrameworkOwnedPreflight = await apiHandler.prepareFrameworkOwnedPreflight(
+            () =>
+              executeProjectApplicationRequest({
                 request,
+                url,
                 ctx,
-              );
-              isFrameworkOwnedPreflightForRetry = isFrameworkOwnedPreflight;
-              const isOptionsRequest = request.method.toUpperCase() === "OPTIONS";
-              const isBrowserPreflight = isOptionsRequest && isPreflightRequest(request);
-              let skipProjectMiddleware = false;
-              if (!skipsApplicationAuth(request, url.pathname, isFrameworkOwnedPreflight)) {
-                const authResult = await runInFilesystemContext(
-                  () =>
-                    runWithRetainedPreviewDocumentSourceSnapshot(
-                      ctx,
-                      async () => {
-                        const result = await runInRequestProjectEnv(() =>
-                          handleApplicationAuthRequest(request, ctx)
-                        );
-                        if (result?.response) {
-                          const terminalResponse = result.response;
-                          const response = await runInRequestProjectEnv(() =>
-                            applyCORSHeaders({
-                              request,
-                              response: terminalResponse,
-                              config: ctx.securityConfig?.cors,
-                            })
-                          );
-                          return response ?? terminalResponse;
-                        }
-                        return result;
-                      },
-                      {
-                        retainAfterOperation: (result) => !(result instanceof Response),
-                        runDeferredOperation: runInFilesystemContext,
-                      },
-                    ),
-                );
-                const authOutcome = applyApplicationAuthResult(
-                  authResult,
-                  ctx,
-                  isOptionsRequest,
-                  isBrowserPreflight,
-                );
-                if (authOutcome.response) return authOutcome.response;
-                skipProjectMiddleware = authOutcome.skipProjectMiddleware;
-              }
-
-              const optionsAdmission = isFrameworkOwnedPreflight
-                ? "not-applicable"
-                : await prepareOptionsBeforeProjectMiddleware({
-                  request,
-                  ctx,
-                  sourceIntegrationPolicy,
-                  runInFilesystemContext,
-                  runInRequestProjectEnv,
-                });
-
-              const executeRegistry = async () =>
-                (await registry.execute(request, ctx, { propagateSourceSnapshotChanges: true })) ??
-                  undefined;
-              const executeRegistryWithRetainedSnapshot = () =>
-                runInFilesystemContext(() =>
-                  runWithRetainedPreviewDocumentSourceSnapshot(
-                    ctx,
-                    executeRegistry,
-                    { runDeferredOperation: runInFilesystemContext },
-                  )
-                );
-              const executeProjectRoute = () => {
-                if (optionsAdmission === "bypass-middleware") return executeRegistry();
-                if (optionsAdmission === "bypass-middleware-retained") {
-                  return executeRegistryWithRetainedSnapshot();
-                }
-                return projectMiddlewareRuntime.execute({
-                  request,
-                  handlerContext: ctx,
-                  isSharedProxy: isProxyMode,
-                  isFrameworkOwnedPreflight,
-                  skipProjectMiddleware,
-                  next: executeRegistry,
-                  onMiddlewareStart: markProjectMiddlewareStarted,
-                });
-              };
-              const executeRoute = () =>
-                runWithExactSourceIntegrationPolicy(
-                  sourceIntegrationPolicy,
-                  executeProjectRoute,
-                );
-              const response = await withSpan(
-                SpanNames.HANDLER_EXECUTE,
-                () =>
-                  profilePhase("handler.execute", () => {
-                    return runInRequestProjectEnv(executeRoute);
-                  }),
-                {
-                  "handler.project_slug": projectRes.projectSlug || "unknown",
-                  "handler.path": url.pathname,
-                  "handler.method": request.method,
-                },
-              );
-
-              if (response) return response;
-
-              logDebug("[runtime-handler] No handler produced response (unexpected)", {
-                path: url.pathname,
-              });
-              // RFC 9457 error response for no handler case (env-aware filtering)
-              const noHandlerError = UNKNOWN_ERROR.create({
-                detail: "No handler available to process this request",
-                instance: url.pathname,
-              });
-              return errorToRFC9457Response(noHandlerError, ctx, request);
-            },
+                apiHandler,
+                handleApplicationAuthRequest,
+                registry,
+                sourceIntegrationPolicy,
+                isProxyMode,
+                projectSlug: projectRes.projectSlug,
+                runInFilesystemContext,
+                runInRequestProjectEnv,
+                onFrameworkOwnedPreflight: markFrameworkOwnedPreflight,
+                onMiddlewareStart: markProjectMiddlewareStarted,
+                logDebug,
+              }),
           );
         };
 
@@ -1073,6 +1369,19 @@ export function createVeryfrontHandler(
           }
         };
 
+        const executeProfiledHandler = async (request: Request): Promise<Response> => {
+          let profiledResponse: Response | undefined;
+          try {
+            profiledResponse = await executeWithTracingContext(
+              spanInfo,
+              () => executeHandler(request),
+            );
+            return profiledResponse;
+          } finally {
+            requestProfileRecord = finalizeRequestProfiling(profiledResponse?.status);
+          }
+        };
+
         const { response, error, settled } = await withRequestTimeout(
           (signal) => {
             // Deno.upgradeWebSocket requires the exact Request received by
@@ -1100,18 +1409,7 @@ export function createVeryfrontHandler(
                 projectSlug: headers.projectSlug,
                 requestMode: headers.environment,
               },
-              async () => {
-                let profiledResponse: Response | undefined;
-                try {
-                  profiledResponse = await executeWithTracingContext(
-                    spanInfo,
-                    () => executeHandler(timeoutRequest),
-                  );
-                  return profiledResponse;
-                } finally {
-                  requestProfileRecord = finalizeRequestProfiling(profiledResponse?.status);
-                }
-              },
+              () => executeProfiledHandler(timeoutRequest),
             );
           },
           url.pathname,
@@ -1146,7 +1444,7 @@ export function createVeryfrontHandler(
         );
 
         return completeRequestTrackingOnResponseEnd(
-          lifecycle.requestId,
+          trackingKey,
           withServerTimingHeader(response, requestProfileRecord),
           isTimeout,
           requestProfileRecord,
@@ -1160,6 +1458,18 @@ export function createVeryfrontHandler(
   };
 
   handler.ready = readyPromise;
+  let closing: Promise<void> | undefined;
+  handler.close = () =>
+    closing ??= (async () => {
+      const results = await Promise.allSettled([
+        ...(managedAgents ? [Promise.resolve().then(() => managedAgents.close())] : []),
+        ...(projectRunClose ? [Promise.resolve().then(projectRunClose)] : []),
+      ]);
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : []
+      );
+      if (failures.length) throw new AggregateError(failures, "Runtime broker retirement failed");
+    })();
 
   return handler;
 }

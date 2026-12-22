@@ -1,4 +1,40 @@
+import { captureHostedKnowledgeRevocation } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import { getServerResolvedProjectToolNames } from "#veryfront/agent/runtime/server-resolved-project-tools.ts";
+import { readRunStepCounts } from "#veryfront/agent/runtime/run-step-budget.ts";
+import {
+  prepareSourceObservationFrames,
+  SOURCE_SNAPSHOT_SSE_EVENT_NAME,
+} from "./source-observation.ts";
+import { getProjectEventWriter } from "./project-event-writer.ts";
+import {
+  readForwardedEvalEnvironmentContext,
+  runWithEvalEnvironmentContext,
+} from "#veryfront/agent/runtime/eval-environment-context-scope.ts";
+import {
+  chainPrivatePromise,
+  observePrivatePromise,
+  resolvePrivatePromise,
+} from "#veryfront/security/private-promise.ts";
+import { privateByteLength } from "#veryfront/security/private-bytes.ts";
+import { encodePrivateText } from "#veryfront/security/private-text.ts";
+import { MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES } from "#veryfront/agent/conversation/run-event-limits.ts";
+import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { runWithRecoveryToolExecutionPolicy } from "#veryfront/runtime/execution-ownership-guard.ts";
+import { startManagedRecoveryLifetime } from "./managed-recovery-lifetime.ts";
+import { runWithExecutionOwnershipGuard } from "#veryfront/runtime/execution-ownership-guard.ts";
+import {
+  getManagedRecoveryInputClaims,
+  takeManagedRecoveryRunSession,
+} from "./managed-recovery-input.ts";
+import {
+  revokePlatformDependencyOwner,
+  runWithPlatformDependencyOwner,
+} from "#veryfront/agent/service/auth.ts";
 import { bindHostedAgentPauseLifetime } from "#veryfront/agent/hosted/manual-pause-credential.ts";
+import { copyToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
+import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   invalidateHostedAgentPauseSettlement,
   isHostedAgentPauseAcknowledged,
@@ -8,21 +44,22 @@ import {
 } from "#veryfront/agent/hosted/manual-pause-settlement.ts";
 import type { RunStopSettlement } from "./run-stop-registry.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
-import { withProviderModelMessageSourceId } from "#veryfront/chat/conversation.ts";
-import { markToolResultSources } from "#veryfront/chat/tool-result-source.ts";
-import type { ProviderModelMessage } from "#veryfront/chat/types.ts";
+import { convertRuntimeMessagesToProviderMessagesWithSource } from "#veryfront/agent/runtime/provider-history-source.ts";
 import {
   appendPrivateArray,
   slicePrivateArray,
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
-import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
 import {
   isVeryfrontCloudRuntimeModel,
+  type ProviderToolSchemaTarget,
   resolveConfiguredAgentModel,
+  resolveProviderToolSchemaTarget,
 } from "#veryfront/agent/runtime/model-resolution.ts";
+import { revokeModelRuntimeResolver } from "#veryfront/agent/runtime/model-transport.ts";
+import { readVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -30,6 +67,9 @@ import {
   markTrustedHostToolSet,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
+import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
   type Agent,
   type AgentMessage as Message,
@@ -46,8 +86,13 @@ import {
   resolveAgentSystemFromResolvedBase,
 } from "#veryfront/agent/runtime/effective-agent-system.ts";
 import { flattenSystemInstructions } from "#veryfront/agent/runtime/tool-inventory.ts";
-import { compactForStep, estimateOverhead } from "#veryfront/chat/message-prep.ts";
 import {
+  compactForStep,
+  estimateOverhead,
+  type HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
+import {
+  createRuntimeMcpSourceCleanup,
   getRuntimeRemoteToolSources,
   type RuntimeRemoteToolConfig,
 } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
@@ -63,7 +108,6 @@ import {
   isFrameworkInvokeAgentTool,
 } from "#veryfront/agent/runtime/agent-delegation.ts";
 import {
-  convertAgentRuntimeMessagesToProviderMessages,
   convertProviderMessagesToAgentRuntimeMessages,
 } from "#veryfront/agent/runtime/message-adapter.ts";
 import type {
@@ -95,6 +139,7 @@ import {
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
+import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
 import {
   createStreamTransformState,
   finalizeRunEvents,
@@ -109,12 +154,16 @@ import {
 } from "#veryfront/runtime/model-call-context.ts";
 import { stampAgUiEventTiming } from "#veryfront/agent/ag-ui/encoder.ts";
 import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import { bindRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import {
   AgentRunCancelledError,
   type AgentRunSessionManager,
   type RunServingIdentity,
 } from "./session-manager.ts";
-import { composeInternalAgentRunSystemPrompt } from "./run-system-prompt.ts";
+import {
+  composeInternalAgentRunSystemPrompt,
+  getInternalAgentStudioRunContext,
+} from "./run-system-prompt.ts";
 import type { RuntimeRunAgentInput } from "./schema.ts";
 import { serverLogger } from "#veryfront/utils";
 import { compareStrings } from "#veryfront/utils/compare.ts";
@@ -130,19 +179,20 @@ import type { ProviderReplayCheckpointPersister } from "./provider-replay-checkp
 import { createVeryfrontCloudInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
 import { streamWithAgentRuntimeDispatch } from "#veryfront/agent/runtime/index.ts";
-import {
-  inheritTrustedHostedHistorySourceIdentity,
-  inheritTrustedPlatformPolicyMessageMetadata,
-  inheritTrustedPlatformPolicyToolResultMetadata,
-  restoreTrustedHostedPlatformPolicyResultsFromServerHistory,
-} from "#veryfront/agent/runtime/skill-policy-enforcement.ts";
+import { restoreTrustedHostedRuntimeHistory } from "#veryfront/agent/runtime/trusted-hosted-history.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentManualPause } from "#veryfront/agent/runtime/manual-pause.ts";
+import {
+  createDelegatedChildRunScope,
+  type DelegatedChildRunAuthority,
+  type DelegatedChildRunScope,
+} from "./delegated-child-run.ts";
 
 const getAnyObjectSchema = defineSchema((v) => v.record(v.string(), v.unknown()));
 const anyObjectSchema = lazySchema(getAnyObjectSchema) as Schema<Record<string, unknown>>;
 const runtimeInferenceCredentials = createPrivateWeakStore<object, string>();
 const runtimeManualPauseCapabilities = createPrivateWeakStore<object, AgentManualPause>();
+const runtimeChildRunAuthorities = createPrivateWeakStore<object, DelegatedChildRunAuthority>();
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicSetHas = Set.prototype.has;
 const _Set = Set;
@@ -184,6 +234,21 @@ type SandboxShellToolsExtensionModule = {
   createBashSandboxShellToolsProvider: AgentServiceSandboxToolsOptions["createBashTool"];
 };
 
+/**
+ * An approval has its own deadline: the run's session stays open while one is pending, so a wait
+ * longer than the session's idle timeout is not cut short.
+ */
+function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
+  return async (request, signal) => {
+    const release = hold();
+    try {
+      return await gate(request, signal);
+    } finally {
+      release();
+    }
+  };
+}
+
 function getAgentAllowedRemoteToolNames(agent: Agent): string[] {
   const raw = (agent.config as Agent["config"] & RuntimeRemoteToolConfig).__vfAllowedRemoteTools;
   return Array.isArray(raw) && raw.every((toolName) => typeof toolName === "string") ? raw : [];
@@ -207,6 +272,79 @@ export function getExplicitlyDeniedToolNames(agent: Agent): ReadonlySet<string> 
       .filter(([, entry]) => entry === false)
       .map(([toolName]) => toolName),
   );
+}
+
+const PLATFORM_TOOL_NAME_PREFIX = "veryfront__";
+
+/**
+ * The reserved platform name of the other name of a renamed platform tool, or
+ * `undefined` for a name outside the renamed pairs.
+ */
+function reservedRenamedPlatformToolName(toolName: string): string | undefined {
+  const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+  if (renamedToolName === undefined) return undefined;
+  return isReservedPlatformToolName(renamedToolName)
+    ? renamedToolName
+    : `${PLATFORM_TOOL_NAME_PREFIX}${renamedToolName}`;
+}
+
+/**
+ * Resolve the run tool allowlist against the agent's boolean selectors: an
+ * allowlisted selector also admits the reserved platform name that serves it.
+ * An entry for either name of a renamed platform tool admits that platform
+ * tool under its reserved name only, so it never admits a project tool that
+ * carries the other name.
+ */
+export function resolveRuntimeToolAllowlist(
+  requestedToolAllowlist: ReadonlySet<string> | null,
+  configuredTools: Agent["config"]["tools"],
+  sourceAllowedRemoteToolNames: readonly string[],
+): Set<string> | null {
+  if (requestedToolAllowlist === null) return null;
+  const allowlist = new Set(requestedToolAllowlist);
+  const admit = (reservedName: string | undefined) => {
+    if (reservedName !== undefined && sourceAllowedRemoteToolNames.includes(reservedName)) {
+      allowlist.add(reservedName);
+    }
+  };
+  admitListedRenamedPlatformTools(allowlist, requestedToolAllowlist, sourceAllowedRemoteToolNames);
+  if (!configuredTools || configuredTools === true) return allowlist;
+  for (const [name, entry] of Object.entries(configuredTools)) {
+    if (entry !== true) continue;
+    for (const selected of allowlistedSelectorNames(name, requestedToolAllowlist)) {
+      admit(`${PLATFORM_TOOL_NAME_PREFIX}${selected}`);
+    }
+  }
+  return allowlist;
+}
+
+/**
+ * Admit the reserved platform name that serves an allowlisted reserved name of
+ * a renamed platform tool, when the platform lists it under the other name.
+ */
+function admitListedRenamedPlatformTools(
+  allowlist: Set<string>,
+  requestedToolAllowlist: ReadonlySet<string>,
+  listedPlatformToolNames: readonly string[],
+): void {
+  for (const name of requestedToolAllowlist) {
+    if (!isReservedPlatformToolName(name)) continue;
+    const renamed = reservedRenamedPlatformToolName(name);
+    if (renamed !== undefined && listedPlatformToolNames.includes(renamed)) allowlist.add(renamed);
+  }
+}
+
+/**
+ * The names a boolean selector is allowlisted under: its own name and the
+ * other name of its pair, when the allowlist holds either of them.
+ */
+function allowlistedSelectorNames(
+  name: string,
+  requestedToolAllowlist: ReadonlySet<string>,
+): string[] {
+  const renamed = renamedPlatformToolNameCounterpart(name);
+  const names = renamed === undefined ? [name] : [name, renamed];
+  return names.some((candidate) => requestedToolAllowlist.has(candidate)) ? names : [];
 }
 
 function hasTrustedAgentToolDeclaration(agent: Agent, toolName: string): boolean {
@@ -248,6 +386,12 @@ export interface RuntimeAgentStreamExecutionDeps {
     projectId?: string | null;
     sandboxEndpoint?: string;
   };
+  /** Set by the host only after it verified this run's terminal capability for the sandbox project. */
+  runIdBindsToolAuthorization?: boolean;
+  /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
+  verifiedRunId?: string;
+  /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
+  canonicalRunId?: string;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
   createAgentServiceSandboxTools?: (
     input: AgentServiceSandboxToolsOptions,
@@ -283,12 +427,50 @@ export function registerRuntimeInferenceCredential(
   runtimeInferenceCredentials.set(input, credential);
 }
 
+/** @internal Bind the verified run a delegated agent is admitted under, off the run input and deps. */
+export function registerRuntimeChildRunAuthority(
+  input: RuntimeRunAgentInput,
+  authority: DelegatedChildRunAuthority,
+): void {
+  runtimeChildRunAuthorities.set(input, authority);
+}
+
 /** @internal Install exact-dispatch pause authority after the server verifies the envelope. */
 export function registerRuntimeManualPause(
   input: RuntimeRunAgentInput,
   capability: AgentManualPause,
 ): void {
   runtimeManualPauseCapabilities.set(input, capability);
+}
+
+/**
+ * The model ID and wire surface the run converts tool schemas for. A run-scoped
+ * inference credential reads its own served catalog, so the wire surface comes
+ * from the facts of a model built for that credential once its catalog loads.
+ */
+async function resolveRunToolSchemaTarget(
+  executionModel: string,
+  inferenceAuthToken: string | undefined,
+  abortSignal: AbortSignal,
+): Promise<ProviderToolSchemaTarget> {
+  const target = resolveProviderToolSchemaTarget(executionModel);
+  if (!inferenceAuthToken || !target.model?.startsWith("veryfront-cloud/")) return target;
+  const scopedTarget: ProviderToolSchemaTarget = { model: target.model };
+  const resolveModelRuntime = createVeryfrontCloudInferenceModelResolver(inferenceAuthToken, {
+    apiBaseUrl: resolveVeryfrontInferenceApiBaseUrlFromHostEnv(),
+  });
+  try {
+    const model = resolveModelRuntime(target.model);
+    if (model === undefined) return scopedTarget;
+    // A failed catalog load leaves the facts the run's own model starts with.
+    await Promise.resolve(model.prepare?.(abortSignal)).catch(() => {});
+    const wireSurface = readVeryfrontCloudModelFacts(model)?.surface;
+    return wireSurface === undefined ? scopedTarget : { ...scopedTarget, wireSurface };
+  } catch {
+    return scopedTarget;
+  } finally {
+    revokeModelRuntimeResolver(resolveModelRuntime);
+  }
 }
 
 function getRuntimeInferenceCredential(input: RuntimeRunAgentInput): string | undefined {
@@ -302,8 +484,13 @@ function createInjectedStudioTool(
   toolName: string,
   description: string | undefined,
   parameters: Record<string, unknown> | undefined,
+  outputSchema: Record<string, unknown> | undefined,
   sessionManager: AgentRunSessionManager,
 ): Tool {
+  // Disclosure metadata only: an unusable declaration is omitted, never trusted or fatal.
+  const outputSchemaJson = outputSchema === undefined
+    ? undefined
+    : snapshotJsonSchemaObject(outputSchema);
   const tool: Tool = {
     id: toolName,
     type: "function",
@@ -311,6 +498,7 @@ function createInjectedStudioTool(
     inputSchema: anyObjectSchema,
     inputSchemaJson: (parameters ??
       { type: "object", properties: {}, additionalProperties: true }) as Tool["inputSchemaJson"],
+    ...(outputSchemaJson ? { outputSchemaJson } : {}),
     execute: async (_input, context) => {
       const toolCallId = typeof context?.toolCallId === "string" ? context.toolCallId : null;
       if (!toolCallId) {
@@ -438,6 +626,21 @@ function isExplicitlyDeniedToolName(
   localTools?: Record<string, Tool | boolean>,
 ): boolean {
   if (deniedToolNames.has(toolName)) return true;
+  // A `false` entry for either name of a renamed platform tool, in either
+  // spelling, denies the platform tool under both names. Only a reserved
+  // platform name is matched this way, so a project tool is denied by the
+  // exact name written and by nothing else.
+  if (isReservedPlatformToolName(toolName)) {
+    const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+    if (
+      renamedToolName !== undefined &&
+      (deniedToolNames.has(toolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)) ||
+        deniedToolNames.has(renamedToolName) ||
+        deniedToolNames.has(renamedToolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)))
+    ) {
+      return true;
+    }
+  }
   for (const name of controlPlaneNames) {
     if (toolName !== name && toolName !== `veryfront__${name}`) continue;
     const projectTool = localTools?.[name] ?? resolveVisibleRegistryTool(name, agent.id);
@@ -461,6 +664,7 @@ export function buildMergedTools(
   availableForwardedToolNames?: string[],
   availableLocalTools?: Record<string, Tool | boolean>,
 ) {
+  if (agent.config.tools === false) return false;
   const serverResolvedProjectToolNames = getServerResolvedProjectToolNames(input.forwardedProps);
   const explicitlyDeniedToolNames = getExplicitlyDeniedToolNames(agent);
   // A markdown `tools: true` + `deniedTools` agent fails closed on the
@@ -499,6 +703,12 @@ export function buildMergedTools(
     isFrameworkInvokeAgentTool(configuredCanonicalInvokeAgent);
   const injectedTools = Object.fromEntries(
     input.tools
+      .map((tool) =>
+        tool.name === INVOKE_AGENT_TOOL_ID &&
+          (controlPlaneOwnsCanonicalDelegation || controlPlaneOwnsDelegation)
+          ? { ...tool, name: CANONICAL_INVOKE_AGENT_TOOL_ID }
+          : tool
+      )
       .filter((tool) =>
         (!failClosedUnrestrictedSelector || !isPlatformToolName(tool.name)) &&
         (!authoritativeSourceToolNames.has(tool.name) ||
@@ -520,6 +730,7 @@ export function buildMergedTools(
           tool.name,
           tool.description,
           tool.inputSchema ?? tool.parameters,
+          tool.outputSchema,
           sessionManager,
         ),
       ]),
@@ -551,12 +762,17 @@ export function buildMergedTools(
     return { ...merged, ...injectedTools };
   }
 
+  const declaresExternalMcpServer =
+    agent.config.mcpServers?.some((server) =>
+      isRecord(server) && Object.hasOwn(server, "transport")
+    ) === true;
   const merged: Record<string, Tool | boolean> = {};
   for (const [toolName, entry] of Object.entries(agent.config.tools)) {
     if (entry === true) {
       // Registry lookups are owner-aware: another agent's owned tool behaves
       // as if it does not exist for this agent.
       const visibleRegistryTool = resolveVisibleRegistryTool(toolName, agent.id);
+      const renamedPlatformToolName = reservedRenamedPlatformToolName(toolName);
       const serverResolvedProjectTool = serverResolvedProjectToolNames.has(toolName)
         ? visibleRegistryTool
         : undefined;
@@ -569,13 +785,52 @@ export function buildMergedTools(
       ) {
         merged[toolName] = availableLocalTools?.[toolName] ?? serverResolvedProjectTool ??
           (visibleRegistryTool?.ownerAgentId ? visibleRegistryTool : true);
+      } else if (sourceAllowedRemoteToolNames.includes(`veryfront__${toolName}`)) {
+        // Platform discovery publishes canonical names for legacy boolean selectors.
+        merged[`veryfront__${toolName}`] = true;
+      } else if (
+        renamedPlatformToolName !== undefined &&
+        sourceAllowedRemoteToolNames.includes(renamedPlatformToolName) &&
+        !isExplicitlyDeniedToolName(
+          agent,
+          explicitlyDeniedToolNames,
+          renamedPlatformToolName,
+          availableLocalTools,
+        )
+      ) {
+        // A selector stored under either name of a renamed platform tool
+        // selects the tool that platform discovery lists under the other name.
+        // Only the reserved platform name is selected, never a project tool
+        // that carries the other name.
+        merged[renamedPlatformToolName] = true;
+      } else if (declaresExternalMcpServer) {
+        // No local, forwarded or platform tool serves this name, but the agent's
+        // own external MCP server may: the runtime lists it per step. Keep the
+        // selection so the step resolves it there, or reports it as unknown,
+        // exactly as a local run does, instead of dropping it silently here.
+        merged[toolName] = true;
       }
       continue;
     }
 
     if (entry && typeof entry === "object") {
+      if (
+        isFrameworkInvokeAgentTool(entry) && injectedTools[CANONICAL_INVOKE_AGENT_TOOL_ID]
+      ) continue;
       merged[toolName] = entry;
     }
+  }
+
+  // A `false` entry for either name of a renamed platform tool also drops a
+  // selection or a trusted host binding of that platform tool stored under the
+  // other name or spelling.
+  for (const toolName of Object.keys(merged)) {
+    if (
+      (merged[toolName] === true || hasTrustedHostToolProvenance(merged[toolName])) &&
+      isReservedPlatformToolName(toolName) &&
+      renamedPlatformToolNameCounterpart(toolName) !== undefined &&
+      isExplicitlyDeniedToolName(agent, explicitlyDeniedToolNames, toolName, availableLocalTools)
+    ) delete merged[toolName];
   }
 
   const filtered = { ...merged, ...injectedTools };
@@ -708,7 +963,7 @@ function createIdempotentAsyncCleanup(
 ): () => Promise<void> {
   let cleanupPromise: Promise<void> | undefined;
   return () => {
-    cleanupPromise ??= cleanup ? Promise.resolve().then(cleanup) : Promise.resolve();
+    cleanupPromise ??= cleanup ? resolvePrivatePromise().then(cleanup) : resolvePrivatePromise();
     return cleanupPromise;
   };
 }
@@ -797,7 +1052,7 @@ async function buildProjectAgentSandboxTools(input: {
       closeSandbox,
     };
   } catch (error) {
-    await closeSandbox().catch((cleanupError) => {
+    await observePrivatePromise(closeSandbox()).catch((cleanupError) => {
       logger.warn("Internal agent runtime sandbox cleanup failed during materialization", {
         agentId: input.agent.id,
         error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
@@ -962,27 +1217,15 @@ function getRequiredLocalToolNames(input: {
     .map(([toolName]) => toolName);
 }
 
-function getServerResolvedProjectToolNames(
-  forwardedProps: RuntimeRunAgentInput["forwardedProps"],
-): Set<string> {
-  const runtimeOverrides = isRecord(forwardedProps?.runtimeOverrides)
-    ? forwardedProps.runtimeOverrides
-    : null;
-  if (!runtimeOverrides) return new Set();
-  const toolNames = runtimeOverrides.serverResolvedProjectTools;
-  if (!Array.isArray(toolNames)) return new Set();
-  return new Set(
-    toolNames.filter((toolName): toolName is string =>
-      typeof toolName === "string" && toolName.length > 0
-    ),
-  );
-}
-
 interface ForwardedToolDef {
+  registeredMcpServer?: ToolDefinition["registeredMcpServer"];
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
   parameters?: Record<string, unknown>;
+  /** Declared result contract; disclosure metadata only. */
+  outputSchema?: Record<string, unknown>;
+  discovery?: ToolDiscoveryMetadata;
 }
 
 function getForwardedIntegrationToolDefinitions(
@@ -1000,11 +1243,18 @@ function getForwardedIntegrationToolDefinitions(
       def !== null &&
       typeof def.name === "string" &&
       typeof def.description === "string",
-  ).map((def) => ({
-    name: def.name,
-    description: def.description,
-    parameters: def.inputSchema ?? def.parameters ?? { type: "object", properties: {} },
-  }));
+  ).map((def) => {
+    const registeredMcpServer = readRegisteredMcpServer(def);
+    const forwarded: ForwardedToolDef = {
+      ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
+      name: def.name,
+      description: def.description,
+      parameters: def.inputSchema ?? def.parameters ?? { type: "object", properties: {} },
+      ...(isRecord(def.outputSchema) ? { outputSchema: def.outputSchema } : {}),
+    };
+    copyToolDiscoveryMetadata(def, forwarded);
+    return forwarded;
+  });
 }
 
 function getRemoteToolDiscoveryContext(input: {
@@ -1021,6 +1271,9 @@ function getRemoteToolDiscoveryContext(input: {
     ...(input.deps.projectAgentSandbox?.projectId
       ? { projectId: input.deps.projectAgentSandbox.projectId }
       : {}),
+    ...(input.deps.projectAgentSandbox === undefined
+      ? {}
+      : { branch: input.deps.projectAgentSandbox.branchId }),
     ...(input.runInput.parentRunId ? { parentRunId: input.runInput.parentRunId } : {}),
     ...(input.runInput.state !== undefined ? { state: input.runInput.state } : {}),
     context: input.runInput.context,
@@ -1032,19 +1285,25 @@ async function getDeclaredRemoteSourceToolNames(input: {
   agent: Agent;
   runInput: RuntimeRunAgentInput;
   deps: RuntimeAgentStreamExecutionDeps;
-}): Promise<string[]> {
+}): Promise<{ toolNames: string[]; platformToolNames: string[] }> {
   const sources = getRuntimeRemoteToolSources(input.agent.config);
+  await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(sources);
   if (!sources?.length) {
-    return [];
+    return { toolNames: [], platformToolNames: [] };
   }
 
   const context = getRemoteToolDiscoveryContext(input);
   const toolNames = new Set<string>();
+  // Names listed by a source with established platform provenance.
+  const platformToolNames = new Set<string>();
   for (const source of sources) {
+    const listedBy = hasTrustedPlatformSource(source)
+      ? [toolNames, platformToolNames]
+      : [toolNames];
     try {
       for (const definition of await source.listTools(context)) {
         if (typeof definition.name === "string" && definition.name.length > 0) {
-          toolNames.add(definition.name);
+          for (const names of listedBy) names.add(definition.name);
         }
       }
     } catch (error) {
@@ -1056,30 +1315,7 @@ async function getDeclaredRemoteSourceToolNames(input: {
       });
     }
   }
-  return [...toolNames];
-}
-
-function convertRuntimeMessagesToProviderMessagesWithSource(
-  messages: readonly Message[],
-): ProviderModelMessage[] {
-  const converted: ProviderModelMessage[] = [];
-  for (let index = 0; index < messages.length; index++) {
-    if (!Object.hasOwn(messages, index)) continue;
-    const message = messages[index]!;
-    const providerMessages = convertAgentRuntimeMessagesToProviderMessages([message]);
-    for (let providerIndex = 0; providerIndex < providerMessages.length; providerIndex++) {
-      if (!Object.hasOwn(providerMessages, providerIndex)) continue;
-      const providerMessage = withProviderModelMessageSourceId(
-        providerMessages[providerIndex]!,
-        message.id,
-      );
-      if (providerMessage.role === "tool") {
-        markToolResultSources(providerMessage.content, message.id);
-      }
-      appendPrivateArray(converted, [providerMessage]);
-    }
-  }
-  return converted;
+  return { toolNames: [...toolNames], platformToolNames: [...platformToolNames] };
 }
 
 function compactRuntimeMessagesForStream(
@@ -1087,86 +1323,26 @@ function compactRuntimeMessagesForStream(
   systemPrompt: AgentSystem,
   toolCount: number,
   preserveSourceMessageIds: readonly string[] | undefined,
+  logContext: { runId: string; agentId: string },
 ): Message[] {
   const systemText = typeof systemPrompt === "string"
     ? systemPrompt
     : flattenSystemInstructions(systemPrompt);
-  return convertProviderMessagesToAgentRuntimeMessages(
-    compactForStep(
-      convertRuntimeMessagesToProviderMessagesWithSource(messages),
-      estimateOverhead(systemText, toolCount),
-      {
-        historicalToolInputRetention: { preserveSourceMessageIds },
-      },
-    ),
-  ) as Message[];
-}
-
-function isTrustedHostedPolicyMetadataRole(
-  role: RuntimeRunAgentInput["messages"][number]["role"] | Message["role"],
-): role is "assistant" | "tool" {
-  return role === "assistant" || role === "tool";
-}
-
-function restoreTrustedHostedPolicyMetadataFromAgUiMessages(
-  runtimeMessages: readonly Message[],
-  sourceMessages: RuntimeRunAgentInput["messages"],
-  trustedSourceMessageIds: readonly string[] | undefined,
-): Message[] {
-  if (!trustedSourceMessageIds || trustedSourceMessageIds.length === 0) {
-    return [...runtimeMessages];
-  }
-  const trustedSourceIds = createPrivateMap<string, true>();
-  for (let index = 0; index < trustedSourceMessageIds.length; index++) {
-    if (!Object.hasOwn(trustedSourceMessageIds, index)) continue;
-    const messageId = trustedSourceMessageIds[index];
-    if (typeof messageId === "string") trustedSourceIds.set(messageId, true);
-  }
-  const sourceById = createPrivateMap<string, RuntimeRunAgentInput["messages"][number] | null>();
-  for (let index = 0; index < sourceMessages.length; index++) {
-    if (!Object.hasOwn(sourceMessages, index)) continue;
-    const message = sourceMessages[index]!;
-    if (!message.id || !trustedSourceIds.has(message.id)) continue;
-    if (sourceById.has(message.id) || !isTrustedHostedPolicyMetadataRole(message.role)) {
-      sourceById.set(message.id, null);
-    } else {
-      sourceById.set(message.id, message);
-    }
-  }
-
-  const restoredMessages: Message[] = [];
-  for (let index = 0; index < runtimeMessages.length; index++) {
-    if (!Object.hasOwn(runtimeMessages, index)) continue;
-    const message = runtimeMessages[index]!;
-    const sourceMessage = sourceById.get(message.id);
-    const restoredMessage = message.role === "tool"
-      ? inheritTrustedPlatformPolicyToolResultMetadata(message, (id) => sourceById.get(id))
-      : sourceMessage && message.role === sourceMessage.role &&
-          isTrustedHostedPolicyMetadataRole(message.role)
-      ? inheritTrustedPlatformPolicyMessageMetadata(sourceMessage, message)
-      : message;
-    restoredMessages[restoredMessages.length] = sourceMessage
-      ? inheritTrustedHostedHistorySourceIdentity(sourceMessage, restoredMessage)
-      : restoredMessage;
-  }
-  return restoredMessages;
-}
-
-function restoreTrustedHostedPolicyForInternalRuntimeMessages(
-  runtimeMessages: readonly Message[],
-  sourceMessages: RuntimeRunAgentInput["messages"],
-  trustedSourceMessageIds: readonly string[] | undefined,
-): Message[] {
-  const trustedRuntimeMessages = restoreTrustedHostedPolicyMetadataFromAgUiMessages(
-    runtimeMessages,
-    sourceMessages,
-    trustedSourceMessageIds,
+  const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+  const compacted = compactForStep(
+    convertRuntimeMessagesToProviderMessagesWithSource(messages),
+    estimateOverhead(systemText, toolCount),
+    {
+      historicalToolInputRetention: { preserveSourceMessageIds, outputDiagnostics },
+    },
   );
-  restoreTrustedHostedPlatformPolicyResultsFromServerHistory(trustedRuntimeMessages, {
-    trustedMessageIds: trustedSourceMessageIds,
-    sourceMessages,
-  });
-  return trustedRuntimeMessages;
+  if (outputDiagnostics.length > 0) {
+    logger.debug("Internal agent historical tool outputs compacted", {
+      ...logContext,
+      toolOutputCompactions: outputDiagnostics,
+    });
+  }
+  return convertProviderMessagesToAgentRuntimeMessages(compacted) as Message[];
 }
 
 /**
@@ -1178,6 +1354,7 @@ function restoreTrustedHostedPolicyForInternalRuntimeMessages(
  */
 function createModelCallContextRelay(
   timing: Parameters<typeof createTimedAgentRunEventSink>[1],
+  persist?: AgentRunEventSink,
 ): {
   sink: AgentRunEventSink;
   attach: (emit: (event: AgentRunEvent) => void) => void;
@@ -1186,8 +1363,18 @@ function createModelCallContextRelay(
   let emit: ((event: AgentRunEvent) => void) | undefined;
   return {
     sink: createTimedAgentRunEventSink((event) => {
-      if (emit) emit(event);
-      else buffered.push(event);
+      const forward = () => {
+        if (emit) emit(event);
+        else buffered.push(event);
+      };
+      if (!persist) {
+        forward();
+        return;
+      }
+      return chainPrivatePromise(resolvePrivatePromise(), () => persist(event)).then((receipt) => {
+        forward();
+        return receipt;
+      });
     }, timing),
     attach: (next) => {
       emit = next;
@@ -1216,6 +1403,7 @@ function createProviderReplayCheckpointRelay(): {
     invokeAgentToolCalls?: ProviderReplayInvokeAgentToolCall[],
   ) => Promise<void>;
   fail: (failure?: ProviderReplayTurnFailure) => Promise<void>;
+  endInput: () => void;
   takeCompletedTurn: () => Promise<ProviderReplayPrivateFrame[]>;
   hasCompletedTurn: () => boolean;
 } {
@@ -1225,6 +1413,7 @@ function createProviderReplayCheckpointRelay(): {
     | undefined;
   let rejectPending: ((error: Error) => void) | undefined;
   let terminalError: ProviderReplayTurnError | undefined;
+  let inputEnded = false;
 
   const takeReadyTurn = (): ProviderReplayPrivateFrame[] | undefined => {
     for (let index = 0; index < buffered.length; index++) {
@@ -1279,10 +1468,24 @@ function createProviderReplayCheckpointRelay(): {
       rejectPending = undefined;
       reject?.(terminalError);
     },
+    endInput: () => {
+      inputEnded = true;
+      if (rejectPending) {
+        const reject = rejectPending;
+        resolvePending = undefined;
+        rejectPending = undefined;
+        reject(new Error("Runtime stream ended before its provider replay boundary"));
+      }
+    },
     takeCompletedTurn: () => {
       if (terminalError) return Promise.reject(terminalError);
       const frames = takeReadyTurn();
       if (frames) return Promise.resolve(frames);
+      if (inputEnded) {
+        return Promise.reject(
+          new Error("Runtime stream ended before its provider replay boundary"),
+        );
+      }
       if (resolvePending) {
         return Promise.reject(new Error("Provider replay turn boundary already has a waiter"));
       }
@@ -1304,6 +1507,7 @@ export async function createRuntimeAgentStreamResponse(
   agent: Agent,
   deps: RuntimeAgentStreamExecutionDeps,
 ): Promise<Response> {
+  const revokeHostedKnowledge = captureHostedKnowledgeRevocation();
   logger.info("Starting internal agent runtime stream", {
     runId: input.runId,
     threadId: input.threadId,
@@ -1312,11 +1516,76 @@ export async function createRuntimeAgentStreamResponse(
     toolCount: input.tools.length,
     contextCount: input.context.length,
   });
-  const abortSignal = deps.sessionManager.startRun({
+  const projectWriter = getProjectEventWriter(input);
+  const managedClaims = getManagedRecoveryInputClaims(input);
+  const managedRecovery = managedClaims
+    ? takeManagedRecoveryRunSession(input) ?? await deps.sessionManager.startManagedRecoveryRun({
+      runId: input.runId,
+      threadId: input.threadId,
+      servingIdentity: deps.servingIdentity,
+      claims: managedClaims,
+    })
+    : undefined;
+  const abortSignal = managedRecovery?.signal ?? deps.sessionManager.startRun({
     runId: input.runId,
     threadId: input.threadId,
     servingIdentity: deps.servingIdentity,
   });
+  let recoveryLifetime: Awaited<ReturnType<typeof startManagedRecoveryLifetime>> | undefined;
+  // A tool declared with `approval` asks a checker through this run's input requests. Only a
+  // run the host bound to the project can hold them; any other run keeps failing closed.
+  const requestToolApproval = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
+      deps.projectAgentSandbox?.projectId && deps.projectAgentSandbox.apiUrl &&
+      deps.projectAgentSandbox.authToken
+    ? holdSessionWhileWaiting(
+      createInputRequestApprovalGate({
+        apiUrl: deps.projectAgentSandbox.apiUrl,
+        authToken: deps.projectAgentSandbox.authToken,
+        runId: deps.verifiedRunId,
+      }),
+      () => deps.sessionManager.holdRun(input.runId),
+    )
+    : undefined;
+  // The gate keys each decision by the call's occurrence, so a provider that reuses a call id in a
+  // later turn gets a new decision instead of the earlier one.
+  const withManagedOccurrences = <T>(operation: () => T): T =>
+    managedRecovery || projectWriter || requestToolApproval
+      ? runWithToolCallOccurrences(operation)
+      : operation();
+  try {
+    if (managedRecovery) {
+      if (!managedRecovery.writer) {
+        throw new Error("Managed recovery requires its private acknowledged writer");
+      }
+      if (managedRecovery.snapshot && !managedRecovery.snapshot.runtimeContinuation) {
+        throw new Error("Managed recovery requires acknowledged actual runtime continuation state");
+      }
+      managedRecovery.writer.bindSignal(abortSignal);
+      recoveryLifetime = managedRecovery.lifetime;
+      await recoveryLifetime.assertCurrent();
+    }
+  } catch (error) {
+    revokeHostedKnowledge();
+    deps.sessionManager.failRun(input.runId, abortSignal);
+    managedRecovery?.settle();
+    projectWriter?.close();
+    throw error;
+  }
+  projectWriter?.bindSignal(abortSignal);
+  const drainAndCloseProjectWriter = async () => {
+    if (!projectWriter) return;
+    try {
+      await projectWriter.flush();
+    } catch (error) {
+      logger.warn("Project event writer flush failed before close", {
+        runId: input.runId,
+        agentId: agent.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      projectWriter.close();
+    }
+  };
   const manualPause = runtimeManualPauseCapabilities.get(input);
   let settledStop: (outcome?: RunStopSettlement) => void;
   try {
@@ -1328,13 +1597,19 @@ export async function createRuntimeAgentStreamResponse(
           new Error("Internal agent stop requested"),
         );
       }
-      deps.sessionManager.cancelRun(input.runId);
+      deps.sessionManager.cancelRun(input.runId, abortSignal);
     });
   } catch (error) {
-    deps.sessionManager.failRun(input.runId);
+    revokeHostedKnowledge();
+    revokePlatformDependencyOwner(input);
+    deps.sessionManager.failRun(input.runId, abortSignal);
+    recoveryLifetime?.stop();
+    managedRecovery?.settle();
+    projectWriter?.close();
     throw error;
   }
   let producerCompletion: Promise<void> | undefined;
+  let runtimeInvocationStarted = false;
 
   let completedResponse: AgentResponse | null = null;
   // Running usage total, updated after every model call. A run that dies mid-stream
@@ -1362,12 +1637,19 @@ export async function createRuntimeAgentStreamResponse(
   let runtimeStream: ReadableStream<Uint8Array>;
   let closeSandbox = createIdempotentAsyncCleanup();
   const timing = createAgentRunEventTimingAnchor();
-  const modelCallContextRelay = createModelCallContextRelay(timing);
+  const modelCallContextRelay = createModelCallContextRelay(
+    timing,
+    managedRecovery?.writer?.persistRunEvent ?? projectWriter?.persistRunEvent,
+  );
+  if (deps.canonicalRunId) bindRunIdentity(modelCallContextRelay.sink, deps.canonicalRunId);
   const providerReplayCheckpointRelay = createProviderReplayCheckpointRelay();
+  let sourceObservationFrames: readonly string[] = [];
   let shouldEmitProviderReplayCheckpoints = false;
   let childRunToolNames = new Set<string>();
   let controlPlaneInvokeAgentToolNames = new Set<ProviderReplayInvokeAgentToolName>();
+  let delegatedChildRuns: DelegatedChildRunScope | undefined;
   try {
+    projectWriter?.bindObservationSink(modelCallContextRelay.sink);
     const executionModel = getAgentExecutionConfig(agent.config).model ??
       resolveConfiguredAgentModel();
     const forwardedAllowedRemoteToolNames = getAllowedRemoteToolNames(input.forwardedProps);
@@ -1375,13 +1657,20 @@ export async function createRuntimeAgentStreamResponse(
     const sourceRemoteFilterBase = Object.hasOwn(agent.config, "__vfAllowedRemoteTools")
       ? sourceAllowedRemoteToolNames
       : undefined;
-    const grantedRemoteToolNames = forwardedAllowedRemoteToolNames === undefined
+    const grantedRemoteToolNames = agent.config.tools === false
+      ? []
+      : forwardedAllowedRemoteToolNames === undefined
       ? sourceRemoteFilterBase
       : mergeRemoteToolNames(
         sourceAllowedRemoteToolNames,
         forwardedAllowedRemoteToolNames,
       );
-    const runtimeToolAllowlist = getRuntimeToolAllowlist(input.forwardedProps);
+    const requestedToolAllowlist = getRuntimeToolAllowlist(input.forwardedProps);
+    const runtimeToolAllowlist = resolveRuntimeToolAllowlist(
+      requestedToolAllowlist,
+      agent.config.tools,
+      sourceAllowedRemoteToolNames,
+    );
     if (runtimeToolAllowlist === null && forwardedAllowedRemoteToolNames !== undefined) {
       logger.debug(
         "runtimeOverrides.allowedTools is additive on internal runs; use runtimeOverrides.toolAllowlist to restrict the run tool surface",
@@ -1405,11 +1694,19 @@ export async function createRuntimeAgentStreamResponse(
     // declared remote-source surface and intersect with that. A bare allowlist
     // entry can narrow actual remote sources, but never becomes an implicit
     // project-scoped integration grant (#2768).
-    const remoteFallbackBase = runtimeToolAllowlist !== null &&
+    const declaredRemoteSourceTools = runtimeToolAllowlist !== null &&
         grantedRemoteToolNames === undefined &&
         sourceRemoteFilterBase === undefined
       ? await getDeclaredRemoteSourceToolNames({ agent, runInput: input, deps })
       : undefined;
+    const remoteFallbackBase = declaredRemoteSourceTools?.toolNames;
+    if (runtimeToolAllowlist !== null && requestedToolAllowlist !== null) {
+      admitListedRenamedPlatformTools(
+        runtimeToolAllowlist,
+        requestedToolAllowlist,
+        declaredRemoteSourceTools?.platformToolNames ?? [],
+      );
+    }
     const runtimeAllowedRemoteToolNames = runtimeToolAllowlist === null
       ? grantedRemoteToolNames
       : (grantedRemoteToolNames ?? sourceRemoteFilterBase ?? remoteFallbackBase ?? []).filter(
@@ -1493,16 +1790,30 @@ export async function createRuntimeAgentStreamResponse(
         ]),
       ].sort(compareStrings),
       {
-        model: executionModel,
+        ...await resolveRunToolSchemaTarget(
+          executionModel,
+          getRuntimeInferenceCredential(input),
+          abortSignal,
+        ),
         requiredToolNames: localToolNames,
       },
     );
     const runtimeContext = {
       threadId: input.threadId,
       runId: input.runId,
+      ...(deps.projectAgentSandbox?.projectId
+        ? { projectId: deps.projectAgentSandbox.projectId }
+        : {}),
+      ...(deps.runIdBindsToolAuthorization === true && deps.projectAgentSandbox?.projectId
+        ? { runIdBindsToolAuthorization: true }
+        : {}),
       ...(deps.projectAgentSandbox?.authToken
         ? { authToken: deps.projectAgentSandbox.authToken }
         : {}),
+      ...(requestToolApproval ? { requestToolApproval } : {}),
+      ...(deps.projectAgentSandbox === undefined
+        ? {}
+        : { branch: deps.projectAgentSandbox.branchId }),
       ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
       ...(input.state !== undefined ? { state: input.state } : {}),
       context: input.context,
@@ -1512,14 +1823,33 @@ export async function createRuntimeAgentStreamResponse(
       resolveAgentSystem(agent.config.system, undefined),
     );
     const effectiveAgentSystem = getEffectiveAgentSystem(agent);
-    const resolveSystemPrompt = async (providerOptionKey?: string) => {
-      const authoredSystem = await authoredSystemPromise;
-      const resolvedBaseSystem = await resolveAgentSystemFromResolvedBase(
+    // The base system renders one environment context, and a later block for
+    // the same name is skipped. So when a run forwards an eval context and also
+    // carries Studio's context item, Studio's value is the one rendered.
+    const forwardedEvalEnvironmentContext = readForwardedEvalEnvironmentContext(
+      input.forwardedProps,
+    );
+    const evalEnvironmentContext = forwardedEvalEnvironmentContext === undefined
+      ? undefined
+      : getInternalAgentStudioRunContext(input.context).environmentContext ??
+        forwardedEvalEnvironmentContext;
+    const resolveBaseSystem = async (providerOptionKey?: string) =>
+      resolveAgentSystemFromResolvedBase(
         effectiveAgentSystem,
-        authoredSystem,
+        await authoredSystemPromise,
         providerOptionKey,
         { preserveRuntimeContextMarker: true },
       );
+    const resolveSystemPrompt = async (providerOptionKey?: string) => {
+      // An eval's environment context replaces the agent's configured one, as
+      // it does in a local eval. Studio's own context item keeps its precedence.
+      const resolvedBaseSystem = evalEnvironmentContext === undefined
+        ? await resolveBaseSystem(providerOptionKey)
+        : await runWithEvalEnvironmentContext(
+          agent.id,
+          evalEnvironmentContext,
+          () => resolveBaseSystem(providerOptionKey),
+        );
       return composeInternalAgentRunSystemPrompt({
         agent: { ...agent, config: { ...agent.config, model: executionModel } },
         resolvedBaseSystem,
@@ -1531,7 +1861,14 @@ export async function createRuntimeAgentStreamResponse(
       });
     };
     const systemPrompt = await resolveSystemPrompt();
-    const providerReplayCheckpoints = deps.providerReplayCheckpoints ?? [];
+    const providerReplayCheckpoints = managedRecovery?.snapshot
+      ? [
+        ...(managedRecovery.snapshot.initialHistoryProviderReplayCheckpoints ?? []),
+        ...managedRecovery.snapshot.modelTurns.flatMap((turn) =>
+          turn.providerReplayCheckpoint ? [turn.providerReplayCheckpoint] : []
+        ),
+      ]
+      : deps.providerReplayCheckpoints ?? [];
     if (deps.providerReplayCheckpointEmissionEnabled === true && !input.messageId) {
       throw new Error(
         "Provider replay checkpoint emission requires a runtime message identity",
@@ -1542,7 +1879,10 @@ export async function createRuntimeAgentStreamResponse(
         (deps.providerReplayCheckpointEmissionEnabled === true ||
           providerReplayCheckpoints.some((checkpoint) => checkpoint.messageId === input.messageId)),
     );
-    if (shouldEmitProviderReplayCheckpoints && !deps.persistProviderReplayCheckpoint) {
+    if (
+      shouldEmitProviderReplayCheckpoints && !managedRecovery?.writer &&
+      !deps.persistProviderReplayCheckpoint
+    ) {
       throw DURABLE_RUN_EVENT_PERSISTENCE_FAILED.create({
         detail:
           "A trusted run-event append token is required to persist a private provider replay checkpoint",
@@ -1555,6 +1895,11 @@ export async function createRuntimeAgentStreamResponse(
         model: executionModel,
         system: createProviderAwareAgentSystemResolver(resolveSystemPrompt),
         tools: mergedTools,
+        // Default MCP exposure follows the authored selection, not the merged map.
+        __vfAuthoredTools: agent.config.tools,
+        ...(managedRecovery?.snapshot
+          ? { __vfToolExposureCheckpoint: managedRecovery.snapshot.toolExposureCheckpoint }
+          : {}),
         ...(Array.isArray(agent.config.providerTools) ? { providerTools: providerToolNames } : {}),
         ...(allowedRemoteToolNames !== undefined
           ? { __vfAllowedRemoteTools: allowedRemoteToolNames }
@@ -1569,7 +1914,9 @@ export async function createRuntimeAgentStreamResponse(
           ? {
             __vfProviderReplayCheckpointMessageId: input.messageId,
             __vfPersistProviderReplayCheckpoint: (checkpoint: ProviderReplayCheckpoint) =>
-              deps.persistProviderReplayCheckpoint!(checkpoint, abortSignal),
+              managedRecovery?.writer
+                ? managedRecovery.writer.persistProviderReplayCheckpoint(checkpoint)
+                : deps.persistProviderReplayCheckpoint!(checkpoint, abortSignal),
             __vfProviderReplayCheckpointPersistenceRequired: true,
           }
           : {}),
@@ -1584,7 +1931,19 @@ export async function createRuntimeAgentStreamResponse(
           : {}),
       },
     };
+    sourceObservationFrames = prepareSourceObservationFrames(input, runtimeAgent.config);
     const inferenceAuthToken = getRuntimeInferenceCredential(input);
+    const childRunAuthority = runtimeChildRunAuthorities.get(input);
+    // A host-bound run never executes a delegated agent inside itself: each delegate
+    // call becomes a child run with its own model access, or is refused. The scope is
+    // entered around stream(), where the framework runtime dispatches its tools; an
+    // injected runtime that dispatches tools from pull() is outside it.
+    const childRuns = inferenceAuthToken || childRunAuthority
+      ? createDelegatedChildRunScope(childRunAuthority, abortSignal)
+      : undefined;
+    delegatedChildRuns = childRuns;
+    const withDelegatedChildRuns = <T>(operation: () => Promise<T>): Promise<T> =>
+      childRuns ? childRuns.run(operation) : operation();
     const runtimeOverride = deps.createRuntime?.(runtimeAgent, mergedTools);
     const runtimeDispatch = runtimeOverride
       ? { kind: "override" as const, runtime: runtimeOverride }
@@ -1592,10 +1951,19 @@ export async function createRuntimeAgentStreamResponse(
         kind: "framework" as const,
         runtime: new AgentRuntime(runtimeAgent.id, runtimeAgent.config, {
           manualPause,
+          ...(managedRecovery?.writer
+            ? {
+              persistRecoveryBoundary: managedRecovery.writer.persistBoundary,
+              ...(managedRecovery.snapshot?.runtimeContinuation
+                ? { recoveryContinuation: managedRecovery.snapshot.runtimeContinuation }
+                : {}),
+            }
+            : {}),
           onStreamCompletion: (completion) => {
             producerCompletion = completion;
           },
           ...(input.resumeToolCall ? { resumeToolCall: input.resumeToolCall } : {}),
+          ...readRunStepCounts(runtimeAgent.config, input.forwardedProps),
           ...(inferenceAuthToken
             ? {
               // This server surface has no AgentServiceConfig object to thread through, so the
@@ -1608,43 +1976,65 @@ export async function createRuntimeAgentStreamResponse(
             : {}),
         }),
       };
-    const runtimeMessages = restoreTrustedHostedPolicyForInternalRuntimeMessages(
-      compactRuntimeMessagesForStream(
-        normalizeAgUiRuntimeMessages(input.messages),
-        systemPrompt,
-        runtimeToolNames.length,
+    const runtimeMessages = managedRecovery?.snapshot
+      ? managedRecovery.snapshot.messages
+      : restoreTrustedHostedRuntimeHistory(
+        compactRuntimeMessagesForStream(
+          normalizeAgUiRuntimeMessages(input.messages),
+          systemPrompt,
+          runtimeToolNames.length,
+          input.serverResolvedTrustedHostedHistoryMessageIds,
+          { runId: input.runId, agentId: agent.id },
+        ),
+        input.messages,
         input.serverResolvedTrustedHostedHistoryMessageIds,
-      ),
-      input.messages,
-      input.serverResolvedTrustedHostedHistoryMessageIds,
-    );
+      );
     const maxOutputTokens = getForwardedMaxOutputTokens(input.forwardedProps);
-    const candidateRuntimeStream = await runWithMandatoryRunEventSink(
-      modelCallContextRelay.sink,
+    if (managedRecovery) await managedRecovery.owner.assertCurrentOwnership();
+    const candidateRuntimeStream = await runWithExecutionOwnershipGuard(
+      recoveryLifetime?.assertCurrent,
       () =>
-        runtimeDispatch.kind === "override"
-          ? runtimeDispatch.runtime.stream(
-            runtimeMessages,
-            runtimeContext,
-            {
-              ...runtimeStreamCallbacks,
-              onStreamCompletion: (completion) => {
-                producerCompletion = completion;
-              },
-            },
-            undefined,
-            maxOutputTokens,
-            abortSignal,
-          )
-          : streamWithAgentRuntimeDispatch(
-            runtimeDispatch.runtime,
-            runtimeMessages,
-            runtimeContext,
-            runtimeStreamCallbacks,
-            undefined,
-            maxOutputTokens,
-            abortSignal,
-          ),
+        runWithRecoveryToolExecutionPolicy(
+          managedRecovery?.writer?.executeTool ?? projectWriter?.executeTool,
+          () =>
+            withManagedOccurrences(() =>
+              runWithPlatformDependencyOwner(
+                input,
+                () =>
+                  runWithMandatoryRunEventSink(
+                    modelCallContextRelay.sink,
+                    () => {
+                      runtimeInvocationStarted = true;
+                      return withDelegatedChildRuns(() =>
+                        runtimeDispatch.kind === "override"
+                          ? runtimeDispatch.runtime.stream(
+                            runtimeMessages,
+                            runtimeContext,
+                            {
+                              ...runtimeStreamCallbacks,
+                              onStreamCompletion: (completion) => {
+                                producerCompletion = completion;
+                              },
+                            },
+                            undefined,
+                            maxOutputTokens,
+                            abortSignal,
+                          )
+                          : streamWithAgentRuntimeDispatch(
+                            runtimeDispatch.runtime,
+                            runtimeMessages,
+                            runtimeContext,
+                            runtimeStreamCallbacks,
+                            undefined,
+                            maxOutputTokens,
+                            abortSignal,
+                          )
+                      );
+                    },
+                  ),
+              )
+            ),
+        ),
     );
     if (candidateRuntimeStream.locked) {
       throw new TypeError("Internal agent runtime returned a locked stream");
@@ -1656,11 +2046,31 @@ export async function createRuntimeAgentStreamResponse(
       agentId: agent.id,
     });
   } catch (error) {
-    deps.sessionManager.failRun(input.runId);
-    await closeSandbox().then(() => {
+    if (!runtimeInvocationStarted) recoveryLifetime?.stop();
+    delegatedChildRuns?.close();
+    revokeHostedKnowledge();
+    revokePlatformDependencyOwner(input);
+    deps.sessionManager.failRun(input.runId, abortSignal);
+    await observePrivatePromise(closeSandbox()).then(() => {
       if (producerCompletion) {
-        void producerCompletion.then(() => settledStop(), () => settledStop());
-      } else settledStop();
+        void observePrivatePromise(producerCompletion).then(() => {
+          recoveryLifetime?.stop();
+          settledStop();
+          managedRecovery?.settle();
+          projectWriter?.close();
+        }, () => {
+          recoveryLifetime?.stop();
+          settledStop();
+          managedRecovery?.settle();
+          projectWriter?.close();
+        });
+      } else {
+        settledStop();
+        // Before runtime invocation there can be no hidden producer. Once invoked,
+        // a missing completion callback is ambiguous and cannot authorize replacement.
+        if (!runtimeInvocationStarted) managedRecovery?.settle();
+        projectWriter?.close();
+      }
     }).catch((cleanupError) => {
       logger.warn("Internal agent runtime sandbox cleanup failed after setup error", {
         runId: input.runId,
@@ -1704,6 +2114,7 @@ export async function createRuntimeAgentStreamResponse(
             "Internal agent runtime stream stopped before EOF",
           );
           let readerCancellation: Promise<void> | undefined;
+          let readerCancellationCompleted = false;
           const runOutcome = createRunOutcomeTracker(childRunToolNames);
           let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
           stopHeartbeat = () => {
@@ -1753,7 +2164,13 @@ export async function createRuntimeAgentStreamResponse(
             deps.sessionManager.prepareForToolResult(input.runId, toolCallId);
           };
 
+          let presentationTail = resolvePrivatePromise();
+          let presentationFailure: { error: unknown } | undefined;
+          let presentationStopped = false;
+          let pendingPresentationEvents = 0;
+          let pendingPresentationBytes = 0;
           const throwIfAborted = () => {
+            if (presentationFailure) throw presentationFailure.error;
             if (aborted || abortSignal.aborted) {
               throw new AgentRunCancelledError();
             }
@@ -1763,7 +2180,9 @@ export async function createRuntimeAgentStreamResponse(
             if (readerReachedEof) {
               return Promise.resolve();
             }
-            readerCancellation ??= reader.cancel(reason).catch((error) => {
+            readerCancellation ??= chainPrivatePromise(reader.cancel(reason), () => {
+              readerCancellationCompleted = true;
+            }, (error) => {
               logger.debug(
                 "Internal agent runtime reader cancellation failed during cleanup",
                 {
@@ -1778,6 +2197,9 @@ export async function createRuntimeAgentStreamResponse(
           };
 
           const abortHandler = () => {
+            delegatedChildRuns?.close();
+            revokeHostedKnowledge();
+            revokePlatformDependencyOwner(input);
             if (aborted) {
               return;
             }
@@ -1805,6 +2227,14 @@ export async function createRuntimeAgentStreamResponse(
             });
             // Replays whatever the first model call already produced, then
             // forwards later steps as they happen. RunStarted stays first.
+            for (let frameIndex = 0; frameIndex < sourceObservationFrames.length; frameIndex++) {
+              const frame = sourceObservationFrames[frameIndex];
+              controller.enqueue(
+                IntrinsicReflectApply(IntrinsicTextEncoderEncode, providerReplayEncoder, [
+                  `event: ${SOURCE_SNAPSHOT_SSE_EVENT_NAME}\ndata: ${frame}\n\n`,
+                ]),
+              );
+            }
             modelCallContextRelay.attach((event) =>
               enqueueIfAttached(MODEL_CALL_CONTEXT_SSE_EVENT_NAME, event)
             );
@@ -1854,10 +2284,12 @@ export async function createRuntimeAgentStreamResponse(
               }
               providerReplayStepOpen = false;
             };
-            const emitMappedEvent = async (mappedEvent: {
-              event: string;
-              payload: Record<string, unknown>;
-            }) => {
+            const presentMappedEvent = async (
+              mappedEvent: {
+                event: string;
+                payload: Record<string, unknown>;
+              },
+            ) => {
               if (mappedEvent.event === "StepStarted") {
                 await flushProviderReplayTurn();
                 providerReplayStepOpen = shouldEmitProviderReplayCheckpoints;
@@ -1882,6 +2314,58 @@ export async function createRuntimeAgentStreamResponse(
               runOutcome.observe(mappedEvent.event, mappedEvent.payload);
               enqueueIfAttached(mappedEvent.event, mappedEvent.payload);
             };
+            const emitMappedEvent = async (
+              mappedEvent: { event: string; payload: Record<string, unknown> },
+              occurrenceId?: string,
+              observedToolResult = false,
+            ) => {
+              // Native recovery waits for every local admission before executing
+              // a prefix skill. Replay completion can itself depend on that skill.
+              // Persist while the ordered client presenter waits for replay so
+              // reading the remaining admissions cannot form a circular wait.
+              if (mappedEvent.event === "RunError") {
+                await providerReplayCheckpointRelay.fail();
+              }
+              await (managedRecovery?.writer ?? projectWriter)?.appendMappedEvent(
+                mappedEvent,
+                occurrenceId,
+                observedToolResult,
+              );
+              if (!managedRecovery?.writer || !shouldEmitProviderReplayCheckpoints) {
+                await presentMappedEvent(mappedEvent);
+                return;
+              }
+              throwIfAborted();
+              const bytes = privateByteLength(encodePrivateText(privateJsonStringify(
+                mappedEvent,
+                null,
+                undefined,
+                MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
+              )));
+              // Bound both pending promise nodes and retained payloads. Normal
+              // reading remains backpressured by each authenticated append.
+              if (
+                pendingPresentationEvents >= 4096 ||
+                pendingPresentationBytes + bytes > MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES
+              ) {
+                throw new Error("Managed recovery client presentation exceeds its bound");
+              }
+              pendingPresentationEvents++;
+              pendingPresentationBytes += bytes;
+              const operation = presentationTail.then(async () => {
+                if (!presentationStopped) await presentMappedEvent(mappedEvent);
+              }).finally(() => {
+                pendingPresentationEvents--;
+                pendingPresentationBytes -= bytes;
+              });
+              presentationTail = operation.catch((error) => {
+                presentationFailure ??= { error };
+                presentationStopped = true;
+                void providerReplayCheckpointRelay.fail();
+                deps.sessionManager.cancelRun(input.runId, abortSignal);
+                void cancelReaderOnce(error);
+              });
+            };
             heartbeatTimer = setInterval(
               enqueueHeartbeatIfAttached,
               INTERNAL_AGENT_RUNTIME_HEARTBEAT_INTERVAL_MS,
@@ -1893,9 +2377,23 @@ export async function createRuntimeAgentStreamResponse(
               // A runtime that dispatches later model calls from its pull()
               // rather than from a continuation of stream() needs the sink in
               // scope on the read that triggers the pull.
-              const { done, value } = await runWithMandatoryRunEventSink(
-                modelCallContextRelay.sink,
-                () => reader.read(),
+              const { done, value } = await runWithExecutionOwnershipGuard(
+                recoveryLifetime?.assertCurrent,
+                () =>
+                  runWithRecoveryToolExecutionPolicy(
+                    managedRecovery?.writer?.executeTool ?? projectWriter?.executeTool,
+                    () =>
+                      withManagedOccurrences(() =>
+                        runWithPlatformDependencyOwner(
+                          input,
+                          () =>
+                            runWithMandatoryRunEventSink(
+                              modelCallContextRelay.sink,
+                              () => reader.read(),
+                            ),
+                        )
+                      ),
+                  ),
               );
               throwIfAborted();
 
@@ -1915,7 +2413,15 @@ export async function createRuntimeAgentStreamResponse(
 
               for (const event of parsed.events) {
                 for (const mappedEvent of mapRuntimeEventToAgUi(state, event)) {
-                  await emitMappedEvent(mappedEvent);
+                  await emitMappedEvent(
+                    mappedEvent,
+                    mappedEvent.event === "ToolCallStart" &&
+                      typeof event.privateToolCallOccurrenceId === "string"
+                      ? event.privateToolCallOccurrenceId
+                      : undefined,
+                    mappedEvent.event === "ToolCallStart" &&
+                      event.privateObservedToolResult === true,
+                  );
                 }
               }
             }
@@ -1925,10 +2431,20 @@ export async function createRuntimeAgentStreamResponse(
             const trailingEvents = parseSseJsonEvents(`${remainder}\n\n`);
             for (const event of trailingEvents.events) {
               for (const mappedEvent of mapRuntimeEventToAgUi(state, event)) {
-                await emitMappedEvent(mappedEvent);
+                await emitMappedEvent(
+                  mappedEvent,
+                  mappedEvent.event === "ToolCallStart" &&
+                    typeof event.privateToolCallOccurrenceId === "string"
+                    ? event.privateToolCallOccurrenceId
+                    : undefined,
+                  mappedEvent.event === "ToolCallStart" && event.privateObservedToolResult === true,
+                );
               }
             }
+            await projectWriter?.flush();
 
+            providerReplayCheckpointRelay.endInput();
+            await presentationTail;
             throwIfAborted();
             await flushProviderReplayTurn();
             while (providerReplayCheckpointRelay.hasCompletedTurn()) {
@@ -1952,9 +2468,11 @@ export async function createRuntimeAgentStreamResponse(
               ? runOutcome.terminalErrorCode() ?? "AgentRunTerminalError"
               : undefined;
             if (state.sawTerminalError) {
-              deps.sessionManager.failRun(input.runId);
+              revokeHostedKnowledge();
+              deps.sessionManager.failRun(input.runId, abortSignal);
             } else {
-              deps.sessionManager.completeRun(input.runId);
+              revokeHostedKnowledge();
+              deps.sessionManager.completeRun(input.runId, abortSignal);
             }
             setSpanAttributes(runSpan, {
               ...buildInternalAgentRunTraceAttributes({
@@ -2004,11 +2522,12 @@ export async function createRuntimeAgentStreamResponse(
             } else {
               logger.info("Internal agent runtime stream finalized", finalizedLogContext);
             }
-          } catch (error) {
+          } catch (caughtError) {
+            const error = presentationFailure ? presentationFailure.error : caughtError;
             if (manualPause) invalidateHostedAgentPauseSettlement(manualPause, error);
             readerExitReason = error;
             if (error instanceof AgentRunCancelledError) {
-              deps.sessionManager.cancelRun(input.runId);
+              deps.sessionManager.cancelRun(input.runId, abortSignal);
               setSpanAttributes(runSpan, {
                 ...buildInternalAgentRunTraceAttributes({
                   runInput: input,
@@ -2038,7 +2557,8 @@ export async function createRuntimeAgentStreamResponse(
                 message: error.message,
               });
             } else {
-              deps.sessionManager.failRun(input.runId);
+              revokeHostedKnowledge();
+              deps.sessionManager.failRun(input.runId, abortSignal);
               const errorMessage = error instanceof Error ? error.message : String(error);
               const runErrorCode = readProviderReplayTurnErrorCode(error) ?? "RUNTIME_ERROR";
               setSpanAttributes(runSpan, {
@@ -2074,6 +2594,12 @@ export async function createRuntimeAgentStreamResponse(
               });
             }
           } finally {
+            presentationStopped = true;
+            await providerReplayCheckpointRelay.fail();
+            await presentationTail;
+            delegatedChildRuns?.close();
+            revokeHostedKnowledge();
+            revokePlatformDependencyOwner(input);
             stopHeartbeat?.();
             stopHeartbeat = undefined;
             abortSignal.removeEventListener("abort", abortHandler);
@@ -2091,7 +2617,7 @@ export async function createRuntimeAgentStreamResponse(
               });
             }
             let sandboxClosed = false;
-            await closeSandbox().then(() => {
+            await observePrivatePromise(closeSandbox()).then(() => {
               sandboxClosed = true;
             }).catch((cleanupError) => {
               logger.warn("Internal agent runtime sandbox cleanup failed", {
@@ -2115,14 +2641,26 @@ export async function createRuntimeAgentStreamResponse(
               }
             }
             if (sandboxClosed && producerCompletion) {
-              void producerCompletion.then(async () => {
+              void observePrivatePromise(producerCompletion).then(async () => {
+                recoveryLifetime?.stop();
+                if (abortSignal.aborted) {
+                  deps.sessionManager.settleCancelledRun(input.runId, abortSignal);
+                }
                 settledStop();
+                managedRecovery?.settle();
+                await drainAndCloseProjectWriter();
                 if (manualPause) {
                   recordHostedAgentPauseFlush(manualPause, readerReachedEof);
                   await settleHostedAgentPause(manualPause);
                 }
-              }, (error) => {
+              }, async (error) => {
+                recoveryLifetime?.stop();
+                if (abortSignal.aborted) {
+                  deps.sessionManager.settleCancelledRun(input.runId, abortSignal);
+                }
                 settledStop();
+                managedRecovery?.settle();
+                await drainAndCloseProjectWriter();
                 if (manualPause) invalidateHostedAgentPauseSettlement(manualPause, error);
               }).catch((error) => {
                 logger.warn("Internal agent pause settlement failed", {
@@ -2131,8 +2669,18 @@ export async function createRuntimeAgentStreamResponse(
                 });
               });
             } else if (sandboxClosed) {
-              // A runtime override that never reported its producer gives no settlement
-              // evidence; retire the registration so it cannot answer stops forever.
+              if (readerReachedEof || readerCancellationCompleted) {
+                await drainAndCloseProjectWriter();
+              }
+              // Ordinary overrides can use the stream cancellation contract instead
+              // of the optional producer callback. Release capacity only after that
+              // cancellation joins; a managed replacement still requires its producer.
+              if (
+                !managedRecovery && abortSignal.aborted &&
+                (readerReachedEof || readerCancellationCompleted)
+              ) {
+                deps.sessionManager.settleCancelledRun(input.runId, abortSignal);
+              }
               settledStop("abandoned");
             }
           }
@@ -2161,6 +2709,8 @@ export async function createRuntimeAgentStreamResponse(
       });
     },
     cancel() {
+      revokeHostedKnowledge();
+      revokePlatformDependencyOwner(input);
       if (manualPause) {
         invalidateHostedAgentPauseSettlement(
           manualPause,
@@ -2173,7 +2723,7 @@ export async function createRuntimeAgentStreamResponse(
       const status = deps.sessionManager.getRunStatus(input.runId);
       const shouldCancelActiveRun = status !== null && status !== "waiting";
       if (shouldCancelActiveRun) {
-        deps.sessionManager.cancelRun(input.runId);
+        deps.sessionManager.cancelRun(input.runId, abortSignal);
       }
       logger.info("Internal agent runtime client detached", {
         runId: input.runId,
@@ -2192,6 +2742,9 @@ export async function createRuntimeAgentStreamResponse(
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
       Connection: "keep-alive",
+      ...((managedRecovery?.writer || projectWriter)
+        ? { "X-Veryfront-Run-Event-Persistence": "runtime-owned-v1" }
+        : {}),
       ...(shouldEmitProviderReplayCheckpoints ? { [PROVIDER_REPLAY_PROTOCOL_HEADER]: "1" } : {}),
     },
   });

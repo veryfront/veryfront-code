@@ -3,7 +3,7 @@ import type { CommandHelp } from "../../help/types.ts";
 export const devHelp: CommandHelp = {
   name: "dev",
   category: "development",
-  description: "Start development server with hot module replacement",
+  description: "Start local development with HMR; sync source when connected to Cloud",
   usage: "veryfront dev [options]",
   options: [
     {
@@ -16,8 +16,17 @@ export const devHelp: CommandHelp = {
       description: "Run a local project directory (defaults to the current directory)",
     },
     {
+      flag: "--env <name>",
+      description: "Shared Cloud environment for local execution (default: preview)",
+    },
+    {
       flag: "--no-hmr",
       description: "Disable hot module replacement",
+    },
+    {
+      flag: "--no-sync",
+      description:
+        "Start a linked project local-only, without source sync (also VERYFRONT_DEV_NO_SYNC=1)",
     },
     {
       flag: "--open",
@@ -30,7 +39,9 @@ export const devHelp: CommandHelp = {
     "veryfront dev --project ./my-app",
     "PORT=3001 veryfront dev",
     "veryfront dev --open",
+    "veryfront dev --env preview",
     "veryfront dev --no-hmr",
+    "veryfront dev --no-sync",
   ],
   notes: [
     "Port selection priority (highest to lowest):",
@@ -41,5 +52,11 @@ export const devHelp: CommandHelp = {
     "",
     "When the requested port is taken, the server falls forward to the next",
     "free port. Open the URL the CLI prints to reach the running server.",
+    "",
+    "A project linked to Veryfront Cloud pushes its local source at startup and",
+    "stops when the push conflicts with remote changes. Use --no-sync to start",
+    "local-only instead: nothing is pushed or pulled, the project, pull and push",
+    "shortcuts are off, and connected agent runs and the Studio link are",
+    "unavailable for that session. A stored login still serves model calls.",
   ],
 };

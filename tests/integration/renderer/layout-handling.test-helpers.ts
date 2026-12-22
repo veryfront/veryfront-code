@@ -79,8 +79,7 @@ export function applyLayoutsFunctionBodyForTest(
     cache?: LRUCache<string, unknown>;
     /**
      * Required on purpose. A default here would hide whichever mode the caller
-     * meant to exercise, which is how the dev TSX layout path lost its coverage
-     * (veryfront/veryfront-issue-inbox#555).
+     * meant to exercise, which is how the dev TSX layout path lost its coverage.
      */
     modes: RenderModes;
   },
@@ -112,8 +111,7 @@ export function applyLayoutsEsmForTest(
     cache?: LRUCache<string, unknown>;
     /**
      * Required on purpose. A default here would hide whichever mode the caller
-     * meant to exercise, which is how the dev TSX layout path lost its coverage
-     * (veryfront/veryfront-issue-inbox#555).
+     * meant to exercise, which is how the dev TSX layout path lost its coverage.
      */
     modes: RenderModes;
   },

@@ -9,10 +9,13 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { connectors } from "./_data.ts";
+import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "./limits.ts";
 import type { IntegrationToolMeta } from "./schema.ts";
 import {
   executeLocalIntegrationEndpoint as executeEndpoint,
   type ExecuteLocalIntegrationEndpointOptions,
+  executeLocalIntegrationJsonRequest,
   type LocalIntegrationEndpointTransport,
   type LocalIntegrationEndpointTransportRequest,
   snapshotLocalIntegrationEndpointArguments,
@@ -68,6 +71,113 @@ function executeLocalIntegrationEndpoint(
 }
 
 describe("local integration endpoint executor", () => {
+  it("keeps response headers out of fixed-origin JSON helper results", async () => {
+    const result = await executeLocalIntegrationJsonRequest({
+      url: "https://api.example.test/token",
+      allowedOrigin: "https://api.example.test",
+      method: "POST",
+      headers: {},
+      body: "{}",
+      connectorName: "example",
+      toolId: "token",
+      transport: () =>
+        Promise.resolve(Response.json({ ok: true }, {
+          headers: { Link: '<https://api.example.test/token?cursor=private>; rel="next"' },
+        })),
+    });
+    assertEquals(result, { status: 200, value: { ok: true } });
+  });
+
+  it("keeps Langfuse create_score as the REST API's single object", async () => {
+    const endpoint = connectors.find((c) => c.name === "langfuse")!.tools.find((t) =>
+      t.id === "langfuse__create_score"
+    )!.endpoint!;
+    await executeLocalIntegrationEndpoint({
+      endpoint: { ...endpoint, url: "https://cloud.langfuse.com/api/public/scores" },
+      args: { name: "accuracy", value: 1, traceId: "trace-test" },
+      authHeaders: {},
+      allowedOrigin: "https://cloud.langfuse.com",
+      transport: (request) => {
+        assertEquals(JSON.parse(request.init.body as string), {
+          name: "accuracy",
+          value: 1,
+          traceId: "trace-test",
+        });
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+  });
+
+  it("ignores undeclared, foreign, ambiguous and oversized Link cursors", async () => {
+    const url = "https://api.example.test/items";
+    for (
+      const [link, declared] of [
+        [`<${url}?cursor=next>; rel="next"`, false],
+        ['<https://other.example.test/items?cursor=next>; rel="next"', true],
+        [`<${url}/other?cursor=next>; rel="next"`, true],
+        [`<${url}?cursor=a&cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a>; rel="next", <${url}?cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a#fragment>; rel="next"`, true],
+        [`<${url}?cursor=${"x".repeat(8192)}>; rel="next"`, true],
+        [`<${url}?cursor=>; rel="next"`, true],
+        [`<${url}?cursor=prev>; rel="prev"`, true],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: declared ? { linkCursor: "cursor" } : undefined },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, [{ id: 1 }]);
+    }
+  });
+
+  it("preserves a declared Link cursor and follows it without first-page filters", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://harvest.greenhouse.io/v3/job_interview_stages",
+      params: {
+        jobId: { type: "string", in: "query", queryName: "job_ids", description: "Job" },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const requests: string[] = [];
+    const transport: LocalIntegrationEndpointTransport = (request) => {
+      requests.push(request.url.href);
+      return Promise.resolve(Response.json(
+        [{ id: requests.length }],
+        requests.length === 1
+          ? {
+            headers: {
+              Link:
+                '<https://harvest.greenhouse.io/v3/job_interview_stages?cursor=a%2Bb%3D>; rel="next"',
+            },
+          }
+          : {},
+      ));
+    };
+    const first = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { jobId: "42" },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(first, { data: [{ id: 1 }], cursor: "a+b=" });
+    const last = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { cursor: (first as { cursor: string }).cursor },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(last, [{ id: 2 }]);
+    assertEquals(requests, [endpoint.url + "?job_ids=42", endpoint.url + "?cursor=a%2Bb%3D"]);
+  });
+
   it(
     "builds a bounded REST request from catalog path, query, header, and body fields",
     async () => {
@@ -159,18 +269,30 @@ describe("local integration endpoint executor", () => {
   );
 
   it("returns null for a successful response with no representation", async () => {
-    const result = await executeLocalIntegrationEndpoint({
-      endpoint: endpoint({
-        method: "POST",
-        url: "https://api.example.test/items/item-1/pause",
-      }),
-      args: {},
-      authHeaders: {},
-      allowedOrigin: "https://api.example.test",
-      transport: () => Promise.resolve(new Response(null, { status: 204 })),
-    });
+    const execute = (status: number, requiresWrite?: boolean) =>
+      executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://api.example.test/items/item-1/pause",
+        }),
+        requiresWrite,
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(new Response(null, { status })),
+      });
 
-    assertEquals(result, null);
+    assertEquals(await execute(204), null);
+    // An accepted action, such as Microsoft Graph sendMail, has no body.
+    assertEquals(await execute(202), null);
+    // A 200 must still carry JSON. After a write the call still succeeded, so
+    // the missing body is reported as omitted rather than as a failure.
+    await assertRejects(() => execute(200, false));
+    assertEquals(await execute(200), {
+      success: true,
+      status: 200,
+      response_omitted: "unreadable",
+    });
   });
 
   it("supports passthrough JSON bodies and Microsoft Graph query formatting", async () => {
@@ -218,6 +340,35 @@ describe("local integration endpoint executor", () => {
     );
     assertEquals(requestBody, '{"nested":[true,3]}');
     assertEquals(result, { ok: true });
+  });
+
+  it("sends URL-encoded form bodies for form endpoints, such as Twilio Messages", async () => {
+    let requestBody: BodyInit | null | undefined;
+    let contentType: string | null = null;
+    await executeLocalIntegrationEndpoint({
+      endpoint: endpoint({
+        method: "POST",
+        url: "https://api.example.test/Messages.json",
+        contentType: "application/x-www-form-urlencoded",
+        body: {
+          To: { type: "string", description: "Recipient", required: true },
+          From: { type: "string", description: "Sender", required: true },
+          Body: { type: "string", description: "Text", required: true },
+          MediaUrl: { type: "string", description: "Media" },
+        },
+      }),
+      args: { To: "+14155550123", From: "+14155550100", Body: "Hi & bye" },
+      authHeaders: {},
+      allowedOrigin: "https://api.example.test",
+      transport: (request) => {
+        requestBody = request.init.body;
+        contentType = new Headers(request.init.headers).get("content-type");
+        return Promise.resolve(Response.json({ ok: true }));
+      },
+    });
+
+    assertEquals(requestBody, "To=%2B14155550123&From=%2B14155550100&Body=Hi+%26+bye");
+    assertEquals(contentType, "application/x-www-form-urlencoded");
   });
 
   it("sends a fixed body field as its catalog default even when the caller supplies another value", async () => {
@@ -673,6 +824,29 @@ describe("local integration endpoint executor", () => {
     assertEquals(error.slug, "local-integration-request-invalid");
   });
 
+  it("rejects a form body that only exceeds the request bound once percent-encoded", () => {
+    const formEndpoint = endpoint({
+      method: "POST",
+      url: "https://api.example.test/Messages.json",
+      contentType: "application/x-www-form-urlencoded",
+      body: {
+        a: { type: "string", description: "A", required: true },
+        b: { type: "string", description: "B", required: true },
+      },
+    });
+    // Each "&" encodes as "%26": two fields under the per-string cap fit as
+    // JSON (about 2 MiB) but encode to about 6 MiB, over the 4 MiB bound.
+    const chunk = "&".repeat(1024 * 1024 - 8);
+
+    const error = assertThrows(
+      () => snapshotLocalIntegrationEndpointArguments(formEndpoint, { a: chunk, b: chunk }),
+      VeryfrontError,
+    );
+
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+  });
+
   it("cancels a response rejected by its declared size", async () => {
     const response = new Response("{}", {
       headers: { "content-length": String(4 * 1024 * 1024 + 1) },
@@ -696,6 +870,152 @@ describe("local integration endpoint executor", () => {
     assertInstanceOf(error, VeryfrontError);
     assertEquals(error.slug, "local-integration-response-invalid");
     assertEquals(response.bodyUsed, true);
+  });
+
+  it("reports an oversized response to a successful write as succeeded, not failed", async () => {
+    const oversized = 4 * 1024 * 1024 + 1;
+    const fixtures = [
+      // Declared too large: rejected before any body is read.
+      () =>
+        new Response("{}", {
+          status: 201,
+          headers: { "content-length": String(oversized) },
+        }),
+      // Undeclared length: discovered while streaming.
+      () => new Response(`{"body":"${"x".repeat(oversized)}"}`, { status: 201 }),
+      // Under the byte limit, but over the JSON node bound.
+      () => Response.json({ items: new Array(100_001).fill(0) }, { status: 201 }),
+    ];
+
+    for (const fixture of fixtures) {
+      const response = fixture();
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://api.example.test/messages/message-1/move",
+          response: { transform: "id" },
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(response),
+      });
+
+      assertEquals(result, { success: true, status: 201, response_omitted: "too_large" });
+      assertEquals(response.bodyUsed, true);
+    }
+
+    // A body that cannot be read or parsed after a 2xx write is omitted the same way.
+    const unreadable = [
+      () => new Response("{not json", { status: 201 }),
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"id":'));
+              controller.error(new TypeError("connection reset"));
+            },
+          }),
+          { status: 201 },
+        ),
+    ];
+    for (const fixture of unreadable) {
+      assertEquals(
+        await executeLocalIntegrationEndpoint({
+          endpoint: endpoint({ method: "POST", url: "https://api.example.test/messages" }),
+          args: {},
+          authHeaders: {},
+          allowedOrigin: "https://api.example.test",
+          transport: () => Promise.resolve(fixture()),
+        }),
+        { success: true, status: 201, response_omitted: "unreadable" },
+      );
+    }
+
+    // A write body without the declared transform path is omitted too.
+    assertEquals(
+      await executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://api.example.test/tasks",
+          response: { transform: "data" },
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json({ id: "task-1" }, { status: 201 })),
+      }),
+      { success: true, status: 201, response_omitted: "unreadable" },
+    );
+
+    // A GET the catalog marks as a write, such as a credit-consuming lookup, is one too.
+    assertEquals(
+      await executeLocalIntegrationEndpoint({
+        endpoint: endpoint({ method: "GET", url: "https://api.example.test/enrich" }),
+        requiresWrite: true,
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(fixtures[1]!()),
+      }),
+      { success: true, status: 201, response_omitted: "too_large" },
+    );
+
+    // A read-only POST, such as a query, wrote nothing, so the limit still fails it.
+    const error = await assertRejects(
+      () =>
+        executeLocalIntegrationEndpoint({
+          endpoint: endpoint({ method: "POST", url: "https://api.example.test/query" }),
+          requiresWrite: false,
+          args: {},
+          authHeaders: {},
+          allowedOrigin: "https://api.example.test",
+          transport: () => Promise.resolve(fixtures[1]!()),
+        }),
+      VeryfrontError,
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-response-invalid");
+  });
+
+  it("keeps declared paging fields next to a transformed collection", async () => {
+    const execute = (outputFields?: Array<{ name: string }>) =>
+      executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "GET",
+          url: "https://api.example.test/mailFolders",
+          response: {
+            transform: "value",
+            ...(outputFields
+              ? {
+                historicalSummary: {
+                  collectionKeys: ["value"],
+                  collectionName: "folders",
+                  itemFields: [{ name: "id" }],
+                  outputFields,
+                  omitted: "provider fields",
+                },
+              }
+              : {}),
+          },
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () =>
+          Promise.resolve(Response.json({
+            "@odata.context": "https://api.example.test/$metadata#mailFolders",
+            "@odata.nextLink": "https://api.example.test/mailFolders?$skip=1",
+            value: [{ id: "folder-1" }],
+          })),
+      });
+
+    assertEquals(await execute([{ name: "@odata.nextLink" }, { name: "@odata.count" }]), {
+      value: [{ id: "folder-1" }],
+      "@odata.nextLink": "https://api.example.test/mailFolders?$skip=1",
+    });
+    // Without declared output fields the transform still selects only the collection.
+    assertEquals(await execute(), [{ id: "folder-1" }]);
   });
 
   it("enforces its deadline and propagates caller cancellation", async () => {
@@ -772,5 +1092,154 @@ describe("local integration endpoint executor", () => {
     assertInstanceOf(timeoutError, VeryfrontError);
     assertEquals(timeoutError.slug, "local-integration-request-failed");
     assertEquals(timeoutError.cause, undefined);
+  });
+});
+
+describe("Outlook attachment payloads", () => {
+  const graph = "https://graph.microsoft.com";
+  // Base64 of a synthetic attachment just under the 3 MB Graph inline limit.
+  // It exceeds 1 MiB as one string but fits the 4 MiB request and response bounds.
+  const contentBytes = "QUJD".repeat(1_000_000);
+
+  function outlookEndpoint(toolId: string): IntegrationEndpoint {
+    const tool = connectors.find((connector) => connector.name === "outlook")?.tools.find(
+      (item) => item.id === `outlook__${toolId}`,
+    );
+    assert(tool?.endpoint, `Expected outlook__${toolId} to have an endpoint`);
+    return tool.endpoint;
+  }
+
+  it("returns an attachment whose base64 content exceeds 1 MiB", async () => {
+    const result = await executeLocalIntegrationEndpoint({
+      connectorName: "outlook",
+      toolId: "outlook__get_attachment",
+      endpoint: outlookEndpoint("get_attachment"),
+      args: { messageId: "m1", attachmentId: "a1" },
+      authHeaders: {},
+      allowedOrigin: graph,
+      transport: () =>
+        Promise.resolve(Response.json({ name: "report.pdf", size: 3_000_000, contentBytes })),
+    }) as Record<string, unknown>;
+
+    assertStrictEquals(result.contentBytes, contentBytes);
+  });
+
+  for (
+    const [toolId, idName] of [
+      ["add_attachment_to_message", "messageId"],
+      ["add_event_attachment", "eventId"],
+    ] as const
+  ) {
+    it(`uploads base64 content over 1 MiB through ${toolId}`, async () => {
+      const requests: LocalIntegrationEndpointTransportRequest[] = [];
+      await executeLocalIntegrationEndpoint({
+        connectorName: "outlook",
+        toolId: `outlook__${toolId}`,
+        endpoint: outlookEndpoint(toolId),
+        args: { [idName]: "id1", name: "report.pdf", contentBytes },
+        authHeaders: {},
+        allowedOrigin: graph,
+        transport: (request) => {
+          requests.push(request);
+          return Promise.resolve(Response.json({ id: "att1" }, { status: 201 }));
+        },
+      });
+
+      assertEquals(requests.length, 1);
+      const body = JSON.parse(String(requests[0]?.init.body)) as Record<string, unknown>;
+      assertStrictEquals(body.contentBytes, contentBytes);
+    });
+  }
+
+  it("still rejects an upload string over the request bound before any transport call", async () => {
+    let calls = 0;
+    const error = await assertRejects(
+      () =>
+        executeLocalIntegrationEndpoint({
+          connectorName: "outlook",
+          toolId: "outlook__add_attachment_to_message",
+          endpoint: outlookEndpoint("add_attachment_to_message"),
+          args: {
+            messageId: "id1",
+            name: "report.pdf",
+            contentBytes: "A".repeat(MAX_INTEGRATION_CALL_REQUEST_BYTES + 1),
+          },
+          authHeaders: {},
+          allowedOrigin: graph,
+          transport: () => {
+            calls++;
+            return Promise.resolve(Response.json({}));
+          },
+        }),
+      VeryfrontError,
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+    assertEquals(calls, 0);
+  });
+});
+
+describe("Figma review requests", () => {
+  const figmaOrigin = "https://api.figma.com";
+
+  function figmaEndpoint(toolId: string): IntegrationEndpoint {
+    const tool = connectors.find((connector) => connector.name === "figma")?.tools.find(
+      (item) => item.id === `figma__${toolId}`,
+    );
+    assert(tool?.endpoint, `Expected figma__${toolId} to have an endpoint`);
+    return tool.endpoint;
+  }
+
+  async function capture(
+    toolId: string,
+    args: Record<string, unknown>,
+  ): Promise<LocalIntegrationEndpointTransportRequest> {
+    const requests: LocalIntegrationEndpointTransportRequest[] = [];
+    await executeLocalIntegrationEndpoint({
+      connectorName: "figma",
+      toolId: `figma__${toolId}`,
+      endpoint: figmaEndpoint(toolId),
+      args,
+      authHeaders: {},
+      allowedOrigin: figmaOrigin,
+      transport: (request) => {
+        requests.push(request);
+        return Promise.resolve(Response.json({ status: 200, error: false }));
+      },
+    });
+    assertEquals(requests.length, 1);
+    return requests[0]!;
+  }
+
+  it("renders nodes through the images endpoint with ids and scale as query parameters", async () => {
+    const request = await capture("get_images", { fileKey: "FILE", ids: "1:2", scale: 2 });
+
+    assertEquals(request.init.method, "GET");
+    assertEquals(request.url.href, "https://api.figma.com/v1/images/FILE?ids=1%3A2&scale=2");
+  });
+
+  it("sends comment_id in the post_comment body only when replying", async () => {
+    const reply = await capture("post_comment", {
+      fileKey: "FILE",
+      message: "Looks good",
+      comment_id: "123",
+    });
+    assertEquals(reply.init.method, "POST");
+    assertEquals(reply.url.href, "https://api.figma.com/v1/files/FILE/comments");
+    assertEquals(JSON.parse(String(reply.init.body)), {
+      message: "Looks good",
+      comment_id: "123",
+    });
+
+    const thread = await capture("post_comment", { fileKey: "FILE", message: "New thread" });
+    assertEquals(JSON.parse(String(thread.init.body)), { message: "New thread" });
+  });
+
+  it("deletes a comment by file key and comment id without a body", async () => {
+    const request = await capture("delete_comment", { fileKey: "FILE", commentId: "123" });
+
+    assertEquals(request.init.method, "DELETE");
+    assertEquals(request.url.href, "https://api.figma.com/v1/files/FILE/comments/123");
+    assertEquals(request.init.body ?? null, null);
   });
 });

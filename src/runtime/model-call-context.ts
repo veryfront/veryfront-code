@@ -1,3 +1,4 @@
+import type { EmbeddingCallDescriptor } from "./embedding-model-call-context.ts";
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 
 /** Provider-agnostic message supplied to a model runtime. */
@@ -12,6 +13,8 @@ export type ModelCallMessage =
   }
   | {
     role: "assistant";
+    /** Exact-capture replay data, validated as semantic JSON before persistence. */
+    providerMetadata?: Record<string, unknown>;
     content: Array<
       | { type: "text"; text: string }
       | {
@@ -65,11 +68,46 @@ export type ModelCallResponseFormat =
     strict?: boolean;
   };
 
-/** Provider-neutral generation controls that materially affect one model call. */
+/** Data-only JSON value retained by exact model call capture. */
+export type ModelCallRequestProviderOptionValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly ModelCallRequestProviderOptionValue[]
+  | { readonly [key: string]: ModelCallRequestProviderOptionValue };
+
+/** Complete native provider buckets retained by exact model call capture. */
+export type ModelCallRequestProviderOptions = Readonly<
+  Record<string, {
+    readonly [key: string]: ModelCallRequestProviderOptionValue;
+  }>
+>;
+
+/** Provider-neutral tool choice that names one tool. */
+export interface ModelCallNamedToolChoice {
+  type: "tool";
+  toolName: string;
+}
+
+/**
+ * Provider-neutral tool choice exact capture records: `"none"` lets the model
+ * call no tool, a named choice forces that one tool.
+ */
+export type ModelCallToolChoice = "none" | ModelCallNamedToolChoice;
+
+/** Generation controls that materially affect one model call. */
 export interface ModelCallRequest {
+  /** Exact native JSON options, including buckets not selected by the provider. */
+  providerOptions?: ModelCallRequestProviderOptions;
   maxOutputTokens?: number;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /**
+   * Lets the model call no tool (`"none"`) or forces one named tool; exact
+   * capture records either, other tool choices are refused.
+   */
+  toolChoice?: ModelCallToolChoice;
   topP?: number;
   topK?: number;
   stopSequences?: string[];
@@ -86,8 +124,9 @@ export interface ModelCallRequest {
 
 /**
  * Provider-agnostic input persisted before one model dispatch. System-message
- * provider options contain only validated prompt-cache metadata. Other
- * provider-specific values are excluded because run events are durable.
+ * provider options contain only validated prompt-cache metadata. Exact managed
+ * capture retains assistant replay metadata in the mandatory sink only. Public
+ * observations and legacy capture omit it.
  */
 export type AgentRunModelCallContextEvent = {
   type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
@@ -97,6 +136,17 @@ export type AgentRunModelCallContextEvent = {
   request?: ModelCallRequest;
   messages: ModelCallMessage[];
   tools?: ModelCallTool[];
+  elapsedMs?: number;
+  emittedAt?: number;
+};
+
+/** Exact private input persisted before one native embedding provider send. */
+export type AgentRunEmbeddingCallContextEvent = {
+  type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+  kind: "embedding";
+  modelCallId: string;
+  model: { id: string; modelProvider: "google" | "openai" };
+  embedding: EmbeddingCallDescriptor;
   elapsedMs?: number;
   emittedAt?: number;
 };
@@ -112,7 +162,10 @@ export type AgentRunRuntimeEventRecordedEvent = {
 };
 
 /** Event produced by an agent run runtime boundary. */
-export type AgentRunEvent = AgentRunModelCallContextEvent | AgentRunRuntimeEventRecordedEvent;
+export type AgentRunEvent =
+  | AgentRunModelCallContextEvent
+  | AgentRunEmbeddingCallContextEvent
+  | AgentRunRuntimeEventRecordedEvent;
 
 /** Receives events produced within one scoped agent run execution. */
 export type AgentRunEventSink = (

@@ -1,3 +1,8 @@
+import {
+  __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogForTests,
+} from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
+import { runWithToolResultSequence } from "#veryfront/runtime/tool-result-sequence.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -88,6 +93,83 @@ function providerStream<T>(chunks: readonly T[]): ReadableStream<T> {
 }
 
 describe("agent runtime model-call capture", () => {
+  it("assigns a producer position to provider-executed results forwarded by a runtime step", async () => {
+    const model = registerVeryfrontCloudTestModel(
+      {
+        provider: "veryfront-cloud",
+        modelId: "veryfront-cloud/openai/gpt-test",
+        specificationVersion: "v3",
+        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+        doStream: () =>
+          Promise.resolve({
+            stream: providerStream([
+              {
+                type: "tool-input-start",
+                id: "search-1",
+                toolName: "web_search",
+                providerExecuted: true,
+              },
+              { type: "tool-input-delta", id: "search-1", delta: "{}" },
+              {
+                type: "tool-call",
+                toolCallId: "search-1",
+                toolName: "web_search",
+                input: "{}",
+                providerExecuted: true,
+              },
+              {
+                type: "tool-result",
+                toolCallId: "search-1",
+                toolName: "web_search",
+                result: { value: "found" },
+                providerExecuted: true,
+              },
+              { type: "finish", finishReason: "stop", usage: {} },
+            ]),
+          }),
+      } satisfies ModelRuntime,
+    );
+    const runtime = new AgentRuntime("provider-result-position", {
+      model: "veryfront-cloud/openai/gpt-test",
+      system: "Synthetic instructions",
+      maxSteps: 1,
+      providerTools: ["web_search"],
+    }, { resolveModelRuntime: () => model });
+    __setVeryfrontCloudCatalogForTests({
+      models: [{
+        id: "gpt-test",
+        modelId: "openai/gpt-test",
+        provider: "openai",
+        surface: "openai",
+        operations: ["chat-completions"],
+        aliases: [],
+        capabilities: {},
+        supportedProviderTools: ["web_search"],
+      }],
+    });
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+    let body: string;
+    try {
+      body = await runWithToolResultSequence(
+        sessionId,
+        async () =>
+          readStreamBody(
+            await runtime.stream([{
+              id: "input",
+              role: "user",
+              parts: [{ type: "text", text: "Search" }],
+            }]),
+          ),
+      );
+    } finally {
+      __resetVeryfrontCloudCatalogForTests();
+    }
+    const events = body.split("\n\n").filter((line) => line.startsWith("data: ")).map((line) =>
+      JSON.parse(line.slice(6))
+    );
+    const result = events.find((event) => event.type === "tool-output-available");
+    assertEquals(result?.privateToolResultSequence, { sessionId, ordinal: 1 });
+  });
   it("preserves Veryfront Cloud facts through the streaming wrapper before dispatch", async () => {
     const order: string[] = [];
     let recordedModelCallId: string | undefined;
@@ -157,77 +239,81 @@ describe("agent runtime model-call capture", () => {
     });
   });
 
-  it("retries a retryable provider stream failure before visible output with fresh capture", async () => {
-    const modelCallIds: string[] = [];
-    const dispatchCaptures: unknown[] = [];
-    const sink: AgentRunEventSink = (event) => {
-      if (!isModelCallContextEvent(event) || !event.modelCallId) return;
-      modelCallIds.push(event.modelCallId);
-      return {
-        eventId: `${9007199254740993n + BigInt(modelCallIds.length - 1)}`,
-        projectId,
-        runId,
-        modelCallId: event.modelCallId,
+  for (const failure of ["overload", "missing-finish"] as const) {
+    it(`retries ${failure} before visible output with fresh capture`, async () => {
+      const modelCallIds: string[] = [];
+      const dispatchCaptures: unknown[] = [];
+      const sink: AgentRunEventSink = (event) => {
+        if (!isModelCallContextEvent(event) || !event.modelCallId) return;
+        modelCallIds.push(event.modelCallId);
+        return {
+          eventId: `${9007199254740993n + BigInt(modelCallIds.length - 1)}`,
+          projectId,
+          runId,
+          modelCallId: event.modelCallId,
+        };
       };
-    };
-    const capability = createRuntimeObservationWriterCapability({
-      scope: { runId: localRunId, canonicalRunId: runId, projectId },
+      const capability = createRuntimeObservationWriterCapability({
+        scope: { runId: localRunId, canonicalRunId: runId, projectId },
+      });
+      bindRuntimeObservationWriterCapability(sink, capability);
+
+      let attempts = 0;
+      const model = registerVeryfrontCloudTestModel(
+        {
+          provider: "veryfront-cloud",
+          modelId: "veryfront-cloud/openai/gpt-overload-retry",
+          specificationVersion: "v3",
+          runtimeCapabilities: { streamRequiresFinish: failure === "missing-finish" },
+          doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+          doStream: () => {
+            attempts += 1;
+            dispatchCaptures.push(getCurrentVeryfrontCloudModelCallCapture());
+            if (attempts === 1) {
+              if (failure === "overload") throw overloadedProviderError();
+              return Promise.resolve({ stream: providerStream([]) });
+            }
+            return Promise.resolve({
+              stream: providerStream([
+                { type: "text-delta", text: "ok" },
+                { type: "finish", finishReason: "stop", totalUsage: {} },
+              ]),
+            });
+          },
+        } satisfies ModelRuntime,
+      );
+
+      const runtime = new AgentRuntime("model-call-capture-overload-retry", {
+        model: "veryfront-cloud/openai/gpt-overload-retry",
+        system: "Synthetic instructions",
+        maxSteps: 1,
+      }, {
+        resolveModelRuntime: () => model,
+      });
+
+      const stream = await runWithMandatoryRunEventSink(
+        sink,
+        () =>
+          runtime.stream([{
+            id: "synthetic-message",
+            role: "user",
+            parts: [{ type: "text", text: "Synthetic input" }],
+          }]),
+      );
+      const body = await readStreamBody(stream);
+
+      assertEquals(attempts, 2);
+      assertEquals(modelCallIds.length, 2);
+      assertEquals(modelCallIds[0] === modelCallIds[1], false);
+      assertEquals(dispatchCaptures, [
+        { eventId: "9007199254740993", projectId, runId, modelCallId: modelCallIds[0] },
+        { eventId: "9007199254740994", projectId, runId, modelCallId: modelCallIds[1] },
+      ]);
+      assertEquals(body.match(/\"type\":\"text-delta\"/g)?.length, 1);
+      assertEquals(body.includes("ok"), true);
+      assertEquals(body.includes("OVERLOADED_ERROR"), false);
     });
-    bindRuntimeObservationWriterCapability(sink, capability);
-
-    let attempts = 0;
-    const model = registerVeryfrontCloudTestModel(
-      {
-        provider: "veryfront-cloud",
-        modelId: "veryfront-cloud/openai/gpt-overload-retry",
-        specificationVersion: "v3",
-        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
-        doStream: () => {
-          attempts += 1;
-          dispatchCaptures.push(getCurrentVeryfrontCloudModelCallCapture());
-          if (attempts === 1) {
-            throw overloadedProviderError();
-          }
-          return Promise.resolve({
-            stream: providerStream([
-              { type: "text-delta", text: "ok" },
-              { type: "finish", finishReason: "stop", totalUsage: {} },
-            ]),
-          });
-        },
-      } satisfies ModelRuntime,
-    );
-
-    const runtime = new AgentRuntime("model-call-capture-overload-retry", {
-      model: "veryfront-cloud/openai/gpt-overload-retry",
-      system: "Synthetic instructions",
-      maxSteps: 1,
-    }, {
-      resolveModelRuntime: () => model,
-    });
-
-    const stream = await runWithMandatoryRunEventSink(
-      sink,
-      () =>
-        runtime.stream([{
-          id: "synthetic-message",
-          role: "user",
-          parts: [{ type: "text", text: "Synthetic input" }],
-        }]),
-    );
-    const body = await readStreamBody(stream);
-
-    assertEquals(attempts, 2);
-    assertEquals(modelCallIds.length, 2);
-    assertEquals(modelCallIds[0] === modelCallIds[1], false);
-    assertEquals(dispatchCaptures, [
-      { eventId: "9007199254740993", projectId, runId, modelCallId: modelCallIds[0] },
-      { eventId: "9007199254740994", projectId, runId, modelCallId: modelCallIds[1] },
-    ]);
-    assertEquals(body.match(/\"type\":\"text-delta\"/g)?.length, 1);
-    assertEquals(body.includes("ok"), true);
-    assertEquals(body.includes("OVERLOADED_ERROR"), false);
-  });
+  }
 
   it("does not retry a retryable provider failure after text is visible", async () => {
     let attempts = 0;

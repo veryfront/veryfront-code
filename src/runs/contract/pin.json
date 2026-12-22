@@ -1,12 +1,103 @@
 {
-  "contract": "0.8.8",
-  "release": "https://github.com/veryfront/veryfront-issue-inbox/releases/tag/runs-target-0.8.8-90f47885b805",
-  "archiveSha256": "90f47885b805403750044a072acf94196f4597664dd3c773247b9ebcebe52d9e",
+  "contract": "0.8.9",
+  "release": "https://github.com/veryfront/veryfront-issue-inbox/releases/tag/runs-target-0.8.9-1c6b884892bc",
+  "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "2e9e8d200e6891154377db3f98a9292eba71036caa725b5a0acbe5aadf9925a9",
-    "openapi.target.json": "ad79cbd6ce425873fc93ebefa264cee5e1f5f371936b25de8d28da9fd6334d1f",
-    "runs-fixtures.generated.ts": "843636a82bfd56dcc879ac8455568ebc284e39e14ffe7351bd324071025d2cee"
+    "runs-api.generated.ts": "8c01a0d2064cf9b2b37196bc28d4fad87f533d8baa765652cea38305ded5bd3c",
+    "openapi.target.json": "f3e20676d64ca59b5daeb814981c1227bdbb853f5796adeb373f7524b5ac2976",
+    "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
-  "fixturesGeneratedBy": "deno task contracts:runs:fixtures"
+  "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
+  "taskInputEvents": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "2ccdde48747ccd67915273e798666df9dee93c4e",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "35248683671ee1864d2fa5abe76135e0e552bca4fb24b31e6c7a54646c669a5c",
+    "generatedBy": "scripts/generate-runs-task-input-contract.ts, then veryfront-api renderRunsTargetArtifacts (openapi-typescript 7.13.0)"
+  },
+  "agentFinalization": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 6952,
+    "commit": "37baf78b21ac71904e9193715db2572c16948fea",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "811a250bbae5e9ec609c6e519e569ff0887967ac2a8696b73394d133220a88eb",
+    "change": "Completed agent runtime finalization accepts optional output and authoritative final_text, including empty text; failed finalization remains strict.",
+    "generatedBy": "veryfront-api renderRunsTargetArtifacts against this maintained 0.8.9 OpenAPI document"
+  },
+  "toolApproval": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 7291,
+    "commit": "a67f755272a9ca68a2a1bd90331639af3f255098",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "2219881d7248feca13b589dfcb26ef2ae187f3715c61f87e72b0e626391b2ae1",
+    "change": "Input requests carry kind, delivery, responder_rules and tool_call, so a tool approval is an ordinary form request.",
+    "generatedBy": "the source's CreateInputRequestRequest, InputRequest and their new component schemas and examples, applied to this maintained 0.8.9 document; type blocks from the source's renderRunsTargetArtifacts output"
+  },
+  "providerOptionsCapture": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "288ace7b123036d924bd2091e5e79c6c1dd2f2f8",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "2aa389acb39a8a44eedce32735d12db11e14d779fd3cfe3aca524ae4bc174895",
+    "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
+    "canonicalSourceSha256": "38ab404d0ced2aeb2c3b327a18bcd3c025420f352abe944b2eece0c09062567b",
+    "change": "Exact model call requests optionally retain every provider options JSON object bucket, bounded by depth 64, 65536 nodes, 8388608 serialized UTF-8 bytes and 16384 UTF-8 bytes per key.",
+    "generatedBy": "providerOptions properties applied to this maintained OpenAPI document; three affected component type blocks from veryfront-api renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "asciiRanges": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "591b279579cdec642da7fd18ad9b8b56c1933c73",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "ce73d77b37a6be2152ef128682c24a42a135571a3594ee12bc82bbb09df1e627",
+    "change": "Description ranges use ASCII wording: x-cutover expected_write_downtime_minutes reads \"10 to 15\" and the run event summary x-current-description reads \"1 to 500\" slices.",
+    "generatedBy": "the two range strings copied from the source, applied to this maintained document; deno task contracts:runs:fixtures"
+  },
+  "appendableEventTypes": {
+    "repository": "veryfront/veryfront-api",
+    "commit": "8e2c853ba29d75ed594fe689a8e61bac5a0a5977",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "4869beebedbcb00ec33b63a931692f47a103aa1df7068aec1c93996b6f32177e",
+    "change": "The append request lists only producer-writable event types. RUN_STARTED, RUN_FINISHED, RUN_ERROR, MODEL_CALL_COMPLETED, RUN_PARKED and STREAM_HEARTBEAT_EMITTED are recorded or streamed by the API and rejected on append; read and stream unions keep them.",
+    "generatedBy": "the six payload references removed from AppendRunEventsRequest in this maintained document; its events union in runs-api.generated.ts matches the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolResultContentOnly": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8402,
+    "commit": "317caa65ef30cb9f97b27375923cd3db385df6a8",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "886cf1ece85be128947d0c93a58325916e993ca074343826fd57d6b78dbd3811",
+    "change": "A tool call result carries its output in content only: ToolCallResultPayload no longer declares result. Run event type catalog entries no longer declare legacy_types.",
+    "generatedBy": "the result property removed from ToolCallResultPayload and legacy_types removed from ListRunEventTypesResponse in this maintained document; the two matching members removed from runs-api.generated.ts, matching the source's renderRunsTargetArtifacts output; deno task contracts:runs:fixtures"
+  },
+  "toolApprovers": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8376,
+    "commit": "936e62ad86876312be3d72e7edc99c8e8f536080",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "e903168b367c4113dc0bd353f488b5f74ad02b7ed2f8ab38614580aa578b9ec7",
+    "change": "Input request responder rules take approvers named in a gated tool's code: up to 20 of {type: user, user_id (UUID)}, {type: role, role} or {type: list, name}. Only they decide the request, and responder_rules.approvers_from is code. An input request names those approvers in approvers.",
+    "generatedBy": "the source's InputRequestApprover and InputRequestNamedApprover schemas, the approvers property of CreateInputRequestResponderRules, InputRequestResponderRules and InputRequest, and approvers_from of InputRequestResponderRules, applied to this maintained document; the four matching type blocks from the source's runs-api.types.ts (renderRunsTargetArtifacts); deno task contracts:runs:fixtures"
+  },
+  "namedToolChoiceCapture": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8433,
+    "commit": "ccbfea1477ccf57fe4ee4a224b066ba61b3eff12",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "6f9cda49d6d711f7c9f6ac4310d901879c32926bc2c0853e116e27b3707d3bd1",
+    "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
+    "canonicalSourceSha256": "9126f6be7dc7879e53ce030e074c9b371890e3005be71597989317c96ca81932",
+    "change": "Exact model call requests optionally record toolChoice {type: tool, toolName}: the call forced the model to call that one tool. No other tool choice form is recorded.",
+    "generatedBy": "the toolChoice property applied to the four model call request schemas of this maintained document; the four matching type blocks from veryfront-api renderRunsTargetArtifacts output; canonical control resource copied from the recorded source; deno task contracts:runs:fixtures"
+  },
+  "noToolChoiceCapture": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 8755,
+    "commit": "ead58e446c373fa75dc3b57dc528f3848b115e6d",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "aaaa8d0340f0b2af3a3ba7189a5f02de4e40077ebbc3c2a3958dc1892b264dff",
+    "canonicalSourcePath": "src/usecases/runs/contract/canonical-v1-resources/control-payload-schemas.json",
+    "canonicalSourceSha256": "6d617540e70e63eae63aae971d852ba8dfe7edb419561be78aa3078f8252d1be",
+    "change": "Exact model call requests optionally record toolChoice \"none\" (the model may call no tool) or {type: tool, toolName}. No other tool choice form is recorded.",
+    "generatedBy": "the source's toolChoice schema applied to the four model call request schemas of this maintained document; the four matching type blocks from veryfront-api renderRunsTargetArtifacts output; canonical control resource copied from the recorded source; deno task contracts:runs:fixtures"
+  }
 }

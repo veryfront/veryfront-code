@@ -603,7 +603,7 @@ describe("model call request projection intrinsic boundaries", () => {
         });
 
         assertEquals(projected, {
-          maxOutputTokens: 4096,
+          maxOutputTokens: 32_000,
           reasoning: { enabled: true, budgetTokens: 2048 },
         });
       }

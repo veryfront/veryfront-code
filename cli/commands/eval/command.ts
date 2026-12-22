@@ -4,9 +4,15 @@
 
 import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path";
 import { INVALID_ARGUMENT } from "veryfront/errors";
+import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
+import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
+import {
+  resolveEvalCaseEnvironmentContext,
+  stringifyEvalError,
+} from "../../../src/eval/validation.ts";
 import { MAX_TIMER_DELAY_MS, normalizeTimerDurationMs } from "../../../src/utils/timer.ts";
 import type { Agent, AgentResponse } from "veryfront/agent";
-import type { VeryfrontConfig } from "veryfront/config";
+import { getEnvironmentConfig, type VeryfrontConfig } from "veryfront/config";
 import {
   isErroredToolExecutionResult,
   type Tool,
@@ -19,6 +25,7 @@ import type {
   EvalDefinition,
   EvalGateFailureSummary,
   EvalMockTools,
+  EvalMockToolsResolverContext,
   EvalModelComparisonMetricName,
   EvalModelComparisonOptions,
   EvalReport,
@@ -28,8 +35,9 @@ import type {
   EvalToolAdapterContext,
   EvalToolCall,
 } from "veryfront/eval";
+import { runWithLocalEvalIdentity } from "../../../src/runtime/local-eval-context.ts";
 import { RECORD_INCOMPLETE_EXPLANATION } from "../../../src/eval/report.ts";
-import { orchestrateExtensions } from "veryfront/extensions";
+import type { ExtensionLoader } from "veryfront/extensions";
 import {
   createEvalReportExporterRegistry,
   type EvalReportExporterRegistry,
@@ -44,20 +52,27 @@ import {
   runWithVeryfrontCloudContextAsync,
 } from "../../../src/provider/veryfront-cloud/context.ts";
 import { readRuntimeAmount } from "../../../src/provider/runtime-usage.ts";
-import { applyQualifiedRuntimeAuth, resolveLinkedProjectSlug } from "#cli/shared/runtime-auth";
+import {
+  applyQualifiedRuntimeAuth,
+  assertLinkedLoginAccepted,
+  resolveLinkedProjectSlug,
+} from "#cli/shared/runtime-auth";
 import { getEnv } from "#cli/process-env";
 import { brand, dim } from "#cli/ui";
-import { cliLogger, exitProcess, isQuiet, VERSION } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput, isQuiet, VERSION } from "#cli/utils";
 import {
   discoverProjectAgentRuntime,
   type ProjectAgentRuntimeDiscovery,
   runWithProjectAgentRuntime,
 } from "../../../src/agent/project/agent-runtime.ts";
 import { runEvalReport } from "../../../src/eval/run-report.ts";
+import { getRemoteToolProvenance } from "../../../src/tool/remote-tool-provenance.ts";
 import {
+  classifyEvalModelAccessDenial,
   type EvalModelAccessDenialKind,
   explainConfiguredProjectDenial,
   getEvalModelAccessDenialKind,
+  isEvalModelAccessDeniedError,
 } from "../../../src/eval/model-access.ts";
 import {
   createErrorEnvelope,
@@ -66,6 +81,10 @@ import {
   outputJson,
 } from "../../shared/json-output.ts";
 import { withProjectSourceContext } from "../../shared/project-source-context.ts";
+import {
+  releaseProjectCliExtensions,
+  setupProjectCliExtensions,
+} from "../../shared/project-extensions.ts";
 import { createEvalCliBuiltinExtensions } from "../../../src/extensions/builtin-extensions.ts";
 import type { EvalArgs } from "./handler.ts";
 import {
@@ -238,7 +257,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function joinApiUrl(baseUrl: string, path: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+  return `${baseUrl.replace(/(?<!\/)\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
 
 function parseGatewayBillingGroupFinalization(
@@ -683,36 +702,47 @@ function resolveEvalRuntimeProjectSlug(
 export async function hydrateEvalRuntimeAuth(
   projectDir: string,
   config: EvalRuntimeAuthConfig | null | undefined,
+  { checkLinkedLogin = true }: { checkLinkedLogin?: boolean } = {},
 ) {
-  return await applyQualifiedRuntimeAuth(
+  const context = await applyQualifiedRuntimeAuth(
     projectDir,
     await resolveLinkedProjectSlug(
       projectDir,
       resolveEvalRuntimeProjectSlug(config),
     ),
   );
+  if (checkLinkedLogin) await assertLinkedLoginAccepted(context);
+  return context;
 }
 
 /**
- * Veryfront Cloud bills managed inference to a project, and its gateway
- * rejects every model request that names none. With a token but no project,
- * the run stops at its first `veryfront-cloud/...` request with
- * `EVAL_PROJECT_REQUIRED`, so name the fix before the run starts. The remedy
- * matches that error's suggestion.
+ * The Veryfront Cloud gateway accepts a model request that names no project
+ * from an API key: a project key bills its project, an account key bills the
+ * account's credits. A login session with no project is refused. With a token
+ * but no project, say
+ * where the run's `veryfront-cloud/...` calls bill before it starts, so the
+ * operator can point them at a project instead. A configured project the
+ * credential cannot use is still refused (`EVAL_PROJECT_REQUIRED`); that
+ * error's suggestion names the same settings.
  */
 export function formatMissingEvalProjectWarning(
   runtimeAuth: { apiToken?: string; projectSlug?: string },
 ): string | undefined {
   if (!runtimeAuth.apiToken || runtimeAuth.projectSlug) return undefined;
-  return "No Veryfront project is configured, so Veryfront Cloud will reject veryfront-cloud model requests " +
-    "(gateway_project_required). Set VERYFRONT_PROJECT_SLUG in .env or add projectSlug to veryfront.config.ts.";
+  // The CLI cannot tell a project API key from an account credential, and a
+  // project key bills its own project with no slug set, so name both cases
+  // rather than claim the calls bill the account.
+  return "No Veryfront project is configured, so veryfront-cloud model calls bill the project your API " +
+    "key is bound to, or your account's credits with an account API key. A login without an API key " +
+    "needs a project. To choose " +
+    "the project, set VERYFRONT_PROJECT_SLUG in .env or add projectSlug to veryfront.config.ts.";
 }
 
 /**
- * Whether running these evals might send a model request. The warning this
- * gates is advisory, so the check is deliberately coarse: only a dataset eval
- * with no metrics and no `check` callback is certainly model-free. Any metric
- * or check runs code that may call a model.
+ * Whether running these evals might send a model request. It gates the
+ * linked-login check and the missing-project warning, so it is deliberately
+ * coarse: only a dataset eval with no metrics and no `check` callback is
+ * certainly model-free. Any metric or check runs code that may call a model.
  */
 export function evalRunMayCallModel(definitions: readonly EvalDefinition[]): boolean {
   return definitions.some((definition) =>
@@ -834,7 +864,7 @@ function createEvalToolCallId(toolId: string, context: EvalToolAdapterContext): 
 
 async function resolveEvalMockTools(
   mockTools: EvalMockTools | undefined,
-  context: EvalAgentAdapterContext,
+  context: EvalMockToolsResolverContext,
 ): Promise<ToolSet | undefined> {
   if (mockTools === undefined) {
     return undefined;
@@ -862,67 +892,104 @@ export function resolveEvalRecordTimeoutMs(options: Pick<EvalOptions, "recordTim
 }
 
 export function createAgentAdapter(agent: Agent, options: EvalOptions) {
-  return async ({ definition, example, repetition, signal }: EvalAgentAdapterContext) => {
-    const started = Date.now();
-    const mockTools = await resolveEvalMockTools(definition.mockTools, {
-      definition,
-      example,
-      repetition,
-      // A resolver that awaits network work cancels with the case.
-      ...(signal ? { signal } : {}),
-    });
-    // A resolver that ignored the signal can return after the deadline. The
-    // record is already reported as timed out, so start no model request.
-    if (signal?.aborted) throw signal.reason;
-    const response = await agent.generate({
-      input: normalizeEvalInputForAgent(example.input),
-      context: {
-        eval: {
-          definitionId: definition.id,
-          exampleId: example.id,
-          repetition,
-          metadata: example.metadata ?? {},
+  return ({ definition, example, repetition, signal }: EvalAgentAdapterContext) =>
+    runWithLocalEvalIdentity(async (runId) => {
+      const started = Date.now();
+      const mockTools = await resolveEvalMockTools(definition.mockTools, {
+        definition,
+        example,
+        repetition,
+        runId,
+        // A resolver that awaits network work cancels with the case.
+        ...(signal ? { signal } : {}),
+      });
+      // A resolver that ignored the signal can return after the deadline. The
+      // record is already reported as timed out, so start no model request.
+      if (signal?.aborted) throw signal.reason;
+      const generate = () =>
+        agent.generate({
+          input: normalizeEvalInputForAgent(example.input),
+          context: {
+            runId,
+            runIdBindsToolAuthorization: false,
+            eval: {
+              definitionId: definition.id,
+              exampleId: example.id,
+              repetition,
+              metadata: example.metadata ?? {},
+            },
+          },
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+          ...(definition.mockTools !== undefined
+            ? { tools: mockTools ?? {}, retainSkillLoaderTools: true }
+            : {}),
+          // The runner aborts this when the case passes --record-timeout.
+          ...(signal ? { abortSignal: signal } : {}),
+        });
+      const run = definition.mockTools !== undefined
+        ? () => runWithEvalMockToolScope(mockTools ?? {}, generate)
+        : generate;
+      // The example's context replaces the eval's, which replaces the agent's own.
+      const environmentContext = resolveEvalCaseEnvironmentContext(example, definition);
+      const response = environmentContext === undefined
+        ? await run()
+        : await runWithEvalEnvironmentContext(agent.id, environmentContext, run);
+      return {
+        text: response.text,
+        trace: {
+          events: response.messages,
+          toolCalls: normalizeToolCalls(response),
         },
-      },
-      ...(options.model ? { model: options.model } : {}),
-      ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-      ...(definition.mockTools !== undefined
-        ? { tools: mockTools ?? {}, retainSkillLoaderTools: true }
-        : {}),
-      // The runner aborts this when the case passes --record-timeout.
-      ...(signal ? { abortSignal: signal } : {}),
+        usage: normalizeUsage(response),
+        durationMs: Date.now() - started,
+        completed: response.status === "completed",
+        ...(response.status === "error" ? { outcome: "error" as const } : {}),
+        ...(response.status === "error" ? { error: response.text } : {}),
+      };
     });
-    return {
-      text: response.text,
-      trace: {
-        events: response.messages,
-        toolCalls: normalizeToolCalls(response),
-      },
-      usage: normalizeUsage(response),
-      durationMs: Date.now() - started,
-      completed: response.status === "completed",
-      ...(response.status === "error" ? { error: response.text } : {}),
-    };
-  };
 }
 
 export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext = {}) {
   return async (context: EvalToolAdapterContext) => {
     const started = Date.now();
     const toolCallId = createEvalToolCallId(tool.id, context);
-    const output = await tool.execute(context.input, {
-      ...baseContext,
-      runId: context.runId,
-      toolCallId,
-      // The runner aborts this when the case passes --record-timeout.
-      ...(context.signal ? { abortSignal: context.signal } : {}),
-    });
+    let output: unknown;
+    try {
+      output = await tool.execute(context.input, {
+        ...baseContext,
+        runId: context.runId,
+        toolCallId,
+        // The runner aborts this when the case passes --record-timeout.
+        ...(context.signal ? { abortSignal: context.signal } : {}),
+      });
+    } catch (thrown) {
+      // A remote tool returns its own error as a result, so whatever it throws is a
+      // transport or server failure. A cancelled run or a denied model is not a tool error either.
+      if (
+        getRemoteToolProvenance(tool) !== undefined || context.signal?.aborted ||
+        isEvalModelAccessDeniedError(thrown) || classifyEvalModelAccessDenial(thrown)
+      ) {
+        throw thrown;
+      }
+      // Throwing is how a tool signals an error, so it counts as the error outcome.
+      const error = stringifyEvalError(thrown);
+      return {
+        output: undefined,
+        toolCallId,
+        durationMs: Date.now() - started,
+        completed: false,
+        outcome: "error" as const,
+        error,
+      };
+    }
     const error = getToolExecutionErrorMessage(output);
     return {
       output,
       toolCallId,
       durationMs: Date.now() - started,
       completed: !error,
+      ...(error ? { outcome: "error" as const } : {}),
       ...(error ? { error } : {}),
     };
   };
@@ -1258,7 +1325,7 @@ export function resolveEvalExportRedactionFromEnv(): EvalReportExportRedaction {
 }
 
 type EvalCliExtensionSetup = {
-  loader: Awaited<ReturnType<typeof orchestrateExtensions>>;
+  loader: ExtensionLoader;
   exporterRegistry: EvalReportExporterRegistry;
 };
 
@@ -1282,12 +1349,13 @@ async function setupEvalCliExtensions(
   exporterIds: string[],
 ): Promise<EvalCliExtensionSetup> {
   const primeContracts = createEvalCliPrimeContracts();
-  const loader = await orchestrateExtensions({
+  const loader = await setupProjectCliExtensions({
     projectDir,
     config,
     logger: cliLogger.component("eval-extensions"),
     primeContracts: primeContracts.contracts,
     builtinExtensions: createEvalCliBuiltinExtensions(exporterIds),
+    setupTimeoutMs: getEnvironmentConfig().extensionSetupTimeoutMs,
   });
   return { loader, exporterRegistry: primeContracts.exporterRegistry };
 }
@@ -1441,6 +1509,7 @@ function createEvalReportCommandAdapters(input: {
                 : {},
               metadata: options.metadata,
               recordTimeoutMs: resolveEvalRecordTimeoutMs(input.options),
+              concurrency: input.options.concurrency,
               onProgress: (event) => progress.onEvent(event),
             }),
         );
@@ -1520,18 +1589,26 @@ async function runEvalCommandWithProgress(
   progress: EvalProgressReporter,
   dependencies: EvalCommandDependencies,
 ): Promise<number | undefined> {
+  // The linked-login check waits until the selected evals may call a model
+  // (`beforeEvalRun` below): listing, usage errors and model-free dataset evals
+  // make no Cloud request, so an expired login must not stop them.
+  const authOptions = { checkLinkedLogin: false };
   return await withProjectSourceContext(projectDir, async (context) => {
     const { adapter, config, configCacheKey } = context;
     const runtimeAuth = await (dependencies.hydrateEvalRuntimeAuth ?? hydrateEvalRuntimeAuth)(
       projectDir,
       config,
+      authOptions,
     );
-    // Emitted only once a run is certain and it can reach a model: listing,
+    // Runs only once a run is certain and it can reach a model: listing,
     // usage errors, and model-free dataset evals never send a model request.
-    const warnIfNoProject = (definitions: readonly EvalDefinition[]) => {
-      // JSON output must stay machine-readable; the refusal itself still
-      // arrives in the envelope if the run reaches the gateway.
-      if (isJsonMode() || !evalRunMayCallModel(definitions)) return;
+    // A linked project's expired stored login stops the run here; otherwise a
+    // missing project is reported.
+    const beforeEvalRun = async (definitions: readonly EvalDefinition[]) => {
+      if (!evalRunMayCallModel(definitions)) return;
+      await assertLinkedLoginAccepted(runtimeAuth);
+      // JSON output must stay machine-readable.
+      if (isJsonMode()) return;
       const warning = formatMissingEvalProjectWarning(runtimeAuth);
       if (warning) cliLogger.warn(warning);
     };
@@ -1610,7 +1687,7 @@ async function runEvalCommandWithProgress(
         return 0;
       }
 
-      warnIfNoProject(evals.map((item) => item.definition));
+      await beforeEvalRun(evals.map((item) => item.definition));
       const selectedExporterIds = resolveEvalExporterIds(options);
       const extensionSetup = await setupEvalCliExtensions(
         projectDir,
@@ -1676,7 +1753,7 @@ async function runEvalCommandWithProgress(
           },
         );
       } finally {
-        await extensionSetup.loader.teardownAll();
+        await releaseProjectCliExtensions(extensionSetup.loader);
       }
     }
 
@@ -1732,7 +1809,7 @@ async function runEvalCommandWithProgress(
       if (toolId && !tool) {
         return await outputToolNotFound(toolId);
       }
-      warnIfNoProject([evalItem.definition]);
+      await beforeEvalRun([evalItem.definition]);
 
       if (modelComparisonConfig) {
         return await runWithProjectAgentRuntime(
@@ -1890,9 +1967,9 @@ async function runEvalCommandWithProgress(
 
       return outcome.exitCode;
     } finally {
-      await extensionSetup.loader.teardownAll();
+      await releaseProjectCliExtensions(extensionSetup.loader);
     }
-  });
+  }, authOptions);
 }
 
 export async function evalCommand(options: EvalOptions): Promise<void> {
@@ -1902,6 +1979,6 @@ export async function evalCommand(options: EvalOptions): Promise<void> {
   trustOperatorConfiguredVeryfrontApiOrigins();
   const exitCode = await runEvalCommand(options);
   if (typeof exitCode === "number") {
-    exitProcess(exitCode);
+    return exitProcessAfterOutput(exitCode);
   }
 }

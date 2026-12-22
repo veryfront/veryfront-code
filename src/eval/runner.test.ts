@@ -1,5 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
 import {
@@ -700,6 +705,55 @@ describe("eval/runner", () => {
     assertEquals(checkCalls, 0);
   });
 
+  // veryfront-issue-inbox#5485: a refused judge stopped the run without saying which call was refused.
+  it("names the metric whose judge request was refused", async () => {
+    let targetCalls = 0;
+    const denial = await createGatewayCreditDenial();
+    const judge: EvalMetric = {
+      name: "Answer Correctness",
+      family: "judge",
+      severity: "soft",
+      evaluate() {
+        throw denial;
+      },
+      gate: () => judge,
+      soft: () => judge,
+      budget: () => judge,
+    };
+    const definition = evalAgent({
+      id: "eval:judge-refused",
+      target: "agent:researcher",
+      dataset: datasets.inline([{ id: "q1", input: "First" }, { id: "q2", input: "Second" }]),
+      metrics: [judge],
+    });
+
+    const error = (await assertRejects(
+      () =>
+        runEval(definition, {
+          adapters: {
+            agent: () => {
+              targetCalls += 1;
+              return Promise.resolve({ text: "answer" });
+            },
+          },
+        }),
+      VeryfrontError,
+    )) as VeryfrontError;
+
+    assertEquals(error.slug, "eval-model-access-denied");
+    assertEquals(
+      error.detail,
+      'Eval "eval:judge-refused" stopped at its first refused model request (metric "Answer Correctness"): AI credit limit exceeded: 0.25 credits required, 0 available. Purchase additional credits or upgrade your subscription plan.',
+    );
+    assertEquals(
+      (error.context as { refusedCall?: string } | undefined)?.refusedCall,
+      'metric "Answer Correctness"',
+    );
+    // The run records the error's message as its failure, so that names the call too.
+    assertEquals(error.message.includes('metric "Answer Correctness"'), true);
+    assertEquals(targetCalls, 1);
+  });
+
   it("stops at the first gateway project-required rejection", async () => {
     let adapterCalls = 0;
     const definition = evalAgent({
@@ -885,7 +939,9 @@ describe("eval/runner", () => {
 
   it("stops before loading a cancelled eval", async () => {
     const controller = new AbortController();
-    controller.abort(new Error("run cancelled"));
+    // Keep the expected reason rooted across Bun's AbortSignal garbage collection.
+    const reason = new Error("run cancelled");
+    controller.abort(reason);
     let loaded = false;
     const dataset = datasets.inline([{ id: "q1", input: "First" }]);
     dataset.load = async () => {
@@ -903,11 +959,12 @@ describe("eval/runner", () => {
         throw undefined;
       },
     });
-    await assertRejects(
+    const error = await assertRejects(
       () => runEval(definition, { signal: controller.signal, adapters: {} }),
       Error,
       "run cancelled",
     );
+    assertStrictEquals(error, reason);
     assertEquals(loaded, false);
   });
 
@@ -1687,4 +1744,131 @@ describe("eval/runner", () => {
       },
     ]);
   });
+});
+
+describe("expected error outcomes", () => {
+  it("passes a declared terminal error and keeps its error and trace", async () => {
+    const definition = evalAgent({
+      target: "agent:test",
+      dataset: [{ id: "invalid-reference", input: "invalid", expectedOutcome: "error" }],
+      check({ record }) {
+        assertEquals(record.error, "Invalid reference");
+      },
+    });
+    const report = await runEval(definition, {
+      adapters: {
+        agent: () => ({ completed: false, outcome: "error", error: "Invalid reference" }),
+      },
+    });
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.gateFailures, []);
+    assertEquals(report.records[0]?.completed, false);
+    assertEquals(report.records[0]?.error, "Invalid reference");
+  });
+});
+
+describe("expected outcome gates", () => {
+  for (const targetKind of ["agent", "tool"] as const) {
+    it(`keeps ${targetKind} success, infrastructure, and grading failures strict`, async () => {
+      const define = targetKind === "agent" ? evalAgent : evalTool;
+      const results = [
+        { completed: true },
+        { completed: false, error: "Connection failed" },
+        { completed: false },
+        { completed: false, error: "Invalid input", outcome: "error" as const },
+        { completed: true, outcome: "error" as const },
+        { outcome: "error" as const },
+      ];
+      for (const [index, result] of results.entries()) {
+        for (const expectedOutcome of [undefined, "success", "error"] as const) {
+          const definition = define({
+            target: "test",
+            dataset: [{ id: "case", input: {}, expectedOutcome }],
+          });
+          const report = await runEval(definition, {
+            adapters: { [targetKind]: () => ({ output: {}, ...result }) },
+          });
+          if (index === 5) assertEquals(report.records[0]?.completed, false);
+          assertEquals(
+            report.summary.passed,
+            expectedOutcome === "error" ? Number(index === 3 || index === 5) : Number(index === 0),
+          );
+        }
+      }
+      for (const grading of ["assertion", "check-throw", "metric-throw", "timeout"] as const) {
+        const definition = define({
+          target: "test",
+          dataset: [{ id: "case", input: {}, expectedOutcome: "error" }],
+          metrics: grading === "metric-throw"
+            ? [{
+              ...metrics.answer.exactMatch().soft(),
+              evaluate() {
+                throw new Error("Grading failed");
+              },
+            }]
+            : [],
+          async check({ expect, signal }) {
+            if (grading === "assertion") expect.completed().gate();
+            if (grading === "check-throw") throw new Error("Grading failed");
+            if (grading === "timeout") {
+              assertExists(signal);
+              await new Promise<void>((resolve) => {
+                if (signal.aborted) resolve();
+                else signal.addEventListener("abort", () => resolve(), { once: true });
+              });
+            }
+          },
+        });
+        const report = await runEval(definition, {
+          recordTimeoutMs: grading === "timeout" ? 5 : undefined,
+          adapters: {
+            [targetKind]: () => ({
+              output: {},
+              completed: false,
+              outcome: "error",
+              error: "Invalid input",
+            }),
+          },
+        });
+        assertEquals(report.summary.failed, 1, grading);
+      }
+    });
+  }
+});
+
+describe("expected outcome review regressions", () => {
+  it("marks outcome-only direct tool traces as failed for behavior gates", async () => {
+    const report = await runEval(
+      evalTool({
+        target: "tool:test",
+        dataset: [{ id: "negative", input: {}, expectedOutcome: "error" }],
+        check({ expect }) {
+          expect.noFailedTools().gate();
+        },
+      }),
+      { adapters: { tool: () => ({ output: {}, outcome: "error" }) } },
+    );
+    assertEquals(report.records[0]?.trace.toolCalls[0]?.status, "error");
+    assertEquals(report.records[0]?.checks?.[0]?.pass, false);
+    assertEquals(report.summary.failed, 1);
+  });
+
+  for (const targetKind of ["agent", "tool"] as const) {
+    it(`preserves the ${targetKind} expectation when the target times out`, async () => {
+      const define = targetKind === "agent" ? evalAgent : evalTool;
+      const report = await runEval(
+        define({
+          target: "test",
+          dataset: [{ id: "negative", input: {}, expectedOutcome: "error" }],
+        }),
+        {
+          recordTimeoutMs: 5,
+          adapters: { [targetKind]: () => new Promise(() => {}) },
+        },
+      );
+      assertEquals(report.records[0]?.expectedOutcome, "error");
+      assertEquals(report.records[0]?.outcome, undefined);
+      assertEquals(report.summary.failed, 1);
+    });
+  }
 });

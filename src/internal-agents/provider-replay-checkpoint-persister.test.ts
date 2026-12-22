@@ -29,7 +29,7 @@ import {
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { createRunScopedProviderReplayCheckpointPersister } from "./provider-replay-checkpoint-persister.ts";
 
-const RUN_ID = "run_checkpoint_1";
+const RUN_ID = "24ce3538-5ff2-4364-90af-1f174709ae78";
 const MESSAGE_ID = "10000000-1000-4000-8000-100000000001";
 
 function checkpoint(): ProviderReplayCheckpoint {
@@ -203,6 +203,29 @@ describe("run-scoped provider replay checkpoint persistence", () => {
     assertStringIncludes(error.slug, "durable-run-event-persistence-failed");
     assertEquals(String(error).includes(token), false);
     assertEquals(String(error).includes("private response"), false);
+  });
+
+  it("refuses a public run id without sending a request the API must reject", async () => {
+    let requests = 0;
+    const persist = createRunScopedProviderReplayCheckpointPersister({
+      apiUrl: "https://api.example.test",
+      runId: "run_ca33a0ba1ff3c98ebea2006d5c8ef896",
+      runEventAppendToken: "<TOKEN>",
+      fetch: () => {
+        requests += 1;
+        return Promise.resolve(new Response(null, { status: 400 }));
+      },
+    });
+    if (!persist) throw new Error("Expected a checkpoint persister");
+
+    const error = await assertRejects(
+      () => persist(checkpoint()),
+      VeryfrontError,
+      "canonical run UUID",
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertStringIncludes(error.slug, "durable-run-event-persistence-failed");
+    assertEquals(requests, 0);
   });
 
   it("aborts an in-flight append when the run is cancelled", async () => {

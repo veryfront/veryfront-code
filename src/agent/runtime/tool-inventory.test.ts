@@ -99,7 +99,7 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     assertStringIncludes(capturedSystem, "Tool discovery and tool execution are unavailable.");
     assertStringIncludes(
       capturedSystem,
-      "Do not fabricate tool calls, tool results, or tool_search calls.",
+      "Do not fabricate tool calls, tool results, or veryfront__tool_search calls.",
     );
   });
 
@@ -107,19 +107,22 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     // A deferred tool absent from both the provider tool list and this inventory
     // cannot even be searched for: the model has no reason to believe it exists.
     // It must not join the callable list either, because the footer tells the
-    // model to treat that list as what it actually has.
+    // model that the listed tools are callable now.
     const [, inventory] = withRuntimeToolInventory(
       "Base system",
-      ["form_input", "tool_search"],
+      ["form_input", "veryfront__tool_search"],
       [{ name: "calculator", description: "Perform arithmetic." }],
     );
 
     const content = inventory?.content ?? "";
-    const callableList = content.slice(0, content.indexOf("Only treat the tools"));
+    const callableList = content.slice(
+      0,
+      content.indexOf("The tools listed above are callable now."),
+    );
     assertEquals(callableList.includes("calculator"), false);
     assertEquals(content.includes("- calculator: Perform arithmetic."), true);
-    assertEquals(content.includes("You cannot call these until they are loaded"), true);
-    assertEquals(content.includes("You must not call a deferred tool directly."), true);
+    assertEquals(content.includes("Load a deferred tool before calling it."), true);
+    assertEquals(content.includes("You MUST call"), false);
   });
 
   it("bounds large deferred tool inventories while keeping search guidance", () => {
@@ -129,7 +132,7 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     }));
     const [, inventory] = withRuntimeToolInventory(
       "Base system",
-      ["tool_search"],
+      ["veryfront__tool_search"],
       deferredTools,
     );
 
@@ -139,10 +142,8 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     assertEquals(content.includes("- catalog_tool_020: "), false);
     assertEquals(content.includes("30 additional authorized deferred tools are omitted"), true);
     assertEquals(
-      content.includes(
-        "Use tool_search with exact names or capability phrases to load omitted tools.",
-      ),
-      true,
+      content.includes("Use veryfront__tool_search search or inventory"),
+      false,
     );
     assertEquals(content.includes("SCHEMA_LEAK_SENTINEL"), false);
     assertEquals(content.length < 7_000, true);
@@ -162,13 +163,13 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     // removal guard does not recognise that ending, the old inventory survives
     // and a second one is appended on the next step.
     const first = flattenSystemInstructions(
-      withRuntimeToolInventory("Base system", ["tool_search"], [{
+      withRuntimeToolInventory("Base system", ["veryfront__tool_search"], [{
         name: "calculator",
         description: "Perform arithmetic.",
       }]),
     );
     const second = flattenSystemInstructions(
-      withRuntimeToolInventory(first, ["tool_search"], [{ name: "web_search" }]),
+      withRuntimeToolInventory(first, ["veryfront__tool_search"], [{ name: "web_search" }]),
     );
 
     assertEquals(second.split("Current run tool inventory:").length - 1, 1);
@@ -195,7 +196,7 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
 Only treat the tools listed above as actually available in this run.
 If the list is "- none", say plainly that no tools are available.
 Do NOT infer tool availability from examples, skills, or the base prompt.
-No tools are available in this run. Tool discovery and tool execution are unavailable. Do not fabricate tool calls, tool results, or tool_search calls. If the user requests an action that requires a tool, explain that the action is unavailable.`,
+No tools are available in this run. Tool discovery and tool execution are unavailable. Do not fabricate tool calls, tool results, or veryfront__tool_search calls. If the user requests an action that requires a tool, explain that the action is unavailable.`,
       },
     ]);
   });
@@ -291,22 +292,90 @@ Do NOT infer tool availability from examples, skills, or the base prompt.`,
     );
   });
 
-  it("explains how deferred tools become available when tool_search is visible", () => {
-    assertEquals(withRuntimeToolInventory("Base system", ["form_input", "tool_search"]), [
-      { role: "system", content: "Base system" },
-      {
-        role: "system",
-        content: `Current run tool inventory:
+  it("explains how deferred tools become available when veryfront__tool_search is visible", () => {
+    assertEquals(
+      withRuntimeToolInventory("Base system", ["form_input", "veryfront__tool_search"]),
+      [
+        { role: "system", content: "Base system" },
+        {
+          role: "system",
+          content: `Current run tool inventory:
 
 - form_input
-- tool_search
+- veryfront__tool_search
+
+The tools listed above are callable now.
+An authorized tool that is not listed above, such as a deferred tool below or a tool named by the base prompt or a skill, can be loaded by name with veryfront__tool_search before you call it.
+Do not call a tool before it is loaded. Do not invent tools: a tool that veryfront__tool_search cannot load is not available in this run.`,
+        },
+      ],
+    );
+  });
+
+  it("lets unlisted authorized tools be loaded instead of forbidding them when veryfront__tool_search is visible", () => {
+    // A footer that tells the model to ignore every tool the base prompt names
+    // contradicts deferred loading: the model then refuses to load a tool the
+    // prompt told it to load.
+    const [, inventory] = withRuntimeToolInventory(
+      "Base system",
+      ["veryfront__tool_search"],
+      [{ name: "ingest_knowledge", description: "Index an upload." }],
+    );
+    const content = inventory?.content ?? "";
+
+    assertStringIncludes(
+      content,
+      "An authorized tool that is not listed above, such as a deferred tool below or a tool named by the base prompt or a skill, can be loaded by name with veryfront__tool_search before you call it.",
+    );
+    assertStringIncludes(content, "Do not call a tool before it is loaded.");
+    assertEquals(content.includes("Only treat the tools listed above"), false);
+    assertEquals(content.includes("Do NOT infer tool availability"), false);
+  });
+
+  it("keeps the strict footer when veryfront__tool_search is not visible", () => {
+    // Nothing can be loaded without tool search, so only the listed tools exist.
+    const [, inventory] = withRuntimeToolInventory("Base system", ["read_file"], [{
+      name: "calculator",
+    }]);
+    const content = inventory?.content ?? "";
+
+    assertStringIncludes(content, "Only treat the tools listed above as actually available");
+    assertStringIncludes(content, "Do NOT infer tool availability");
+    assertEquals(content.includes("can be loaded by name"), false);
+  });
+
+  it("replaces an inventory written with the legacy tool search footer", () => {
+    // Stored or flattened instructions from older runtimes still end with the
+    // previous footer. Missing it would append a second inventory.
+    const legacy = `Base system
+
+Current run tool inventory:
+
+- veryfront__tool_search
 
 Only treat the tools listed above as actually available in this run.
 If the list is "- none", say plainly that no tools are available.
 Do NOT infer tool availability from examples, skills, or the base prompt.
-When tool_search is listed, additional authorized tools may be deferred. You MUST call tool_search before declaring a requested or required tool unavailable. Query with one exact tool name when known, or one short capability phrase; do not combine alternatives in one query. A loaded match becomes callable on the next model step.`,
-      },
-    ]);
+Additional authorized tools may be deferred.`;
+
+    assertEquals(hasRuntimeToolInventory(legacy), true);
+    const [base, inventory] = withRuntimeToolInventory(legacy, ["veryfront__tool_search"]);
+
+    assertEquals(base, { role: "system", content: "Base system" });
+    assertExists(inventory);
+    assertEquals(inventory.content.split("Current run tool inventory:").length - 1, 1);
+    assertEquals(inventory.content.includes("Additional authorized tools may be deferred."), false);
+  });
+
+  it("replaces a previous tool search inventory without a deferred section", () => {
+    const first = flattenSystemInstructions(
+      withRuntimeToolInventory("Base system", ["veryfront__tool_search", "stale_tool"]),
+    );
+    const [base, inventory] = withRuntimeToolInventory(first, ["veryfront__tool_search"]);
+
+    assertEquals(base, { role: "system", content: "Base system" });
+    assertExists(inventory);
+    assertEquals(inventory.content.includes("stale_tool"), false);
   });
 
   it("flattens non-empty system text with blank-line separation", () => {

@@ -265,6 +265,8 @@ export {
   type ChatInputToolbarProps,
   ChatInputVoice,
   type ChatInputVoiceProps,
+  IntegrationConnectCard,
+  type IntegrationConnectCardProps,
   Reasoning,
   type ReasoningContextValue,
   type ReasoningProps,
@@ -435,6 +437,13 @@ export {
   type UseAgentsOptions,
   type UseAgentsResult,
 } from "#veryfront/agent/react/use-agents.ts";
+
+export {
+  pickAppAgent,
+  useAppAgent,
+  type UseAppAgentOptions,
+  type UseAppAgentResult,
+} from "#veryfront/agent/react/use-app-agent.ts";
 
 export {
   buildChatStreamChunkMessageMetadata,

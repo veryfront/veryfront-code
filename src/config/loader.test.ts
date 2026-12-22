@@ -118,10 +118,15 @@ function replacePropertyForTest(
 ): () => void {
   const original = TestObjectGetOwnPropertyDescriptor(target, key);
   if (!original) throw new Error(`Expected an own descriptor for ${String(key)}`);
-  TestObjectDefineProperty(target, key, {
-    ...original,
-    ...replacement,
-  });
+  const descriptor = { ...original, ...replacement };
+  if ("value" in replacement || "writable" in replacement) {
+    delete descriptor.get;
+    delete descriptor.set;
+  } else if ("get" in replacement || "set" in replacement) {
+    delete descriptor.value;
+    delete descriptor.writable;
+  }
+  TestObjectDefineProperty(target, key, descriptor);
   return () => {
     TestObjectDefineProperty(target, key, original);
   };
@@ -5394,7 +5399,7 @@ export default config as const;
         }
       });
 
-      // veryfront-issue-inbox#787. A config whose imports do not resolve was
+      // A config whose imports do not resolve was
       // reported as `config-parse-error` with "Ensure your configuration file
       // contains valid JavaScript or TypeScript", for a file whose syntax was
       // fine -- the fix was `npm install`. The classification, suggestion, and
@@ -5601,7 +5606,7 @@ export default config as const;
         // unguarded pass reported `http[path]` -- neither the URL nor an honest
         // redaction marker. AGENTS.md counts private hostnames among the values
         // user-facing output must not carry, so the URL is redacted whole rather
-        // than preserved (veryfront-issue-inbox#836).
+        // than preserved.
         assertStringIncludes(error.message, "[url]");
         assertEquals(error.message.includes("http[path]"), false);
         assertEquals(error.message.includes("cdn.example.test"), false);
@@ -5810,7 +5815,7 @@ export default config as const;
           `throw new Error("Failed atC://Users/alice/veryfront.config.ts");\n`,
         );
 
-        // Documented limit, decided on inbox#852. Glued prose turns the drive
+        // Documented limit. Glued prose turns the drive
         // letter into the legal three-character scheme `atC`, and that token is
         // structurally identical to `...s://host`: a drive-letter rescue rule
         // that relabels this [path] re-opens the http[path] regression #4236
@@ -6311,7 +6316,7 @@ export default config as const;
         // The shared interior matched either a non-paren character or a BALANCED
         // `(...)` pair, so a lone paren ended the match: the hostname redacted
         // and the tail printed verbatim, which is where a query-string token
-        // sits (veryfront-issue-inbox#845). Reproduces on `origin/main`, so this
+        // sits. Reproduces on `origin/main`, so this
         // is a pre-existing gap, not one introduced with the URL passes.
         const unclosed = await loadFailure(
           "vf-config-paren-unclosed-",
@@ -8589,6 +8594,64 @@ export default config as const;
       assertThrows(() => {
         (config as { title: string }).title = "mutated";
       }, TypeError);
+    });
+
+    it("gives a hosted project without a config file one defaults object across loads", async () => {
+      clearConfigCache();
+      const adapter = setup();
+      const sourceContext = {
+        productionMode: true,
+        environmentName: "Production",
+        releaseId: "release-1",
+      } as const;
+      const preparedContext = await prepareDeclarativeConfigContext({
+        environmentName: "Production",
+        environment: {},
+      });
+      let sourceReads = 0;
+      Object.assign(adapter.fs, {
+        getUnderlyingAdapter: () => adapter.fs,
+        isMultiProjectMode: () => true,
+        isVeryfrontAdapter: () => true,
+        exists: async () => false,
+        readFile: async (path: string) => {
+          sourceReads += 1;
+          throw configCandidateNotFound(path);
+        },
+      });
+      const load = (cacheKey: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "demo",
+            projectId: cacheKey,
+            token: "token",
+            productionMode: true,
+            environmentName: sourceContext.environmentName,
+            releaseId: sourceContext.releaseId,
+          },
+          () =>
+            getHostedConfig("/hosted-no-config", adapter, {
+              cacheKey,
+              sourceContext,
+              preparedContext,
+            }),
+        );
+
+      const first = await load("project-no-config");
+      const readsAfterFirst = sourceReads;
+      const second = await load("project-no-config");
+      const otherProject = await load("project-no-config-other");
+
+      assertEquals(first.title, "Veryfront App");
+      assert(first === second, "expected one defaults object per project");
+      assert(first !== otherProject, "defaults must not be shared across projects");
+      assert(Object.isFrozen(first));
+      // The absence of a config file is still decided by reading the source.
+      assert(sourceReads > readsAfterFirst);
+
+      clearConfigCache();
+      const afterClear = await load("project-no-config");
+      assert(afterClear !== first, "clearing the config cache must drop the defaults object");
     });
 
     it("keeps hosted loader state and immutable results independent of poisoned primordials", async () => {
@@ -12510,6 +12573,47 @@ export default config as const;
         type: "github",
         github: { token: "token", owner: "owner", repo: "repo" },
       });
+    });
+
+    it("copies GitHub cache and retry options without sharing mutable user configuration", () => {
+      const github = {
+        token: "<TOKEN>",
+        owner: "owner",
+        repo: "repo",
+        cache: { enabled: false, ttl: 1234 },
+        retry: { maxRetries: 1, initialDelay: 12, maxDelay: 200 },
+      };
+      const merged = mergeConfigs({ fs: { type: "github", github } });
+      assertEquals(merged.fs, { type: "github", github });
+      const selected = merged.fs?.github;
+      assert(selected?.cache && selected.retry);
+      assert(selected !== github);
+      assert(selected.cache !== github.cache);
+      assert(selected.retry !== github.retry);
+      selected.cache.ttl = 9999;
+      selected.retry.maxRetries = 9;
+      assertEquals(github.cache.ttl, 1234);
+      assertEquals(github.retry.maxRetries, 1);
+    });
+
+    it("copies explicit Veryfront cache and retry options outside proxy mode", () => {
+      const veryfront = {
+        apiBaseUrl: "https://api.example.com",
+        proxyMode: false,
+        cache: { enabled: false, ttl: 1234 },
+        retry: { maxRetries: 1, initialDelay: 12, maxDelay: 200 },
+      };
+      const merged = mergeConfigs({ fs: { type: "veryfront-api", veryfront } });
+      assertEquals(merged.fs, { type: "veryfront-api", veryfront });
+      const selected = merged.fs?.veryfront;
+      assert(selected?.cache && selected.retry);
+      assert(selected !== veryfront);
+      assert(selected.cache !== veryfront.cache);
+      assert(selected.retry !== veryfront.retry);
+      selected.cache.ttl = 9999;
+      selected.retry.maxRetries = 9;
+      assertEquals(veryfront.cache.ttl, 1234);
+      assertEquals(veryfront.retry.maxRetries, 1);
     });
 
     it("rejects project filesystem overrides when proxy mode owns the backend", () => {

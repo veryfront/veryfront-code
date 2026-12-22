@@ -286,7 +286,7 @@ export type RuntimeSkillDefinition = {
   /**
    * `allowed-tools` frontmatter, recorded verbatim. The Agent Skills spec
    * defines this as pre-approval metadata, so the runtime carries it but never
-   * enforces it. See veryfront/veryfront-issue-inbox#406.
+   * enforces it.
    */
   allowedTools?: string[];
   metadata?: Record<string, string>;
@@ -413,7 +413,7 @@ function extractDescriptionFromMarkdown(content: string, fallback: string): stri
       continue;
     }
 
-    const headerMatch = /^#+\s+(.+)$/.exec(trimmed);
+    const headerMatch = /^#+\s+(\S.*)$/.exec(trimmed);
     const description = (headerMatch?.[1] ?? trimmed).trim();
 
     if (description.length <= 100) {

@@ -14,9 +14,10 @@
 
 import { createFileSystem } from "veryfront/platform";
 import { join } from "veryfront/platform/path";
-import { VeryfrontError } from "veryfront/errors";
+import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
 import type { ProjectReferenceSource, ResolvedConfig } from "./config.ts";
-import { writeProjectLink } from "./project-link.ts";
+import { readProjectLink, writeProjectLink } from "./project-link.ts";
+import type { SignedInAccount } from "./signed-in-account.ts";
 import { normalizeProjectSlug } from "./slug.ts";
 
 /** A project as the control plane identifies it. */
@@ -52,6 +53,49 @@ export interface ProjectResolutionRequest {
   createMissingReference?: boolean;
   /** Defaults to true only for inferred references. */
   allowAlternativeSlug?: boolean;
+  /**
+   * What an inferred reference (the folder or package name) may do. Without
+   * it, resolution throws {@link UnlinkedProjectError}: a folder name names a
+   * project only by chance, so no command may act on it unasked.
+   */
+  inferredProject?: InferredProjectPolicy;
+  /**
+   * The id of the signed-in account, recorded in a link this resolution
+   * writes. Called only when a link is written; null records none.
+   */
+  linkAccountId?: () => Promise<string | null>;
+}
+
+/** The project an inferred reference would use, offered for confirmation. */
+export interface InferredProjectChoice {
+  slug: string;
+  /** The caller's project with that slug, or null when it would be created. */
+  existing: ProjectTargetRef | null;
+}
+
+/**
+ * How an inferred reference is settled. `"create"` creates the project, and
+ * only commands whose job is to create one (`up`, `demo`) pass it. A function
+ * asks: it receives the project the slug would use and returns whether to use
+ * it.
+ */
+export type InferredProjectPolicy =
+  | "create"
+  | ((choice: InferredProjectChoice) => Promise<boolean>);
+
+/**
+ * No project is linked to the directory and the caller did not settle the
+ * inferred slug. Adapters translate this into their own wording.
+ */
+export class UnlinkedProjectError extends Error {
+  constructor(
+    readonly inferredSlug: string,
+    /** True when a confirmation was offered and declined. */
+    readonly declined: boolean,
+  ) {
+    super(`No project is linked to this directory (inferred "${inferredSlug}").`);
+    this.name = "UnlinkedProjectError";
+  }
 }
 
 export type ProjectResolutionOutcome =
@@ -104,9 +148,17 @@ export class ProjectReferenceNotFoundError extends Error {
  * resolves. It names every identifier the directory held and where the
  * reference came from, so the two commands cannot drift into naming the same
  * project by different identifiers.
+ *
+ * When the link recorded the account that wrote it and the signed-in account
+ * is known, the two are compared: a link written by another account names a
+ * project that account owns, while a link written by this account names a
+ * project that was deleted or that it can no longer see. The detail never
+ * names either account: it reaches logs, --json output and CI, so only
+ * `veryfront whoami`, run on purpose, shows who is signed in.
  */
 export function describeStaleProjectReference(
   error: ProjectReferenceNotFoundError,
+  accounts: { signedIn?: SignedInAccount | null; linkAccountId?: string } = {},
 ): string {
   const slug = error.projectSlug;
   const id = error.projectId;
@@ -115,9 +167,70 @@ export function describeStaleProjectReference(
   const name = slug && id && slug !== id
     ? `"${slug}" (${id})`
     : `"${slug ?? id ?? error.reference}"`;
-  return `Project ${name} was not found. The reference came from ${error.source.name}; ` +
-    "the project may have been deleted, or it may belong to an account other than the one " +
-    "you are logged in as.";
+  const lead = `Project ${name} was not found. The reference came from ${error.source.name}; `;
+  const signedIn = accounts.signedIn;
+  if (signedIn && accounts.linkAccountId && accounts.linkAccountId !== signedIn.id) {
+    return lead + "the link was made by an account other than the one you are logged in as, " +
+      "so the project probably belongs to that account. Run veryfront whoami to see which " +
+      "account you are logged in as.";
+  }
+  if (signedIn && accounts.linkAccountId) {
+    return lead + "the link was made by the account you are logged in as, so the project " +
+      "was deleted or this account can no longer see it.";
+  }
+  return lead + "the project may have been deleted, or it may belong to an account other " +
+    "than the one you are logged in as.";
+}
+
+/**
+ * The classified error `push` and Deploy Execution raise for a local link
+ * whose project cannot be found. It compares the signed-in account with the
+ * account the link recorded, when both are known; both lookups are best
+ * effort and never replace this error with another.
+ */
+export async function staleProjectLinkError(
+  error: ProjectReferenceNotFoundError,
+  projectDir: string,
+  signedInAccount: () => Promise<SignedInAccount | null>,
+): Promise<VeryfrontError> {
+  const [signedIn, link] = await Promise.all([
+    signedInAccount().catch(() => null),
+    readProjectLink(projectDir).catch(() => null),
+  ]);
+  const linkAccountId = link && link.projectId === error.projectId ? link.accountId : undefined;
+  return PROJECT_LINK_STALE.create({
+    detail: describeStaleProjectReference(error, {
+      signedIn,
+      ...(linkAccountId ? { linkAccountId } : {}),
+    }),
+    context: staleProjectReferenceContext(error),
+    cause: error,
+  });
+}
+
+/**
+ * The refusal `push` and `deploy` print in a folder with no linked project,
+ * when nobody can be asked or the answer was no. `veryfront up` stays the
+ * command that creates a project.
+ */
+export function unlinkedProjectMessage(command: "push" | "deploy"): string {
+  const existing = command === "push"
+    ? "push to an existing project"
+    : "deploy an existing project";
+  return "No Veryfront project is linked to this folder. " +
+    `Run veryfront up to create one, or pass --project <slug> to ${existing}.`;
+}
+
+/** The question `push` and `deploy` ask before they use an inferred slug. */
+export function inferredProjectQuestion(
+  command: "push" | "deploy",
+  choice: InferredProjectChoice,
+): string {
+  const lead = "No Veryfront project is linked to this folder.";
+  if (!choice.existing) return `${lead} Create project "${choice.slug}"?`;
+  return command === "push"
+    ? `${lead} Push to your existing project "${choice.existing.slug}"?`
+    : `${lead} Deploy your existing project "${choice.existing.slug}"?`;
 }
 
 /** The structured identity both adapters attach to the rendered error. */
@@ -143,6 +256,16 @@ export function shouldPersistProjectLink(source: ProjectReferenceSource): boolea
   return source.kind === "inferred" || source.kind === "local-link";
 }
 
+/**
+ * Whether `source` is the local link: the link itself, or the veryfront.json
+ * slug that `up` and `push` write with it. A project such a reference cannot
+ * find is a stale link, which `veryfront link` replaces.
+ */
+export function isLocalLinkReference(source: ProjectReferenceSource): boolean {
+  return source.kind === "local-link" ||
+    (source.kind === "json-config" && source.mirrorsLocalLink === true);
+}
+
 /** Only an inferred slug may be silently replaced by an available alternative. */
 export function canPersistAlternativeSlug(source: ProjectReferenceSource): boolean {
   return source.kind === "inferred";
@@ -154,16 +277,21 @@ export function getErrorStatus(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
-/** Write `.veryfront/project.json` and fold the resolved identity into config. */
+/**
+ * Write `.veryfront/project.json` and fold the resolved identity into config.
+ * A `requiresPush` mark for the same project survives the rewrite.
+ */
 export async function persistProjectLink<T extends { apiUrl: string }>(
   projectDir: string,
   config: T,
   project: ProjectTargetRef,
+  accountId?: string | null,
 ): Promise<T & { projectId: string; projectSlug: string }> {
   await writeProjectLink(projectDir, {
     controlPlane: config.apiUrl,
     projectId: project.id,
     projectSlug: project.slug,
+    ...(accountId ? { accountId } : {}),
   });
   return { ...config, projectId: project.id, projectSlug: project.slug };
 }
@@ -208,6 +336,27 @@ export function slugConflictAction(source: ProjectReferenceSource): string {
   }
 }
 
+/**
+ * The account id a new link to `projectId` written for `request` records. A
+ * rewrite of a link to the same project keeps what it recorded (see
+ * writeProjectLink), so the lookup runs only when the directory is linked to
+ * a project for the first time, never on every push. A failed lookup records
+ * none.
+ */
+async function linkAccountId(
+  request: ProjectResolutionRequest,
+  projectId: string,
+): Promise<string | null> {
+  if (!request.linkAccountId) return null;
+  try {
+    const current = await readProjectLink(request.projectDir);
+    if (current?.projectId === projectId) return null;
+    return await request.linkAccountId();
+  } catch {
+    return null;
+  }
+}
+
 async function createProject(
   request: ProjectResolutionRequest,
   allowAlternativeSlug: boolean,
@@ -223,21 +372,78 @@ async function createProject(
   const persisted = shouldPersistProjectLink(source) && !dryRun;
   return {
     kind: "created",
-    config: persisted ? await persistProjectLink(projectDir, reservedConfig, project) : {
-      ...reservedConfig,
-      projectId: project.id,
-      projectSlug: project.slug,
-    },
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        reservedConfig,
+        project,
+        await linkAccountId(request, project.id),
+      )
+      : {
+        ...reservedConfig,
+        projectId: project.id,
+        projectSlug: project.slug,
+      },
     project,
     requestedSlug,
     persisted,
   };
 }
 
+async function findProject(
+  client: ProjectResolutionClient,
+  reference: string,
+): Promise<ProjectTargetRef | null> {
+  try {
+    return await client.getProject(reference);
+  } catch (error) {
+    if (error instanceof VeryfrontError) throw error;
+    if (getErrorStatus(error) === 404) return null;
+    throw error;
+  }
+}
+
 /**
- * Resolve the project this directory targets, creating it when the reference
- * is the directory's own inference (or when the caller opts in for a named
- * reference that no longer exists).
+ * Ask before an inferred slug is used. The answer names the exact project, so
+ * a confirmed create never swaps in an alternative slug, and a confirmed
+ * existing project is linked rather than duplicated.
+ */
+async function resolveConfirmedInferredProject(
+  request: ProjectResolutionRequest,
+  confirm: (choice: InferredProjectChoice) => Promise<boolean>,
+  plannedCreate: ProjectResolutionOutcome,
+): Promise<ProjectResolutionOutcome> {
+  const { projectDir, config, source, client, dryRun = false } = request;
+  const existing = await findProject(client, config.projectSlug);
+  if (!await confirm({ slug: config.projectSlug, existing })) {
+    throw new UnlinkedProjectError(config.projectSlug, true);
+  }
+  if (!existing) return dryRun ? plannedCreate : createProject(request, false);
+
+  const persisted = shouldPersistProjectLink(source) && !dryRun;
+  return {
+    kind: "existing",
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        config,
+        existing,
+        await linkAccountId(request, existing.id),
+      )
+      : {
+        ...config,
+        projectId: existing.id,
+        projectSlug: existing.slug,
+      },
+    project: existing,
+    persisted,
+  };
+}
+
+/**
+ * Resolve the project this directory targets. An inferred reference is
+ * settled by `inferredProject` (create, ask, or refuse); a named reference
+ * that no longer exists is created only when the caller opts in.
  */
 export async function resolveOrCreateProject(
   request: ProjectResolutionRequest,
@@ -259,8 +465,13 @@ export async function resolveOrCreateProject(
   };
 
   if (source.kind === "inferred") {
-    // A dry run never reserves a slug, so the create can only be planned.
-    return dryRun ? plannedCreate : createProject(request, allowAlternativeSlug);
+    const policy = request.inferredProject;
+    if (policy === "create") {
+      // A dry run never reserves a slug, so the create can only be planned.
+      return dryRun ? plannedCreate : createProject(request, allowAlternativeSlug);
+    }
+    if (!policy) throw new UnlinkedProjectError(config.projectSlug, false);
+    return await resolveConfirmedInferredProject(request, policy, plannedCreate);
   }
 
   const reference = projectApiReference(config);
@@ -286,11 +497,18 @@ export async function resolveOrCreateProject(
   const persisted = shouldPersistProjectLink(source) && !dryRun;
   return {
     kind: "existing",
-    config: persisted ? await persistProjectLink(projectDir, config, project) : {
-      ...config,
-      projectId: project.id,
-      projectSlug: project.slug,
-    },
+    config: persisted
+      ? await persistProjectLink(
+        projectDir,
+        config,
+        project,
+        await linkAccountId(request, project.id),
+      )
+      : {
+        ...config,
+        projectId: project.id,
+        projectSlug: project.slug,
+      },
     project,
     persisted,
   };

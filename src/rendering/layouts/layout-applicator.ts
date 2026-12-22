@@ -1,3 +1,6 @@
+import { COMPONENT_ERROR } from "#veryfront/errors";
+import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
+import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
@@ -43,6 +46,7 @@ import type {
 const logger = rendererLogger.component("layout-applicator");
 
 export interface LayoutApplicationOptions {
+  reactPeers?: LocalReactPeerSnapshot;
   projectDir: string;
   projectId: string;
   projectSlug: string;
@@ -69,6 +73,7 @@ export interface LayoutApplicationOptions {
   reactVersion?: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
+  dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   dependencyPinningSource?: DependencyPinningSourceInput;
   /** Server-trusted local-project identity. */
   isLocalProject?: boolean;
@@ -81,6 +86,7 @@ interface LayoutApplicatorDependencies {
 }
 
 export class LayoutApplicator {
+  private readonly reactPeers?: LocalReactPeerSnapshot;
   private projectDir: string;
   private adapter: RuntimeAdapter;
   private config: VeryfrontConfig;
@@ -100,6 +106,7 @@ export class LayoutApplicator {
   private readonly configuredReactVersion?: string;
   private readonly dependencyPinningCacheKey?: string;
   private readonly dependencyPinningDependencies?: Readonly<Record<string, string>>;
+  private readonly dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   private readonly dependencyPinningSource?: DependencyPinningSourceInput;
   private readonly isLocalProject: boolean;
   private readonly signal?: AbortSignal;
@@ -133,6 +140,8 @@ export class LayoutApplicator {
     this.configuredReactVersion = options.reactVersion;
     this.dependencyPinningCacheKey = options.dependencyPinningCacheKey;
     this.dependencyPinningDependencies = options.dependencyPinningDependencies;
+    this.dependencyPinningConfiguredVersions = options.dependencyPinningConfiguredVersions;
+    this.reactPeers = options.reactPeers;
     this.dependencyPinningSource = options.dependencyPinningSource;
     this.isLocalProject = options.isLocalProject === true;
     this.signal = options.signal;
@@ -152,10 +161,13 @@ export class LayoutApplicator {
     this.reactVersionPromise ??= this.configuredReactVersion
       ? Promise.resolve(this.configuredReactVersion)
       : resolveProjectReactVersion({
+        adapter: this.adapter,
+        reactPeers: this.reactPeers,
         projectDir: this.projectDir,
         config: this.config,
         dependencyPinningCacheKey: this.dependencyPinningCacheKey,
         dependencyPinningDependencies: this.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
       });
     return this.reactVersionPromise;
   }
@@ -171,7 +183,7 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_APPLY,
       async () => {
-        const reactVersion = await this.getReactVersion();
+        const reactVersion = await awaitAbortable(this.getReactVersion(), this.signal);
         let wrappedElement: BundledReact.ReactElement;
         if (clientPageIsland) {
           const clientPaths = new Set(clientPageIsland.clientLayoutPaths);
@@ -188,7 +200,10 @@ export class LayoutApplicator {
             layoutDataMap,
             reactVersion,
           );
-          const React = await getProjectReact(reactVersion, this.adapter);
+          const React = await awaitAbortable(
+            getProjectReact(reactVersion, this.adapter, this.reactPeers),
+            this.signal,
+          );
           const island = React.createElement(
             "div",
             { id: CLIENT_PAGE_ISLAND_ID },
@@ -232,7 +247,10 @@ export class LayoutApplicator {
           wrappedElement = await this.wrapWithAppComponent(wrappedElement);
         }
 
-        const React = await getProjectReact(reactVersion, this.adapter);
+        const React = await awaitAbortable(
+          getProjectReact(reactVersion, this.adapter, this.reactPeers),
+          this.signal,
+        );
 
         const headingsArray = this.headings ?? [];
         const flatParams = flattenRouteParams(this.params);
@@ -331,6 +349,8 @@ export class LayoutApplicator {
           this.config,
           this.isLocalProject,
           this.signal,
+          this.dependencyPinningConfiguredVersions,
+          this.reactPeers,
         );
       },
       {
@@ -349,7 +369,7 @@ export class LayoutApplicator {
       this.frameworkProviderModulesPromise = this.loadFrameworkProvidersInternal();
     }
 
-    return await this.frameworkProviderModulesPromise;
+    return await awaitAbortable(this.frameworkProviderModulesPromise, this.signal);
   }
 
   private async loadFrameworkProvidersInternal(): Promise<{
@@ -386,19 +406,25 @@ export class LayoutApplicator {
   > {
     const fs = createFileSystem();
     const decoder = new TextDecoder();
-    const [contextModuleInfo, routerModuleInfo] = await Promise.all([
-      resolveFrameworkSourcePath("react/context"),
-      resolveFrameworkSourcePath("react/router"),
-    ]);
+    const [contextModuleInfo, routerModuleInfo] = await awaitAbortable(
+      Promise.all([
+        resolveFrameworkSourcePath("react/context"),
+        resolveFrameworkSourcePath("react/router"),
+      ]),
+      this.signal,
+    );
 
     if (!contextModuleInfo?.path || !routerModuleInfo?.path) {
       throw new Error("Failed to resolve framework context or router source modules");
     }
 
-    const [contextSource, routerSource] = await Promise.all([
-      fs.readFile(contextModuleInfo.path),
-      fs.readFile(routerModuleInfo.path),
-    ]);
+    const [contextSource, routerSource] = await awaitAbortable(
+      Promise.all([
+        fs.readFile(contextModuleInfo.path),
+        fs.readFile(routerModuleInfo.path),
+      ]),
+      this.signal,
+    );
 
     const loadOptions = {
       projectId: this.projectId,
@@ -406,9 +432,11 @@ export class LayoutApplicator {
       contentSourceId: this.contentSourceId,
       dev: this.mode === "development",
       mode: this.environment,
-      reactVersion: await this.getReactVersion(),
+      reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
       dependencyPinningCacheKey: this.dependencyPinningCacheKey,
       dependencyPinningDependencies: this.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
+      reactPeers: this.reactPeers,
       dependencyPinningSource: this.dependencyPinningSource,
       moduleServerOrigin: this.requestUrl?.origin,
       signal: this.signal,
@@ -438,7 +466,10 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_WRAP_APP_COMPONENT,
       async () => {
-        const appPath = await resolveAppComponentPath(this.projectDir, this.adapter, this.config);
+        const appPath = await awaitAbortable(
+          resolveAppComponentPath(this.projectDir, this.adapter, this.config),
+          this.signal,
+        );
         if (!appPath) return pageElement;
 
         try {
@@ -455,7 +486,7 @@ export class LayoutApplicator {
             throwIfAborted(this.signal);
             App = extractComponent(module, appPath);
           } else {
-            const appSource = await this.adapter.fs.readFile(appPath);
+            const appSource = await awaitAbortable(this.adapter.fs.readFile(appPath), this.signal);
             const isMdx = appPath.endsWith(".mdx") || appPath.endsWith(".md");
             if (isMdx) {
               App = await this.loadMdxAppComponent(appSource, appPath);
@@ -474,9 +505,11 @@ export class LayoutApplicator {
                   moduleServerUrl: this.config?.dev?.moduleServerUrl,
                   moduleServerOrigin: this.requestUrl?.origin,
                   contentSourceId: this.contentSourceId,
-                  reactVersion: await this.getReactVersion(),
+                  reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
                   dependencyPinningCacheKey: this.dependencyPinningCacheKey,
                   dependencyPinningDependencies: this.dependencyPinningDependencies,
+                  dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
+                  reactPeers: this.reactPeers,
                   dependencyPinningSource: this.dependencyPinningSource,
                   serverExternalPackages: this.config?.build?.serverExternalPackages,
                   signal: this.signal,
@@ -487,13 +520,23 @@ export class LayoutApplicator {
 
           if (!App) return pageElement;
 
-          const React = await getProjectReact(await this.getReactVersion(), this.adapter);
+          const React = await awaitAbortable(
+            getProjectReact(
+              await awaitAbortable(this.getReactVersion(), this.signal),
+              this.adapter,
+              this.reactPeers,
+            ),
+            this.signal,
+          );
           logger.debug("Wrapped page with App component");
           return React.createElement(App, { children: pageElement }) as BundledReact.ReactElement;
         } catch (error) {
           throwIfAborted(this.signal);
-          logger.warn("Failed to load App component:", error);
-          return pageElement;
+          throw COMPONENT_ERROR.create({
+            detail: "App component could not be loaded",
+            cause: error,
+            context: { component: "app", phase: "server" },
+          });
         }
       },
       {
@@ -506,46 +549,49 @@ export class LayoutApplicator {
     source: string,
     appPath: string,
   ): Promise<BundledReact.ComponentType<Record<string, unknown>> | null> {
-    try {
-      const body = source.trim().startsWith("---") ? extract(source).body : source;
+    const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
+    const body = extracted ? extracted.body : source;
 
-      const processor = resolveContract<ContentProcessor>("ContentProcessor");
-      const compiled = await processor.compileMdx({
+    const processor = resolveContract<ContentProcessor>("ContentProcessor");
+    const compiled = await awaitAbortable(
+      processor.compileMdx({
         projectDir: this.projectDir,
         content: body,
+        // The YAML block is stripped above, so seed it for body expressions
+        // such as `{frontmatter.title}`.
+        frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
         filePath: appPath,
         mode: this.mode,
         target: "server",
-      });
+      }),
+      this.signal,
+    );
 
-      const loadComponentFromSource = await this.getComponentSourceLoader();
+    const loadComponentFromSource = await this.getComponentSourceLoader();
 
-      return await loadComponentFromSource(
-        compiled.compiledCode,
-        appPath.replace(/\.mdx?$/, ".jsx"),
-        this.projectDir,
-        this.adapter,
-        {
-          projectId: this.projectId ?? this.projectDir,
-          projectSlug: this.projectSlug,
-          dev: this.mode === "development",
-          mode: this.environment,
-          moduleServerUrl: this.config?.dev?.moduleServerUrl,
-          moduleServerOrigin: this.requestUrl?.origin,
-          contentSourceId: this.contentSourceId,
-          reactVersion: await this.getReactVersion(),
-          dependencyPinningCacheKey: this.dependencyPinningCacheKey,
-          dependencyPinningDependencies: this.dependencyPinningDependencies,
-          dependencyPinningSource: this.dependencyPinningSource,
-          serverExternalPackages: this.config?.build?.serverExternalPackages,
-          signal: this.signal,
-        },
-      );
-    } catch (error) {
-      throwIfAborted(this.signal);
-      logger.error("Failed to compile MDX app component:", error);
-      return null;
-    }
+    return await loadComponentFromSource(
+      compiled.compiledCode,
+      appPath.replace(/\.mdx?$/, ".jsx"),
+      this.projectDir,
+      this.adapter,
+      {
+        projectId: this.projectId ?? this.projectDir,
+        projectSlug: this.projectSlug,
+        dev: this.mode === "development",
+        mode: this.environment,
+        moduleServerUrl: this.config?.dev?.moduleServerUrl,
+        moduleServerOrigin: this.requestUrl?.origin,
+        contentSourceId: this.contentSourceId,
+        reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
+        dependencyPinningCacheKey: this.dependencyPinningCacheKey,
+        dependencyPinningDependencies: this.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
+        reactPeers: this.reactPeers,
+        dependencyPinningSource: this.dependencyPinningSource,
+        serverExternalPackages: this.config?.build?.serverExternalPackages,
+        signal: this.signal,
+      },
+    );
   }
 
   private async wrapWithReservedComponents(
@@ -555,8 +601,11 @@ export class LayoutApplicator {
     return await withSpan(
       SpanNames.LAYOUT_WRAP_RESERVED,
       async () => {
-        const reactVersion = await this.getReactVersion();
-        const React = await getProjectReact(reactVersion, this.adapter);
+        const reactVersion = await awaitAbortable(this.getReactVersion(), this.signal);
+        const React = await awaitAbortable(
+          getProjectReact(reactVersion, this.adapter, this.reactPeers),
+          this.signal,
+        );
 
         try {
           const segmentDir = dirname(pageFilePath);
@@ -584,6 +633,8 @@ export class LayoutApplicator {
               this.config?.build?.serverExternalPackages,
               this.signal,
               reservedDeps,
+              this.dependencyPinningConfiguredVersions,
+              this.reactPeers,
             ),
             tryLoadReservedInDirs(
               searchDirs,
@@ -601,6 +652,8 @@ export class LayoutApplicator {
               this.config?.build?.serverExternalPackages,
               this.signal,
               reservedDeps,
+              this.dependencyPinningConfiguredVersions,
+              this.reactPeers,
             ),
           ]);
 

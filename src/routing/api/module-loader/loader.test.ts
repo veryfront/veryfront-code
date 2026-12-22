@@ -1,6 +1,8 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { validateHTTPImports } from "./http-validator.ts";
 import {
+  assert,
   assertEquals,
   assertMatch,
   assertNotEquals,
@@ -8,11 +10,16 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
-import { join, toFileUrl } from "#veryfront/compat/path";
+import { basename, join, toFileUrl } from "#veryfront/compat/path";
 import {
+  __clearTranspiledModuleSourceCacheForTests,
+  buildFailure,
   bundledModuleScopeDiscriminator,
   bundlerForcesTypeScript,
   canDirectImportSpecifier,
+  clearTranspiledModuleSourcesForProject,
+  compiledCommonJSDependencies,
+  createNativeCommonJSPlugin,
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
   getUserDependencies,
@@ -21,7 +28,9 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareDataModule,
   prepareHandlerModule,
+  prepareRenderModule,
   readDenoImportMap,
   resolveEsmUserDependencies,
   rewriteCompiledBinaryUserDependencyImports,
@@ -29,14 +38,32 @@ import {
   rewriteDenoNodeBuiltinImports,
   rewriteDenoNpmDependencyImports,
   rewriteNodeExternalImports,
-  toCjsDestructureBindings,
   typeScriptBuildOptions,
 } from "./loader.ts";
-import { __setCompiledBinaryForTests } from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "#veryfront/security/sandbox/isolation-capability.ts";
+import {
+  __setProjectBuildLimiterForTests,
+  ProjectBuildLimiter,
+  ProjectBuildLimitError,
+} from "./source-analysis-pool.ts";
+import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { LoadModuleOptions } from "./types.ts";
@@ -49,6 +76,11 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 const fs = createFileSystem();
 const appRouteContext: AppRouteContext = { params: {}, identity: null, env: {} };
@@ -796,6 +828,106 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
   });
 
+  denoIt("analyzes a heavy route off the event loop so other requests keep running", async () => {
+    // Source the capability analysis takes seconds on. Analyzed on the
+    // request event loop, it stalls every other request on the server.
+    const tmpDir = await makeTempDir();
+    const modulePath = join(tmpDir, "heavy-handler.ts");
+    let source = "const o0 = { a: 1 };\n";
+    for (let i = 1; i < 170; i++) source += `const o${i} = { a: o${i - 1}.a, b: o${i - 1} };\n`;
+    await fs.writeTextFile(
+      modulePath,
+      `${source}export default o169;\nexport const GET = () => new Response("heavy");\n`,
+    );
+
+    let maxLagMs = 0;
+    let last = performance.now();
+    const probe = setInterval(() => {
+      const now = performance.now();
+      maxLagMs = Math.max(maxLagMs, now - last - 10);
+      last = now;
+    }, 10);
+    const started = performance.now();
+    try {
+      const route = await loadHandlerModule({
+        projectDir: tmpDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(await getText(route), "heavy");
+    } finally {
+      clearInterval(probe);
+    }
+    assert(performance.now() - started > 500, "the route analysis must take long enough to matter");
+    assert(maxLagMs < 400, `the route build stalled the event loop for ${Math.round(maxLagMs)} ms`);
+  });
+
+  it("fails a route build past its project's budget with a typed error", async () => {
+    const tmpDir = await makeTempDir();
+    const modulePath = join(tmpDir, "budget-handler.ts");
+    await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
+    const never: ProjectBuildLimiter = new ProjectBuildLimiter(
+      { buildBudgetMs: 20 },
+      () => ({
+        analyze: () => new Promise(() => {}),
+        locateImportMeta: () => new Promise(() => {}),
+        terminate() {},
+      }),
+    );
+    const previous = __setProjectBuildLimiterForTests(never);
+    try {
+      await assertRejects(
+        () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
+        ProjectBuildLimitError,
+      );
+    } finally {
+      __setProjectBuildLimiterForTests(previous);
+      never.close();
+    }
+  });
+
+  it("parses a route's import.meta reads on an analysis worker, not the request loop", async () => {
+    const tmpDir = await makeTempDir();
+    await fs.writeTextFile(
+      join(tmpDir, "helper.ts"),
+      `export const helperUrl = import.meta.url;`,
+    );
+    const modulePath = join(tmpDir, "located-handler.ts");
+    await fs.writeTextFile(
+      modulePath,
+      [
+        `import { helperUrl } from "./helper.ts";`,
+        `export const GET = () => new Response(import.meta.url + helperUrl);`,
+      ].join("\n"),
+    );
+    const located: string[] = [];
+    const counting = new ProjectBuildLimiter({}, () => ({
+      analyze: (source, options) => analyzeSourceCapabilities(source, options),
+      locateImportMeta: (source) => {
+        located.push(source);
+        return locateImportMetaSites(source);
+      },
+      terminate() {},
+    }));
+    const previous = __setProjectBuildLimiterForTests(counting);
+    try {
+      const prepared = await prepareHandlerModule({
+        projectDir: tmpDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(located.length, 2, "the route and its helper are each parsed on a worker");
+      assertEquals(prepared.source.includes("import.meta.url"), false);
+      assertMatch(prepared.source, /located-handler\.ts/);
+      assertMatch(prepared.source, /helper\.ts/);
+    } finally {
+      __setProjectBuildLimiterForTests(previous);
+      counting.close();
+    }
+  });
+
   denoIt("picks up an edited route module instead of serving the cached one", async () => {
     // The counterpart to reuse: editing a route must still take effect without
     // restarting the dev server.
@@ -1127,6 +1259,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
 
     __setCompiledBinaryForTests(true);
+    __setFrameworkResolverForTests(unlinkableFramework);
     try {
       const error = await assertRejects(() =>
         prepareHandlerModule({
@@ -1137,8 +1270,404 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         })
       );
       // Names the linkage, not a missing transpiler.
-      assertMatch(String((error as Error).message), /_vf_/);
+      assertMatch(String((error as Error).message), /framework/);
       assertMatch(String((error as Error).message), /data:/);
+    } finally {
+      __setCompiledBinaryForTests(undefined);
+      __setFrameworkResolverForTests(undefined);
+    }
+  });
+
+  describe("build reuse for an unchanged source snapshot", () => {
+    function snapshotAdapter(snapshot: { fingerprint?: string; identity?: string }): {
+      adapter: RuntimeAdapter;
+      reads: (path: string) => number;
+    } {
+      const reads = new Map<string, number>();
+      return {
+        // The build reads through the canonical path, so count by file name.
+        reads: (path) => reads.get(basename(path)) ?? 0,
+        adapter: {
+          ...adapter,
+          fs: {
+            ...adapter.fs,
+            readFile(path: string) {
+              reads.set(basename(path), (reads.get(basename(path)) ?? 0) + 1);
+              return fs.readTextFile(path);
+            },
+            getSourceSnapshotFingerprint: () => snapshot.fingerprint,
+            getSourceSnapshotIdentity: () => snapshot.identity,
+          },
+        } as RuntimeAdapter,
+      };
+    }
+
+    function prepareAsProject(projectId: string, options: LoadModuleOptions) {
+      return runWithRequestContext(
+        { projectSlug: `${projectId}-slug`, projectId, token: "test-token" },
+        () => prepareHandlerModule(options),
+      );
+    }
+
+    it("builds a handler once while the snapshot fingerprint is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-a" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await prepareHandlerModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+    });
+
+    it("shares one build between concurrent requests for the same module", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "concurrent-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-i" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const single = await prepareHandlerModule(options);
+      const readsPerBuild = reads(modulePath);
+      __clearTranspiledModuleSourceCacheForTests();
+      const [first, second] = await Promise.all([
+        prepareHandlerModule(options),
+        prepareHandlerModule(options),
+      ]);
+
+      assertEquals(reads(modulePath), readsPerBuild * 2);
+      assertEquals(first.sha256, single.sha256);
+      assertEquals(second.sha256, single.sha256);
+    });
+
+    it("fails a handler that cannot build once while the snapshot is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await assertRejects(() => prepareAsProject("reuse-j", options));
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await assertRejects(() => prepareAsProject("reuse-j", options));
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(String(second), String(first));
+
+      // A fix changes the fingerprint, and the next request builds it.
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const fixed = await prepareAsProject("reuse-j", options);
+      assertMatch(fixed.source, /GET/);
+    });
+
+    it("does not remember a failure while a build was refused for capacity", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "refused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      let refuse = true;
+      const refusing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (refuse && basename(path) === basename(modulePath)) {
+              // What reaches the caller once a bundler has rewrapped a refusal.
+              const refusal = new ProjectBuildLimitError("Source analysis exceeded its budget");
+              throw new Error(refusal.message);
+            }
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: refusing, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-l", options));
+      const readsAfterFirst = reads(modulePath);
+      refuse = false;
+      const built = await prepareAsProject("reuse-l", options);
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+      assertMatch(built.source, /GET/);
+    });
+
+    it("builds a failed handler again once its project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-then-invalidated.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+      const readsAfterFirst = reads(modulePath);
+      clearTranspiledModuleSourcesForProject(["reuse-k", "reuse-k-slug"]);
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("builds without reuse when the adapter cannot name its snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "unnamed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted, reads } = snapshotAdapter({});
+      const failing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          getSourceSnapshotIdentity: () => Promise.reject(new Error("unavailable")),
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: failing, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("rebuilds when the snapshot fingerprint changes", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "changed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-b" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one snapshot identity's build from another with the same fingerprint", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "identity-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-c" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.identity = "branch:reuse-d";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one environment's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "environment-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-e" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await runWithProjectEnv({ REUSE_SCOPE: "a" }, () => prepareHandlerModule(options));
+      const readsAfterFirst = reads(modulePath);
+      await runWithProjectEnv({ REUSE_SCOPE: "b" }, () => prepareHandlerModule(options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one remote-host allow-list's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "allow-list-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-h" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted };
+
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: ["https://one.example.com"] } } as VeryfrontConfig,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: [] } } as VeryfrontConfig,
+      });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one supplied import map's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      const modulePath = join(projectDir, "mapped-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped";\nexport const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const prepare = (target: string) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports: { mapped: target } } } } as VeryfrontConfig,
+        });
+
+      const first = await prepare("./one.ts");
+      const second = await prepare("./two.ts");
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("drops a project's builds when the project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "invalidated-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepareAs = (projectId: string) =>
+        prepareAsProject(projectId, {
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: undefined,
+        });
+
+      await prepareAs("reuse-project-one");
+      await prepareAs("reuse-project-two");
+      const readsAfterBuilds = reads(modulePath);
+
+      clearTranspiledModuleSourcesForProject(["reuse-project-one", undefined]);
+      await prepareAs("reuse-project-two");
+      assertEquals(reads(modulePath), readsAfterBuilds);
+      await prepareAs("reuse-project-one");
+      assertEquals(reads(modulePath) > readsAfterBuilds, true);
+    });
+
+    it("does not keep a build that an invalidation overtook", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "overtaken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const invalidating = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) {
+              clearTranspiledModuleSourcesForProject(["another-project"]);
+            }
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({
+        projectDir,
+        modulePath,
+        adapter: invalidating,
+        config: undefined,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    for (
+      const [name, snapshot] of [
+        ["no fingerprint", { identity: "branch:reuse-f" }],
+        ["no identity", { fingerprint: "fingerprint-1" }],
+      ] as const
+    ) {
+      it(`rebuilds every time when the snapshot has ${name}`, async () => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "unproven-handler.ts");
+        await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+        const { adapter: counted, reads } = snapshotAdapter(snapshot);
+        const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+        await prepareHandlerModule(options);
+        const readsAfterFirst = reads(modulePath);
+        await prepareHandlerModule(options);
+
+        assertEquals(reads(modulePath) > readsAfterFirst, true);
+      });
+    }
+
+    it("does not keep a build whose snapshot changed while it ran", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "raced-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-g" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const racing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) snapshot.fingerprint = "fingerprint-2";
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({ projectDir, modulePath, adapter: racing, config: undefined });
+      snapshot.fingerprint = "fingerprint-1";
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+  });
+
+  it("prepares an isolated handler in a compiled runtime that links the framework", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "compiled-handler.ts");
+    await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
+
+    __setCompiledBinaryForTests(true);
+    try {
+      const prepared = await prepareHandlerModule({
+        projectDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(prepared.sha256.length, 64);
+      assertMatch(prepared.source, /GET/);
     } finally {
       __setCompiledBinaryForTests(undefined);
     }
@@ -1610,6 +2139,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       join(tmpDir, "package.json"),
       JSON.stringify({ dependencies: { "worker-package": "1.0.0" } }),
     );
+    // Installed, so the import stays external: a declared package that is not
+    // installed links from the dependency store instead.
+    await fs.mkdir(join(tmpDir, "node_modules", "worker-package"), { recursive: true });
+    await fs.writeTextFile(
+      join(tmpDir, "node_modules", "worker-package", "package.json"),
+      JSON.stringify({ name: "worker-package", version: "1.0.0", main: "index.js" }),
+    );
     const modulePath = join(tmpDir, "handler.ts");
     await fs.writeTextFile(
       modulePath,
@@ -1628,7 +2164,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
 
     const importedWorker = prepared.source.match(
-      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package)"/,
+      // Deno keeps the specifier; Node links the installed file by URL.
+      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package|file:\/\/[^"]*\/node_modules\/worker-package\/index\.js)"/,
     );
     assertNotEquals(importedWorker, null, "the external Worker import must remain in the bundle");
     assertEquals(
@@ -1658,21 +2195,6 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
 
     assertEquals(typeof route?.GET, "function");
-  });
-
-  it("converts aliased named imports to valid CJS destructuring", () => {
-    assertEquals(
-      toCjsDestructureBindings("{ parse as parsePdf, version }"),
-      "{ parse: parsePdf, version }",
-    );
-    assertEquals(
-      toCjsDestructureBindings("{ default as foo, bar as baz }"),
-      "{ default: foo, bar: baz }",
-    );
-    assertEquals(
-      toCjsDestructureBindings("{ foo, bar }"),
-      "{ foo, bar }",
-    );
   });
 
   it("builds the node external package resolution list without duplicates", () => {
@@ -1815,30 +2337,20 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertMatch(rewritten, /import\("\.\/_vf_tool\.mjs"\)/);
   });
 
-  it("rewrites compiled-binary user dependency imports to require-based shims", () => {
+  it("leaves compiled-binary CommonJS dependency imports to the native-require bundle", () => {
+    // createNativeCommonJSPlugin bundles these before the rewrite runs.
     const source = [
       'import thing from "my-lib";',
       'import { alpha as beta } from "my-lib";',
       'import * as namespace from "my-lib";',
-      'import combo, { gamma } from "my-lib";',
       'import widget from "my-lib/subpath";',
       'const loaded = import("my-lib/subpath");',
     ].join("\n");
 
-    const rewritten = rewriteCompiledBinaryUserDependencyImports(
+    assertEquals(
+      rewriteCompiledBinaryUserDependencyImports(source, new Map([["my-lib", "^1.0.0"]])),
       source,
-      new Map([["my-lib", "^1.0.0"]]),
     );
-
-    assertMatch(rewritten, /const thing = __vf_interopDefault\(require\("my-lib"\)\)/);
-    assertMatch(rewritten, /const \{ alpha: beta \} = require\("my-lib"\)/);
-    assertMatch(rewritten, /const namespace = require\("my-lib"\)/);
-    assertMatch(
-      rewritten,
-      /const __vf_tmp_combo = require\("my-lib"\); const combo = __vf_interopDefault\(__vf_tmp_combo\); const \{ gamma \} = __vf_tmp_combo/,
-    );
-    assertMatch(rewritten, /const widget = require\("my-lib\/subpath"\)/);
-    assertMatch(rewritten, /Promise\.resolve\(require\("my-lib\/subpath"\)\)/);
   });
 
   it("rewrites ESM-only user dependency imports to real file:// module URLs", () => {
@@ -1887,7 +2399,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertEquals(rewritten.includes('require("esm-lib")'), false);
   });
 
-  it("keeps CJS deps on the require shim while ESM deps use file:// URLs", () => {
+  it("rewrites only ESM deps to file:// URLs, leaving CJS deps to the bundle", () => {
     const source = [
       'import esm from "esm-lib";',
       'import cjs from "cjs-lib";',
@@ -1906,7 +2418,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
 
     assertMatch(rewritten, /import esm from "file:\/\/\/proj\/node_modules\/esm-lib\/index\.mjs"/);
-    assertMatch(rewritten, /const cjs = __vf_interopDefault\(require\("cjs-lib"\)\)/);
+    assertMatch(rewritten, /import cjs from "cjs-lib"/);
   });
 
   it("detects ESM dependencies via type:module and .mjs entry points", async () => {
@@ -1926,16 +2438,18 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
     await writePackage("cjs-lib", { main: "index.js" });
 
-    const esmDeps = await resolveEsmUserDependencies(
-      tmpDir,
-      fs,
-      new Map([
-        ["type-module-lib", "^1.0.0"],
-        ["mjs-main-lib", "^1.0.0"],
-        ["exports-import-lib", "^1.0.0"],
-        ["cjs-lib", "^1.0.0"],
-        ["missing-lib", "^1.0.0"],
-      ]),
+    const userDeps = new Map([
+      ["type-module-lib", "^1.0.0"],
+      ["mjs-main-lib", "^1.0.0"],
+      ["exports-import-lib", "^1.0.0"],
+      ["cjs-lib", "^1.0.0"],
+      ["missing-lib", "^1.0.0"],
+    ]);
+    const esmDeps = await resolveEsmUserDependencies(tmpDir, fs, userDeps);
+    // A compiled binary loads every non-ESM dependency through native require.
+    assertEquals(
+      await compiledCommonJSDependencies(tmpDir, fs, userDeps),
+      new Set(["cjs-lib", "missing-lib"]),
     );
 
     assertEquals(esmDeps.has("type-module-lib"), true);
@@ -1968,7 +2482,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     );
 
     // The traversing entry must be rejected so no file:// import escaping the
-    // package directory is emitted (it falls back to the contained CJS shim).
+    // package directory is emitted (it loads through the contained native require).
     assertEquals(esmDeps.has("evil-lib"), false);
   });
 
@@ -2782,6 +3296,289 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
       Error,
       "dynamic code generation",
+    );
+  });
+
+  for (
+    const [label, routeLines] of [
+      ["a direct", []],
+      // `import.meta` sends the route through the bundler, as Node always does.
+      ["a bundled", [`export const url = import.meta.url;`]],
+    ] as const
+  ) {
+    it(`names ${label} route's rejected import by its project-relative path only`, async () => {
+      const tmpDir = await makeTempDir();
+      const modulePath = join(tmpDir, "app", "api", "route.ts");
+      await fs.mkdir(join(tmpDir, "app", "api"), { recursive: true });
+      await fs.mkdir(join(tmpDir, "lib"), { recursive: true });
+      await fs.writeTextFile(
+        join(tmpDir, "lib", "lookup.ts"),
+        `export const lookup = (c: Record<string, unknown>, k: string) => c[k];\n`,
+      );
+      await fs.writeTextFile(
+        modulePath,
+        [
+          `import { lookup } from "../../lib/lookup.ts";`,
+          ...routeLines,
+          `export const GET = () => new Response(String(lookup({}, "a")));`,
+        ].join("\n"),
+      );
+
+      // Neither the error nor any log line may carry the machine's absolute
+      // paths.
+      const logged: string[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        logged.push(JSON.stringify(entry));
+      });
+      let error: Error;
+      try {
+        error = await assertRejects(
+          () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
+          Error,
+        ) as Error;
+      } finally {
+        unsubscribe();
+      }
+      assertMatch(error.message, /(^|\s)lib\/lookup\.ts:1:66 reads `c\[k\]`/);
+      assertEquals(error.message.includes(tmpDir), false, error.message);
+      // Nor a stack, whose frames name the host checkout.
+      assertEquals(
+        logged.filter((line) => line.includes(tmpDir) || line.includes('"stack"')),
+        [],
+      );
+    });
+  }
+
+  describe("keeps host paths out of every loader log and error", () => {
+    const HOST_PATH = /[/\\](?:Users|home|var[/\\]folders|private|tmp)[/\\]/;
+
+    async function loadWithDebugLogs(projectDir: string, modulePath: string) {
+      const logged: string[] = [];
+      // The loader's own records; other components have their own sweeps.
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.component === "api") logged.push(JSON.stringify(entry));
+      });
+      setLogLevel(LogLevel.DEBUG);
+      try {
+        const outcome = await loadHandlerModule({
+          projectDir,
+          modulePath,
+          adapter,
+          config: undefined,
+        })
+          .then(() => null, (error: Error) => error);
+        return { error: outcome, logged };
+      } finally {
+        __resetLoggerConfigForTests();
+        unsubscribe();
+      }
+    }
+
+    async function project(files: Record<string, string>): Promise<string> {
+      const tmpDir = await makeTempDir();
+      for (const [path, contents] of Object.entries(files)) {
+        await fs.mkdir(join(tmpDir, path, ".."), { recursive: true });
+        await fs.writeTextFile(join(tmpDir, path), contents);
+      }
+      return tmpDir;
+    }
+
+    it("on a bundled route that loads", async () => {
+      const dir = await project({
+        "lib/ok.ts": `export const ok = "ok";\n`,
+        "app/api/route.ts": [
+          `import { ok } from "../../lib/ok.ts";`,
+          `export const url = import.meta.url;`,
+          `export const GET = () => new Response(ok);`,
+        ].join("\n"),
+      });
+      const { error, logged } = await loadWithDebugLogs(dir, join(dir, "app", "api", "route.ts"));
+      assertEquals(error, null);
+      assertEquals(logged.filter((line) => HOST_PATH.test(line)), []);
+    });
+
+    it("on a relative import that escapes the project", async () => {
+      const dir = await project({
+        "app/api/route.ts": [
+          `import { x } from "../../../outside.ts";`,
+          `export const url = import.meta.url;`,
+          `export const GET = () => new Response(String(x));`,
+        ].join("\n"),
+      });
+      const { error, logged } = await loadWithDebugLogs(dir, join(dir, "app", "api", "route.ts"));
+      assertMatch(error?.message ?? "", /escapes project/);
+      assertEquals(HOST_PATH.test(error?.message ?? ""), false, error?.message);
+      assertEquals(logged.filter((line) => HOST_PATH.test(line)), []);
+    });
+
+    it("on a module path outside the project", async () => {
+      const dir = await project({
+        "app/api/route.ts": `export const GET = () => new Response("");\n`,
+      });
+      const outside = await project({ "route.ts": `export const GET = () => new Response("");\n` });
+      const { error, logged } = await loadWithDebugLogs(dir, join(outside, "route.ts"));
+      assertMatch(error?.message ?? "", /escapes project directory/);
+      assertEquals(HOST_PATH.test(error?.message ?? ""), false, error?.message);
+      assertEquals(logged.filter((line) => HOST_PATH.test(line)), []);
+    });
+
+    it("on a bundled route that throws while it evaluates", async () => {
+      const dir = await project({
+        "app/api/route.ts": [
+          `export const url = import.meta.url;`,
+          `throw new Error("boom");`,
+        ].join("\n"),
+      });
+      const { error, logged } = await loadWithDebugLogs(dir, join(dir, "app", "api", "route.ts"));
+      assertMatch(error?.message ?? "", /boom/);
+      assertEquals(logged.filter((line) => HOST_PATH.test(line)), []);
+    });
+  });
+
+  it("names a bundled route's build error by its project-relative location", async () => {
+    const tmpDir = await makeTempDir();
+    const modulePath = join(tmpDir, "app", "api", "route.ts");
+    await fs.mkdir(join(tmpDir, "app", "api"), { recursive: true });
+    await fs.writeTextFile(
+      modulePath,
+      [
+        `export const url = import.meta.url;`,
+        `import { missing } from "./missing.ts";`,
+        `export const GET = () => new Response(String(missing));`,
+      ].join("\n"),
+    );
+
+    const error = await assertRejects(
+      () => loadHandlerModule({ projectDir: tmpDir, modulePath, adapter, config: undefined }),
+      Error,
+    ) as Error;
+    assertMatch(error.message, /handler build failed: app\/api\/route\.ts:2:\d+: /);
+    assertMatch(error.message, /File not found: missing\.ts/);
+    assertEquals(error.message.includes(tmpDir), false, error.message);
+  });
+
+  it("labels a build error's location without exposing absolute paths or URL secrets", () => {
+    const failure = (file: string) =>
+      buildFailure(
+        [{ text: "Expected identifier", location: { file, line: 2, column: 4 } }],
+        "/project",
+        "/srv/work",
+      ).message;
+    assertEquals(
+      failure("../../project/lib/a.ts"),
+      "[API] handler build failed: lib/a.ts:2:5: Expected identifier",
+    );
+    assertEquals(
+      failure("vf-project-alias:/project/lib/a.ts"),
+      "[API] handler build failed: lib/a.ts:2:5: Expected identifier",
+    );
+    assertEquals(
+      failure("http-url:https://user:secret@cdn.example/lib/mod.ts?token=<TOKEN>"),
+      "[API] handler build failed: https://cdn.example:2:5: Expected identifier",
+    );
+    assertEquals(
+      failure("http-url:HTTPS://cdn.example/lib/mod.ts?token=<TOKEN>"),
+      "[API] handler build failed: https://cdn.example:2:5: Expected identifier",
+    );
+    assertEquals(
+      failure("https://cdn.example/lib/mod.ts"),
+      "[API] handler build failed: https://cdn.example:2:5: Expected identifier",
+    );
+    assertEquals(
+      failure("/elsewhere/other.ts"),
+      "[API] handler build failed: other.ts:2:5: Expected identifier",
+    );
+    // Free text is scanned, not parsed: every absolute path or `file:` URL is
+    // cut to its file name and every web URL to its origin.
+    const free = (text: string) =>
+      buildFailure([{ text }], "/project", "/srv/work").message.replace(
+        "[API] handler build failed: ",
+        "",
+      );
+    const cases: Array<[string, string]> = [
+      [
+        "Import escapes the project directory: /elsewhere/secret.ts. File not found: " +
+        "/project/lib/b.ts, see https://cdn.example/x/y.ts",
+        "Import escapes the project directory: secret.ts. File not found: b.ts, see " +
+        "https://cdn.example",
+      ],
+      ["x /project/a.ts,/home/u/b.ts", "x b.ts"],
+      ["at file:///project/a.ts,file:///home/u/b.ts", "at b.ts"],
+      ["error:/home/u/a.ts", "error:a.ts"],
+      ["ENOENT:/home/u/a.ts", "ENOENT:a.ts"],
+      ["the end./home/u/a.ts", "the end.a.ts"],
+      [
+        "Thrown at file:///project/app/api/route.ts and file:///home/u/x.ts",
+        "Thrown at route.ts and x.ts",
+      ],
+      ["Missing \\\\server\\share\\secret.ts", "Missing secret.ts"],
+      ["At C:\\Users\\u\\secret.ts", "At secret.ts"],
+      ["At file://server/share/app/x.ts?token=<TOKEN>", "At x.ts"],
+      ["At file:/home/u/x.ts#<TOKEN>", "At x.ts"],
+      ["At file://private-host?token=<TOKEN>", "At "],
+      ["At file:///home/u/a%2Fb.ts", "At b.ts"],
+      ["See [/home/u/a.ts] and </home/u/b.ts>", "See [a.ts] and <b.ts>"],
+      ["At /home/alice[private]/secret.ts", "At secret.ts"],
+      ["At /home/u]private/secret.ts", "At secret.ts"],
+      ["At /tmp/foo{private}/a(b);c/secret.ts:1:2", "At secret.ts:1:2"],
+      ["Failed https://user:p@[::1]:8443/lib/mod.ts?token=<TOKEN>", "Failed https://[::1]:8443"],
+      ["Cannot find './x.ts' or '../lib/y.ts'", "Cannot find './x.ts' or '../lib/y.ts'"],
+      ["Unknown profile:dev in config", "Unknown profile:dev in config"],
+      ["Set configFile:./x.json", "Set configFile:./x.json"],
+    ];
+    for (const [text, expected] of cases) {
+      const output = free(text);
+      assertEquals(output, expected, text);
+      assertEquals(output.includes("/home"), false, text);
+    }
+    // Oversized free text fails closed without throwing or stalling.
+    const crafted = "/x" + ")/y".repeat(20_000);
+    const started = performance.now();
+    assertEquals(free(crafted), "<redacted path>");
+    assert(performance.now() - started < 1_000);
+    // Project code has run in this realm by the time a build fails, and may
+    // have replaced the string and RegExp methods redaction would call.
+    const originals = {
+      replace: String.prototype.replace,
+      split: String.prototype.split,
+      exec: RegExp.prototype.exec,
+      symbolReplace: RegExp.prototype[Symbol.replace],
+      pathname: Object.getOwnPropertyDescriptor(URL.prototype, "pathname")!,
+    };
+    let patched: string;
+    try {
+      String.prototype.replace = function (this: string) {
+        return String(this);
+      } as typeof String.prototype.replace;
+      String.prototype.split = () => [];
+      Object.defineProperty(URL.prototype, "pathname", {
+        configurable: true,
+        get() {
+          throw new Error("patched");
+        },
+      });
+      RegExp.prototype.exec = () => null;
+      RegExp.prototype[Symbol.replace] = function (_s: string) {
+        return String(_s);
+      } as typeof RegExp.prototype[typeof Symbol.replace];
+      patched = buildFailure(
+        [{
+          text: "File not found: /elsewhere/secret.ts at file:///elsewhere/x.ts",
+          location: { file: "/x/a.ts" },
+        }],
+        "/project",
+        "/srv/work",
+      ).message;
+    } finally {
+      String.prototype.replace = originals.replace;
+      String.prototype.split = originals.split;
+      RegExp.prototype.exec = originals.exec;
+      RegExp.prototype[Symbol.replace] = originals.symbolReplace;
+      Object.defineProperty(URL.prototype, "pathname", originals.pathname);
+    }
+    assertEquals(
+      patched,
+      "[API] handler build failed: a.ts:undefined:1: File not found: secret.ts at x.ts",
     );
   });
 
@@ -5123,6 +5920,121 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       );
     }
   });
+
+  // A build the remote import allow-list refuses is a user fault: the user still
+  // gets the VeryfrontError[api] with its remediation text, but it must not be
+  // captured as a server error. Nested here so these bundler-backed cases share
+  // the suite's sanitizer settings and its pool/bundler teardown rather than
+  // adding opt-outs of their own.
+  describe("isolated module rejection reporting", () => {
+    it("captures parser failures and generic or mixed diagnostics despite rejection-like text", async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const refusal = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = (acc, key) => acc[key];`,
+            [],
+          )
+        );
+        const parserFailure = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = 1;`,
+            [],
+            { analyze: () => Promise.resolve(null) },
+          )
+        );
+        const diagnostic = { text: (refusal as Error).message, detail: refusal };
+        const pure = buildFailure([diagnostic], "/project", "/project");
+        captureApplicationError(pure, { boundary: "api.modulePath" });
+        assertEquals(captures, []);
+        const generic = buildFailure([{ text: diagnostic.text }], "/project", "/project");
+        const mixed = buildFailure(
+          [diagnostic, { text: "storage unavailable" }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [parserFailure, generic, mixed]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault));
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          [
+            `export const getServerData = (acc: Record<string, unknown>, key: string) => acc[key];`,
+            `export default function Page() { return null; }`,
+          ].join("\n"),
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () =>
+              prepare({
+                projectDir,
+                modulePath,
+                adapter,
+                config: undefined,
+              }),
+            Error,
+            "Use a Map, or a literal key",
+          );
+          assertEquals((error as Error).name, "VeryfrontError[api]");
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "a deliberate allow-list rejection is a user fault");
+
+          const serverFailure = new Error("storage unavailable");
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile() {
+                throw serverFailure;
+              },
+            },
+          };
+          const fault = await assertRejects(() =>
+            prepare({
+              projectDir,
+              modulePath,
+              adapter: brokenAdapter,
+              config: undefined,
+            })
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+  });
 });
 
 /**
@@ -5143,66 +6055,31 @@ async function importCompiledBinaryRequireShim(
   return module.vfRequire;
 }
 
-// VULN-FS-5: compiled-binary CJS loader must enforce project-root containment
-// on BOTH branches of __vf_loadCjs (relative/absolute ids AND bare-package
-// ids), and must re-canonicalise via Deno.realPathSync so that a symlinked
-// node_modules entry cannot escape the project root.
-describe("generateCompiledBinaryRequireShim - static checks (VULN-FS-5)", () => {
-  it("emits a __vf_assertContained call after bare-package resolution", () => {
-    const shim = generateCompiledBinaryRequireShim("/fake/project");
-    // The original (vulnerable) layout called __vf_assertContained only inside
-    // the relative/absolute branch. The fix moves the assertion to run after
-    // both branches (i.e. AFTER the `} else { resolved = ...resolve(id); }`).
-    const elseIdx = shim.indexOf("__vf_builtinRequire.resolve(id)");
-    const assertIdx = shim.indexOf("__vf_assertContained(resolved)", elseIdx);
-    assertEquals(
-      assertIdx > elseIdx,
-      true,
-      "containment check must follow bare-package resolution",
-    );
-  });
-
-  it("canonicalises the resolved path before checking containment", () => {
-    const shim = generateCompiledBinaryRequireShim("/fake/project");
-    assertEquals(shim.includes("Deno.realPathSync"), true);
-    // The containment check must run on the canonical path. Asserting on the
-    // pre-canonical one instead compares a non-canonical candidate against an
-    // already-canonical root, which rejects legitimate dependencies whenever
-    // the project root is itself a symlink.
-    const canonIdx = shim.indexOf("resolved = __vf_canonicalize(resolved)");
-    const assertIdx = shim.indexOf("__vf_assertContained(resolved)", canonIdx);
-    assertEquals(
-      canonIdx !== -1 && assertIdx > canonIdx,
-      true,
-      "the resolved path must be canonicalised before it is containment-checked",
-    );
-  });
-
-  it("canonicalises __vf_projectRoot at shim init so symlinked project roots are not falsely rejected", () => {
-    // Regression: prior to the fix, __vf_projectRoot was only path.resolve()'d,
-    // so when realPathSync(resolved) returned a canonical path whose prefix
-    // differed from a symlinked projectRoot, every legitimate dep was blocked.
-    const shim = generateCompiledBinaryRequireShim("/fake/project");
-    const rootInitIdx = shim.indexOf("var __vf_projectRoot =");
-    const canonIdx = shim.indexOf(
-      "Deno.realPathSync(__vf_projectRoot)",
-      rootInitIdx,
-    );
-    const fnIdx = shim.indexOf("function __vf_assertContained");
-    assertEquals(
-      canonIdx > rootInitIdx && canonIdx < fnIdx,
-      true,
-      "__vf_projectRoot must be realPathSync'd between its declaration and the assertContained definition",
-    );
-  });
-
+// VULN-FS-5: the compiled-binary require shim must keep route-level requires
+// inside the project root for relative/absolute ids AND bare-package ids, and
+// must compare realpaths so that a symlinked node_modules entry cannot escape
+// the project root.
+describe("generateCompiledBinaryRequireShim - containment (VULN-FS-5)", () => {
   denoIt("the emitted containment check rejects paths outside the project root", async () => {
     // Execute the shim the generator actually emits: a local re-implementation
-    // would keep passing even if the emitted __vf_assertContained were gutted.
+    // would keep passing even if the emitted containment check were gutted.
     const projectDir = Deno.realPathSync(await makeTempDir());
     const packageDir = join(projectDir, "node_modules", "ok");
     await fs.mkdir(packageDir, { recursive: true });
     await fs.writeTextFile(join(packageDir, "index.js"), "module.exports = { ok: true };");
+
+    await fs.writeTextFile(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: "ok", main: "index.js" }),
+    );
+    // Real files outside the project, so the containment check, not a missing
+    // file, is what refuses them.
+    const siblingDir = `${projectDir}ile`;
+    await fs.mkdir(siblingDir, { recursive: true });
+    await fs.writeTextFile(join(siblingDir, "secret.js"), "module.exports = 'sibling';");
+    const escapeName = `${basename(projectDir)}-escape.js`;
+    const escapeFile = join(projectDir, "..", escapeName);
+    await fs.writeTextFile(escapeFile, "module.exports = 'escaped';");
 
     const vfRequire = await importCompiledBinaryRequireShim(projectDir);
 
@@ -5210,6 +6087,11 @@ describe("generateCompiledBinaryRequireShim - static checks (VULN-FS-5)", () => 
       (vfRequire(join(packageDir, "index.js")) as { ok: boolean }).ok,
       true,
       "in-project CJS must load",
+    );
+    assertEquals(
+      (vfRequire("ok") as { ok: boolean }).ok,
+      true,
+      "a bare package resolves from the project's node_modules",
     );
     assertThrows(
       () => vfRequire("/etc/passwd"),
@@ -5224,11 +6106,91 @@ describe("generateCompiledBinaryRequireShim - static checks (VULN-FS-5)", () => 
       "prefix-sibling dirs must be refused",
     );
     assertThrows(
-      () => vfRequire(join(projectDir, "node_modules", "..", "..", "escape.js")),
+      () => vfRequire(join(projectDir, "node_modules", "..", "..", escapeName)),
       Error,
       "blocked path outside project",
       "'..' segments must be normalised before the containment check",
     );
+
+    try {
+      await fs.remove(projectDir, { recursive: true });
+      await fs.remove(siblingDir, { recursive: true });
+      await fs.remove(escapeFile);
+    } catch (_) { /* best effort */ }
+  });
+});
+
+describe("createNativeCommonJSPlugin", () => {
+  denoIt("bundles CommonJS imports as native requires with esbuild interop", async () => {
+    // Regression for #5471: default, named, namespace, subpath and dynamic
+    // imports of a CommonJS dependency all load through the emitted shim, and
+    // the dependency's own source is never bundled.
+    const projectDir = Deno.realPathSync(await makeTempDir());
+    const packageDir = join(projectDir, "node_modules", "cjs-lib");
+    await fs.mkdir(packageDir, { recursive: true });
+    await fs.writeTextFile(
+      join(packageDir, "package.json"),
+      JSON.stringify({ name: "cjs-lib", main: "index.js" }),
+    );
+    await fs.writeTextFile(
+      join(packageDir, "index.js"),
+      "exports.named = typeof require; exports.greet = () => 'hi';",
+    );
+    await fs.writeTextFile(join(packageDir, "extra.js"), "module.exports = { name: 'extra' };");
+    const shimPath = join(projectDir, "vf-shim.mjs");
+    await fs.writeTextFile(
+      shimPath,
+      `${
+        generateCompiledBinaryRequireShim(projectDir)
+      }\nexport { require, __vf_native_require };\n`,
+    );
+
+    const { build } = await import("veryfront/extensions/bundler");
+    const result = await build({
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: "neutral",
+      target: "es2022",
+      inject: [shimPath],
+      external: ["node:*"],
+      plugins: [createNativeCommonJSPlugin(["cjs-lib"])],
+      stdin: {
+        contents: [
+          'import lib, { greet } from "cjs-lib";',
+          'import * as ns from "cjs-lib";',
+          'import extra from "cjs-lib/extra.js";',
+          "export async function run() {",
+          '  const dynamic = await import("cjs-lib");',
+          "  return {",
+          "    defaultNamed: lib.named,",
+          "    greet: greet(),",
+          "    namespace: ns.named,",
+          "    extra: extra.name,",
+          "    dynamic: dynamic.named,",
+          "    dynamicDefault: dynamic.default.named,",
+          "  };",
+          "}",
+        ].join("\n"),
+        loader: "ts",
+        resolveDir: projectDir,
+        sourcefile: "route.ts",
+      },
+    });
+    const output = result.outputFiles?.[0]?.text ?? "";
+    assertEquals(output.includes("exports.greet"), false, "dependency source must not be bundled");
+
+    const routePath = join(projectDir, "route.mjs");
+    await fs.writeTextFile(routePath, output);
+    const route = await import(toFileUrl(routePath).href) as { run: () => Promise<unknown> };
+    assertEquals(await route.run(), {
+      defaultNamed: "function",
+      greet: "hi",
+      namespace: "function",
+      extra: "extra",
+      dynamic: "function",
+      dynamicDefault: "function",
+    });
 
     try {
       await fs.remove(projectDir, { recursive: true });
@@ -5244,9 +6206,9 @@ describe("generateCompiledBinaryRequireShim - symlink resistance (VULN-FS-5)", {
     // Create a project root, a decoy "evil" package whose entry file is a
     // symlink pointing at a file outside the project root. If the shim only
     // checked the pre-symlink path, the containment test would pass but the
-    // readTextFileSync would still leak the external file. The emitted shim is
-    // executed here so the realPathSync + second __vf_assertContained is the
-    // thing under test, not a copy of it.
+    // native require would still load the external file. The emitted shim is
+    // executed here so its realpath containment check is the thing under test,
+    // not a copy of it.
     const projectDir = Deno.realPathSync(await makeTempDir());
     const outsideDir = Deno.realPathSync(await makeTempDir());
     const outsideFile = join(outsideDir, "secret.txt");

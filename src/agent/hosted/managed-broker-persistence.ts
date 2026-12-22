@@ -1,3 +1,7 @@
+import {
+  type RuntimeConfigurationReference,
+  snapshotRuntimeConfigurationReference,
+} from "../runtime/runtime-configuration-reference.ts";
 import { terminalRoute } from "../conversation/terminal-route.ts";
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
@@ -47,6 +51,11 @@ import {
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
+import { aliasRunIdentity } from "#veryfront/runtime/run-identity.ts";
+import {
+  bindManagedToolResultFence,
+  createManagedToolResultFence,
+} from "./managed-tool-result-fence.ts";
 import {
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
@@ -55,6 +64,65 @@ import {
 const getAdmissionScopeSchema = defineSchema((v) =>
   v.object({ projectId: v.string().uuid() }).strict()
 );
+
+/** Authenticated run state needed by broker persistence, without legacy UI projection fields. */
+export type ManagedBrokerRunSnapshot =
+  & Pick<
+    ConversationRunProjection,
+    | "canonicalRunId"
+    | "runId"
+    | "conversationId"
+    | "messageId"
+    | "latestEventId"
+    | "latestExternalEventSequence"
+    | "status"
+  >
+  & { readonly runtimeConfiguration?: RuntimeConfigurationReference };
+
+const getManagedBrokerRunSnapshotSchema = defineSchema((v) =>
+  v.object({
+    canonicalRunId: v.string().uuid().optional(),
+    runId: v.string().min(1),
+    conversationId: v.string().uuid(),
+    messageId: v.string().uuid(),
+    latestEventId: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    latestExternalEventSequence: v.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    status: v.enum(["pending", "running", "waiting_for_tool", "completed", "failed", "cancelled"]),
+  })
+);
+
+function readManagedBrokerRunSnapshot(
+  value: ConversationRunProjection | ManagedBrokerRunSnapshot,
+): ManagedBrokerRunSnapshot {
+  // Preserve the existing camel/snake response normalization. This decodes
+  // supplied admission state; it never reads a legacy run projection endpoint.
+  const descriptor = Object.getOwnPropertyDescriptor(value, "runtimeConfiguration");
+  const reference = descriptor === undefined
+    ? undefined
+    : snapshotRuntimeConfigurationReference("value" in descriptor ? descriptor.value : undefined);
+  const decoded = getConversationRunProjectionSchema().parse(value);
+  return Object.freeze({
+    ...getManagedBrokerRunSnapshotSchema().parse({
+      ...decoded,
+      canonicalRunId: value.canonicalRunId,
+    }),
+    ...(reference ? { runtimeConfiguration: reference } : {}),
+  });
+}
+
+function requireActivePersistenceRun(run: ManagedBrokerRunSnapshot): void {
+  if (run.status !== "pending" && run.status !== "running" && run.status !== "waiting_for_tool") {
+    throw new TypeError("Managed broker persistence requires an active run");
+  }
+}
+
+function requireCanonicalWriterScope(
+  scope: { projectId: string } | undefined,
+  canonicalRunId: string | undefined,
+  message: string,
+): void {
+  if (scope && !canonicalRunId) throw new TypeError(message);
+}
 
 /** Acknowledging output writes and terminal finalization for a canonical run. */
 export interface ManagedBrokerOutput {
@@ -76,6 +144,7 @@ export interface ManagedBrokerTerminal {
 const freezeTerminal = Object.freeze;
 const terminalStates = createPrivateWeakStore<ManagedBrokerTerminal, {
   runId: string;
+  canonicalRunId: string;
   dispatch(state: ConversationHostedTerminalStateInput): Promise<HostedLifecycleTerminalState>;
 }>();
 
@@ -84,22 +153,31 @@ export function createManagedBrokerTerminal(input: {
   apiUrl: string;
   completionAuthToken: string;
   terminalAuthToken: string;
-  run: ConversationRunProjection;
+  /** Trusted negotiated lifecycle owner; defaults to runtime-owned standalone execution. */
+  terminalOwner?: "runtime" | "api";
+  run: ConversationRunProjection | ManagedBrokerRunSnapshot;
   modelId: string;
   resolveProvider(modelId: string): string;
   fetch?: typeof globalThis.fetch;
 }): ManagedBrokerTerminal {
-  const run = getConversationRunProjectionSchema().parse(input.run);
+  const run = readManagedBrokerRunSnapshot(input.run);
+  const terminalOwner = input.terminalOwner ?? "runtime";
+  if (terminalOwner !== "runtime" && terminalOwner !== "api") {
+    throw new TypeError("Invalid terminal owner");
+  }
   if (typeof input.completionAuthToken !== "string" || !input.completionAuthToken.trim()) {
     throw new TypeError("Managed broker requires completion authorization");
   }
   const { apiUrl, completionAuthToken, terminalAuthToken, fetch: transport } = input;
-  terminalRoute(terminalAuthToken, run.runId);
+  const routing = terminalRoute(terminalAuthToken, run.runId);
+  if (run.canonicalRunId && routing.id.toLowerCase() !== run.canonicalRunId.toLowerCase()) {
+    throw new TypeError("Managed broker admission and terminal routing do not match");
+  }
   const resolveProvider = input.resolveProvider;
   const adapter = createConversationHostedTerminalAdapter({
     apiUrl: input.apiUrl,
     authToken: input.completionAuthToken,
-    run,
+    run: terminalOwner === "api" ? null : run,
     fallbackModelId: input.modelId,
     finalize: (value) =>
       finalizeConversationAgentRun({
@@ -117,7 +195,11 @@ export function createManagedBrokerTerminal(input: {
     fetch: input.fetch ? instrumentConversationRunFetch(input.fetch) : undefined,
   });
   const terminal = freezeTerminal({ kind: "managed-broker-terminal" as const });
-  terminalStates.set(terminal, { runId: run.runId, dispatch: adapter.dispatch });
+  terminalStates.set(terminal, {
+    runId: run.runId,
+    canonicalRunId: routing.id,
+    dispatch: adapter.dispatch,
+  });
   return terminal;
 }
 
@@ -128,7 +210,9 @@ export function createManagedBrokerPersistence(input: {
   /** Application authority accepted by the API completion route, never the append token. */
   completionAuthToken: string;
   terminalAuthToken: string;
-  run: ConversationRunProjection;
+  /** Trusted negotiated lifecycle owner; defaults to runtime-owned standalone execution. */
+  terminalOwner?: "runtime" | "api";
+  run: ConversationRunProjection | ManagedBrokerRunSnapshot;
   modelId: string;
   resolveProvider(modelId: string): string;
   fetch?: typeof globalThis.fetch;
@@ -139,7 +223,7 @@ export function createManagedBrokerPersistence(input: {
   /** Trusted migration opt-in. Disabled until the API accepts runtime_observations. */
   runtimeObservations?: { projectId: string };
 }) {
-  const run = getConversationRunProjectionSchema().parse(input.run);
+  const run = readManagedBrokerRunSnapshot(input.run);
   if (
     typeof input.completionAuthToken !== "string" || !input.completionAuthToken.trim() ||
     input.completionAuthToken === input.runEventToken
@@ -168,19 +252,21 @@ export function createManagedBrokerPersistence(input: {
 /** Create exact-run persistence from opaque broker authority with pinned API transport. */
 export function createManagedBrokerPersistenceFromCapability(input: {
   capability: HostedRunEventWriterCapability;
-  run: ConversationRunProjection;
+  run: ConversationRunProjection | ManagedBrokerRunSnapshot;
   terminal: ManagedBrokerTerminal;
   /** Internal/test persistence deadline; production uses the sink default. */
   eventPersistenceTimeoutMs?: number;
   toolCallAdmissions?: { projectId: string };
   runtimeObservations?: { projectId: string };
 }) {
-  const run = getConversationRunProjectionSchema().parse(input.run);
-  if (run.status !== "pending" && run.status !== "running" && run.status !== "waiting_for_tool") {
-    throw new TypeError("Managed broker persistence requires an active run");
-  }
+  const run = readManagedBrokerRunSnapshot(input.run);
+  requireActivePersistenceRun(run);
   const terminalState = terminalStates.get(input.terminal);
-  if (!terminalState || terminalState.runId !== run.runId) {
+  if (
+    terminalState?.runId !== run.runId ||
+    (run.canonicalRunId &&
+      terminalState.canonicalRunId.toLowerCase() !== run.canonicalRunId.toLowerCase())
+  ) {
     throw new TypeError("Managed broker terminal authority is not bound to this run");
   }
   const dispatchTerminal = terminalState.dispatch;
@@ -191,12 +277,19 @@ export function createManagedBrokerPersistenceFromCapability(input: {
     ? undefined
     : getAdmissionScopeSchema().parse(input.runtimeObservations);
   const canonicalRunId = hostedRunCanonicalId(input.capability, run.runId);
-  if (admissionScope && !canonicalRunId) {
-    throw new TypeError("Tool-call admissions require an exact canonical run writer");
-  }
-  if (runtimeObservationScope && !canonicalRunId) {
-    throw new TypeError("Runtime observations require an exact canonical run writer");
-  }
+  if (
+    run.canonicalRunId && canonicalRunId?.toLowerCase() !== run.canonicalRunId.toLowerCase()
+  ) throw new TypeError("Managed broker admission and append routing do not match");
+  requireCanonicalWriterScope(
+    admissionScope,
+    canonicalRunId,
+    "Tool-call admissions require an exact canonical run writer",
+  );
+  requireCanonicalWriterScope(
+    runtimeObservationScope,
+    canonicalRunId,
+    "Runtime observations require an exact canonical run writer",
+  );
   const toolAdmissions = createPrivateMap<string, {
     receipt?: AgentRunToolCallAdmissionReceipt;
     waiter?: {
@@ -238,6 +331,7 @@ export function createManagedBrokerPersistenceFromCapability(input: {
       ? { timeoutMs: input.eventPersistenceTimeoutMs }
       : {}),
   });
+  const resultFence = runtimeObservationScope ? createManagedToolResultFence() : undefined;
   let tail = Promise.resolve();
   let failure: unknown;
   let failed = false;
@@ -266,6 +360,7 @@ export function createManagedBrokerPersistenceFromCapability(input: {
         failure = error;
         failed = true;
         rejectToolAdmissions(error);
+        resultFence?.fail(error);
         throw error;
       }
     });
@@ -285,6 +380,8 @@ export function createManagedBrokerPersistenceFromCapability(input: {
     });
   const modelRunEventSink: AgentRunEventSink = (event) =>
     queue(async () => await durableSink(event));
+  aliasRunIdentity(durableSink, modelRunEventSink);
+  if (resultFence) bindManagedToolResultFence(modelRunEventSink, resultFence);
   if (runtimeObservationScope) {
     bindRuntimeObservationWriterCapability(
       modelRunEventSink,
@@ -311,6 +408,7 @@ export function createManagedBrokerPersistenceFromCapability(input: {
       return queue(async () => {
         await durableMirror.handleChunk(chunk);
         await flush();
+        resultFence?.resultPersisted(chunk);
         if (
           admissionScope && chunk.type === "tool-input-start" &&
           !isObservedToolResultStart(chunk)
@@ -399,12 +497,18 @@ export function createManagedBrokerPersistenceFromCapability(input: {
           throw terminalDispatchError;
         }
         if (terminalFailure.failed && !priorFailure.failed) throw terminalFailure.error;
+        resultFence?.fail(
+          new DurableRunEventPersistenceError(
+            "Managed output finished before the required tool result was persisted",
+          ),
+        );
       }, true);
     },
   };
   async function cleanup(): Promise<void> {
     if (cleaned) return;
     cleaned = true;
+    resultFence?.fail(new DurableRunEventPersistenceError("Managed result owner closed"));
     rejectToolAdmissions(new DurableRunEventPersistenceError("Tool-call admission owner closed"));
     toolAdmissions.clear();
     await tail;
@@ -469,6 +573,7 @@ export function createManagedBrokerPersistenceFromCapability(input: {
     });
   }
   return {
+    ...(run.runtimeConfiguration ? { runtimeConfiguration: run.runtimeConfiguration } : {}),
     bindSessionOwnedWork,
     modelRunEventSink,
     ...(admitToolCall ? { admitToolCall } : {}),

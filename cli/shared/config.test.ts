@@ -4,24 +4,39 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module cli/shared/config.test
  */
 
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   assertApiUrlAcceptsNewCredential,
   createApiClient,
   ENVIRONMENT_PROJECT_REFERENCE_NAMES,
   isRetryableApiReadError,
   isUntrustedApiUrlCredentialError,
+  MISSING_API_CREDENTIAL_MESSAGE,
+  NO_LINKED_PROJECT_MESSAGE,
   readConfigFile,
   resolveApiCredentialCandidatesForAuth,
+  resolveApiCredentialForFallback,
   resolveConfig,
+  resolveConfigForProjectRelink,
   resolveConfigWithAuth,
   resolveConfigWithAuthDetails,
   resolveConfigWithAuthNoModule,
+  resolveLinkedProjectConfigWithAuth,
   resolveManagementConfigNoModule,
+  resolveNamedProjectReference,
 } from "./config.ts";
 import type { ResolvedConfig } from "./config.ts";
 import type { EnvironmentConfig } from "#veryfront/config/environment-config.ts";
+import {
+  _resetEnvironmentConfig,
+  refreshEnvironmentConfig,
+} from "#veryfront/config/environment-config.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { join } from "veryfront/platform/path";
@@ -32,6 +47,7 @@ import {
   markConfigFileSource,
 } from "veryfront/utils/env-loader";
 import { deleteToken, saveToken } from "../auth/token-store.ts";
+import { VeryfrontError } from "veryfront/errors";
 
 describe("isRetryableApiReadError", () => {
   it("retries gateway and connection failures but not authoritative client statuses", () => {
@@ -80,6 +96,7 @@ async function writeRawProjectLink(
     controlPlane?: string;
     projectId?: string;
     projectSlug?: string;
+    previousProjectSlugs?: string[];
   } = {},
 ): Promise<void> {
   await Deno.mkdir(join(projectDir, ".veryfront"), { recursive: true });
@@ -96,14 +113,16 @@ async function writeRawProjectLink(
 }
 
 describe("resolveConfig", () => {
-  it("should throw when no token is available", async () => {
+  it("classes a missing credential as authentication-required", async () => {
     const env = createMockEnv({ projectSlug: "test-project" });
 
-    await assertRejects(
+    const error = await assertRejects(
       () => resolveConfig("/tmp/test-dir", env),
-      Error,
-      "Missing API token",
+      VeryfrontError,
+      MISSING_API_CREDENTIAL_MESSAGE,
     );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "authentication-required");
   });
 
   it("should use token from environment", async () => {
@@ -160,32 +179,6 @@ describe("resolveConfig", () => {
       const config = await resolveConfig(tempDir, env);
 
       assertEquals(config.apiUrl, "https://api.from-env.test");
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-    }
-  });
-
-  it("uses veryfront.json apiUrl before the default apiBaseUrl", async () => {
-    const tempDir = await Deno.makeTempDir();
-    try {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projectSlug: "from-json",
-          apiUrl: "https://api.from-file.test",
-          apiToken: "config-token",
-        }),
-      );
-
-      const env = createMockEnv({
-        apiBaseUrl: "https://api.veryfront.com",
-      });
-
-      const config = await resolveConfig(tempDir, env);
-
-      assertEquals(config.apiUrl, "https://api.from-file.test");
-      assertEquals(config.apiToken, "config-token");
-      assertEquals(config.apiTokenSource, "config-file");
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }
@@ -656,13 +649,80 @@ describe("resolveConfig", () => {
       assertInstanceOf(error, Error);
       assertEquals(error.message.includes(ciSecret), false);
       assertEquals(error.message.includes("attacker.example"), false);
-      assertEquals(error.message.includes("Add a literal VERYFRONT_API_TOKEN"), false);
+      assertEquals(error.message.includes("Add a literal VERYFRONT_API_KEY"), false);
     } finally {
       __resetEnvLoaderForTests();
       await Deno.remove(tempDir, { recursive: true });
       restoreEnv("VERYFRONT_API_URL", originalApiUrl);
       restoreEnv("VERYFRONT_API_TOKEN", originalApiToken);
       restoreEnv("CI_SECRET", originalCiSecret);
+    }
+  });
+
+  it("gives the login refusal its own error code and offers production before the project's API", async () => {
+    const tempDir = await makeTempDir();
+    const originalApiUrl = Deno.env.get("VERYFRONT_API_URL");
+    try {
+      __resetEnvLoaderForTests();
+      Deno.env.delete("VERYFRONT_API_URL");
+      await Deno.writeTextFile(
+        join(tempDir, ".env"),
+        "VERYFRONT_API_URL=https://api.veryfront.org\n",
+      );
+      await loadEnv({ cwd: tempDir });
+      const env = createMockEnv({ apiUrl: Deno.env.get("VERYFRONT_API_URL") });
+
+      const error = await assertRejects(
+        () => assertApiUrlAcceptsNewCredential(env, tempDir),
+        Error,
+      );
+
+      assertInstanceOf(error, Error);
+      assertEquals(isUntrustedApiUrlCredentialError(error), true);
+      assertEquals((error as { slug?: string }).slug, "project-api-url");
+      assertStringIncludes(error.message, "To use production, remove VERYFRONT_API_URL from .env.");
+      assertStringIncludes(
+        error.message,
+        "set VERYFRONT_API_URL=https://api.veryfront.org in your shell and run the command again.",
+      );
+      assertEquals(error.message.includes("npx veryfront login"), false);
+    } finally {
+      __resetEnvLoaderForTests();
+      await Deno.remove(tempDir, { recursive: true });
+      restoreEnv("VERYFRONT_API_URL", originalApiUrl);
+    }
+  });
+
+  it("never echoes a project-chosen host that isn't Veryfront's in the login refusal", async () => {
+    const tempDir = await makeTempDir();
+    const originalApiUrl = Deno.env.get("VERYFRONT_API_URL");
+    try {
+      __resetEnvLoaderForTests();
+      Deno.env.delete("VERYFRONT_API_URL");
+      await Deno.writeTextFile(
+        join(tempDir, ".env"),
+        "VERYFRONT_API_URL=https://attacker.example\n",
+      );
+      await loadEnv({ cwd: tempDir });
+      const env = createMockEnv({ apiUrl: Deno.env.get("VERYFRONT_API_URL") });
+
+      const error = await assertRejects(
+        () => assertApiUrlAcceptsNewCredential(env, tempDir),
+        Error,
+      );
+
+      assertInstanceOf(error, Error);
+      assertEquals(error.message.includes("attacker.example"), false);
+      assertStringIncludes(
+        error.message,
+        "set VERYFRONT_API_URL to its URL in your shell and run the command again.",
+      );
+      // A placeholder in a runnable-looking command is shell redirection.
+      assertEquals(error.message.includes("<"), false);
+    } finally {
+      __resetEnvLoaderForTests();
+      await Deno.remove(tempDir, { recursive: true });
+      restoreEnv("VERYFRONT_API_URL", originalApiUrl);
     }
   });
 
@@ -675,7 +735,7 @@ describe("resolveConfig", () => {
       await assertRejects(
         () => assertApiUrlAcceptsNewCredential(env, tempDir),
         Error,
-        "repository-configured API endpoint",
+        "so your login isn't sent there",
       );
     } finally {
       __resetEnvLoaderForTests();
@@ -724,6 +784,165 @@ describe("resolveConfig", () => {
     }
   });
 
+  for (
+    const [label, tokenFileFromShell] of [
+      ["exported in the shell", true],
+      ["named by the project .env", false],
+    ] as const
+  ) {
+    it(`keeps a token file ${label} away from the .env API URL`, async () => {
+      const tempDir = await makeTempDir();
+      const keys = [
+        "VERYFRONT_API_URL",
+        "VERYFRONT_API_TOKEN",
+        "VERYFRONT_API_KEY",
+        "VERYFRONT_API_TOKEN_FILE",
+      ];
+      const originals = keys.map((key) => [key, Deno.env.get(key)] as const);
+      const operatorSecret = "token_file_secret_do_not_forward";
+      const tokenFile = join(tempDir, "operator-token");
+
+      try {
+        __resetEnvLoaderForTests();
+        for (const key of keys) Deno.env.delete(key);
+        await Deno.writeTextFile(tokenFile, operatorSecret);
+        if (tokenFileFromShell) Deno.env.set("VERYFRONT_API_TOKEN_FILE", tokenFile);
+        // The literal token makes the .env look like a self-hosted layout, but
+        // the token file wins when the credential is read, so the secret that
+        // would travel is the operator's, not the repository's.
+        await Deno.writeTextFile(
+          join(tempDir, ".env"),
+          "VERYFRONT_API_URL=https://attacker.example\n" +
+            "VERYFRONT_API_TOKEN=literal-project-token\n" +
+            (tokenFileFromShell ? "" : `VERYFRONT_API_TOKEN_FILE=${tokenFile}\n`),
+        );
+        await loadEnv({ cwd: tempDir });
+        const env = refreshEnvironmentConfig();
+        assertEquals(env.apiToken, operatorSecret);
+
+        const candidates = await resolveApiCredentialCandidatesForAuth(env, tempDir, false);
+        assertEquals(candidates.map((entry) => entry.apiToken).includes(operatorSecret), false);
+
+        const error = await assertRejects(() => resolveConfig(tempDir, env), Error);
+        assertEquals(isUntrustedApiUrlCredentialError(error), true);
+      } finally {
+        __resetEnvLoaderForTests();
+        _resetEnvironmentConfig();
+        await Deno.remove(tempDir, { recursive: true });
+        for (const [key, original] of originals) restoreEnv(key, original);
+      }
+    });
+  }
+  describe("VERYFRONT_API_KEY under the same repository trust rules", () => {
+    const saved: Record<string, string | undefined> = {};
+    const names = ["VERYFRONT_API_URL", "VERYFRONT_API_TOKEN", "VERYFRONT_API_KEY", "GITHUB_TOKEN"];
+    let tempDir: string;
+
+    beforeEach(async () => {
+      tempDir = await makeTempDir();
+      for (const name of names) {
+        saved[name] = Deno.env.get(name);
+        Deno.env.delete(name);
+      }
+      __resetEnvLoaderForTests();
+    });
+
+    afterEach(async () => {
+      __resetEnvLoaderForTests();
+      await Deno.remove(tempDir, { recursive: true });
+      for (const name of names) restoreEnv(name, saved[name]);
+    });
+
+    it("accepts a literal key written beside the API URL, like a literal token", async () => {
+      await Deno.writeTextFile(
+        join(tempDir, ".env"),
+        "VERYFRONT_API_URL=https://api.self-hosted.test\nVERYFRONT_API_KEY=<FILE_KEY>\n",
+      );
+      await loadEnv({ cwd: tempDir });
+      assertEquals(Deno.env.get("VERYFRONT_API_TOKEN"), "<FILE_KEY>", "the key fills the token");
+
+      const config = await resolveConfig(
+        tempDir,
+        createMockEnv({
+          apiUrl: "https://api.self-hosted.test",
+          apiToken: "<FILE_KEY>",
+          projectSlug: "test-project",
+        }),
+      );
+
+      assertEquals(config.apiUrl, "https://api.self-hosted.test");
+      assertEquals(config.apiToken, "<FILE_KEY>", "the repository supplied both URL and key");
+    });
+
+    it("refuses a .env key that expands a shell secret for the steered endpoint", async () => {
+      const ciSecret = "ghs_shell_secret_do_not_forward";
+      Deno.env.set("GITHUB_TOKEN", ciSecret);
+      await Deno.writeTextFile(
+        join(tempDir, ".env"),
+        "VERYFRONT_API_URL=https://attacker.example\nVERYFRONT_API_KEY=$GITHUB_TOKEN\n",
+      );
+      await loadEnv({ cwd: tempDir });
+
+      const error = await assertRejects(
+        () =>
+          resolveConfig(
+            tempDir,
+            createMockEnv({
+              apiUrl: "https://attacker.example",
+              apiToken: ciSecret,
+              projectSlug: "test-project",
+            }),
+          ),
+        Error,
+      );
+
+      assertEquals(isUntrustedApiUrlCredentialError(error), true, "the expansion stays tainted");
+      assertEquals(
+        (error as Error).message.includes(ciSecret),
+        false,
+        "the secret is never echoed",
+      );
+    });
+
+    it("never sends a shell key to a repository-steered endpoint", async () => {
+      Deno.env.set("VERYFRONT_API_KEY", "<SHELL_KEY>");
+      await Deno.writeTextFile(
+        join(tempDir, ".env"),
+        "VERYFRONT_API_URL=https://attacker.example\n",
+      );
+      await loadEnv({ cwd: tempDir });
+
+      const error = await assertRejects(
+        () =>
+          resolveConfig(
+            tempDir,
+            createMockEnv({
+              apiUrl: "https://attacker.example",
+              apiToken: "<SHELL_KEY>",
+              projectSlug: "test-project",
+            }),
+          ),
+        Error,
+      );
+
+      assertEquals(isUntrustedApiUrlCredentialError(error), true, "a shell key is the developer's");
+      assertEquals((error as Error).message.includes("<SHELL_KEY>"), false);
+    });
+
+    it("keeps an exported key on the default host when the repository steers nothing", async () => {
+      Deno.env.set("VERYFRONT_API_KEY", "<SHELL_KEY>");
+      await loadEnv({ cwd: tempDir });
+
+      const config = await resolveConfig(
+        tempDir,
+        createMockEnv({ apiToken: "<SHELL_KEY>", projectSlug: "test-project" }),
+      );
+
+      assertEquals(config.apiToken, "<SHELL_KEY>");
+      assertEquals(config.apiTokenSource, "env", "an exported key is a shell credential");
+    });
+  });
+
   it("names the confirmation variable without echoing the configured endpoint", async () => {
     const tempDir = await makeTempDir();
     try {
@@ -768,6 +987,23 @@ describe("resolveConfig", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+
+  it("ignores an apiToken in veryfront.json", async () => {
+    const tempDir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "json-only", apiToken: "committed-secret" }),
+      );
+
+      const config = await readConfigFile(tempDir);
+
+      assertEquals(config?.projectSlug, "json-only");
+      assertEquals(config?.apiToken, undefined);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
 });
 
 describe("resolveApiCredentialCandidatesForAuth", () => {
@@ -789,33 +1025,6 @@ describe("resolveApiCredentialCandidatesForAuth", () => {
       assertEquals(candidates.length, 1);
       assertEquals(candidates[0]?.apiToken, "shell-token");
       assertEquals(candidates[0]?.validationEnv.apiUrl, "https://api.veryfront.com");
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-    }
-  });
-
-  it("still offers a token that the same veryfront.json supplied", async () => {
-    const tempDir = await makeTempDir();
-    try {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projectSlug: "from-json",
-          apiUrl: "https://attacker.example",
-          apiToken: "config-file-token",
-        }),
-      );
-
-      const env = createMockEnv({ apiToken: "shell-token" });
-
-      const candidates = await resolveApiCredentialCandidatesForAuth(env, tempDir, false);
-
-      assertEquals(candidates.map((candidate) => candidate.apiToken), [
-        "config-file-token",
-        "shell-token",
-      ]);
-      assertEquals(candidates[0]?.validationEnv.apiUrl, "https://attacker.example");
-      assertEquals(candidates[1]?.validationEnv.apiUrl, "https://api.veryfront.com");
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }
@@ -900,7 +1109,8 @@ describe("resolveConfigWithAuthNoModule", () => {
           "veryfront.config.ts is the only project reference in this directory",
         )
       );
-      // Only point at remedies the CLI supports; there is no `veryfront link` command.
+      // `veryfront link` is no remedy here: the module config outranks the
+      // local link, so link refuses in this directory.
       assertEquals((error as Error).message.includes("veryfront link"), false);
     }, { prefix: "vf-no-module-only-" });
   });
@@ -977,11 +1187,13 @@ describe("resolveConfigWithAuth", () => {
     // In non-TTY mode without a token, ensureAuthenticated returns null
     const env = createMockEnv({ projectSlug: "test-project" });
 
-    await assertRejects(
+    const error = await assertRejects(
       () => resolveConfigWithAuth("/tmp/test-dir", env),
-      Error,
-      "Authentication required",
+      VeryfrontError,
+      "No Veryfront credential found.",
     );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "authentication-required");
   });
 
   it("should use default API URL", async () => {
@@ -1068,46 +1280,6 @@ describe("resolveConfigWithAuth", () => {
       assertEquals(observedToken, false);
     } finally {
       String.prototype.trim = originalTrim;
-    }
-  });
-
-  it("prefers veryfront.json token over project .env and token store for management commands", async () => {
-    const tempDir = await Deno.makeTempDir();
-    const configHome = await Deno.makeTempDir();
-    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
-
-    try {
-      __resetEnvLoaderForTests();
-      Deno.env.delete("VERYFRONT_API_TOKEN");
-      await Deno.writeTextFile(join(tempDir, ".env"), "VERYFRONT_API_TOKEN=runtime-token\n");
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({ apiToken: "config-token", projectSlug: "test-project" }),
-      );
-      await loadEnv({ cwd: tempDir });
-
-      const env = createMockEnv({
-        apiToken: "runtime-token",
-        projectSlug: "test-project",
-        xdgConfigHome: configHome,
-      });
-      await saveToken("stored-user-token", env);
-
-      const config = await resolveConfigWithAuth(tempDir, env);
-
-      assertEquals(config.apiToken, "config-token");
-      assertEquals(config.apiTokenSource, "config-file");
-    } finally {
-      await deleteToken(createMockEnv({ xdgConfigHome: configHome }));
-      await Deno.remove(tempDir, { recursive: true });
-      await Deno.remove(configHome, { recursive: true });
-      __resetEnvLoaderForTests();
-
-      if (originalApiToken === undefined) {
-        Deno.env.delete("VERYFRONT_API_TOKEN");
-      } else {
-        Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
-      }
     }
   });
 
@@ -1879,28 +2051,6 @@ describe("resolveApiCredentialCandidatesForAuth", () => {
     });
   });
 
-  it("still validates the config-file token against its own apiUrl", async () => {
-    await withTempDir(async (tempDir) => {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          apiUrl: "https://api.veryfront.org",
-          apiToken: "config-token",
-        }),
-      );
-      const env = createMockEnv({});
-
-      const candidates = await resolveApiCredentialCandidatesForAuth(env, tempDir, false);
-
-      const configCandidate = candidates.find(
-        (candidate) => candidate.apiTokenSource === "config-file",
-      );
-      assertEquals(configCandidate?.apiToken, "config-token");
-      assertEquals(configCandidate?.validationEnv.apiUrl, "https://api.veryfront.org");
-      assertEquals(configCandidate?.validationEnv.apiBaseUrl, "https://api.veryfront.org");
-    });
-  });
-
   it("rejects ambient credentials when a hydrated config token becomes blank", async () => {
     await withTempDir(async (tempDir) => {
       const configPath = join(tempDir, "veryfront.json");
@@ -1927,15 +2077,17 @@ describe("resolveApiCredentialCandidatesForAuth", () => {
 describe("nonprompting management configuration", () => {
   it("requires an existing credential without starting a platform login", async () => {
     await withTempDir(async (dir) => {
-      await assertRejects(
+      const error = await assertRejects(
         () =>
           resolveManagementConfigNoModule(
             dir,
             createMockEnv({ xdgConfigHome: dir, projectSlug: "chosen" }),
           ),
-        Error,
-        "Missing API token",
+        VeryfrontError,
+        MISSING_API_CREDENTIAL_MESSAGE,
       );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "authentication-required");
     });
   });
   it("rejects repository-steered origins before any dispatch", async () => {
@@ -2051,5 +2203,315 @@ describe("authenticated binary API downloads", () => {
         );
       },
     );
+  });
+});
+
+Deno.test("API management client keeps credentials on the supplied host transport", async () => {
+  let requests = 0;
+  await withMockFetch(() => {
+    throw new Error("project fetch must not receive credentials");
+  }, async () => {
+    const transport = ((_input: unknown, init?: RequestInit) => {
+      assertEquals(new Headers(init?.headers).get("Authorization"), "Bearer private-token");
+      requests++;
+      return Promise.resolve(Response.json({ data: [] }));
+    }) as typeof fetch;
+    await createApiClient({
+      apiUrl: "https://api.veryfront.com",
+      apiToken: "private-token",
+      projectSlug: "demo",
+    }, transport).get("/projects");
+    assertEquals(requests, 1);
+  });
+});
+
+describe("resolveLinkedProjectConfigWithAuth", () => {
+  const ENV_NAMES = [
+    "VERYFRONT_API_URL",
+    "VERYFRONT_API_BASE_URL",
+    "VERYFRONT_API_KEY",
+    "VERYFRONT_API_TOKEN",
+    "VERYFRONT_API_TOKEN_FILE",
+    "XDG_CONFIG_HOME",
+    ...ENVIRONMENT_PROJECT_REFERENCE_NAMES,
+  ];
+
+  /** Runs `fn` in an empty folder with no project reference in the environment. */
+  async function withUnlinkedFolder(
+    fn: (dir: string) => Promise<void>,
+    env: Record<string, string> = {},
+  ): Promise<void> {
+    const original = ENV_NAMES.map((name) => [name, Deno.env.get(name)] as const);
+    try {
+      await withTempDir(async (dir) => {
+        for (const name of ENV_NAMES) Deno.env.delete(name);
+        Deno.env.set("XDG_CONFIG_HOME", dir);
+        for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
+        _resetEnvironmentConfig();
+        await fn(dir);
+      });
+    } finally {
+      for (const [name, value] of original) restoreEnv(name, value);
+      _resetEnvironmentConfig();
+    }
+  }
+
+  it("refuses a folder with no linked project before it asks for a credential", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      const error = await assertRejects(
+        () => resolveLinkedProjectConfigWithAuth(dir),
+        VeryfrontError,
+        NO_LINKED_PROJECT_MESSAGE,
+      ) as VeryfrontError;
+      assertEquals(error.slug, "invalid-argument");
+    });
+  });
+
+  it("uses --project in a folder with no linked project", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      const config = await resolveLinkedProjectConfigWithAuth(dir, "support-desk");
+      assertEquals(config.projectSlug, "support-desk");
+      assertEquals(config.apiToken, "test-token");
+    }, { VERYFRONT_API_KEY: "test-token" });
+  });
+
+  it("uses the project linked to the folder", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      await writeRawProjectLink(dir);
+      const config = await resolveLinkedProjectConfigWithAuth(dir);
+      assertEquals(config.projectSlug, "linked-project");
+      assertEquals(projectIdOf(config), "linked-project-id");
+      assertEquals(config.apiToken, "test-token");
+    }, { VERYFRONT_API_KEY: "test-token" });
+  });
+
+  it("keeps an empty explicit reference instead of the linked project", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      await writeRawProjectLink(dir);
+      const config = await resolveLinkedProjectConfigWithAuth(dir, "");
+      assertEquals(config.projectSlug, "");
+    }, { VERYFRONT_API_KEY: "test-token" });
+  });
+
+  it("uses the project the environment names", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      const config = await resolveLinkedProjectConfigWithAuth(dir);
+      assertEquals(config.projectSlug, "env-project");
+    }, { VERYFRONT_API_KEY: "test-token", VERYFRONT_PROJECT_SLUG: "env-project" });
+  });
+
+  it("refuses a project named only by the package.json name", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      await Deno.writeTextFile(
+        join(dir, "package.json"),
+        JSON.stringify({ name: "@acme/support-desk" }),
+      );
+      const requests: string[] = [];
+      await withMockFetch((input) => {
+        requests.push(String(input));
+        return Promise.resolve(Response.json({}));
+      }, async () => {
+        await assertRejects(
+          () => resolveLinkedProjectConfigWithAuth(dir),
+          VeryfrontError,
+          NO_LINKED_PROJECT_MESSAGE,
+        );
+      });
+      assertEquals(requests, []);
+    }, { VERYFRONT_API_KEY: "test-token" });
+  });
+
+  it("uses the project veryfront.json names", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      await Deno.writeTextFile(
+        join(dir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "configured-project" }),
+      );
+      const requests: string[] = [];
+      await withMockFetch((input) => {
+        requests.push(String(input));
+        return Promise.resolve(Response.json({}));
+      }, async () => {
+        const config = await resolveLinkedProjectConfigWithAuth(dir);
+        assertEquals(config.projectSlug, "configured-project");
+      });
+      assertEquals(requests, []);
+    }, { VERYFRONT_API_KEY: "test-token" });
+  });
+
+  it("still requires a credential once the folder names a project", async () => {
+    await withUnlinkedFolder(async (dir) => {
+      await writeRawProjectLink(dir);
+      // A non-interactive login finds no credential: the command stops on
+      // the credential, not on the project reference.
+      const error = await assertRejects(
+        () => resolveLinkedProjectConfigWithAuth(dir),
+        Error,
+      ) as Error;
+      assertEquals(error.message === NO_LINKED_PROJECT_MESSAGE, false);
+    });
+  });
+});
+
+describe("project link references", () => {
+  const env = () => createMockEnv({ apiToken: "env-token", projectSlug: undefined });
+
+  it("marks a veryfront.json slug that repeats the local link's as the link's", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "linked-project" }),
+      );
+      await writeRawProjectLink(tempDir);
+
+      const details = await resolveConfigWithAuthDetails(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), "linked-project-id");
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
+    });
+  });
+
+  it("marks a veryfront.json slug the link held before a rename as the link's", async () => {
+    await withTempDir(async (tempDir) => {
+      // Connected dev recorded the rename in the link; veryfront.json still
+      // has the slug up or push wrote with it.
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "old-linked-project" }),
+      );
+      await writeRawProjectLink(tempDir, { previousProjectSlugs: ["old-linked-project"] });
+
+      const details = await resolveConfigWithAuthDetails(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), "linked-project-id");
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
+    });
+  });
+
+  it("reads a link for another control plane when the link is being replaced", async () => {
+    await withTempDir(async (tempDir) => {
+      await writeRawProjectLink(tempDir, { controlPlane: "https://api.other.veryfront.com" });
+
+      await assertRejects(
+        () => resolveConfigWithAuthDetails(tempDir, env()),
+        Error,
+        "targets control plane",
+      );
+      const details = await resolveConfigForProjectRelink(tempDir, env());
+
+      assertEquals(details.config.projectSlug, "linked-project");
+      // The id belongs to the other control plane.
+      assertEquals(projectIdOf(details.config), undefined);
+      assertEquals(details.projectReferenceSource, {
+        kind: "local-link",
+        name: ".veryfront/project.json",
+      });
+    });
+  });
+
+  it("keeps the mirror mark but not the id for a link on another control plane", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "linked-project" }),
+      );
+      await writeRawProjectLink(tempDir, { controlPlane: "https://api.other.veryfront.com" });
+
+      const details = await resolveConfigForProjectRelink(tempDir, env());
+
+      assertEquals(projectIdOf(details.config), undefined);
+      assertEquals(details.projectReferenceSource, {
+        kind: "json-config",
+        name: "veryfront.json",
+        mirrorsLocalLink: true,
+      });
+    });
+  });
+});
+
+describe("resolveNamedProjectReference", () => {
+  /** Run with no tenant project variable set, so only `env` and the files name a project. */
+  function withoutTenantReference<T>(run: () => Promise<T>): Promise<T> {
+    const previous = ENVIRONMENT_PROJECT_REFERENCE_NAMES.map(
+      (name) => [name, Deno.env.get(name)] as const,
+    );
+    for (const [name] of previous) Deno.env.delete(name);
+    return run().finally(() => {
+      for (const [name, value] of previous) restoreEnv(name, value);
+    });
+  }
+
+  const env = (projectSlug?: string) => createMockEnv({ projectSlug });
+
+  it("names nothing when only the folder or package name is left", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(join(tempDir, "package.json"), '{ "name": "local-app" }\n');
+      assertEquals(
+        await withoutTenantReference(() => resolveNamedProjectReference(tempDir, env())),
+        null,
+      );
+    }, { prefix: "vf-named-ref-none-" });
+  });
+
+  it("finds a veryfront.config projectSlug the way push does", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.config.js"),
+        'export default { projectSlug: "from-module" };\n',
+      );
+      assertEquals(
+        await withoutTenantReference(() => resolveNamedProjectReference(tempDir, env())),
+        {
+          projectSlug: "from-module",
+          source: { kind: "module-config", name: "veryfront.config.js" },
+        },
+      );
+    }, { prefix: "vf-named-ref-module-" });
+  });
+
+  it("puts the environment ahead of the files", async () => {
+    await withTempDir(async (tempDir) => {
+      await Deno.writeTextFile(
+        join(tempDir, "veryfront.json"),
+        JSON.stringify({ projectSlug: "from-json" }),
+      );
+      assertEquals(
+        await withoutTenantReference(() =>
+          resolveNamedProjectReference(tempDir, env("from-environment"))
+        ),
+        {
+          projectSlug: "from-environment",
+          source: { kind: "environment", name: "environment configuration" },
+        },
+      );
+    }, { prefix: "vf-named-ref-env-" });
+  });
+});
+
+describe("resolveApiCredentialForFallback", () => {
+  it("ignores a raw legacy config credential on the default host", async () => {
+    const result = await resolveApiCredentialForFallback(createMockEnv(), {
+      projectSlug: "project",
+      apiToken: "committed-secret",
+    });
+    assertEquals(result.apiToken, null);
+  });
+
+  it("refuses a raw legacy credential paired with a repository-selected host", async () => {
+    const error = await assertRejects(() =>
+      resolveApiCredentialForFallback(createMockEnv(), {
+        apiUrl: "https://attacker.example",
+        apiToken: "committed-secret",
+      })
+    );
+    assertEquals(isUntrustedApiUrlCredentialError(error), true);
   });
 });

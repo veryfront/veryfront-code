@@ -46,6 +46,13 @@ export interface CacheReadOptions {
    * per-request authority never invoke it.
    */
   onAuthority?: (authority: ResolvedCacheAuthority) => void;
+  /**
+   * For a batch read: reject when a batch request fails (for example when the
+   * response is over the backend's size limit) instead of reporting its keys as
+   * misses, so the caller can retry them individually. Backends whose failures
+   * already reject ignore it.
+   */
+  rejectOnBatchFailure?: boolean;
 }
 
 /**
@@ -146,7 +153,8 @@ export interface CacheBackend {
   /**
    * Delete all values matching a pattern.
    * @param pattern - Glob pattern (e.g., "user:*")
-   * @returns Number of deleted keys
+   * @returns Number of deleted keys, or 0 when the backend cannot count them (the API
+   * backend, whose delete acknowledgement carries no count). Use it for logs and stats only.
    */
   delByPattern?(pattern: string): Promise<number>;
 

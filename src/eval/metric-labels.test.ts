@@ -25,7 +25,7 @@ describe("eval/metric-labels", () => {
 
   it("phrases parameterless metrics without inventing a parameter", () => {
     assertEquals(formatEvalMetricLabel("agent.noFailedTools"), "Agent had no failed tool calls");
-    assertEquals(formatEvalMetricLabel("judge.rubric"), "LLM as a judge passed");
+    assertEquals(formatEvalMetricLabel("judge.rubric"), "LLM as a judge");
     assertEquals(
       formatEvalMetricLabel("answer.exactMatch"),
       "Answer matched the reference exactly",

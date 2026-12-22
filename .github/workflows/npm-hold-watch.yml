@@ -1,0 +1,95 @@
+name: npm hold watch
+
+# Release assets and framework pins never wait for npm, so a version npm
+# acknowledged and then holds (for example for publish-time malware scanning)
+# would otherwise go unnoticed. Two hours after npm acknowledged a publication
+# it has not settled (the version is not shown, or its rc tag is behind), this
+# opens an issue assigned to a person, and closes it once npm settles it or its
+# publication record expires.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-hold-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'veryfront/veryfront-code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # Reads rc-publication artifacts.
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report npm holds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          scripts/ci/publish-npm-packages.sh rc-hold-report > "${RUNNER_TEMP}/holds.jsonl"
+          cat "${RUNNER_TEMP}/holds.jsonl"
+
+      - name: Open or close npm hold issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # The person an npm hold is assigned to. Unset fails the job, so a
+          # hold is never reported to nobody.
+          ASSIGNEE: ${{ vars.NPM_HOLD_ASSIGNEE }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BLOCK_WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/npm-block.yml
+        run: |
+          set -euo pipefail
+          holds="${RUNNER_TEMP}/holds.jsonl"
+          label=npm-hold
+          title_prefix="npm has not published "
+          if [[ ! "${ASSIGNEE}" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            echo "::error::Set the NPM_HOLD_ASSIGNEE repository variable to the GitHub login that npm holds are assigned to."
+            exit 1
+          fi
+          gh label create "$label" --color B60205 \
+            --description "npm acknowledged a release version it does not show" --force > /dev/null
+          open_issues="$(gh issue list --label "$label" --state open --limit 100 --json number,title)"
+          while IFS= read -r hold; do
+            [ -n "$hold" ] || continue
+            version="$(jq -er '.version' <<<"$hold")"
+            title="${title_prefix}${version}"
+            missing="$(jq -r '.details[] | "- " + .' <<<"$hold")"
+            recorded_at="$(jq -er '.recorded_at' <<<"$hold")"
+            body="$(printf '%s\n' \
+              "npm acknowledged the publication of \`${version}\` at ${recorded_at} but has not settled it:" \
+              "" "$missing" "" \
+              "The GitHub release and framework pins use the release assets and do not wait for npm." \
+              "Later RCs stay off npm until npm shows this version; after 48 hours it is treated as abandoned." \
+              "Staging may run this version; production waits until npm shows it." \
+              "If npm reports that it blocked this version, record the block with [Record an npm block](${BLOCK_WORKFLOW_URL}) so pins and production refuse it (see \`scripts/ci/npm-hold.md\`)." \
+              "" "Seen by ${RUN_URL}.")"
+            number="$(jq -r --arg title "$title" '[.[] | select(.title == $title) | .number][0] // empty' <<<"$open_issues")"
+            if [ -z "$number" ]; then
+              gh issue create --title "$title" --label "$label" --assignee "$ASSIGNEE" --body "$body"
+            else
+              gh issue edit "$number" --body "$body" > /dev/null
+            fi
+          done < "$holds"
+          # A hold no longer reported is over: npm settled the publication, or
+          # its publication record expired.
+          while IFS=$'\t' read -r number title; do
+            [ -n "$number" ] || continue
+            version="${title#"$title_prefix"}"
+            if ! jq -se --arg version "$version" 'any(.[]; .version == $version)' "$holds" > /dev/null; then
+              gh issue close "$number" --comment "npm no longer has \`${version}\` pending: it settled the publication, or its publication record expired. Seen by ${RUN_URL}."
+            fi
+          done < <(jq -r --arg prefix "$title_prefix" '.[] | select(.title | startswith($prefix)) | [.number, .title] | @tsv' <<<"$open_issues")

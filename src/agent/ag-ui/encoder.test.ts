@@ -1380,6 +1380,20 @@ describe("agent/ag-ui-encoder", () => {
     }
   });
 
+  it("uses a data-only final response as the RunFinished result", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
+    mapRuntimeStreamEventToAgUiEvents(state, { type: "text-delta", id: "text-1", delta: "done" });
+    const finished = finalizeAgUiEvents(state, {
+      text: "done",
+      data: { answer: 42 },
+      messages: [],
+      toolCalls: [],
+      status: "completed",
+    }).find((event) => event.event === "RunFinished");
+
+    assertEquals(finished?.payload.result, { answer: 42 });
+  });
+
   it("preserves authored envelope fields when their value requires a snapshot", () => {
     for (
       const fixture of [
@@ -1737,6 +1751,16 @@ describe("agent/ag-ui-encoder", () => {
       }],
     );
     assertEquals(state.metadata.finishReason, "stop");
+  });
+
+  it("rejects conflicting structured aliases at the shared finish boundary", () => {
+    assertThrows(() =>
+      mapRuntimeStreamEventToAgUiEvents(createAgUiEncoderState(), {
+        type: "message-finish",
+        data: { answer: 42 },
+        object: { answer: 41 },
+      })
+    );
   });
 
   it("records oversized finishReason as partial metadata without failing", () => {
@@ -2454,7 +2478,7 @@ describe("agent/ag-ui-encoder tool-input lifecycle", () => {
 
   it("never carries reasoning signatures or redacted data into AG-UI payloads", () => {
     // Signed reasoning blocks are replayed through the private provider replay
-    // channel (veryfront-issue-inbox#522); the AG-UI transcript boundary must
+    // channel; the AG-UI transcript boundary must
     // stay signature-free so signed material cannot reach display text.
     const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
     const signature = "sig-secret-3c2b1a";

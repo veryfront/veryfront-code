@@ -13,8 +13,18 @@ const STUB_TRANSPORT_OPTIONS = {
 function stubTransport(mockFetch: typeof globalThis.fetch) {
   return {
     fetch: mockFetch,
-    pinnedFetch: (url: URL, _addresses: readonly string[], init: RequestInit) =>
-      mockFetch(url, init),
+    // Like the host's pinned transport, report dispatch once the request is handed over.
+    pinnedFetch: (
+      url: URL,
+      _addresses: readonly string[],
+      init: RequestInit,
+      _tls?: unknown,
+      onRequestDispatched?: () => void,
+    ) => {
+      const response = mockFetch(url, init);
+      onRequestDispatched?.();
+      return response;
+    },
     resolveHost: () => Promise.resolve([STUB_PINNED_ADDRESS]),
   };
 }
@@ -153,4 +163,15 @@ function defineGlobalFetch(value: typeof globalThis.fetch): void {
     configurable: true,
     writable: true,
   });
+}
+
+/** Replace only ambient fetch to model hostile project code inside withMockFetch.
+ * The trusted host transport deliberately stays unchanged for isolation checks.
+ */
+export function replaceAmbientFetchForFaultInjection(
+  mockFetch: typeof globalThis.fetch,
+): () => void {
+  const originalFetch = globalThis.fetch;
+  defineGlobalFetch(mockFetch);
+  return () => defineGlobalFetch(originalFetch);
 }

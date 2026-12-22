@@ -22,7 +22,7 @@ import {
   typeCommand,
   typeLine,
 } from "#cli/ui";
-import { exitProcess, isTTY, logError } from "#cli/utils";
+import { exitProcessAfterOutput, isTTY, logError } from "#cli/utils";
 import {
   createOAuthAuthorizationUrl,
   createOAuthState,
@@ -382,6 +382,8 @@ async function executeStepAction(
           projectDir,
           config: demoConfig,
           source: { kind: "inferred", name: "project files" },
+          // The demo registers the project it just scaffolded.
+          inferredProject: "create",
           client: {
             getProject: (reference) => getProjectTarget(createApiClient(demoConfig), reference),
             reserveSlug: async (reserveSlug, options) => {
@@ -672,5 +674,5 @@ export async function demoCommand(options: DemoOptions = {}): Promise<void> {
     write(SHOW_CURSOR);
   }
 
-  exitProcess(failed ? 1 : 0);
+  return exitProcessAfterOutput(failed ? 1 : 0);
 }

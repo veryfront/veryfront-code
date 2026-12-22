@@ -6,11 +6,13 @@ import {
   createCompileArgs,
   DEFAULT_INCLUDES,
   findMissingBakedV8Flags,
+  FULL_PROFILE_V8_FLAGS,
   PROXY_INCLUDES,
 } from "./compile-binary.ts";
 
 interface DenoInfoDependency {
   code?: { specifier: string };
+  isDynamic?: boolean;
   type?: { specifier: string };
 }
 
@@ -182,6 +184,10 @@ it("compiled CLI embeds the permissionless parser entry", () => {
   );
 });
 
+it("compiled CLI embeds the veryfront/task entry project tasks import", () => {
+  assertEquals(DEFAULT_INCLUDES.includes("src/task/index.ts"), true);
+});
+
 it("compiled CLI embeds the auto-loaded Sentry reporter", () => {
   assertEquals(
     DEFAULT_INCLUDES.includes(
@@ -276,7 +282,9 @@ it("proxy binary embeds only the runtime-resolved proxy entrypoint", async () =>
   }
 });
 
-it("proxy binary cannot reach declarative config worker modules", async () => {
+async function proxyReachableModules(
+  options: { staticOnly?: boolean } = {},
+): Promise<Set<string>> {
   const command = new Deno.Command(Deno.execPath(), {
     args: ["info", "--json", "cli/proxy-main.ts"],
     stdout: "piped",
@@ -305,12 +313,18 @@ it("proxy binary cannot reach declarative config worker modules", async () => {
   while (pending.length > 0) {
     const specifier = pending.shift()!;
     for (const dependency of modules.get(specifier)?.dependencies ?? []) {
+      if (options.staticOnly && dependency.isDynamic) continue;
       const dependencySpecifier = dependency.code?.specifier;
       if (!dependencySpecifier || reachable.has(dependencySpecifier)) continue;
       reachable.add(dependencySpecifier);
       pending.push(dependencySpecifier);
     }
   }
+  return reachable;
+}
+
+it("proxy binary cannot reach declarative config worker modules", async () => {
+  const reachable = await proxyReachableModules();
   const evaluatorWorkerModules = [...reachable]
     .filter((specifier) => specifier.includes("declarative-evaluator-worker"));
 
@@ -318,6 +332,18 @@ it("proxy binary cannot reach declarative config worker modules", async () => {
     evaluatorWorkerModules,
     [],
     "the proxy must not reach project config evaluation; it only forwards requests to the production server",
+  );
+});
+
+it("proxy startup does not evaluate the agent skill metadata loader", async () => {
+  const reachable = await proxyReachableModules({ staticOnly: true });
+  const skillMetadataModules = [...reachable]
+    .filter((specifier) => specifier.endsWith("/src/agent/runtime/skill-metadata.ts"));
+
+  assertEquals(
+    skillMetadataModules,
+    [],
+    "the proxy must not statically import agent/runtime/skill-metadata.ts; its top-level await loads ext-yaml, which the proxy binary does not embed",
   );
 });
 
@@ -349,7 +375,7 @@ it("proxy release verifies lock freshness and publishes an exact SBOM", async ()
     true,
   );
   assertEquals(
-    workflow.includes("deno task sbom --lock scripts/build/proxy-deno.lock"),
+    /deno task sbom .*--lock scripts\/build\/proxy-deno\.lock/.test(workflow),
     true,
   );
   assertEquals(
@@ -476,6 +502,8 @@ it("compiled proxy smoke covers cache and observability providers", async () => 
       "run_smoke sentry",
       "VERYFRONT_ERROR_REPORTER=sentry",
       "SENTRY_DSN=https://public@example.com/1",
+      // Five SIGTERMed probes must not each wait out the 10s admission grace.
+      "SHUTDOWN_ADMISSION_GRACE_MS=0",
     ]
   ) {
     assertEquals(
@@ -503,7 +531,7 @@ it("compiled proxy smoke covers cache and observability providers", async () => 
   );
   assertEquals(
     smoke.includes("PROXY_BINARY_MAX_BYTES") &&
-      smoke.includes("188743680"),
+      smoke.includes("201326592"),
     true,
     "compiled proxy smoke must enforce a defensible artifact size ceiling",
   );
@@ -555,6 +583,8 @@ it("proxy release enforces the cold-start cgroup budget", async () => {
       '--memory "$memory_limit"',
       "{{.State.OOMKilled}}",
       '"/_proxy/health"',
+      // The SIGTERM admission grace must fit inside `docker stop --time 5`.
+      "--env SHUTDOWN_ADMISSION_GRACE_MS=1000",
     ]
   ) {
     assertEquals(
@@ -584,14 +614,13 @@ it("proxy binary smoke runs only for same-repository pull requests", async () =>
   );
 });
 
-it("full binary bakes the production heap limit as compile-time V8 flags", () => {
-  // Compiled binaries ignore DENO_V8_FLAGS at runtime, so the production
-  // chart's `--max-old-space-size=4096` never reached the release binary:
-  // every heap OOM in 30 days died at V8's ~2 GiB default while the manifest
-  // verifiably set 4096 (veryfront-issue-inbox#269). `deno compile --v8-flags`
-  // is the only channel through which a compiled artifact gets the flag.
-  // 4096 pins the deployment contract: production pods are sized (5 Gi limit)
-  // around a 4 GiB heap ceiling.
+it("full binary bakes the server heap limit as compile-time V8 flags", () => {
+  // Compiled binaries ignore DENO_V8_FLAGS at runtime, so a deployment's
+  // `--max-old-space-size` never reaches the release binary: every heap OOM in
+  // 30 days died at V8's ~2 GiB default while the manifest verifiably set a
+  // higher limit. `deno compile --v8-flags` is the only channel through which
+  // a compiled artifact gets the flag. 2560 pins the deployment contract:
+  // server pods leave the rest of their memory to project runner processes.
   const args = createCompileArgs({
     entrypoint: "cli/main.ts",
     extraIncludes: [],
@@ -599,17 +628,36 @@ it("full binary bakes the production heap limit as compile-time V8 flags", () =>
   });
 
   assertEquals(
-    args.includes("--v8-flags=--max-old-space-size=4096"),
+    args.some((arg) =>
+      arg.startsWith("--v8-flags=") &&
+      arg.slice("--v8-flags=".length).split(",").includes("--max-old-space-size=2560")
+    ),
     true,
-    `full profile must bake --max-old-space-size=4096 at compile time, got v8 flag args: ${
+    `full profile must bake --max-old-space-size=2560 at compile time, got v8 flag args: ${
       JSON.stringify(args.filter((arg) => arg.startsWith("--v8-flags")))
     }`,
   );
 });
 
+it("full binary bakes code generation from strings off", () => {
+  // The flag reaches a compiled binary only at compile time, like the heap
+  // limit above, and it must be one --v8-flags argument: a second one replaces
+  // the first.
+  const args = createCompileArgs({
+    entrypoint: "cli/main.ts",
+    extraIncludes: [],
+    output: "veryfront",
+  });
+
+  assertEquals(
+    args.filter((arg) => arg.startsWith("--v8-flags")),
+    ["--v8-flags=--max-old-space-size=2560,--disallow-code-generation-from-strings"],
+  );
+});
+
 it("proxy binary keeps V8's default heap ceiling", () => {
   // Proxy pods run under a 1536 MiB memory limit (smoke-proxy-memory.sh pins
-  // it). A baked 4 GiB old-space ceiling would let the heap grow past the
+  // it). A baked 2.5 GiB old-space ceiling would let the heap grow past the
   // cgroup limit and turn GC back-pressure into OOMKills.
   const args = createCompileArgs({
     extraIncludes: [],
@@ -708,9 +756,9 @@ it("compile-time V8 flags govern the compiled binary's real heap limit", async (
       await Deno.readFile(wiredBinary),
     );
     assertEquals(
-      findMissingBakedV8Flags(content, ["--max-old-space-size=4096"]),
+      findMissingBakedV8Flags(content, FULL_PROFILE_V8_FLAGS),
       [],
-      "the release compile invocation must serialize --max-old-space-size=4096 into the binary trailer; without it production runs at V8's ~2 GiB default (veryfront-issue-inbox#269)",
+      "the release compile invocation must serialize every full-profile V8 flag into the binary trailer; without the heap flag production runs at V8's ~2 GiB default",
     );
   } finally {
     await Deno.remove(dir, { recursive: true });

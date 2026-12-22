@@ -2770,7 +2770,7 @@ describe("workflow/executor/workflow-executor", () => {
   });
 });
 
-// veryfront-issue-inbox#2107: a workflow can select its final output from its
+// A workflow can select its final output from its
 // context; a declared outputSchema checks the selected value and the parsed
 // value is stored; steps see the parsed input.
 describe("workflow/executor/workflow-executor manual pause (#2588)", () => {
@@ -3089,5 +3089,71 @@ describe("workflow/executor/workflow-executor input validation (#2091)", () => {
     assert(errors.every((entry) => entry.message.length > 0));
     assertEquals(executions, 0);
     assertEquals(await backend.listRuns({ workflowId: "invalid-input" }), []);
+  });
+});
+
+describe("WorkflowExecutor step that calls a missing agent", () => {
+  function executorWithAgents(
+    agents: Record<string, unknown>,
+    admit: (agentId: string) => Promise<never>,
+  ) {
+    const backend = new MemoryBackend();
+    let admissions = 0;
+    const executor = new WorkflowExecutor({
+      backend,
+      enableLocking: false,
+      stepExecutor: {
+        agentRegistry: {
+          get: (id: string) => agents[id] as never,
+          list: () => Object.keys(agents),
+        },
+        runAgentNode: (invocation) => {
+          admissions++;
+          return admit(invocation.agentId);
+        },
+      },
+    });
+    executor.register(
+      workflow({ id: "calls-agent", steps: [step("todo", { agent: "replace-me" })] }).definition,
+    );
+    return { backend, executor, admissions: () => admissions };
+  }
+
+  it("fails the run as agent-not-found, naming the step and agent, before any admission", async () => {
+    const { backend, executor, admissions } = executorWithAgents(
+      { "real-agent": { id: "real-agent" } },
+      () => Promise.reject(new Error("Inherited child admission failed (403)")),
+    );
+    const handle = await executor.start("calls-agent", {});
+    await handle.settled();
+
+    const run = await backend.getRun(handle.runId);
+    assertEquals(run?.status, "failed");
+    assertExists(run?.error);
+    assertEquals((run.error as unknown as { code?: string }).code, "AGENT_NOT_FOUND");
+    assert(
+      run?.error?.message.includes(
+        "Step todo calls agent replace-me, which does not exist in this project",
+      ),
+      run?.error?.message,
+    );
+    assertEquals(admissions(), 0);
+  });
+
+  it("still reports an admission refusal for an agent that exists", async () => {
+    const { backend, executor, admissions } = executorWithAgents(
+      { "replace-me": { id: "replace-me" } },
+      () =>
+        Promise.reject(new Error('Inherited child admission for agent "replace-me" failed (403)')),
+    );
+    const handle = await executor.start("calls-agent", {});
+    await handle.settled();
+
+    const run = await backend.getRun(handle.runId);
+    assertEquals(run?.status, "failed");
+    assertExists(run?.error);
+    assertEquals((run.error as unknown as { code?: string }).code, undefined);
+    assert(run?.error?.message.includes("failed (403)"), run?.error?.message);
+    assertEquals(admissions(), 1);
   });
 });

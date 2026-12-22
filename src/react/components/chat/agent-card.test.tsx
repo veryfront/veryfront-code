@@ -68,7 +68,8 @@ describe("AgentCard — composability contract", () => {
     );
     assertStringIncludes(html, "Release Agent");
     assertStringIncludes(html, "All release checks passed.");
-    assertStringIncludes(html, "check_release");
+    // Production (the unit-test env) shows each tool call as one plain line.
+    assertStringIncludes(html, "Ran check release");
   });
 
   it("maps status to the header Status label, colour and pulse", () => {
@@ -76,8 +77,8 @@ describe("AgentCard — composability contract", () => {
     assertStringIncludes(errored, "Error", "error status renders the Error label");
     assertStringIncludes(
       errored,
-      "bg-[var(--status-error)]",
-      "error status uses the red dot",
+      "bg-[var(--status-error-graphic)]",
+      "error status uses the red dot, on the 3:1 graphic hue",
     );
     assert(!errored.includes("animate-pulse"), "error status does not pulse");
 
@@ -93,7 +94,7 @@ describe("AgentCard — composability contract", () => {
     );
     assertStringIncludes(
       withThinking,
-      "Thought process",
+      "Thought for a few seconds",
       "thinking text renders the Reasoning disclosure",
     );
 
@@ -103,7 +104,7 @@ describe("AgentCard — composability contract", () => {
       </AgentCard.Root>,
     );
     assert(
-      !composed.includes("Thought process") && !composed.includes("vf-reasoning-marker"),
+      !composed.includes("Thought for a few seconds") && !composed.includes("vf-reasoning-marker"),
       "Reasoning renders nothing without thinking text",
     );
   });

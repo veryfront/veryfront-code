@@ -6,87 +6,29 @@ import { schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { schemaIdentitySha256 } from "#veryfront/schemas/schema-identity.ts";
 import type { Agent, SuggestionsConfig } from "#veryfront/agent";
 import { createRuntimeAgentFromMarkdownDefinition } from "#veryfront/agent";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
-import { registerSkill } from "#veryfront/skill/registry.ts";
-import type { HandlerContext } from "#veryfront/types";
-import { base64urlEncode, base64urlEncodeBytes } from "#veryfront/utils/base64url.ts";
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import {
-  CONTROL_PLANE_AGENTS_LIST_PATH,
+  __setAgentAvatarUrlFetchForTests,
+  clearAgentAvatarUrlCache,
+} from "#veryfront/agent/runtime/agent-avatar-url.ts";
+import { registerSkill } from "#veryfront/skill/registry.ts";
+import { prompt } from "#veryfront/prompt/factory.ts";
+import { promptRegistry, promptRegistryInternal } from "#veryfront/prompt/registry.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import type { HandlerContext } from "#veryfront/types";
+import { normalizeAgentMetadata } from "#veryfront/agent/react/use-agent-metadata.ts";
+import {
+  getRuntimeAgentPublicMetadata,
+  isConfigOptionalControlPlaneRequest,
   isConfigOptionalControlPlaneRunRequest,
+  isControlPlaneSurfaceRoute,
   listRuntimeAgents,
   resolveAgentSkills,
   RuntimeAgentListResponseSchema,
-  verifyControlPlaneJws,
-  verifyControlPlaneJwsRequestSignature,
-  verifyControlPlaneJwsSignature,
 } from "./control-plane.ts";
-
-const encoder = new TextEncoder();
-
-function encodePem(label: string, der: ArrayBuffer): string {
-  const base64 = btoa(String.fromCharCode(...new Uint8Array(der)));
-  const lines = base64.match(/.{1,64}/g) ?? [base64];
-  return `-----BEGIN ${label}-----\n${lines.join("\n")}\n-----END ${label}-----`;
-}
-
-async function sha256Base64url(body: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(body));
-  return base64urlEncodeBytes(new Uint8Array(digest));
-}
-
-async function createControlPlaneSignature(
-  body: string,
-  overrides: Partial<{
-    algorithm: string;
-    audience: string;
-    projectId: string;
-    requestMethod: string;
-    requestPath: string;
-    requestId: string;
-    surface: "studio" | "channels" | "a2a" | "mcp";
-    requestHash: string;
-    iat: number;
-    exp: number;
-    includeRequestBinding: boolean;
-  }> = {},
-): Promise<{ jws: string; publicKeyPem: string }> {
-  const keyPair = await crypto.subtle.generateKey(
-    "Ed25519",
-    true,
-    ["sign", "verify"],
-  ) as CryptoKeyPair;
-  const publicKeyDer = await crypto.subtle.exportKey("spki", keyPair.publicKey);
-  const publicKeyPem = encodePem("PUBLIC KEY", publicKeyDer);
-  const now = Math.floor(Date.now() / 1000);
-
-  const header = base64urlEncode(JSON.stringify({
-    alg: overrides.algorithm ?? "EdDSA",
-    typ: "JWT",
-  }));
-  const payload = base64urlEncode(JSON.stringify({
-    iss: "veryfront-api",
-    aud: overrides.audience ?? "demo-project",
-    sub: overrides.requestId ?? "agents-1",
-    surface: overrides.surface ?? "studio",
-    project_id: overrides.projectId ?? "proj-1",
-    request_hash: overrides.requestHash ?? await sha256Base64url(body),
-    ...(overrides.includeRequestBinding === false ? {} : {
-      request_method: overrides.requestMethod ?? "POST",
-      request_path: overrides.requestPath ?? CONTROL_PLANE_AGENTS_LIST_PATH,
-    }),
-    iat: overrides.iat ?? now,
-    exp: overrides.exp ?? now + 60,
-  }));
-
-  const signingInput = encoder.encode(`${header}.${payload}`);
-  const signature = await crypto.subtle.sign("Ed25519", keyPair.privateKey, signingInput);
-
-  return {
-    publicKeyPem,
-    jws: `${header}.${payload}.${base64urlEncodeBytes(new Uint8Array(signature))}`,
-  };
-}
 
 function createHandlerContext(): HandlerContext {
   return {
@@ -113,6 +55,8 @@ function createAgent(overrides: {
   skills?: true | string[];
   suggestions?: SuggestionsConfig;
   outputSchema?: unknown;
+  visibility?: "account" | "project";
+  listed?: boolean;
 } = {}): Agent {
   return {
     id: overrides.id ?? "agent-1",
@@ -127,6 +71,8 @@ function createAgent(overrides: {
       skills: overrides.skills,
       suggestions: overrides.suggestions,
       outputSchema: overrides.outputSchema,
+      ...(overrides.visibility === undefined ? {} : { visibility: overrides.visibility }),
+      ...(overrides.listed === undefined ? {} : { listed: overrides.listed }),
     } as unknown as Agent["config"],
     generate: async () => ({}) as never,
     stream: async () => ({ toDataStreamResponse: () => new Response() } as never),
@@ -142,6 +88,32 @@ function createAgent(overrides: {
 }
 
 describe("control-plane run route classification", () => {
+  it("reserves only the exact signed runtime capabilities operation", () => {
+    assertEquals(
+      isControlPlaneSurfaceRoute("POST", "/api/control-plane/runtime/capabilities"),
+      true,
+    );
+    assertEquals(
+      isControlPlaneSurfaceRoute("GET", "/api/control-plane/runtime/capabilities"),
+      false,
+    );
+    assertEquals(
+      isControlPlaneSurfaceRoute("POST", "/api/control-plane/runtime/capabilities/extra"),
+      false,
+    );
+    assertEquals(
+      isConfigOptionalControlPlaneRequest("POST", "/api/control-plane/runtime/capabilities"),
+      true,
+    );
+    assertEquals(
+      isConfigOptionalControlPlaneRunRequest("POST", "/api/control-plane/runtime/capabilities"),
+      false,
+    );
+    assertEquals(
+      isConfigOptionalControlPlaneRequest("POST", "/api/control-plane/runtime/capabilities/extra"),
+      false,
+    );
+  });
   for (
     const { method, pathname } of [
       { method: "POST", pathname: "/api/control-plane/runs/run_1/stream" },
@@ -169,336 +141,43 @@ describe("control-plane run route classification", () => {
 });
 
 describe("channels/control-plane", () => {
-  describe("verifyControlPlaneJws", () => {
-    it("accepts a valid control-plane signature", async () => {
-      const body = JSON.stringify({
-        requestId: "agents-1",
-        projectId: "proj-1",
-        surface: "studio",
-      });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body);
-
-      const claims = await verifyControlPlaneJws(jws, body, {
-        audience: "demo-project",
-        expectedProjectId: "proj-1",
-        expectedSubject: "agents-1",
-        expectedSurface: "studio",
-        publicKeyPem,
-        maxAgeSeconds: 60,
-        requestMethod: "POST",
-        requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-      });
-
-      assertEquals(claims.surface, "studio");
-      assertEquals(claims.project_id, "proj-1");
-      assertEquals(claims.request_hash, await sha256Base64url(body));
-    });
-
-    it("rejects a control-plane signature minted for another surface", async () => {
-      const body = JSON.stringify({
-        requestId: "agents-1",
-        projectId: "proj-1",
-        surface: "channels",
-      });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
-        surface: "channels",
-      });
-
-      await assertRejects(
-        () =>
-          verifyControlPlaneJws(jws, body, {
-            audience: "demo-project",
-            expectedProjectId: "proj-1",
-            expectedSubject: "agents-1",
-            expectedSurface: "studio",
-            publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod: "POST",
-            requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-          }),
-        Error,
-        "surface mismatch",
-        "an envelope minted for another surface must not satisfy a studio-scoped verification",
-      );
-    });
-
-    it("rejects a control-plane signature when the body hash does not match", async () => {
-      const body = JSON.stringify({
-        requestId: "agents-1",
-        projectId: "proj-1",
-        surface: "studio",
-      });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body);
-
-      await assertRejects(() =>
-        verifyControlPlaneJws(jws, `${body} `, {
-          audience: "demo-project",
-          expectedProjectId: "proj-1",
-          publicKeyPem,
-          maxAgeSeconds: 60,
-          requestMethod: "POST",
-          requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-        })
-      );
-    });
-
-    it("binds a signature to its uppercase method and exact pathname without stripping leading segments", async () => {
-      const body = JSON.stringify({ runId: "run_1" });
-      const requestPath = "/tenant/api/control-plane/runs/run_1/resume";
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
-        requestId: "run_1",
-        requestMethod: "POST",
-        requestPath,
-      });
-
-      const claims = await verifyControlPlaneJws(jws, body, {
-        audience: "demo-project",
-        expectedProjectId: "proj-1",
-        expectedSubject: "run_1",
-        expectedSurface: "studio",
-        publicKeyPem,
-        maxAgeSeconds: 60,
-        requestMethod: "POST",
-        requestPath,
-      });
-      assertEquals(claims.request_method, "POST");
-      assertEquals(claims.request_path, requestPath);
-
-      for (
-        const [requestMethod, replayPath] of [
-          ["DELETE", requestPath],
-          ["POST", "/tenant/api/control-plane/runs/run_1"],
-          ["POST", "/tenant/api/control-plane/runs/run_2/resume"],
-        ] as const
-      ) {
-        await assertRejects(() =>
-          verifyControlPlaneJws(jws, body, {
-            audience: "demo-project",
-            expectedProjectId: "proj-1",
-            publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod,
-            requestPath: replayPath,
-          })
-        );
-      }
-    });
-
-    it("rejects missing, non-canonical, and oversized request bindings", async () => {
-      const body = "{}";
-      const invalidClaims = [
-        { includeRequestBinding: false },
-        { requestMethod: "post" },
-        { requestPath: "/api/control-plane/runs/run_1/./resume" },
-        { requestPath: `/${"x".repeat(4 * 1024)}` },
-      ] as const;
-
-      for (const overrides of invalidClaims) {
-        const { jws, publicKeyPem } = await createControlPlaneSignature(body, overrides);
-        await assertRejects(() =>
-          verifyControlPlaneJws(jws, body, {
-            audience: "demo-project",
-            expectedProjectId: "proj-1",
-            publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod: "POST",
-            requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-          })
-        );
-      }
-
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body);
-      await assertRejects(() =>
-        verifyControlPlaneJws(jws, body, {
-          audience: "demo-project",
-          expectedProjectId: "proj-1",
-          publicKeyPem,
-          maxAgeSeconds: 60,
-          requestMethod: "POST",
-          requestPath: "/api/control-plane/./agents/list",
-        })
-      );
-
-      const nonCanonicalMethod = await createControlPlaneSignature(body, {
-        requestMethod: "post",
-      });
-      await assertRejects(
-        () =>
-          verifyControlPlaneJws(nonCanonicalMethod.jws, body, {
-            audience: "demo-project",
-            expectedProjectId: "proj-1",
-            publicKeyPem: nonCanonicalMethod.publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod: "post",
-            requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-          }),
-        Error,
-        "canonical HTTP method",
-        "a lowercase signed method must be rejected as non-canonical, not merely mismatched",
-      );
-
-      const nonCanonicalPath = await createControlPlaneSignature(body, {
-        requestPath: "/api/control-plane/./agents/list",
-      });
-      await assertRejects(
-        () =>
-          verifyControlPlaneJws(nonCanonicalPath.jws, body, {
-            audience: "demo-project",
-            expectedProjectId: "proj-1",
-            publicKeyPem: nonCanonicalPath.publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod: "POST",
-            requestPath: "/api/control-plane/./agents/list",
-          }),
-        Error,
-        "canonical URL pathname",
-        "a dot-segment signed path must be rejected as non-canonical",
-      );
-
-      let bindingGetterCalls = 0;
-      const accessorOptions = {
-        audience: "demo-project",
-        expectedProjectId: "proj-1",
-        publicKeyPem,
-        maxAgeSeconds: 60,
-      } as Record<string, unknown>;
-      Object.defineProperties(accessorOptions, {
-        requestMethod: {
-          enumerable: true,
-          get() {
-            bindingGetterCalls += 1;
-            return "POST";
-          },
-        },
-        requestPath: {
-          enumerable: true,
-          get() {
-            bindingGetterCalls += 1;
-            return CONTROL_PLANE_AGENTS_LIST_PATH;
-          },
-        },
-      });
-      await assertRejects(() => verifyControlPlaneJws(jws, body, accessorOptions as never));
-      assertEquals(
-        await verifyControlPlaneJwsSignature(jws, accessorOptions as never),
-        false,
-      );
-      assertEquals(bindingGetterCalls, 0);
-    });
-
-    it("rejects a control-plane signature with an unsupported algorithm header", async () => {
-      const body = JSON.stringify({
-        requestId: "agents-1",
-        projectId: "proj-1",
-        surface: "studio",
-      });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
-        algorithm: "HS256",
-      });
-
-      await assertRejects(() =>
-        verifyControlPlaneJws(jws, body, {
-          audience: "demo-project",
-          expectedProjectId: "proj-1",
-          publicKeyPem,
-          maxAgeSeconds: 60,
-          requestMethod: "POST",
-          requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-        })
-      );
-    });
-  });
-
-  describe("verifyControlPlaneJwsSignature", () => {
-    it("accepts an authentic, fresh control-plane signature", async () => {
-      const { jws, publicKeyPem } = await createControlPlaneSignature("ignored body");
-
-      assertEquals(
-        await verifyControlPlaneJwsSignature(jws, {
-          publicKeyPem,
-          maxAgeSeconds: 60,
-          requestMethod: "POST",
-          requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-        }),
-        true,
-      );
-    });
-
-    it("rejects stale, future, forged, and malformed signatures", async () => {
-      const now = Math.floor(Date.now() / 1000);
-      const stale = await createControlPlaneSignature("ignored body", {
-        iat: now - 120,
-        exp: now + 60,
-      });
-      const future = await createControlPlaneSignature("ignored body", {
-        iat: now + 30,
-        exp: now + 90,
-      });
-      const valid = await createControlPlaneSignature("ignored body");
-      const signatureStart = valid.jws.lastIndexOf(".") + 1;
-      const signature = valid.jws.slice(signatureStart);
-      const forged = `${valid.jws.slice(0, signatureStart)}${
-        signature.startsWith("A") ? "B" : "A"
-      }${signature.slice(1)}`;
-
-      for (
-        const { jws, publicKeyPem } of [
-          stale,
-          future,
-          { jws: forged, publicKeyPem: valid.publicKeyPem },
-          { jws: "not-a-jws", publicKeyPem: valid.publicKeyPem },
-        ]
-      ) {
-        assertEquals(
-          await verifyControlPlaneJwsSignature(jws, {
-            publicKeyPem,
-            maxAgeSeconds: 60,
-            requestMethod: "POST",
-            requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-          }),
-          false,
-        );
-      }
-    });
-
-    it("rejects invalid freshness policies", async () => {
-      const { jws, publicKeyPem } = await createControlPlaneSignature("ignored body");
-
-      assertEquals(
-        await verifyControlPlaneJwsSignature(jws, {
-          publicKeyPem,
-          maxAgeSeconds: Number.NaN,
-          requestMethod: "POST",
-          requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-        }),
-        false,
-      );
-    });
-
-    it("binds the proxy-safe verifier to the exact request body", async () => {
-      const body = JSON.stringify({ runtimeTargetKind: "main_branch" });
-      const { jws, publicKeyPem } = await createControlPlaneSignature(body);
-      const options = {
-        audience: "demo-project",
-        expectedProjectId: "proj-1",
-        publicKeyPem,
-        maxAgeSeconds: 60,
-        requestMethod: "POST",
-        requestPath: CONTROL_PLANE_AGENTS_LIST_PATH,
-      };
-
-      assertEquals(
-        await verifyControlPlaneJwsRequestSignature(jws, body, options),
-        true,
-      );
-      assertEquals(
-        await verifyControlPlaneJwsRequestSignature(jws, `${body} `, options),
-        false,
-      );
-    });
-  });
-
   describe("listRuntimeAgents", () => {
+    it("qualifies boolean output only in the complete pair and omits unknown conversions", async () => {
+      for (const outputSchema of [true, false, { invalid: () => "secret" }]) {
+        const response = await listRuntimeAgents(createHandlerContext(), {
+          ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+          getAgent: () => createAgent({ outputSchema }),
+          getAllAgentIds: () => ["assistant"],
+        });
+        const entry = response.agents[0]!;
+        assertEquals(entry.output_schema, undefined);
+        if (typeof outputSchema === "boolean") {
+          assertEquals(entry.schema_snapshot?.state, "captured");
+          assertEquals(entry.schema_snapshot?.input, null);
+          assertEquals(entry.schema_snapshot?.output?.schema, outputSchema);
+          assertEquals(entry.schema_snapshot?.output?.sha256.length, 64);
+        } else {
+          assertEquals(entry.schema_snapshot, undefined);
+        }
+      }
+    });
+
+    it("lists an authored visibility and listed value and omits them when unset", async () => {
+      const response = await listRuntimeAgents(createHandlerContext(), {
+        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+        getAgent: (id) =>
+          id === "sub-agent"
+            ? createAgent({ id, name: "Sub", visibility: "project", listed: false })
+            : createAgent({ id, name: "Default" }),
+        getAllAgentIds: () => ["sub-agent", "default-agent"],
+      });
+      const [defaultEntry, subEntry] = response.agents;
+      assertEquals(subEntry?.visibility, "project");
+      assertEquals(subEntry?.listed, false);
+      assertEquals(defaultEntry !== undefined && "visibility" in defaultEntry, false);
+      assertEquals(defaultEntry !== undefined && "listed" in defaultEntry, false);
+    });
+
     it("returns canonical runtime agents sorted by name", async () => {
       let discoveryCalls = 0;
 
@@ -544,6 +223,7 @@ describe("channels/control-plane", () => {
               description: "Primary assistant",
               model: "anthropic/claude-sonnet-4-6",
               version: "2.0.0",
+              schema_snapshot: { version: 1, state: "captured", input: null, output: null },
               skills: [],
             },
             {
@@ -552,6 +232,7 @@ describe("channels/control-plane", () => {
               description: "Second assistant",
               model: "openai/gpt-5",
               version: "1.1.0",
+              schema_snapshot: { version: 1, state: "captured", input: null, output: null },
               skills: [],
             },
           ],
@@ -584,6 +265,7 @@ describe("channels/control-plane", () => {
             description: null,
             model: null,
             version: null,
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -615,6 +297,7 @@ describe("channels/control-plane", () => {
             description: null,
             model: null,
             version: null,
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -646,6 +329,7 @@ describe("channels/control-plane", () => {
             description: "Helps users",
             model: "openai/gpt-5.4",
             version: null,
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -679,6 +363,7 @@ describe("channels/control-plane", () => {
               description: "Helps with support questions",
               model: "anthropic/claude-sonnet-4-6",
               version: "2.0.0",
+              schema_snapshot: { version: 1, state: "captured", input: null, output: null },
               skills: [{
                 id: "writer-helper",
                 name: "Writer Helper",
@@ -731,6 +416,7 @@ describe("channels/control-plane", () => {
             description: "Helps with support questions",
             model: "anthropic/claude-sonnet-4-6",
             version: "2.0.0",
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
             suggestions: {
               welcomeMessage: "How can I help you?",
@@ -741,10 +427,6 @@ describe("channels/control-plane", () => {
                   prompt: "Help me turn this idea into a concrete plan.",
                 },
                 {
-                  type: "prompt",
-                  id: "project-planning-prompt",
-                },
-                {
                   type: "task",
                   id: "research-topic",
                 },
@@ -752,6 +434,7 @@ describe("channels/control-plane", () => {
             },
           }],
         }),
+        "an unregistered prompt reference is left out; the rest still show",
       );
     });
 
@@ -825,6 +508,7 @@ describe("channels/control-plane", () => {
             description: "Helps with support questions",
             model: "anthropic/claude-sonnet-4-6",
             version: "2.0.0",
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -915,6 +599,7 @@ describe("channels/control-plane", () => {
             description: "Helps with support questions",
             model: "anthropic/claude-sonnet-4-6",
             version: "2.0.0",
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -962,6 +647,7 @@ describe("channels/control-plane", () => {
             description: "Helps with support questions",
             model: "anthropic/claude-sonnet-4-6",
             version: "2.0.0",
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           }],
         }),
@@ -1005,4 +691,571 @@ it("resolveAgentSkills includes the agent's own skills and excludes others'", ()
   } finally {
     skillRegistryInternal.clearAll();
   }
+});
+
+describe("prompt-reference suggestions", () => {
+  function registerPrompts(): void {
+    promptRegistry.register(
+      "triage-ticket",
+      prompt({
+        id: "triage-ticket",
+        description: "Triage a support ticket",
+        content: "You triage tickets. Classify severity and owner.",
+        suggestion: "Triage the newest open ticket.",
+        mcp: { title: "Triage a ticket" },
+      }),
+    );
+    promptRegistry.register(
+      "weekly-summary",
+      prompt({
+        id: "weekly-summary",
+        description: "Summarize the week",
+        content: "Summarize what shipped this week.",
+        suggestion: "Summarize what shipped this week.",
+      }),
+    );
+    promptRegistry.register(
+      "untitled",
+      prompt({
+        id: "untitled",
+        description: "",
+        content: "Draft a release note.",
+        suggestion: "Draft a release note.",
+      }),
+    );
+    promptRegistry.register(
+      "customer-reply",
+      prompt({
+        id: "customer-reply",
+        description: "Reply to a customer",
+        content: "Write a reply to {customer}.",
+        suggestion: "Reply to a customer.",
+        mcp: { arguments: [{ name: "customer", required: true }] },
+      }),
+    );
+  }
+
+  function captureSuggestionLogs(): { records: LogEntry[]; stop: () => void } {
+    const records: LogEntry[] = [];
+    const stop = __subscribeLogRecordEmitter((entry) => {
+      if (entry.component === "agent-suggestions") records.push(entry);
+    });
+    return { records, stop };
+  }
+
+  it("resolves a prompt reference to the prompt's title and suggestion", async () => {
+    promptRegistryInternal.clearAll();
+    try {
+      registerPrompts();
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({ suggestions: [{ type: "prompt", id: "triage-ticket" }] }),
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [{
+          type: "prompt",
+          id: "triage-ticket",
+          title: "Triage a ticket",
+          prompt: "Triage the newest open ticket.",
+        }],
+      });
+    } finally {
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("labels a starter with the description, then the id", async () => {
+    promptRegistryInternal.clearAll();
+    try {
+      registerPrompts();
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({
+          suggestions: {
+            welcomeMessage: "What should we do?",
+            suggestions: [
+              { type: "prompt", id: "weekly-summary" },
+              { type: "prompt", id: "untitled" },
+            ],
+          },
+        }),
+      );
+
+      assertEquals(metadata.suggestions, {
+        welcomeMessage: "What should we do?",
+        suggestions: [
+          {
+            type: "prompt",
+            id: "weekly-summary",
+            title: "Summarize the week",
+            prompt: "Summarize what shipped this week.",
+          },
+          {
+            type: "prompt",
+            id: "untitled",
+            title: "untitled",
+            prompt: "Draft a release note.",
+          },
+        ],
+      });
+    } finally {
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("leaves out a missing or required-argument prompt and keeps the rest", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      registerPrompts();
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({
+          suggestions: [
+            "Review status",
+            { type: "prompt", id: "missing-prompt" },
+            { type: "prompt", id: "customer-reply" },
+            { type: "prompt", id: "triage-ticket" },
+            { type: "task", id: "research-topic" },
+          ],
+        }),
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [
+          { type: "prompt", title: "Review status", prompt: "Review status" },
+          {
+            type: "prompt",
+            id: "triage-ticket",
+            title: "Triage a ticket",
+            prompt: "Triage the newest open ticket.",
+          },
+          { type: "task", id: "research-topic" },
+        ],
+      });
+      assertEquals(
+        logs.records.map((record) => ({
+          level: record.level,
+          agentId: record.agent_id,
+          promptId: record.context?.promptId,
+          reason: record.context?.reason,
+        })),
+        [
+          {
+            level: "warn",
+            agentId: "support",
+            promptId: "missing-prompt",
+            reason: "prompt-not-found",
+          },
+          {
+            level: "warn",
+            agentId: "support",
+            promptId: "customer-reply",
+            reason: "prompt-requires-arguments",
+          },
+        ],
+      );
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("keeps inline suggestions unchanged", async () => {
+    promptRegistryInternal.clearAll();
+    const metadata = await getRuntimeAgentPublicMetadata(
+      "support",
+      createAgent({
+        suggestions: [
+          "Review status",
+          { title: "Summarize", prompt: "Summarize the latest context." },
+          { type: "prompt", title: "Plan work", prompt: "Turn this idea into a concrete plan." },
+        ],
+      }),
+    );
+
+    assertEquals(metadata.suggestions, {
+      suggestions: [
+        { type: "prompt", title: "Review status", prompt: "Review status" },
+        { type: "prompt", title: "Summarize", prompt: "Summarize the latest context." },
+        { type: "prompt", title: "Plan work", prompt: "Turn this idea into a concrete plan." },
+      ],
+    });
+  });
+
+  it("leaves out a prompt without a suggestion and never renders it", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    const calls = { getContent: 0, generate: 0 };
+    try {
+      registerPrompts();
+      promptRegistry.register("content-only", {
+        id: "content-only",
+        description: "Has content but no suggestion",
+        getContent: () => {
+          calls.getContent += 1;
+          return Promise.resolve("Rendered content.");
+        },
+      });
+      promptRegistry.register(
+        "generated",
+        prompt({
+          id: "generated",
+          description: "Generates its content",
+          generate: () => {
+            calls.generate += 1;
+            return "Generated content.";
+          },
+        }),
+      );
+      promptRegistry.register(
+        "blank-suggestion",
+        prompt({
+          id: "blank-suggestion",
+          description: "Blank suggestion",
+          content: "Some content.",
+          suggestion: "   ",
+        }),
+      );
+
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({
+          suggestions: [
+            { type: "prompt", id: "content-only" },
+            { type: "prompt", id: "generated" },
+            { type: "prompt", id: "blank-suggestion" },
+            { type: "prompt", id: "triage-ticket" },
+          ],
+        }),
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [{
+          type: "prompt",
+          id: "triage-ticket",
+          title: "Triage a ticket",
+          prompt: "Triage the newest open ticket.",
+        }],
+      });
+      assertEquals(calls, { getContent: 0, generate: 0 }, "a starter never renders its prompt");
+      assertEquals(
+        logs.records.map((record) => ({
+          promptId: record.context?.promptId,
+          reason: record.context?.reason,
+        })),
+        [
+          { promptId: "content-only", reason: "prompt-no-suggestion" },
+          { promptId: "generated", reason: "prompt-no-suggestion" },
+          { promptId: "blank-suggestion", reason: "prompt-no-suggestion" },
+        ],
+      );
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("drops only the malformed entry, not the agent's other suggestions", async () => {
+    const metadata = await getRuntimeAgentPublicMetadata(
+      "support",
+      {
+        ...createAgent(),
+        config: {
+          ...createAgent().config,
+          suggestions: {
+            suggestions: [
+              { type: "prompt", title: "Plan work", prompt: "Turn this idea into a plan." },
+              { type: "prompt", title: "No prompt text" },
+              { type: "task", id: "research-topic", title: "Unsupported field" },
+            ],
+          },
+        } as unknown as Agent["config"],
+      },
+    );
+
+    assertEquals(metadata.suggestions, {
+      suggestions: [
+        { type: "prompt", title: "Plan work", prompt: "Turn this idea into a plan." },
+      ],
+    });
+  });
+
+  it("rejects a configured prompt starter that carries both an id and inline text", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      registerPrompts();
+      const metadata = await getRuntimeAgentPublicMetadata(
+        "support",
+        {
+          ...createAgent(),
+          config: {
+            ...createAgent().config,
+            suggestions: [
+              {
+                type: "prompt",
+                id: "triage-ticket",
+                title: "Configured title",
+                prompt: "Configured text.",
+              },
+              {
+                type: "prompt",
+                id: "not-registered",
+                title: "Configured title",
+                prompt: "Configured text.",
+              },
+              { type: "prompt", id: "weekly-summary" },
+            ],
+          } as unknown as Agent["config"],
+        },
+      );
+
+      assertEquals(metadata.suggestions, {
+        suggestions: [{
+          type: "prompt",
+          id: "weekly-summary",
+          title: "Summarize the week",
+          prompt: "Summarize what shipped this week.",
+        }],
+      });
+      assertEquals(logs.records, [], "a rejected entry is never resolved against the registry");
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("warns once per agent for a skipped starter across metadata requests", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      registerPrompts();
+      const agent = createAgent({
+        suggestions: [
+          { type: "prompt", id: "missing-prompt" },
+          { type: "prompt", id: "customer-reply" },
+          { type: "prompt", id: "triage-ticket" },
+        ],
+      });
+
+      await getRuntimeAgentPublicMetadata("support", agent);
+      await getRuntimeAgentPublicMetadata("support", agent);
+      const metadata = await getRuntimeAgentPublicMetadata("support", agent);
+
+      assertEquals(metadata.suggestions?.suggestions.length, 1);
+      assertEquals(
+        logs.records.map((record) => ({
+          promptId: record.context?.promptId,
+          reason: record.context?.reason,
+        })),
+        [
+          { promptId: "missing-prompt", reason: "prompt-not-found" },
+          { promptId: "customer-reply", reason: "prompt-requires-arguments" },
+        ],
+      );
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("warns again when a skipped starter's reason changes or it breaks after resolving", async () => {
+    promptRegistryInternal.clearAll();
+    const logs = captureSuggestionLogs();
+    try {
+      const agent = createAgent({ suggestions: [{ type: "prompt", id: "release-note" }] });
+      const reasons = () => logs.records.map((record) => record.context?.reason);
+
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found"]);
+
+      promptRegistry.register(
+        "release-note",
+        prompt({ id: "release-note", description: "Release note", content: "Draft it." }),
+      );
+      await getRuntimeAgentPublicMetadata("support", agent);
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found", "prompt-no-suggestion"]);
+
+      promptRegistryInternal.clearAll();
+      promptRegistry.register(
+        "release-note",
+        prompt({
+          id: "release-note",
+          description: "Release note",
+          content: "Draft it.",
+          suggestion: "Draft a release note.",
+        }),
+      );
+      const resolved = await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(resolved.suggestions?.suggestions.length, 1);
+      assertEquals(reasons().length, 2);
+
+      promptRegistryInternal.clearAll();
+      await getRuntimeAgentPublicMetadata("support", agent);
+      assertEquals(reasons(), ["prompt-not-found", "prompt-no-suggestion", "prompt-not-found"]);
+
+      await getRuntimeAgentPublicMetadata(
+        "support",
+        createAgent({ suggestions: [{ type: "prompt", id: "release-note" }] }),
+      );
+      assertEquals(reasons().length, 4, "another agent instance warns for itself");
+    } finally {
+      logs.stop();
+      promptRegistryInternal.clearAll();
+    }
+  });
+
+  it("drops whitespace-only entries the browser would reject", async () => {
+    const metadata = await getRuntimeAgentPublicMetadata(
+      "support",
+      {
+        ...createAgent(),
+        config: {
+          ...createAgent().config,
+          suggestions: {
+            suggestions: [
+              "Good",
+              " ",
+              { title: "Blank prompt", prompt: "  " },
+              { type: "prompt", title: "\t", prompt: "Blank title" },
+              { type: "task", id: " " },
+              { type: "task", id: "research-topic" },
+            ],
+          },
+        } as unknown as Agent["config"],
+      },
+    );
+
+    const expected = {
+      suggestions: [
+        { type: "prompt" as const, title: "Good", prompt: "Good" },
+        { type: "task" as const, id: "research-topic" },
+      ],
+    };
+    assertEquals(metadata.suggestions, expected);
+    assertEquals(
+      normalizeAgentMetadata(metadata).suggestions,
+      expected,
+    );
+  });
+
+  it("serves resolved references through the control-plane agent list", async () => {
+    promptRegistryInternal.clearAll();
+    try {
+      registerPrompts();
+      const response = await listRuntimeAgents(createHandlerContext(), {
+        ensureProjectDiscovery: async () => createEmptyDiscoveryResult(),
+        getAgent: (id) =>
+          id === "assistant"
+            ? createAgent({ id, suggestions: [{ type: "prompt", id: "triage-ticket" }] })
+            : undefined,
+        getAllAgentIds: () => ["assistant"],
+      });
+
+      assertEquals(response.agents[0]?.suggestions, {
+        suggestions: [{
+          type: "prompt",
+          id: "triage-ticket",
+          title: "Triage a ticket",
+          prompt: "Triage the newest open ticket.",
+        }],
+      });
+    } finally {
+      promptRegistryInternal.clearAll();
+    }
+  });
+});
+
+describe("generated agent avatars in public metadata", () => {
+  const avatarPath = "assets/agents/support/avatar-0123456789abcdef01234567.svg";
+  const signedUrl = "https://storage.example.com/avatar.svg?signature=abc";
+
+  afterEach(() => {
+    clearAgentAvatarUrlCache();
+    __setAgentAvatarUrlFetchForTests(undefined);
+  });
+
+  async function withSigningFetch<T>(
+    fetch: (url: string) => Promise<Response>,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    __setAgentAvatarUrlFetchForTests((url) => fetch(url));
+    try {
+      return await fn();
+    } finally {
+      __setAgentAvatarUrlFetchForTests(undefined);
+    }
+  }
+
+  function avatarUrl(project = "demo-project") {
+    return `${new URL(getApiBaseUrlEnv()).origin}/projects/${project}/uploads/${
+      encodeURIComponent(avatarPath)
+    }`;
+  }
+
+  function inRequest<T>(fn: () => Promise<T>): Promise<T> {
+    return runWithRuntimeRequestContext(
+      { projectSlug: "demo-project", token: "project-token", productionMode: true },
+      fn,
+    );
+  }
+
+  it("sends a signed URL for a generated avatar, since a visitor cannot read the project", async () => {
+    const requested: string[] = [];
+    const metadata = await withSigningFetch(
+      (url) => {
+        requested.push(url);
+        return Promise.resolve(Response.json({ signed_url: signedUrl }));
+      },
+      () =>
+        inRequest(() =>
+          getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: avatarUrl() }))
+        ),
+    );
+
+    assertEquals(metadata.avatar_url, signedUrl);
+    assertEquals(requested.length, 1);
+  });
+
+  it("leaves the avatar out when it cannot be signed, so the reader shows initials", async () => {
+    const metadata = await withSigningFetch(
+      () => Promise.resolve(Response.json({ detail: "Forbidden" }, { status: 403 })),
+      () =>
+        inRequest(() =>
+          getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: avatarUrl() }))
+        ),
+    );
+
+    assertEquals(metadata.avatar_url, undefined);
+  });
+
+  it("sends an uploaded picture or another project's avatar unchanged without a request", async () => {
+    let requests = 0;
+    const uploaded = `${new URL(getApiBaseUrlEnv()).origin}/projects/demo-project/uploads/${
+      encodeURIComponent("uploads/photo.png")
+    }`;
+    const [own, other] = await withSigningFetch(
+      () => {
+        requests++;
+        return Promise.resolve(Response.json({ signed_url: signedUrl }));
+      },
+      () =>
+        inRequest(() =>
+          Promise.all([
+            getRuntimeAgentPublicMetadata("support", createAgent({ avatarUrl: uploaded })),
+            getRuntimeAgentPublicMetadata(
+              "support",
+              createAgent({ avatarUrl: avatarUrl("other-project") }),
+            ),
+          ])
+        ),
+    );
+
+    assertEquals(own.avatar_url, uploaded);
+    assertEquals(other.avatar_url, avatarUrl("other-project"));
+    assertEquals(requests, 0);
+  });
 });

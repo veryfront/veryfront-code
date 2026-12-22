@@ -1,0 +1,6 @@
+*
+!configs
+!configs/**
+!qlty.toml
+!.gitignore
+!baseline.json

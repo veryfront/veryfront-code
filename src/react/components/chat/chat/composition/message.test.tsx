@@ -67,8 +67,8 @@ describe("Message.Content — composability contract", () => {
         </Message.Content>
       </Message.Root>,
     );
-    // Default tool card renders (tool name is present).
-    assertStringIncludes(html, "search_docs");
+    // The default tool row renders: one plain line in production (the unit-test env).
+    assertStringIncludes(html, "Searched docs");
   });
 
   it("restyles: className merges onto the Content wrapper", () => {
@@ -151,8 +151,8 @@ describe("Message.Content — composability contract", () => {
     );
     assertStringIncludes(html, "Answer body.");
     // The reasoning leaf renders the collapsible `Reasoning` anatomy (its text is
-    // behind the "Thought process" toggle, collapsed by default in SSR).
-    assertStringIncludes(html, "Thought process");
+    // behind the "Thought for a few seconds" toggle, collapsed by default in SSR).
+    assertStringIncludes(html, "Thought for a few seconds");
   });
 
   it("Message.Source renders a citation and inherits the row click handler", () => {

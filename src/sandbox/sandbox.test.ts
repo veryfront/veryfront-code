@@ -31,6 +31,7 @@ import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront
 import { runWithProjectEnv } from "../server/project-env/storage.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import type { CommandStreamEvent } from "./sandbox.ts";
+import type { SandboxOptions } from "./types.ts";
 import { hasTemporarySandboxPolicy } from "./response.ts";
 import { Sandbox, waitForSandboxReady } from "./sandbox.ts";
 import { LazySandbox, resolveDefaultSandboxRuntimeEndpoint } from "./lazy-sandbox.ts";
@@ -39,11 +40,18 @@ import { __resetEnvLoaderForTests } from "#veryfront/utils/env-loader.ts";
 import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 
+// These Deno fixtures replace the Web timer API with numeric handles.
+const webTimers = globalThis as Pick<
+  Window,
+  "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval"
+>;
+
 // Mock fetch for testing
 let fetchCalls: FetchCall[] = [];
 let fetchResponses: MockResponseEntry[] = [];
 
 function clearSandboxEnvironment(): void {
+  deleteEnv("VERYFRONT_API_BASE_URL");
   for (const key of SANDBOX_ENV_KEYS) deleteEnv(key);
 }
 
@@ -96,6 +104,12 @@ async function countTextDecoderFlushes(action: () => Promise<void>): Promise<num
     TextDecoder.prototype.decode = originalDecode;
   }
 }
+
+/** The API's wording when a sandbox create call names no project. */
+const MISSING_PROJECT_DETAIL =
+  "project_id (or an environment_id that belongs to a project) is required to create a sandbox session";
+const MISSING_PROJECT_HINT =
+  "Pass projectReference (REST field project_reference) with the project slug or ID";
 
 describe("Sandbox", () => {
   it("connects to an explicitly authenticated HTTP loopback sandbox", async () => {
@@ -1093,6 +1107,37 @@ describe("Sandbox", () => {
       assertEquals(jsonBody(fetchCalls, 0), { access_scope: "project", ttl_mode: "default" });
     });
 
+    it("cancels readiness and deletes a partially provisioned sandbox", async () => {
+      const controller = new AbortController();
+      const canceled = new Error("setup deadline reached");
+      mockFetch([
+        jsonResponse({
+          id: "session-canceled-setup",
+          endpoint: "https://sandbox.example.com",
+          status: "creating",
+        }),
+        textResponse(""),
+      ]);
+
+      const creation = Sandbox.create({
+        authToken: "test-token",
+        apiUrl: "https://api.test.com",
+        signal: controller.signal,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      controller.abort(canceled);
+      let rejection: unknown;
+      try {
+        await creation;
+      } catch (error) {
+        rejection = error;
+      }
+
+      assertEquals(rejection, canceled);
+      assertEquals(fetchCalls[1]!.init?.method, "DELETE");
+      assertStringIncludes(fetchCalls[1]!.url, "/sandboxes/session-canceled-setup");
+    });
+
     it("should pass project_reference when creating a project-scoped sandbox", async () => {
       mockFetch([
         jsonResponse({
@@ -1118,6 +1163,100 @@ describe("Sandbox", () => {
       );
     });
 
+    describe("when the API requires a project", () => {
+      const missingProjectProblem = (detail = MISSING_PROJECT_DETAIL) => ({
+        status: 400,
+        type: "https://api.veryfront.com/errors/validation-failed",
+        title: "Validation failed",
+        slug: "validation-failed",
+        category: "VALIDATION",
+        detail,
+        instance: "/sandboxes",
+      });
+
+      it("names projectReference when the create call selects no project", async () => {
+        mockFetch([jsonResponse(missingProjectProblem(), 400)]);
+
+        const error = (await assertRejects(
+          () => Sandbox.create({ authToken: "<TOKEN>", apiUrl: "https://api.test.com" }),
+          VeryfrontError,
+          MISSING_PROJECT_HINT,
+        )) as VeryfrontError;
+
+        assertEquals(error.slug, "request-error", "keeps the request error contract");
+        assertEquals(error.status, 400, "keeps the HTTP status");
+        assertStringIncludes(error.message, MISSING_PROJECT_DETAIL, "keeps the API detail");
+        assertEquals(
+          (error.context as { responseProblem?: { slug?: string } }).responseProblem?.slug,
+          "validation-failed",
+          "keeps the API problem in the error context",
+        );
+        assertEquals(fetchCalls.length, 1, "sends exactly one create request");
+      });
+
+      it("leaves the error unchanged when the call selected a project or an environment", async () => {
+        for (
+          const selection of [
+            { projectReference: "<PROJECT_SLUG>" },
+            { environmentId: "<ENVIRONMENT_ID>" },
+          ]
+        ) {
+          mockFetch([jsonResponse(missingProjectProblem(), 400)]);
+
+          const error = (await assertRejects(
+            () =>
+              Sandbox.create({
+                authToken: "<TOKEN>",
+                apiUrl: "https://api.test.com",
+                ...selection,
+              }),
+            VeryfrontError,
+          )) as VeryfrontError;
+
+          assertEquals(
+            error.message.includes("projectReference"),
+            false,
+            `no hint for ${Object.keys(selection)[0]}`,
+          );
+        }
+      });
+
+      it("leaves other validation failures unchanged", async () => {
+        mockFetch([jsonResponse(missingProjectProblem("ttl_hours must be positive"), 400)]);
+
+        const error = (await assertRejects(
+          () => Sandbox.create({ authToken: "<TOKEN>", apiUrl: "https://api.test.com" }),
+          VeryfrontError,
+        )) as VeryfrontError;
+
+        assertEquals(error.message.includes("projectReference"), false, "no hint");
+        assertStringIncludes(error.message, "ttl_hours must be positive");
+      });
+
+      it("leaves another validation failure that mentions project_id unchanged", async () => {
+        mockFetch([jsonResponse(missingProjectProblem("project_id must be a UUID"), 400)]);
+
+        const error = (await assertRejects(
+          () => Sandbox.create({ authToken: "<TOKEN>", apiUrl: "https://api.test.com" }),
+          VeryfrontError,
+        )) as VeryfrontError;
+
+        assertEquals(error.message.includes("projectReference"), false, "no hint");
+        assertStringIncludes(error.message, "project_id must be a UUID");
+      });
+
+      it("leaves a different status with the same wording unchanged", async () => {
+        mockFetch([jsonResponse({ ...missingProjectProblem(), status: 422 }, 422)]);
+
+        const error = (await assertRejects(
+          () => Sandbox.create({ authToken: "<TOKEN>", apiUrl: "https://api.test.com" }),
+          VeryfrontError,
+        )) as VeryfrontError;
+
+        assertEquals(error.message.includes("projectReference"), false, "no hint for 422");
+      });
+    });
+
     it("should use VERYFRONT_API_TOKEN when authToken is omitted", async () => {
       setEnv("VERYFRONT_API_TOKEN", "vf_env_token");
       setEnv("VERYFRONT_API_URL", "https://api.test.com");
@@ -1135,6 +1274,44 @@ describe("Sandbox", () => {
 
       assertStringIncludes(fetchCalls[0]!.url, "https://api.test.com/sandboxes");
       assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer vf_env_token");
+    });
+
+    it("uses VERYFRONT_API_KEY when no token or authToken is set", async () => {
+      setEnv("VERYFRONT_API_KEY", "<API_KEY>");
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      mockFetch([
+        jsonResponse({
+          id: "session-env-key",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+        }),
+      ]);
+
+      const sandbox = await Sandbox.create();
+
+      assertEquals(sandbox.id, "session-env-key");
+      assertEquals(
+        headerValue(fetchCalls, 0, "Authorization"),
+        "Bearer <API_KEY>",
+        "the name Studio prints is enough for the SDK",
+      );
+    });
+
+    it("prefers VERYFRONT_API_TOKEN over VERYFRONT_API_KEY", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "<API_TOKEN>");
+      setEnv("VERYFRONT_API_KEY", "<API_KEY>");
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      mockFetch([
+        jsonResponse({
+          id: "session-env-both",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+        }),
+      ]);
+
+      await Sandbox.create();
+
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer <API_TOKEN>");
     });
 
     it("prefers a scoped cloud credential over ambient host auth", async () => {
@@ -1241,6 +1418,112 @@ describe("Sandbox", () => {
       setEnv("VERYFRONT_API_URL", "https://project-api.example");
       markEnvFileValue("VERYFRONT_API_TOKEN");
       markEnvFileValue("VERYFRONT_API_URL");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox auth must be provided explicitly for a custom API URL",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("rejects an exported token paired with an env-file API base URL", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox API URL and auth token must come from matching environment sources",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("keeps an explicit environment API URL ahead of the API base URL", async () => {
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      setEnv("VERYFRONT_API_BASE_URL", "https://other-api.example");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+      mockFetch([jsonResponse({
+        id: "session-url-precedence",
+        endpoint: "https://sandbox.example.com",
+        status: "running",
+      })]);
+
+      await Sandbox.create();
+
+      assertEquals(fetchCalls[0]?.url, "https://api.test.com/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer exported-token");
+    });
+
+    it("requires an API URL when neither environment URL is configured", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      deleteEnv("VERYFRONT_API_BASE_URL");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+
+      await assertRejects(() => Sandbox.create(), VeryfrontError, "Sandbox API URL not configured");
+      assertEquals(fetchCalls, []);
+    });
+
+    it("uses the runtime API base URL with a stored login credential", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://api.test.com");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+      mockFetch([jsonResponse({
+        id: "session-runtime-base",
+        endpoint: "https://sandbox.example.com",
+        status: "running",
+      })]);
+
+      await Sandbox.create();
+
+      assertEquals(fetchCalls[0]?.url, "https://api.test.com/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer stored-login-token");
+    });
+
+    it("pairs project env-file sandbox credentials with their API base URL", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "vf_project_token");
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_TOKEN");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      mockFetch([
+        jsonResponse({
+          id: "session-project-env",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+        }),
+      ]);
+
+      const sandbox = await Sandbox.create();
+
+      assertEquals(sandbox.id, "session-project-env");
+      assertEquals(fetchCalls[0]?.url, "https://project-api.example/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer vf_project_token");
+    });
+
+    it("rejects a stored login token paired with a project env-file sandbox base URL", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox auth must be provided explicitly for a custom API URL",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("rejects a stored login token when a blank env-file token marks the project base URL", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "   ");
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_TOKEN");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
       setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
 
       await assertRejects(
@@ -1494,7 +1777,7 @@ describe("Sandbox", () => {
       assertEquals(fetchCalls.length, 0);
     });
 
-    it("should throw when sandbox fails to start", async () => {
+    it("reports the workspace ID before readiness fails and attempts cleanup", async () => {
       mockTimers();
       mockFetch([
         jsonResponse({
@@ -1503,10 +1786,19 @@ describe("Sandbox", () => {
           status: "pending",
         }),
         jsonResponse({ id: "session-3", status: "error" }),
+        jsonResponse({}),
       ]);
 
+      const acknowledgements: Array<{ id: string; requests: number }> = [];
+      const options: SandboxOptions = {
+        authToken: "test-token",
+        apiUrl: "https://api.test.com",
+        onCreated(id) {
+          acknowledgements.push({ id, requests: fetchCalls.length });
+        },
+      };
       const error = await assertRejects(
-        () => Sandbox.create({ authToken: "test-token", apiUrl: "https://api.test.com" }),
+        () => Sandbox.create(options),
         VeryfrontError,
         "Sandbox failed to start",
       );
@@ -1515,6 +1807,9 @@ describe("Sandbox", () => {
         "initialization-error",
         "sandbox startup failures use the initialization error contract",
       );
+      assertEquals(acknowledgements, [{ id: "session-3", requests: 1 }]);
+      assertEquals(fetchCalls.map(({ init }) => init?.method ?? "GET"), ["POST", "GET", "DELETE"]);
+      assertEquals(fetchCalls[2]?.url, "https://api.test.com/sandboxes/session-3");
     });
 
     it("should throw when the sandbox never becomes ready within the maximum wait", async () => {
@@ -2009,6 +2304,32 @@ describe("Sandbox", () => {
       );
     });
 
+    it("aborts a stalled command stream through CommandOptions.signal", async () => {
+      let cancelCalled = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          cancelCalled = true;
+        },
+      });
+      mockFetch([
+        jsonResponse({ id: "stream-abort", endpoint: "https://sb.test", status: "running" }),
+        new Response(stream, { status: 200 }),
+      ]);
+      const sandbox = await Sandbox.create({ authToken: "token", apiUrl: "https://api.test.com" });
+      const controller = new AbortController();
+      const events = Array.fromAsync(sandbox.streamCommand("cmd", { signal: controller.signal }));
+
+      for (let attempt = 0; attempt < 10 && !fetchCalls[1]; attempt++) await Promise.resolve();
+      assertEquals(fetchCalls[1]!.init?.signal, controller.signal);
+      controller.abort(new Error("command cancelled"));
+
+      await assertRejects(() => events, Error, "command cancelled");
+      assertEquals(cancelCalled, true);
+    });
+
     it("flushes the decoder after the static command stream completes", async () => {
       const encoder = new TextEncoder();
       const stream = new ReadableStream({
@@ -2173,6 +2494,73 @@ describe("Sandbox", () => {
   });
 
   describe("writeFiles()", () => {
+    it("cancels a lazy write while shared bootstrap remains pending", async () => {
+      const controller = new AbortController();
+      let reportStarted!: () => void;
+      const started = new Promise<void>((resolve) => reportStarted = resolve);
+      let releaseCreate!: (response: Response) => void;
+      mockFetch([
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseCreate = resolve;
+            reportStarted();
+          }),
+        jsonResponse({ ok: true }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      const write = sandbox.writeFiles([{ path: "a.txt", content: "hello" }], {
+        signal: controller.signal,
+      });
+      await started;
+      controller.abort(new Error("write cancelled"));
+      await assertRejects(() => write, Error, "write cancelled");
+
+      releaseCreate(jsonResponse({
+        id: "write-bootstrap",
+        endpoint: "https://sb.test",
+        status: "running",
+        workspace_storage: "ephemeral",
+        ttl_mode: "default",
+      }));
+      await sandbox.close();
+      assertEquals(fetchCalls.some((call) => call.url.endsWith("/files")), false);
+    });
+
+    it("cancels a stalled lazy file upload", async () => {
+      const controller = new AbortController();
+      let reportStarted!: () => void;
+      const started = new Promise<void>((resolve) => reportStarted = resolve);
+      mockFetch([
+        jsonResponse({ ok: true }),
+        (_input, init) =>
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason),
+              { once: true },
+            );
+            reportStarted();
+          }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        sandboxId: "write-upload",
+        sandboxEndpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      const write = sandbox.writeFiles([{ path: "a.txt", content: "hello" }], {
+        signal: controller.signal,
+      });
+      await started;
+      controller.abort(new Error("upload cancelled"));
+      await assertRejects(() => write, Error, "upload cancelled");
+      await sandbox.close();
+    });
+
     it("reports a per-file failure even when HTTP succeeds", async () => {
       mockFetch([
         jsonResponse({ id: "write-test", endpoint: "https://sb.test", status: "running" }),
@@ -2408,6 +2796,110 @@ describe("Sandbox", () => {
   });
 
   describe("createLazy()", () => {
+    it("names projectReference when a lazy create selects no project", async () => {
+      mockFetch([
+        jsonResponse({
+          status: 400,
+          type: "https://api.veryfront.com/errors/validation-failed",
+          title: "Validation failed",
+          slug: "validation-failed",
+          category: "VALIDATION",
+          detail: MISSING_PROJECT_DETAIL,
+          instance: "/sandboxes",
+        }, 400),
+      ]);
+      const sandbox = Sandbox.createLazy({ authToken: "<TOKEN>", apiUrl: "https://api.test.com" });
+
+      const error = (await assertRejects(
+        () => sandbox.ensure(),
+        VeryfrontError,
+        MISSING_PROJECT_HINT,
+      )) as VeryfrontError;
+
+      assertEquals(error.slug, "request-error", "keeps the request error contract");
+      assertEquals(error.status, 400, "keeps the HTTP status");
+    });
+
+    it("does not provision when its creation signal is already aborted", async () => {
+      const controller = new AbortController();
+      controller.abort(new Error("creation cancelled"));
+      const sandbox = Sandbox.createLazy({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+        signal: controller.signal,
+      });
+
+      await assertRejects(() => sandbox.ensure(), Error, "creation cancelled");
+      assertEquals(fetchCalls.length, 0);
+    });
+
+    it("cancels readiness and deletes its partially provisioned sandbox", async () => {
+      const controller = new AbortController();
+      let reportPolling!: () => void;
+      const polling = new Promise<void>((resolve) => reportPolling = resolve);
+      mockFetch([
+        jsonResponse({
+          id: "lazy-creation-cancelled",
+          endpoint: "https://sb.test",
+          status: "creating",
+          workspace_storage: "ephemeral",
+          ttl_mode: "default",
+        }),
+        (_input, init) =>
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason),
+              { once: true },
+            );
+            reportPolling();
+          }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+        deleteOnClose: true,
+        pollIntervalMs: 0,
+        signal: controller.signal,
+      });
+      const creation = sandbox.ensure();
+      await polling;
+      controller.abort(new Error("readiness cancelled"));
+      await assertRejects(() => creation, Error, "readiness cancelled");
+      assertEquals(
+        fetchCalls.some((call) =>
+          call.url.endsWith("/sandboxes/lazy-creation-cancelled") &&
+          call.init?.method === "DELETE"
+        ),
+        true,
+      );
+    });
+
+    it("does not reuse its provisioning signal after the sandbox is ready", async () => {
+      const controller = new AbortController();
+      mockFetch([
+        jsonResponse({
+          id: "lazy-ready-before-abort",
+          endpoint: "https://sb.test",
+          status: "running",
+        }),
+        jsonResponse({ ok: true }),
+        jsonResponse({ results: [{ path: "a.txt", status: "written", error: null }] }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+        deleteOnClose: false,
+        signal: controller.signal,
+      });
+      await sandbox.ensure();
+      controller.abort(new Error("provisioning window closed"));
+      await sandbox.writeFiles([{ path: "a.txt", content: "hello" }]);
+      assertEquals(fetchCalls.some((call) => call.url.endsWith("/files")), true);
+      await sandbox.close();
+    });
+
     it("rejects a custom API origin for a host token carried by request context", async () => {
       setEnv("VERYFRONT_API_URL", "https://api.test.com");
       setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
@@ -2797,12 +3289,12 @@ describe("Sandbox", () => {
     });
 
     it("keeps an active sandbox session heartbeating until close", async () => {
-      const originalSetInterval = globalThis.setInterval;
-      const originalClearInterval = globalThis.clearInterval;
+      const originalSetInterval = webTimers.setInterval;
+      const originalClearInterval = webTimers.clearInterval;
       const intervalCallbacks = new Map<number, () => void>();
       let nextIntervalId = 1;
 
-      globalThis.setInterval = ((handler: TimerHandler) => {
+      webTimers.setInterval = ((handler: TimerHandler) => {
         const id = nextIntervalId;
         nextIntervalId += 1;
         if (typeof handler !== "function") {
@@ -2811,12 +3303,12 @@ describe("Sandbox", () => {
         intervalCallbacks.set(id, () => {
           handler();
         });
-        return id as ReturnType<typeof setInterval>;
-      }) as typeof setInterval;
+        return id as ReturnType<Window["setInterval"]>;
+      }) as Window["setInterval"];
 
-      globalThis.clearInterval = ((id: number) => {
+      webTimers.clearInterval = ((id: number) => {
         intervalCallbacks.delete(id);
-      }) as typeof clearInterval;
+      }) as Window["clearInterval"];
 
       mockFetch([
         jsonResponse({
@@ -2853,8 +3345,8 @@ describe("Sandbox", () => {
         assertEquals(fetchCalls.length, callsAfterClose);
         assertEquals(intervalCallbacks.size, 0);
       } finally {
-        globalThis.setInterval = originalSetInterval;
-        globalThis.clearInterval = originalClearInterval;
+        webTimers.setInterval = originalSetInterval;
+        webTimers.clearInterval = originalClearInterval;
       }
     });
 
@@ -3763,6 +4255,100 @@ describe("Sandbox", () => {
       }
     });
 
+    it("cancels a stalled synchronous proxy request with the caller signal", async () => {
+      const controller = new AbortController();
+      let reportStarted!: () => void;
+      const started = new Promise<void>((resolve) => reportStarted = resolve);
+      mockFetch([
+        jsonResponse({
+          id: "sync-cancel",
+          endpoint: "https://sb.test",
+          status: "running",
+          workspace_storage: "ephemeral",
+          ttl_mode: "default",
+        }),
+        jsonResponse({ ok: true }),
+        (_input, init) =>
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason),
+              { once: true },
+            );
+            reportStarted();
+          }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = new LazySandbox({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+        heartbeatIntervalMs: 120_000,
+      });
+      try {
+        const execution = sandbox.runCommand("echo cancel", { signal: controller.signal });
+        await started;
+        controller.abort(new Error("caller cancelled"));
+        await assertRejects(() => execution, Error);
+      } finally {
+        await sandbox.close();
+      }
+    });
+
+    it("cancels a command while shared lazy bootstrap remains pending", async () => {
+      const controller = new AbortController();
+      let reportStarted!: () => void;
+      const started = new Promise<void>((resolve) => reportStarted = resolve);
+      let releaseCreate!: (response: Response) => void;
+      mockFetch([
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseCreate = resolve;
+            reportStarted();
+          }),
+        jsonResponse({ ok: true }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = new LazySandbox({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+        heartbeatIntervalMs: 120_000,
+      });
+      const execution = sandbox.runCommand("echo cancel", { signal: controller.signal });
+      await started;
+      controller.abort(new Error("caller cancelled"));
+      await assertRejects(() => execution, Error, "caller cancelled");
+
+      releaseCreate(jsonResponse({
+        id: "bootstrap-after-cancel",
+        endpoint: "https://sb.test",
+        status: "running",
+        workspace_storage: "ephemeral",
+        ttl_mode: "default",
+      }));
+      await sandbox.close();
+      assertEquals(
+        fetchCalls.some((call) => call.url.endsWith("/commands/run")),
+        false,
+      );
+    });
+
+    it("does not provision for a command whose caller signal is already aborted", async () => {
+      mockFetch([]);
+      const controller = new AbortController();
+      controller.abort(new Error("already cancelled"));
+      const sandbox = new LazySandbox({
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+
+      await assertRejects(
+        () => sandbox.runCommand("echo never", { signal: controller.signal }),
+        Error,
+        "already cancelled",
+      );
+      assertEquals(fetchCalls.length, 0);
+    });
+
     it("retries failed bootstrap cleanup before allocating another workspace", async () => {
       mockFetch([
         jsonResponse({
@@ -3881,6 +4467,44 @@ describe("Sandbox", () => {
         );
         assertEquals(capturedSignal?.aborted, true);
         assertEquals(fetchCalls[2]!.init?.signal instanceof AbortSignal, true);
+      } finally {
+        await sandbox.close();
+      }
+    });
+
+    it("cancels a stalled lazy background-command request with the caller signal", async () => {
+      const controller = new AbortController();
+      let reportStarted!: () => void;
+      const started = new Promise<void>((resolve) => reportStarted = resolve);
+      mockFetch([
+        jsonResponse({
+          id: "background-cancel",
+          endpoint: "https://sandbox-1.example.com",
+          status: "running",
+        }),
+        jsonResponse({ ok: true }),
+        (_input, init) =>
+          new Promise<Response>((_, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(init.signal?.reason),
+              { once: true },
+            );
+            reportStarted();
+          }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        authToken: "test-token",
+        apiUrl: "https://api.test.com",
+      });
+      try {
+        const execution = sandbox.startBackgroundCommand("npm test", {
+          signal: controller.signal,
+        });
+        await started;
+        controller.abort(new Error("caller cancelled"));
+        await assertRejects(() => execution, Error);
       } finally {
         await sandbox.close();
       }
@@ -4025,7 +4649,8 @@ describe("Sandbox", () => {
       }
     });
 
-    it("reprovisions lazy exec after exhausted in-cluster transport failures", async () => {
+    it("reprovisions after exec failures when the completed creation signal is aborted", async () => {
+      const creation = new AbortController();
       const connectionRefusedError = () =>
         new TypeError("fetch failed", { cause: { code: "ECONNREFUSED", syscall: "connect" } });
 
@@ -4067,11 +4692,14 @@ describe("Sandbox", () => {
         authToken: "test-token",
         apiUrl: "https://api.test.com",
         execStartRetryDelayMs: 0,
+        signal: creation.signal,
         resolveRuntimeEndpoint: ({ sandboxId }) =>
           `http://sandbox.veryfront-sandbox-${sandboxId}.svc.cluster.local`,
       });
 
       try {
+        await sandbox.ensure();
+        creation.abort(new Error("creation phase completed"));
         const result = await sandbox.runCommand("echo ok");
         assertEquals(result.stdout, "ok\n");
         assertEquals(
@@ -4098,13 +4726,70 @@ describe("Sandbox", () => {
       }
     });
 
+    it("cancels a command while failed-exec reprovision cleanup remains pending", async () => {
+      const connectionRefusedError = () =>
+        new TypeError("fetch failed", { cause: { code: "ECONNREFUSED", syscall: "connect" } });
+      const controller = new AbortController();
+      let reportDeleteStarted!: () => void;
+      const deleteStarted = new Promise<void>((resolve) => reportDeleteStarted = resolve);
+      let releaseDelete!: (response: Response) => void;
+      mockFetch([
+        jsonResponse({
+          id: "sandbox-cancel-reprovision",
+          endpoint: "https://1111111111.sandbox.example.com",
+          status: "running",
+          workspace_storage: "ephemeral",
+          ttl_mode: "default",
+        }),
+        jsonResponse({ ok: true }),
+        () => {
+          throw connectionRefusedError();
+        },
+        () => {
+          throw connectionRefusedError();
+        },
+        () => {
+          throw connectionRefusedError();
+        },
+        () =>
+          new Promise<Response>((resolve) => {
+            releaseDelete = resolve;
+            reportDeleteStarted();
+          }),
+        jsonResponse({ ok: true }),
+      ]);
+      const sandbox = Sandbox.createLazy({
+        authToken: "test-token",
+        apiUrl: "https://api.test.com",
+        execStartRetryDelayMs: 0,
+        resolveRuntimeEndpoint: ({ sandboxId }) =>
+          `http://sandbox.veryfront-sandbox-${sandboxId}.svc.cluster.local`,
+      });
+      const execution = Array.fromAsync(
+        sandbox.streamCommand("echo cancel", { signal: controller.signal }),
+      );
+      await deleteStarted;
+      controller.abort(new Error("caller cancelled"));
+      await assertRejects(() => execution, Error, "caller cancelled");
+
+      releaseDelete(jsonResponse({ ok: true }));
+      await Promise.resolve();
+      await Promise.resolve();
+      assertEquals(
+        fetchCalls.filter((call) => call.init?.method === "POST" && call.url.endsWith("/sandboxes"))
+          .length,
+        1,
+      );
+      await sandbox.close();
+    });
+
     it("keeps client heartbeats active while proxy-routed async commands run", async () => {
-      const originalSetInterval = globalThis.setInterval;
-      const originalClearInterval = globalThis.clearInterval;
+      const originalSetInterval = webTimers.setInterval;
+      const originalClearInterval = webTimers.clearInterval;
       const intervalCallbacks = new Map<number, () => void>();
       let nextIntervalId = 1;
 
-      globalThis.setInterval = ((handler: TimerHandler) => {
+      webTimers.setInterval = ((handler: TimerHandler) => {
         const id = nextIntervalId;
         nextIntervalId += 1;
         if (typeof handler !== "function") {
@@ -4113,12 +4798,12 @@ describe("Sandbox", () => {
         intervalCallbacks.set(id, () => {
           handler();
         });
-        return id as ReturnType<typeof setInterval>;
-      }) as typeof setInterval;
+        return id as ReturnType<Window["setInterval"]>;
+      }) as Window["setInterval"];
 
-      globalThis.clearInterval = ((id: number) => {
+      webTimers.clearInterval = ((id: number) => {
         intervalCallbacks.delete(id);
-      }) as typeof clearInterval;
+      }) as Window["clearInterval"];
 
       mockFetch([
         jsonResponse({
@@ -4184,19 +4869,19 @@ describe("Sandbox", () => {
         );
       } finally {
         await sandbox.close();
-        globalThis.setInterval = originalSetInterval;
-        globalThis.clearInterval = originalClearInterval;
+        webTimers.setInterval = originalSetInterval;
+        webTimers.clearInterval = originalClearInterval;
       }
     });
 
     it("pauses client heartbeats while internal-routed async commands run", async () => {
       setEnv("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc");
-      const originalSetInterval = globalThis.setInterval;
-      const originalClearInterval = globalThis.clearInterval;
+      const originalSetInterval = webTimers.setInterval;
+      const originalClearInterval = webTimers.clearInterval;
       const intervalCallbacks = new Map<number, () => void>();
       let nextIntervalId = 1;
 
-      globalThis.setInterval = ((handler: TimerHandler) => {
+      webTimers.setInterval = ((handler: TimerHandler) => {
         const id = nextIntervalId;
         nextIntervalId += 1;
         if (typeof handler !== "function") {
@@ -4205,12 +4890,12 @@ describe("Sandbox", () => {
         intervalCallbacks.set(id, () => {
           handler();
         });
-        return id as ReturnType<typeof setInterval>;
-      }) as typeof setInterval;
+        return id as ReturnType<Window["setInterval"]>;
+      }) as Window["setInterval"];
 
-      globalThis.clearInterval = ((id: number) => {
+      webTimers.clearInterval = ((id: number) => {
         intervalCallbacks.delete(id);
-      }) as typeof clearInterval;
+      }) as Window["clearInterval"];
 
       mockFetch([
         jsonResponse({
@@ -4278,8 +4963,8 @@ describe("Sandbox", () => {
         );
       } finally {
         await sandbox.close();
-        globalThis.setInterval = originalSetInterval;
-        globalThis.clearInterval = originalClearInterval;
+        webTimers.setInterval = originalSetInterval;
+        webTimers.clearInterval = originalClearInterval;
       }
     });
 
@@ -5201,6 +5886,34 @@ describe("Sandbox", () => {
     });
   });
 
+  it("uses renewed lazy sandbox credentials for commands and cleanup", async () => {
+    let token = "initial-token";
+    mockFetch([
+      jsonResponse({ ok: true }),
+      textResponse("attachment text"),
+      jsonResponse({ ok: true }),
+    ]);
+    const sandbox = new LazySandbox({
+      authToken: token,
+      getAuthToken: function (this: unknown) {
+        assertEquals(this, undefined, "Credential provider must not receive private sandbox state");
+        return token;
+      },
+      apiUrl: "https://api.test.com",
+      sandboxId: "renewed-session",
+      sandboxEndpoint: "https://sb.test",
+      deleteOnClose: true,
+    });
+    await sandbox.ensure();
+    token = "renewed-token";
+    await sandbox.readFile("attachment.txt");
+    await sandbox.close();
+    assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer initial-token");
+    for (let index = 1; index < fetchCalls.length; index++) {
+      assertEquals(headerValue(fetchCalls, index, "Authorization"), "Bearer renewed-token");
+    }
+  });
+
   it("rejects malformed command metadata instead of returning typed guesses", async () => {
     mockFetch([
       jsonResponse({ command_id: "invalid-command", command: "true", status: "unknown" }),
@@ -5500,6 +6213,39 @@ describe("Sandbox", () => {
       await sandbox.close();
       assertEquals(fetchCalls.length, 1);
     });
+    it("sends the selected billing project in capabilities without changing its value", async () => {
+      mockFetch([jsonResponse({
+        private_creation: true,
+        private_always_on: false,
+        coding_agent_terminal: true,
+        limits: {
+          max_ttl_hours: 24,
+          max_command_timeout_seconds: 55,
+          max_background_timeout_seconds: 600,
+          max_command_output_bytes: 1048576,
+          max_page_size: 100,
+          max_file_bytes: 1048576,
+          max_write_files: 100,
+        },
+        defaults: { command_timeout_seconds: 30, background_timeout_seconds: 600, page_size: 20 },
+      })]);
+      const projectReference = "project + ?&=#";
+      const options = { authToken: "token", apiUrl: "https://api.test.com", projectReference };
+      const capabilities = await Sandbox.capabilities(options);
+      const url = new URL(fetchCalls[0]!.url);
+      assertEquals(url.pathname, "/sandboxes/capabilities");
+      assertEquals([...url.searchParams], [["project_reference", projectReference]]);
+      assertEquals(capabilities.privateAlwaysOn, false);
+      assertEquals(capabilities.privateCreation, true);
+    });
+    for (const projectReference of ["", "   "]) {
+      it(`rejects capabilities with an empty billing project ${JSON.stringify(projectReference)}`, async () => {
+        mockFetch([]);
+        const options = { authToken: "token", apiUrl: "https://api.test.com", projectReference };
+        await assertRejects(() => Sandbox.capabilities(options), Error, "projectReference");
+        assertEquals(fetchCalls.length, 0);
+      });
+    }
     it("reads capabilities with SDK field names", async () => {
       mockFetch([jsonResponse({
         private_creation: true,
@@ -5534,6 +6280,71 @@ describe("Sandbox", () => {
         apiUrl: "https://api.test.com",
       });
       await assertRejects(() => sandbox.checkReadiness(), Error, "Invalid sandbox runtime check");
+    });
+    it("reads a not-ready probe answered with 503 as a result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "provisioning", reason: "Starting runtime" }, 503),
+        jsonResponse({ ok: false, status: "running", reason: "Runtime restarting" }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      assertEquals(await sandbox.checkReadiness(), {
+        ok: false,
+        status: "provisioning",
+        reason: "Starting runtime",
+      });
+      assertEquals(await sandbox.checkHealth(), {
+        ok: false,
+        status: "running",
+        reason: "Runtime restarting",
+      });
+      assertEquals(fetchCalls.map((call) => new URL(call.url).pathname), [
+        "/sandboxes/existing/readyz",
+        "/sandboxes/existing/healthz",
+      ]);
+    });
+    it("rejects a 503 that carries a transport problem instead of a probe body", async () => {
+      mockFetch([
+        jsonResponse({
+          type: "https://api.veryfront.com/errors/service-unavailable",
+          title: "Service Unavailable",
+          status: 503,
+          slug: "service-unavailable",
+        }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "Sandbox request failed: 503");
+    });
+    it("rejects an oversized 503 body rather than buffering it as a probe result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "running", reason: "x".repeat(9 * 1024) }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "[truncated]");
+    });
+    it("rejects a probe answered with another error status", async () => {
+      mockFetch([jsonResponse({ ok: false, status: "running", reason: "Gateway" }, 502)]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkHealth(), Error, "Sandbox request failed: 502");
     });
   });
 

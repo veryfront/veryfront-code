@@ -5,32 +5,44 @@
  */
 
 import { isCompiledBinary } from "#veryfront/utils";
+import {
+  type FrameworkSpecifierResolver,
+  resolveWorkerFrameworkModuleUrl,
+} from "./worker-framework-linkage.ts";
 
 let compiledOverrideForTests: boolean | undefined;
+let frameworkResolverOverrideForTests: FrameworkSpecifierResolver | undefined;
 
 /** Shared by every surface that reports the limitation, including the logs. */
 export const ISOLATED_API_PREPARATION_UNSUPPORTED_REASON =
-  "Isolated API route preparation is unavailable in this compiled runtime: prepared " +
-  "route source links framework imports to relative ./_vf_*.mjs specifiers that a " +
-  "worker data: URL cannot resolve";
+  "Isolated API route preparation is unavailable in this compiled runtime: framework " +
+  "imports do not resolve to embedded framework modules inside the project worker's " +
+  "read scope, so prepared route source cannot link from a worker data: URL";
 
 /**
  * Whether isolated API route preparation can succeed in this runtime.
  *
- * Not a statement about the transpiler: a compiled binary ships esbuild and
- * transpiles tenant API routes on every host-realm request. It is linkage that
- * fails. The compiled rewrite emits relative `./_vf_*.mjs` sidecars
- * (transforms/import-rewriter/route-adapter.ts), which resolve from the host's
- * temp `handler.mjs` but not from the worker's base64 `data:` URL
- * (security/sandbox/worker-script.ts). Do not delete the refusal without
- * closing that.
+ * A source run always can. A compiled binary can when its framework imports
+ * resolve to embedded modules the project worker may read: worker-bound route
+ * source links `veryfront` imports to those absolute URLs
+ * (security/sandbox/worker-framework-linkage.ts), because the host realm's
+ * relative `./_vf_*.mjs` sidecars cannot resolve from the worker's `data:` URL.
  *
  * @param compiled Override runtime detection, primarily for deterministic tests.
+ * @param resolve Override framework specifier resolution, for tests.
  */
 export function isIsolatedApiPreparationSupported(
   compiled: boolean = compiledOverrideForTests ?? isCompiledBinary(),
+  resolve: FrameworkSpecifierResolver | undefined = frameworkResolverOverrideForTests,
 ): boolean {
-  return !compiled;
+  if (!compiled) return true;
+  try {
+    resolveWorkerFrameworkModuleUrl("veryfront", { resolve });
+    return true;
+  } catch {
+    // expected: an unlinkable runtime reports unsupported and callers fail closed
+    return false;
+  }
 }
 
 /**
@@ -43,4 +55,15 @@ export function isIsolatedApiPreparationSupported(
  */
 export function __setCompiledBinaryForTests(value: boolean | undefined): void {
   compiledOverrideForTests = value;
+}
+
+/**
+ * Replace framework specifier resolution — testing only. Pass `undefined` to
+ * restore. Lets a test reach the compiled runtime that cannot link worker
+ * source, which a source run otherwise never is.
+ */
+export function __setFrameworkResolverForTests(
+  resolve: FrameworkSpecifierResolver | undefined,
+): void {
+  frameworkResolverOverrideForTests = resolve;
 }

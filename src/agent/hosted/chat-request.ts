@@ -8,9 +8,12 @@ import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import {
   getRuntimeAgentResumeToolCallSchema,
+  getRuntimeAgentRuntimeOverridesSchema,
   type RuntimeAgentRunInvocation,
 } from "../runtime/agent-invocation-contract.ts";
 import { getHostedChatUiToolIdentity } from "./chat-request-tool-part.ts";
+import { privateTextTrim } from "#veryfront/security/private-text.ts";
+import { readForwardedEvalEnvironmentContext } from "../runtime/eval-environment-context-scope.ts";
 
 const getDurableRootRunIdSchema = defineSchema((v) =>
   v.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/)
@@ -20,6 +23,10 @@ export const getHostedDurableRootRunDescriptorSchema = defineSchema((v) =>
   v.object({
     runId: getDurableRootRunIdSchema(),
     messageId: v.string().uuid(),
+    // The project the run itself belongs to, for verifying the run's writer
+    // credentials when the request has no current project (an account chat).
+    // It never becomes the request's project.
+    projectId: v.string().uuid().optional(),
     latestEventId: v.number().int().nonnegative().optional(),
     latestExternalEventSequence: v.number().int().nonnegative().optional(),
     parentConversationId: v.string().uuid().optional(),
@@ -35,14 +42,8 @@ export const hostedDurableRootRunDescriptorSchema = lazySchema(
   getHostedDurableRootRunDescriptorSchema,
 );
 
-export const getHostedChatRuntimeOverridesSchema = defineSchema((v) =>
-  v.object({
-    allowedTools: v.array(v.string().min(1)).max(100).optional(),
-    thinking: v.union([v.literal(false), v.number().int().positive()]).optional(),
-    maxSteps: v.number().int().positive().optional(),
-    maxOutputTokens: v.number().int().positive().optional(),
-  }).strip()
-);
+/** Schema for hosted chat runtime overrides (shared with the runtime invocation contract). */
+export const getHostedChatRuntimeOverridesSchema = getRuntimeAgentRuntimeOverridesSchema;
 
 /** Schema for hosted chat runtime overrides.
  * @deprecated Use getHostedChatRuntimeOverridesSchema()
@@ -178,6 +179,7 @@ const getHostedChatRequestMessagesSchema = defineSchema((v) =>
 
       const knownToolNames = new Map<string, string>();
       const knownToolResultIds = new Set<string>();
+      const toolResultMessageIndices = new Map<string, number>();
       const openToolCalls = new Map<string, OpenHostedToolCall>();
       // Count of openToolCalls entries originating from the current message that
       // have not seen later non-result content. When every open entry is in that
@@ -194,7 +196,14 @@ const getHostedChatRequestMessagesSchema = defineSchema((v) =>
         options: { messageIndex: number; requiresResult?: boolean },
       ): boolean => {
         rejectOpenToolCallsBeforeNewCall(options.messageIndex);
-        if (knownToolNames.has(toolCallId)) {
+        // Reused provider IDs identify a new occurrence only after the previous
+        // occurrence closed. Same-message reuse is ambiguous to UI normalization.
+        if (
+          knownToolNames.has(toolCallId) &&
+          (!knownToolResultIds.has(toolCallId) ||
+            (toolResultMessageIndices.get(toolCallId) ?? options.messageIndex) >=
+              options.messageIndex)
+        ) {
           ctx.addIssue({
             code: "custom",
             message: "tool_call id must be unique",
@@ -204,6 +213,8 @@ const getHostedChatRequestMessagesSchema = defineSchema((v) =>
         }
 
         knownToolNames.set(toolCallId, toolName);
+        knownToolResultIds.delete(toolCallId);
+        toolResultMessageIndices.delete(toolCallId);
         openToolCalls.set(toolCallId, {
           toolName,
           path,
@@ -356,6 +367,7 @@ const getHostedChatRequestMessagesSchema = defineSchema((v) =>
           freshOpenToolCallCount -= 1;
         }
         openToolCalls.delete(toolCallId);
+        toolResultMessageIndices.set(toolCallId, currentMessageIndex);
         if (toolName && toolName !== openToolCall.toolName) {
           ctx.addIssue({
             code: "custom",
@@ -506,6 +518,7 @@ export const getHostedChatRequestSchema = defineSchema((v) =>
     model: v.string().optional(),
     allowDelegation: v.boolean().optional(),
     forwardedProps: v.record(v.string(), v.unknown()).optional(),
+    taskInput: v.unknown().optional(),
     serverResolvedProviderReplayCheckpoints: v.unknown().optional(),
     serverResolvedTrustedHostedHistoryMessageIds: v.array(v.string()).optional(),
     resumeToolCall: getRuntimeAgentResumeToolCallSchema().optional(),
@@ -531,6 +544,7 @@ export type HostedChatRequest = InferSchema<ReturnType<typeof getHostedChatReque
  * replayed messages and at most 1,000 parts in each message.
  */
 export type HostedChatRequestInput = {
+  taskInput?: unknown;
   messages: RuntimeAgentRunInvocation["messages"];
   context: InferSchema<ReturnType<typeof getChatRequestContextSchema>>;
   model?: string;
@@ -597,17 +611,25 @@ function normalizeHostedRuntimeInvocationMessages(
   });
 }
 
-function getStudioRuntimeEnvironmentContext(input: RuntimeAgentRunInvocation): string | undefined {
+/** Read the signed Studio context, with the existing durable-eval fallback. */
+export function getStudioRuntimeEnvironmentContext(
+  input: { context: readonly unknown[]; forwardedProps?: unknown },
+): string | undefined {
   for (const item of input.context) {
-    if (item.type !== "json" || item.title !== "studio_context") continue;
+    if (
+      !isRecord(item) || item.type !== "json" || item.title !== "studio_context" ||
+      !isRecord(item.data)
+    ) continue;
 
     const environmentContext = item.data.environmentContext;
-    if (typeof environmentContext === "string" && environmentContext.trim().length > 0) {
+    if (typeof environmentContext === "string" && privateTextTrim(environmentContext).length > 0) {
       return environmentContext;
     }
   }
 
-  return undefined;
+  // A durable eval run forwards its context. One over the 16 KB context item
+  // limit has no `studio_context` item, so the forwarded value is the only copy.
+  return readForwardedEvalEnvironmentContext(input.forwardedProps);
 }
 
 function getRuntimeTargetKind(
@@ -637,6 +659,16 @@ export function buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation(
   return Object.keys(forwardedProps).length > 0 ? forwardedProps : undefined;
 }
 
+/** Whether the caller attached its own definition of `toolName` to the run's request tools. */
+export function hostedChatRequestIncludesTool(
+  forwardedProps: HostedChatRequest["forwardedProps"],
+  toolName: string,
+): boolean {
+  const runtimeTools = forwardedProps?.runtimeTools;
+  return Array.isArray(runtimeTools) &&
+    runtimeTools.some((runtimeTool) => isRecord(runtimeTool) && runtimeTool.name === toolName);
+}
+
 /** Builds hosted chat request input from runtime agent invocation. */
 export function buildHostedChatRequestInputFromRuntimeAgentInvocation(
   input: RuntimeAgentRunInvocation,
@@ -646,6 +678,7 @@ export function buildHostedChatRequestInputFromRuntimeAgentInvocation(
 
   return {
     messages: normalizeHostedRuntimeInvocationMessages(input.messages),
+    ...(input.taskInput !== undefined ? { taskInput: input.taskInput } : {}),
     ...(input.allowDelegation !== undefined ? { allowDelegation: input.allowDelegation } : {}),
     context: {
       conversationId: input.run.conversationId,

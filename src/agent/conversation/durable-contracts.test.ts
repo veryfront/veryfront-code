@@ -294,3 +294,48 @@ describe("agent/durable-contracts", () => {
     );
   });
 });
+
+it("normalizes embedding capture wire receipts without dropping kind or request hash", () => {
+  const wireReceipt = {
+    event_id: "9007199254740993",
+    project_id: PROJECT_ID,
+    run_id: "77777777-7777-4777-8777-777777777777",
+    model_call_id: "66666666-6666-4666-8666-666666666666",
+    kind: "embedding",
+    request_sha256: "a".repeat(64),
+  };
+  const response = {
+    latest_event_id: 11,
+    latest_external_event_sequence: 13,
+    appended_count: 1,
+    model_call_captures: [wireReceipt],
+    run: {
+      run_id: "run_events_1",
+      conversation_id: CONVERSATION_ID,
+      latest_event_id: 11,
+      latest_external_event_sequence: 13,
+    },
+  };
+  assertEquals(AppendConversationRunEventsResponseSchema.parse(response).modelCallCaptures, [{
+    eventId: wireReceipt.event_id,
+    projectId: wireReceipt.project_id,
+    runId: wireReceipt.run_id,
+    modelCallId: wireReceipt.model_call_id,
+    kind: "embedding",
+    requestSha256: wireReceipt.request_sha256,
+  }]);
+  for (
+    const receipt of [
+      { ...wireReceipt, request_sha256: undefined },
+      { ...wireReceipt, kind: undefined },
+      { ...wireReceipt, can_read_input: true },
+    ]
+  ) {
+    assertThrows(() =>
+      AppendConversationRunEventsResponseSchema.parse({
+        ...response,
+        model_call_captures: [receipt],
+      })
+    );
+  }
+});

@@ -14,6 +14,18 @@ describe("ErrorBanner", () => {
     assertStringIncludes(html, "Something went wrong");
   });
 
+  it("reads as Studio's failed-turn line: soft text, no box, an inline text retry", () => {
+    const html = renderToString(<ErrorBanner error={new Error("boom")} onRetry={() => {}} />);
+    assertStringIncludes(html, 'data-alert-tone="text"');
+    assertStringIncludes(html, "bg-transparent");
+    assert(!html.includes("alert-info-bg"), "the notice has no fill");
+    assert(!html.includes("bg-[var(--primary)]"), "the retry is a text button, not a filled one");
+    assert(
+      /<p[^>]*>boom(<!-- -->)? <button/.test(html),
+      "the retry sits inline at the end of the message",
+    );
+  });
+
   it("omits the retry action when onRetry is absent", () => {
     const html = renderToString(<ErrorBanner error={new Error("boom")} />);
     assert(!html.includes("<button"), "no onRetry means no retry button");
@@ -63,6 +75,29 @@ describe("ErrorBanner", () => {
     );
     assertStringIncludes(html, "Retry now");
     assertStringIncludes(html, "custom-icon");
+  });
+
+  it("keeps a centred, padded column when placed on its own", () => {
+    const html = renderToString(
+      <ErrorBanner error={new Error("boom")} className="vf-custom-banner" />,
+    );
+    assert(
+      /^<div class="[^"]*max-w-\[850px\] mx-auto px-9 pb-6 vf-custom-banner"><div[^>]*role="alert"/
+        .test(html),
+      `the wrapper carries the column and the className: ${html.slice(0, 160)}`,
+    );
+  });
+
+  it("brings no layout when drawn inline, and puts className on the notice", () => {
+    const html = renderToString(
+      <ErrorBanner layout="inline" error={new Error("boom")} className="vf-custom-banner" />,
+    );
+    assert(html.startsWith("<div"), "renders one element");
+    assert(!/max-w-|mx-auto|px-9|pb-6/.test(html), "no column classes");
+    assert(
+      /^<div class="[^"]*vf-custom-banner"[^>]*role="alert"/.test(html),
+      `className lands on the notice itself: ${html.slice(0, 160)}`,
+    );
   });
 
   it("merges a custom className onto the wrapper", () => {

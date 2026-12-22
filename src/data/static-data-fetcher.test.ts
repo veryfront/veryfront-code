@@ -10,6 +10,7 @@ import { CacheManager } from "./data-fetching-cache.ts";
 import { StaticDataFetcher } from "./static-data-fetcher.ts";
 import type { DataContext, PageWithData } from "./types.ts";
 import { notFound, redirect } from "./helpers.ts";
+import { currentRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 function withProductionContext<T>(fn: () => T): T {
   return runWithCacheKeyContext(
@@ -35,6 +36,32 @@ function createFetcher(): { cache: CacheManager; fetcher: StaticDataFetcher } {
 }
 
 describe("StaticDataFetcher", () => {
+  describe("project directory scope", () => {
+    const pageModule: PageWithData = {
+      default: () => null,
+      getStaticData: async () => {
+        await Promise.resolve();
+        return { props: { storeDir: currentRagStoreProjectDir() ?? null } };
+      },
+    };
+
+    it("runs a host getStaticData with store paths relative to its project", async () => {
+      const { fetcher } = createFetcher();
+
+      const uncached = await fetcher.fetch(pageModule, createContext(), {
+        projectDir: "/srv/projects/project-a",
+      });
+      const cached = await withProductionContext(() =>
+        fetcher.fetch(pageModule, createContext(), { projectDir: "/srv/projects/project-b" })
+      );
+      const unscoped = await fetcher.fetch(pageModule, createContext());
+
+      assertEquals(uncached.props, { storeDir: "/srv/projects/project-a" });
+      assertEquals(cached.props, { storeDir: "/srv/projects/project-b" });
+      assertEquals(unscoped.props, { storeDir: null });
+    });
+  });
+
   describe("constructor", () => {
     it("should create instance with cache manager", () => {
       const { fetcher } = createFetcher();
@@ -47,6 +74,32 @@ describe("StaticDataFetcher", () => {
       assertExists(fetcher);
     });
   });
+
+  for (const cause of ["abort", "deadline"]) {
+    it(`stops getStaticData on ${cause} even if the handler ignores cancellation`, async () => {
+      using time = new FakeTime();
+      const owner = new AbortController();
+      const reason = new Error("render cancelled");
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const context = createContext({ signal: owner.signal });
+      const result = createFetcher().fetcher.fetch({
+        getStaticData: ({ signal }) => {
+          started.resolve(signal);
+          return new Promise<never>(() => {});
+        },
+      }, context);
+      const rejected = assertRejects(() => result);
+      const signal = await started.promise;
+      if (cause === "abort") owner.abort(reason);
+      await time.tickAsync(cause === "abort" ? 0 : DATA_FETCH_TIMEOUT_MS);
+      assertExists(signal);
+      assertEquals(signal.aborted, true);
+      const error = await rejected;
+      assertEquals(error === signal.reason, true);
+      if (cause === "abort") assertEquals(error === reason, true);
+      else assertEquals(error instanceof TimeoutError, true);
+    });
+  }
 
   describe("fetch", () => {
     it("should return empty props when getStaticData is not defined", async () => {
@@ -239,6 +292,34 @@ describe("StaticDataFetcher", () => {
       const result = await fetcher.fetch(pageModule, createContext());
 
       assertEquals((result.props as { sync: boolean }).sync, true);
+    });
+
+    it("keeps background revalidation independent of the triggering render", async () => {
+      using time = new FakeTime();
+      await withProductionContext(async () => {
+        const { cache, fetcher } = createFetcher();
+        const owner = new AbortController();
+        const context = createContext({ signal: owner.signal });
+        const key = cache.createCacheKey(context);
+        assertExists(key);
+        fetcher.store(context, { props: { version: 1 }, revalidate: 1 });
+        await time.tickAsync(1001);
+        const started = Promise.withResolvers<AbortSignal | undefined>();
+        const pending = Promise.withResolvers<{ props: { version: number } }>();
+        const stale = await fetcher.fetch({
+          getStaticData: ({ signal }) => {
+            started.resolve(signal);
+            return pending.promise;
+          },
+        }, context);
+        assertEquals(stale.props, { version: 1 });
+        const signal = await started.promise;
+        owner.abort();
+        pending.resolve({ props: { version: 2 } });
+        await time.tickAsync(0);
+        assertEquals(signal?.aborted, false);
+        assertEquals(cache.get(key)?.data.props, { version: 2 });
+      });
     });
 
     it("should cache with revalidate time in production mode", async () => {

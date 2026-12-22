@@ -15,7 +15,9 @@ import {
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import {
   __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogForScopeForTests,
   __setVeryfrontCloudCatalogForTests,
+  withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -35,6 +37,7 @@ import {
 const CLOUD_ENV_KEYS = [
   "VERYFRONT_API_BASE_URL",
   "VERYFRONT_API_TOKEN",
+  "VERYFRONT_API_TOKEN_FILE",
   "VERYFRONT_API_URL",
   "VERYFRONT_PUBLIC_API_BASE_URL",
   "VERYFRONT_PROJECT_SLUG",
@@ -109,6 +112,13 @@ describe("platform/cloud/resolver", () => {
     });
   });
 
+  it("defaults managed embeddings to the gateway's EU-resident registry model", () => {
+    assertEquals(
+      getDefaultVeryfrontCloudEmbeddingModel(),
+      "veryfront-cloud/google/gemini-embedding-001",
+    );
+  });
+
   it("normalizes default cloud model overrides without requiring the prefix", () => {
     setEnv("VERYFRONT_DEFAULT_MODEL", "openai/gpt-5.2");
     setEnv("VERYFRONT_DEFAULT_EMBEDDING_MODEL", "openai/text-embedding-3-small");
@@ -131,6 +141,33 @@ describe("platform/cloud/resolver", () => {
       assertEquals(getDefaultVeryfrontCloudModel(), "veryfront-cloud/anthropic/claude-sonnet-4-6");
       setEnv("VERYFRONT_DEFAULT_MODEL", "openai/gpt-5.2");
       assertEquals(getDefaultVeryfrontCloudModel(), "veryfront-cloud/openai/gpt-5.2");
+    } finally {
+      __resetVeryfrontCloudCatalogForTests();
+    }
+  });
+
+  it("defaults to the served default of the catalog scope a private run reads", () => {
+    // A deployed environment runtime holds its own credential, while the
+    // application inference credential loads the catalog under its own scope.
+    const runScope = {
+      apiBaseUrl: "https://api.veryfront.com",
+      apiToken: "vf_application_inference_token",
+      projectSlug: "deployed-project",
+    };
+    __setVeryfrontCloudCatalogForScopeForTests(runScope, {
+      models: [],
+      defaultModelId: "openai/gpt-5.5",
+    });
+    try {
+      const model = runWithVeryfrontCloudContext(
+        {
+          apiBaseUrl: "https://api.veryfront.com",
+          apiToken: "vf_environment_token",
+          projectSlug: "deployed-project",
+        },
+        () => withVeryfrontCloudCatalogScope(runScope, () => getDefaultVeryfrontCloudModel()),
+      );
+      assertEquals(model, "veryfront-cloud/openai/gpt-5.5");
     } finally {
       __resetVeryfrontCloudCatalogForTests();
     }

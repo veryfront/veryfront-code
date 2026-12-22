@@ -13,15 +13,22 @@ import { OpenAIProvider } from "./openai-provider.ts";
 const trustedOpenAIProvider = new OpenAIProvider();
 
 /** @internal Framework-owned factories captured before project code can replace provider methods. */
-export const createOpenAIProviderModel = trustedOpenAIProvider.createModel.bind(
-  trustedOpenAIProvider,
-);
-export const createOpenAIProviderEmbedding = trustedOpenAIProvider.createEmbedding.bind(
-  trustedOpenAIProvider,
-);
-export const createOpenAIProviderResponses = trustedOpenAIProvider.createResponses.bind(
-  trustedOpenAIProvider,
-);
+export const createOpenAIProviderModel: OpenAIProvider["createModel"] = trustedOpenAIProvider
+  .createModel.bind(
+    trustedOpenAIProvider,
+  );
+export const createOpenAIProviderEmbedding: OpenAIProvider["createEmbedding"] =
+  trustedOpenAIProvider.createEmbedding.bind(
+    trustedOpenAIProvider,
+  );
+export const createOpenAIProviderResponses: OpenAIProvider["createResponses"] =
+  trustedOpenAIProvider.createResponses.bind(
+    trustedOpenAIProvider,
+  );
+export const createOpenAIProviderDecisions: OpenAIProvider["createDecisions"] =
+  trustedOpenAIProvider.createDecisions.bind(
+    trustedOpenAIProvider,
+  );
 
 const extOpenAI: ExtensionFactory = () => {
   const provider = new OpenAIProvider();

@@ -1,8 +1,18 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
+import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
+import { createDeclarativeConfigWorkerInfrastructureError } from "#veryfront/config/declarative-config-error.ts";
+import { createControlPlaneSignature } from "../handlers/request/internal-agent-run.test-helpers.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStrictEquals,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { prepareDeclarativeConfigContext } from "#veryfront/config/declarative-evaluator.ts";
+import type { ProjectContextOptions } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { base64urlEncode, base64urlEncodeBytes } from "#veryfront/utils/base64url.ts";
 import { API_CLIENT_ERROR, VeryfrontError } from "#veryfront/errors";
@@ -199,6 +209,66 @@ async function resolveMutablePreviewAdapter(
 }
 
 describe("adapter-factory", () => {
+  it("rejects unsupported execution protocol before non-proxy config or filesystem work", async () => {
+    const runId = "run_protocol_gate";
+    const pathname = `/api/control-plane/runs/${runId}/execute`;
+    const body = JSON.stringify({ runId, projectId: "proj_123", schema_snapshot_protocol: 2 });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+      requestId: runId,
+      projectId: "proj_123",
+      audience: "demo-project",
+      requestMethod: "POST",
+      requestPath: pathname,
+    });
+    let configCalls = 0;
+    let filesystemCalls = 0;
+    const adapter = createMockAdapter({});
+    adapter.env.get = (key) =>
+      key === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY" ? publicKeyPem : undefined;
+    adapter.fs.stat = async () => {
+      filesystemCalls++;
+      throw new Error("must not inspect project");
+    };
+    await assertRejects(
+      () =>
+        resolveAdapter({
+          projectDir: "/base/project",
+          adapter,
+          config: undefined,
+          projectSlug: "demo-project",
+          projectId: "proj_123",
+          proxyToken: undefined,
+          releaseId: undefined,
+          proxyEnv: undefined,
+          branch: undefined,
+          environmentName: undefined,
+          parsedDomain: {
+            slug: null,
+            branch: null,
+            environment: null,
+            isVeryfrontDomain: false,
+            isDraft: false,
+            allowIframeEmbed: false,
+          },
+          req: new Request(`https://example.test${pathname}`, {
+            method: "POST",
+            headers: { "x-veryfront-control-plane-jws": jws },
+            body,
+          }),
+          pathname,
+          isProxyMode: false,
+          prepareHostedConfigContext: async () => {
+            configCalls++;
+            return await preparePreviewHostedConfigContext();
+          },
+        }),
+      Error,
+      "Unsupported schema snapshot protocol",
+    );
+    assertEquals(configCalls, 0);
+    assertEquals(filesystemCalls, 0);
+  });
+
   afterEach(() => {
     localProjectCache.clear();
     localAdapterCache.clear();
@@ -744,12 +814,7 @@ describe("adapter-factory", () => {
           token: string,
           fn: () => Promise<unknown>,
           projectId?: string,
-          opts?: {
-            productionMode?: boolean;
-            releaseId?: string | null;
-            branch?: string | null;
-            environmentName?: string | null;
-          },
+          opts?: ProjectContextOptions,
         ) => {
           calls.runWithContext = [slug, token, projectId, opts];
           return runWithRequestContext(
@@ -792,11 +857,15 @@ describe("adapter-factory", () => {
       });
 
       assertEquals(result.config?.title, "Veryfront App");
+      const { initializationSignal } = calls.runWithContext![3] as ProjectContextOptions;
+      assertInstanceOf(initializationSignal, AbortSignal);
+      assertEquals(initializationSignal.aborted, false);
       assertEquals(calls.runWithContext, [
         "proxy-slug",
         "tok-123",
         "proj_proxy",
         {
+          initializationSignal,
           productionMode: true,
           releaseId: "rel-1",
           branch: undefined,
@@ -805,14 +874,177 @@ describe("adapter-factory", () => {
       ]);
     });
 
+    describe("immutable release config reuse", () => {
+      /**
+       * Counts how many times a hosted config load entered the project source
+       * context. Every hosted read and declarative evaluation happens inside
+       * that call, so the counter is the observable for "did this request
+       * resolve the config again".
+       */
+      function createCountingAdapter() {
+        const { adapter } = createExtendedMockAdapter();
+        const counted = { loads: 0 };
+        const fs = adapter.fs as unknown as {
+          runWithContext: (...args: never[]) => unknown;
+        };
+        const inner = fs.runWithContext;
+        fs.runWithContext = (...args: never[]) => {
+          counted.loads++;
+          return inner(...args);
+        };
+        return { adapter, counted };
+      }
+
+      async function resolveRelease(
+        adapter: RuntimeAdapter,
+        options: {
+          cache: ProjectDiscoveryCache;
+          releaseId: string;
+          environmentName?: string;
+          environment?: Record<string, string>;
+        },
+      ): Promise<Awaited<ReturnType<typeof resolveAdapter>>> {
+        const environmentName = options.environmentName ?? "staging";
+        return await resolveAdapter({
+          projectDir: "/base/project",
+          adapter,
+          config: undefined,
+          projectSlug: "release-config-project",
+          projectId: "proj_release_config",
+          proxyToken: "tok-123",
+          releaseId: options.releaseId,
+          proxyEnv: "production",
+          branch: "main",
+          environmentName,
+          parsedDomain: {
+            slug: null,
+            branch: null,
+            environment: null,
+            isVeryfrontDomain: false,
+            isDraft: false,
+            allowIframeEmbed: false,
+          },
+          req: await makeReq(),
+          isProxyMode: true,
+          cache: options.cache,
+          prepareHostedConfigContext: async () => ({
+            sourceContext: {
+              productionMode: true,
+              releaseId: options.releaseId,
+              environmentName,
+            } as const,
+            preparedContext: await prepareDeclarativeConfigContext({
+              environmentName,
+              environment: options.environment ?? {},
+            }),
+          }),
+        });
+      }
+
+      it("resolves an immutable release config once across requests", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        const first = await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        const second = await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+
+        assertEquals(counted.loads, 1);
+        assertEquals(second.configOutcome, "hosted");
+        assertEquals(second.config, first.config);
+      });
+
+      it("re-resolves the config when the release changes", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        await resolveRelease(adapter, { cache, releaseId: "rel-2" });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("re-resolves the config for another environment of the same release", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, { cache, releaseId: "rel-1" });
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environmentName: "production",
+        });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("re-resolves the config when the tenant environment changes", async () => {
+        // A declarative config may read environment variables, so an edited
+        // variable must not keep serving a config evaluated from the old
+        // values even though the release is unchanged.
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environment: { FEATURE: "off" },
+        });
+        await resolveRelease(adapter, {
+          cache,
+          releaseId: "rel-1",
+          environment: { FEATURE: "on" },
+        });
+
+        assertEquals(counted.loads, 2);
+      });
+
+      it("keeps reading mutable preview sources on every request", async () => {
+        const cache = new ProjectDiscoveryCache();
+        const { adapter, counted } = createCountingAdapter();
+
+        for (let i = 0; i < 2; i++) {
+          await resolveAdapter({
+            projectDir: "/base/project",
+            adapter,
+            config: undefined,
+            projectSlug: "preview-config-project",
+            projectId: "proj_preview_config",
+            proxyToken: "tok-123",
+            releaseId: undefined,
+            proxyEnv: "preview",
+            branch: "main",
+            environmentName: undefined,
+            parsedDomain: {
+              slug: null,
+              branch: null,
+              environment: null,
+              isVeryfrontDomain: false,
+              isDraft: false,
+              allowIframeEmbed: false,
+            },
+            req: await makeReq(),
+            pathname: "/",
+            isProxyMode: true,
+            // The shared-runtime denial keeps this on the normal lease, so the
+            // load does not need snapshot markers from the mock adapter.
+            allowHostProjectCodeExecution: false,
+            cache,
+            prepareHostedConfigContext: preparePreviewHostedConfigContext,
+          });
+        }
+
+        assertEquals(counted.loads, 2);
+      });
+    });
+
     it("loads preview config under the request environment name", async () => {
       // The proxy adapter cache key is environment-qualified in preview mode, and every
       // later request phase re-enters through runInProjectFilesystemContext with
       // ctx.environmentName. Loading config without it selects a SECOND concrete adapter
       // whose per-instance snapshot generation can never match the config-bound marker,
       // so every preview document request fails with
-      // "the mutable source snapshot ... changed after request configuration was derived"
-      // (veryfront-issue-inbox#861). The preview source context carries no environment
+      // "the mutable source snapshot ... changed after request configuration was derived".
+      // The preview source context carries no environment
       // name, so it must come from the resolution options.
       const { adapter, calls } = createExtendedMockAdapter();
       // A snapshot-capable adapter, so the strict preview config path runs to completion
@@ -949,47 +1181,49 @@ describe("adapter-factory", () => {
         version: 1,
       });
 
-      freshnessCalls.length = 0;
-      sourceFresh = false;
-      const headMarkdownResult = await resolveAdapter({
-        projectDir: "/base/project",
-        adapter,
-        config: undefined,
-        projectSlug: "mutable-config-project",
-        projectId: "proj_mutable_config",
-        proxyToken: "tok-123",
-        releaseId: undefined,
-        proxyEnv: "preview",
-        branch: "main",
-        environmentName: undefined,
-        parsedDomain: {
-          slug: null,
-          branch: null,
-          environment: null,
-          isVeryfrontDomain: false,
-          isDraft: false,
-          allowIframeEmbed: false,
-        },
-        req: await makeReq({ method: "HEAD" }),
-        pathname: "/notes.md",
-        isProxyMode: true,
-        prepareHostedConfigContext: async () => ({
-          sourceContext: { productionMode: false, branch: "main" },
-          preparedContext: await prepareDeclarativeConfigContext({
-            environmentName: "preview",
-            environment: { TENANT: "tenant-value" },
+      for (const pathname of ["/notes.md", "/items/record.v2", "/items/photo.png"]) {
+        freshnessCalls.length = 0;
+        sourceFresh = false;
+        const headMarkdownResult = await resolveAdapter({
+          projectDir: "/base/project",
+          adapter,
+          config: undefined,
+          projectSlug: "mutable-config-project",
+          projectId: "proj_mutable_config",
+          proxyToken: "tok-123",
+          releaseId: undefined,
+          proxyEnv: "preview",
+          branch: "main",
+          environmentName: undefined,
+          parsedDomain: {
+            slug: null,
+            branch: null,
+            environment: null,
+            isVeryfrontDomain: false,
+            isDraft: false,
+            allowIframeEmbed: false,
+          },
+          req: await makeReq({ method: "HEAD" }),
+          pathname,
+          isProxyMode: true,
+          prepareHostedConfigContext: async () => ({
+            sourceContext: { productionMode: false, branch: "main" },
+            preparedContext: await prepareDeclarativeConfigContext({
+              environmentName: "preview",
+              environment: { TENANT: "tenant-value" },
+            }),
           }),
-        }),
-      });
+        });
 
-      assertEquals(freshnessCalls, [
-        { reason: "config-load", maxAgeMs: undefined },
-        { reason: "preview-document-routing", maxAgeMs: 0 },
-      ]);
-      assertEquals(headMarkdownResult.previewDocumentSourceSnapshot, {
-        identity: "branch:mutable-config-project:main",
-        version: 1,
-      });
+        assertEquals(freshnessCalls, [
+          { reason: "config-load", maxAgeMs: undefined },
+          { reason: "preview-document-routing", maxAgeMs: 0 },
+        ]);
+        assertEquals(headMarkdownResult.previewDocumentSourceSnapshot, {
+          identity: "branch:mutable-config-project:main",
+          version: 1,
+        });
+      }
 
       freshnessCalls.length = 0;
       sourceFresh = false;
@@ -1033,10 +1267,11 @@ describe("adapter-factory", () => {
       assertEquals(deniedResult.previewDocumentSourceSnapshot, undefined);
     });
 
-    it("keeps subresource and ordinary asset config loads on the normal freshness lease", async () => {
+    it("keeps subresource and existing asset config loads on the normal freshness lease", async () => {
       const freshnessCalls: Array<{ reason?: string; maxAgeMs?: number }> = [];
       const base = createMockAdapter({
         "/veryfront.config.ts": { isDirectory: false, isFile: true },
+        "/base/project/public/favicon.ico": { isDirectory: false, isFile: true },
       });
       const extendedFs = {
         ...base.fs,
@@ -1060,6 +1295,8 @@ describe("adapter-factory", () => {
           freshnessCalls.push({ reason, maxAgeMs: options?.maxAgeMs });
           return Promise.resolve();
         },
+        getSourceSnapshotIdentity: () => "branch:mutable-config-project:main",
+        getSourceSnapshotVersion: () => 1,
         readFile: (path: string) => {
           if (path !== "/veryfront.config.ts") {
             return Promise.reject(new Deno.errors.NotFound(`Not found: ${path}`));
@@ -1105,7 +1342,7 @@ describe("adapter-factory", () => {
       assertEquals(results.map((result) => result.config?.router), ["pages", "pages"]);
       assertEquals(
         results.map((result) => result.previewDocumentSourceSnapshot),
-        [undefined, undefined],
+        [undefined, { identity: "branch:mutable-config-project:main", version: 1 }],
       );
     });
 
@@ -1594,6 +1831,72 @@ describe("adapter-factory", () => {
       assertEquals(isSourceSnapshotChangedError(rejection), true);
     });
 
+    for (
+      const { label, owned, aborted } of [
+        { label: "caller cancellation", owned: true, aborted: true },
+        { label: "independent worker abort", owned: false, aborted: true },
+        { label: "unaborted caller", owned: true, aborted: false },
+      ]
+    ) {
+      it(`preserves config failure reporting for ${label}`, async () => {
+        const fault = owned
+          ? createHostedConfigRequestCancellation()
+          : createDeclarativeConfigWorkerInfrastructureError("worker-aborted");
+        const controller = new AbortController();
+        const entries: Array<{ level: string }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (entry.message === "Failed to load project config in proxy mode") entries.push(entry);
+        });
+        try {
+          // Use an extended adapter whose runWithContext throws
+          const base = createMockAdapter({});
+          const extendedFs = {
+            ...base.fs,
+            isVeryfrontAdapter: () => true,
+            getUnderlyingAdapter: () => ({}),
+            isMultiProjectMode: () => false,
+            runWithContext: () => {
+              if (aborted) controller.abort("client disconnected");
+              throw fault;
+            },
+          };
+          const adapter = { ...base, fs: extendedFs } as unknown as RuntimeAdapter;
+          const req = new Request("https://example.test/", { signal: controller.signal });
+
+          const rejection = await assertRejects(
+            () =>
+              resolveAdapter({
+                projectDir: "/base/project",
+                adapter,
+                config: undefined,
+                projectSlug: "proxy-slug",
+                projectId: "proj_proxy",
+                proxyToken: "tok-123",
+                releaseId: undefined,
+                proxyEnv: "preview",
+                branch: null,
+                environmentName: undefined,
+                parsedDomain: {
+                  slug: null,
+                  branch: null,
+                  environment: null,
+                  isVeryfrontDomain: false,
+                  isDraft: false,
+                  allowIframeEmbed: false,
+                },
+                req,
+                isProxyMode: true,
+                prepareHostedConfigContext: preparePreviewHostedConfigContext,
+              }),
+          );
+          assertStrictEquals(rejection, fault);
+          assertEquals(entries.map((entry) => entry.level), owned && aborted ? [] : ["error"]);
+        } finally {
+          unsubscribe();
+        }
+      });
+    }
+
     it("re-throws config loading errors in proxy mode", async () => {
       // Use an extended adapter whose runWithContext throws
       const base = createMockAdapter({});
@@ -1641,6 +1944,7 @@ describe("adapter-factory", () => {
 
     for (
       const { method, pathname } of [
+        { method: "POST", pathname: "/api/control-plane/runtime/capabilities" },
         { method: "POST", pathname: "/api/control-plane/runs/run_1/stream" },
         { method: "POST", pathname: "/api/control-plane/runs/run_1/resume" },
         { method: "DELETE", pathname: "/api/control-plane/runs/run_1" },
@@ -1668,7 +1972,7 @@ describe("adapter-factory", () => {
           config: undefined,
           projectSlug: "proxy-slug",
           projectId: "proj_proxy",
-          proxyToken: "tok-123",
+          proxyToken: pathname.endsWith("/capabilities") ? undefined : "tok-123",
           releaseId: undefined,
           proxyEnv: "production",
           branch: null,
@@ -1703,9 +2007,37 @@ describe("adapter-factory", () => {
           throw new Error("execute config fail");
         },
       };
-      const adapter = { ...base, fs: extendedFs } as unknown as RuntimeAdapter;
+      const { createControlPlaneSignature } = await import(
+        "../handlers/request/internal-agent-run.test-helpers.ts"
+      );
+      const body = JSON.stringify({
+        runId: "run_1",
+        projectId: "proj_proxy",
+        kind: "task",
+        target: "task:knowledge-ingest",
+      });
+      const signed = await createControlPlaneSignature(body, {
+        audience: "proxy-slug",
+        projectId: "proj_proxy",
+        requestId: "run_1",
+        requestMethod: "POST",
+        requestPath: "/api/control-plane/runs/run_1/execute",
+      });
+      const adapter = {
+        ...base,
+        env: {
+          ...base.env,
+          get: (name: string) =>
+            name === "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY"
+              ? signed.publicKeyPem
+              : base.env.get(name),
+        },
+        fs: extendedFs,
+      } as unknown as RuntimeAdapter;
       const req = new Request("http://example.com/api/control-plane/runs/run_1/execute", {
         method: "POST",
+        headers: { "x-veryfront-control-plane-jws": signed.jws },
+        body,
       });
 
       await assertRejects(

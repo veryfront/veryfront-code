@@ -43,6 +43,7 @@ function freezeModelCallCaptureReceipt(
     projectId: receipt.projectId,
     runId: receipt.runId,
     modelCallId: receipt.modelCallId,
+    ...("kind" in receipt ? { kind: receipt.kind, requestSha256: receipt.requestSha256 } : {}),
   }]) as Readonly<AgentRunModelCallCaptureReceipt>;
 }
 

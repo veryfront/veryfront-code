@@ -170,6 +170,47 @@ describe("rendering/app-route-resolver", () => {
       assertEquals(result?.entity.slug, "blog/hello-world");
     });
 
+    it("names the page file that exists when reads fall back to a sibling extension", async () => {
+      const files = new Map([
+        ["/project/app/items/[id]/page.tsx", "export default function Page() { return null; }"],
+      ]);
+      const dirs = new Set([
+        "/project/app",
+        "/project/app/items",
+        "/project/app/items/[id]",
+      ]);
+      const adapter = createMockAdapter(files, dirs);
+      // Published-source adapters answer a read for a missing extension with
+      // the sibling file that does exist.
+      const readExact = adapter.fs.readFileBytesWithinLimit!;
+      adapter.fs.readFileBytesWithinLimit = (path: string, byteLimit: number) => {
+        const exact = files.has(path) ? path : path.replace(/\.(mdx|md|jsx|ts|js)$/, ".tsx");
+        return readExact(exact, byteLimit);
+      };
+
+      const result = await getAppRouteEntity("/project", "items/42", adapter);
+
+      assertEquals(result?.entity.path, "/project/app/items/[id]/page.tsx");
+      assertEquals(result?.entity.slug, "items/42");
+    });
+
+    it("keeps the extension priority among page files in one dynamic directory", async () => {
+      const files = new Map([
+        ["/project/app/items/[id]/page.tsx", "export default function Page() { return null; }"],
+        ["/project/app/items/[id]/page.mdx", "# Item"],
+      ]);
+      const dirs = new Set([
+        "/project/app",
+        "/project/app/items",
+        "/project/app/items/[id]",
+      ]);
+      const adapter = createMockAdapter(files, dirs);
+
+      const result = await getAppRouteEntity("/project", "items/42", adapter);
+
+      assertEquals(result?.entity.path, "/project/app/items/[id]/page.mdx");
+    });
+
     it("resolves a nested optional catch-all page at its terminal directory", async () => {
       const files = new Map([
         ["/project/app/docs/[[...slug]]/page.mdx", "---\ntitle: Docs\n---\nDocs page"],

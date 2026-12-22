@@ -59,8 +59,9 @@ export interface EvalReportExportRedaction {
   includeDatasetPath?: boolean;
   /**
    * Include the deterministic dataset content hash. Defaults to false. The hash is computed
-   * over every example's id, input, reference, and metadata without a salt, so it identifies
-   * dataset content across projects and runs and can be brute-forced for low-entropy datasets.
+   * over every example's id, input, expectedOutcome (when declared), reference, metadata, and
+   * environmentContext (when declared) without a salt. It identifies dataset content across
+   * projects and runs and can be brute-forced for low-entropy datasets.
    */
   includeDatasetHash?: boolean;
   /** Record and export context metadata keys that can be exported. Defaults to none. */
@@ -140,23 +141,39 @@ export interface EvalReportExporterRegistry {
 
 /** Normalized dataset example used by eval runners and reports. */
 export interface EvalExample {
+  /** Expected target outcome. Defaults to success. */
+  expectedOutcome?: "success" | "error";
   id: string;
   input: unknown;
   reference?: unknown;
   metadata?: Record<string, unknown>;
+  /**
+   * Host facts sent to an agent target as `<environment_context>`, the way Studio sends them.
+   * Replaces the eval's and the agent's own `environmentContext` for this example.
+   */
+  environmentContext?: string;
 }
 
 /** Dataset example shape accepted by eval definitions. */
 export type EvalExampleInput = {
+  /** Expected target outcome. Defaults to success. */
+  expectedOutcome?: "success" | "error";
   id: string;
   input: unknown;
   reference?: unknown;
   metadata?: Record<string, unknown>;
+  /**
+   * Host facts sent to an agent target as `<environment_context>`, the way Studio sends them.
+   * Replaces the eval's and the agent's own `environmentContext` for this example.
+   */
+  environmentContext?: string;
 };
 
 /** Context passed to dataset loaders. */
 export interface EvalDatasetLoadContext {
   baseDir: string;
+  /** Reads a project file by its relative path; without it, files are read from disk under `baseDir`. */
+  readTextFile?: (path: string) => Promise<string>;
 }
 
 /** Dataset loader used by an eval definition. */
@@ -320,6 +337,10 @@ export interface EvalTrace {
 
 /** One executed example and repetition inside an eval report. */
 export interface EvalRecord {
+  /** Expected target outcome. Defaults to success. */
+  expectedOutcome?: "success" | "error";
+  /** Confirmed terminal target error, distinct from execution or grading failures. */
+  outcome?: "error";
   id: string;
   evalId: string;
   exampleId: string;
@@ -403,6 +424,8 @@ export interface EvalCheckContext {
 
 /** Context passed to an agent eval mock tool resolver. */
 export interface EvalMockToolsResolverContext {
+  /** Local runtime identity shared with the agent for this case. */
+  runId?: string;
   definition: EvalDefinition;
   example: EvalExample;
   repetition: number;
@@ -445,6 +468,8 @@ export interface EvalDefinition {
     context?: EvalToolInputContext,
   ) => EvalMaybePromise<unknown>;
   mockTools?: EvalMockTools;
+  /** Host facts sent to an agent target as `<environment_context>`. */
+  environmentContext?: string;
   check?: (context: EvalCheckContext) => EvalMaybePromise<void>;
 }
 
@@ -462,6 +487,11 @@ export interface EvalAgentInput {
   /** Optional run input contract, enforced before this eval executes. */
   inputSchema?: Schema<unknown> | Record<string, unknown>;
   mockTools?: EvalMockTools;
+  /**
+   * Host facts sent to the agent as `<environment_context>` for every example, the way Studio
+   * sends them. Replaces the agent's own `environmentContext`; an example's value replaces this.
+   */
+  environmentContext?: string;
   check?: (context: EvalCheckContext) => EvalMaybePromise<void>;
 }
 
@@ -515,6 +545,8 @@ export interface EvalAgentAdapterContext {
 
 /** Agent adapter result normalized into an eval record. */
 export interface EvalAgentAdapterResult {
+  /** Set only for a confirmed terminal target error, never a transport failure. */
+  outcome?: "error";
   text?: string;
   json?: unknown;
   output?: unknown;
@@ -551,6 +583,8 @@ export interface EvalToolAdapterContext {
 
 /** Tool adapter result normalized into an eval record. */
 export interface EvalToolAdapterResult {
+  /** Set only for a confirmed terminal target error, never a transport failure. */
+  outcome?: "error";
   output: unknown;
   toolCallId?: string;
   trace?: Partial<EvalTrace>;
@@ -606,6 +640,8 @@ export interface RunEvalOptions {
     tool?: EvalToolAdapter;
   };
   baseDir?: string;
+  /** Reads project files such as JSON and JSONL datasets; see {@link EvalDatasetLoadContext}. */
+  readTextFile?: (path: string) => Promise<string>;
   runId?: string;
   now?: () => Date;
   export?: EvalReportExportConfig;
@@ -617,12 +653,14 @@ export interface RunEvalOptions {
    * on without waiting for it. Omit or pass 0 for no limit.
    */
   recordTimeoutMs?: number;
-  /** Stops remaining cases and propagates cancellation to the active case. */
+  /** Most records executing at once, including grading. Positive safe integer; defaults to 1. */
+  concurrency?: number;
+  /** Stops remaining cases and propagates cancellation to all active cases. */
   signal?: AbortSignal;
   /**
-   * Receives progress while records run. Records run one after another, so
-   * events arrive in dataset order. A listener that throws, or whose promise
-   * rejects, does not affect the run.
+   * Receives progress while records run. With concurrency above 1, completion
+   * events can arrive out of dataset order; reports retain dataset order.
+   * A listener that throws, or whose promise rejects, does not affect the run.
    */
   onProgress?: (event: EvalProgressEvent) => void | Promise<void>;
 }

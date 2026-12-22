@@ -38,6 +38,14 @@
  * ```
  */
 
+import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
+
+// Workflow files build schemas (for example a `waitForApproval` responseSchema)
+// with `defineSchema`, also in scripts that run outside the runtime bootstrap,
+// such as a workflow client started with `npx tsx`. Register the built-in
+// validator when none is, so those schemas resolve; a registered one still wins.
+ensureBuiltinSchemaValidator();
+
 // =============================================================================
 // Core Types
 // =============================================================================

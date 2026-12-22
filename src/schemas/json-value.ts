@@ -7,12 +7,13 @@
  * @module schemas/json-value
  */
 
-const JSON_VALUE_MAX_DEPTH = 128;
-const JSON_VALUE_MAX_NODES = 100_000;
+/** Maximum nesting depth admitted by data-only JSON snapshots. */
+export const JSON_VALUE_MAX_DEPTH = 128;
+/** Maximum value-node count admitted by data-only JSON snapshots. */
+export const JSON_VALUE_MAX_NODES = 100_000;
 export const JSON_VALUE_MAX_SERIALIZED_BYTES = 4 * 1024 * 1024;
 export const JSON_VALUE_MAX_STRING_BYTES = 1024 * 1024;
 const JSON_VALUE_MAX_KEY_BYTES = 16 * 1024;
-const JSON_UTF8_ENCODER = new TextEncoder();
 const NativeSet = Set;
 const OBJECT_PROTOTYPE = Object.prototype;
 const arrayIsArray = Array.isArray;
@@ -20,6 +21,7 @@ const jsonStringify = JSON.stringify;
 const numberIsFinite = Number.isFinite;
 const numberIsSafeInteger = Number.isSafeInteger;
 const objectDefineProperty = Object.defineProperty;
+const objectSetPrototypeOf = Object.setPrototypeOf;
 const reflectApply = Reflect.apply;
 const reflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 const reflectGetPrototypeOf = Reflect.getPrototypeOf;
@@ -27,11 +29,9 @@ const reflectOwnKeys = Reflect.ownKeys;
 const setAdd = Set.prototype.add;
 const setDelete = Set.prototype.delete;
 const setHas = Set.prototype.has;
-const textEncoderEncode = TextEncoder.prototype.encode;
-const typedArrayByteLengthGetter = reflectGetOwnPropertyDescriptor(
-  reflectGetPrototypeOf(Uint8Array.prototype)!,
-  "byteLength",
-)!.get!;
+const stringCharCodeAt: (value: string, index: number) => number = Function.prototype.call.bind(
+  String.prototype.charCodeAt,
+);
 
 /** Data-only JSON shape; runtime ceilings are imposed by the snapshot entry point. */
 export type BoundedJsonValue =
@@ -123,13 +123,23 @@ function snapshotPrimitiveBytes(
   return typeof value === "string" ? encodedByteLength(value) + 2 : 0;
 }
 
+// Count UTF-8 without allocating an encoded array for every primitive and key.
+// Unpaired UTF-16 surrogates encode as the three-byte replacement character.
 function encodedByteLength(value: string): number {
-  const encoded = reflectApply(
-    textEncoderEncode,
-    JSON_UTF8_ENCODER,
-    [value],
-  ) as Uint8Array;
-  return reflectApply(typedArrayByteLengthGetter, encoded, []) as number;
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = stringCharCodeAt(value, index);
+    if (code < 0x80) bytes++;
+    else if (code < 0x800) bytes += 2;
+    else if (
+      code >= 0xd800 && code <= 0xdbff && index + 1 < value.length &&
+      stringCharCodeAt(value, index + 1) >= 0xdc00 && stringCharCodeAt(value, index + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      index++;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 /**
@@ -155,6 +165,28 @@ export function snapshotBoundedJsonValue(
     !numberIsSafeInteger(maxSerializedBytes) || maxSerializedBytes <= 0
   ) return { success: false, path: [] };
   const result = snapshotBoundedJsonWithSize(value, undefined, maxStringBytes, maxSerializedBytes);
+  return result.success ? { success: true, value: result.value } : result;
+}
+
+/** Data-only output whose existing contract is a serialized byte budget, not request node/depth ceilings.
+ * Every node, key and level still consumes the bounded byte budget. Detach copied prototypes
+ * when the snapshot will be serialized after authored code may have installed toJSON hooks. */
+export function snapshotByteBoundedJsonValue(
+  value: unknown,
+  maxBytes: number,
+  detachPrototypes = false,
+): BoundedJsonSnapshot {
+  if (
+    !numberIsSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > JSON_VALUE_MAX_SERIALIZED_BYTES
+  ) return { success: false, path: [] };
+  const result = snapshotBoundedJsonWithSize(
+    value,
+    undefined,
+    maxBytes,
+    maxBytes,
+    true,
+    detachPrototypes,
+  );
   return result.success ? { success: true, value: result.value } : result;
 }
 
@@ -186,6 +218,8 @@ function snapshotBoundedJsonWithSize(
   maxSourceBytes?: number,
   maxStringBytes = JSON_VALUE_MAX_STRING_BYTES,
   maxSerializedBytes = JSON_VALUE_MAX_SERIALIZED_BYTES,
+  byteBounded = false,
+  detachPrototypes = false,
 ):
   | { success: true; value: BoundedJsonValue; serializedBytes: number }
   | { success: false; path: readonly BoundedJsonPathSegment[] } {
@@ -198,6 +232,15 @@ function snapshotBoundedJsonWithSize(
       depth: 0,
       path: undefined,
     }];
+    const maxNodes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_NODES;
+    const maxDepth = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_DEPTH;
+    const maxKeyBytes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_KEY_BYTES;
+    const containerPolicy: SnapshotContainerPolicy = {
+      maxNodes,
+      maxKeyBytes,
+      decodedBytes: maxSourceBytes !== undefined,
+      detachPrototypes,
+    };
     let nodeCount = 0;
     let serializedBytes = 0;
     let canonicalRoot: BoundedJsonValue | undefined;
@@ -221,6 +264,63 @@ function snapshotBoundedJsonWithSize(
       defineOwnDataProperty(frame.parent, frame.key as string, canonical);
     };
 
+    const snapshotPrimitive = (
+      frame: SnapshotVisitFrame,
+      current: unknown,
+    ): "assigned" | "invalid" | undefined => {
+      if (typeof current === "string") {
+        if (utf8LengthWithin(current, maxSourceBytes ?? maxStringBytes) === undefined) {
+          return "invalid";
+        }
+      } else if (typeof current === "number") {
+        if (!numberIsFinite(current)) return "invalid";
+      } else if (current !== null && typeof current !== "boolean") {
+        return undefined;
+      }
+      const bytes = snapshotPrimitiveBytes(current, maxSourceBytes !== undefined);
+      if (bytes === undefined || !addSerializedBytes(bytes)) return "invalid";
+      assign(frame, current);
+      return "assigned";
+    };
+    const snapshotVisit = (frame: SnapshotVisitFrame): InvalidSnapshotPath | null => {
+      activePath = frame.path;
+
+      if (frame.depth > maxDepth || ++nodeCount > maxNodes) {
+        return invalidSnapshotPath(frame.path);
+      }
+
+      const current = frame.value;
+      const primitive = snapshotPrimitive(frame, current);
+      if (primitive === "invalid") return invalidSnapshotPath(frame.path);
+      if (primitive === "assigned") return null;
+      if (
+        current === null || typeof current !== "object" ||
+        reflectApply(setHas, activeAncestors, [current]) as boolean
+      ) {
+        return invalidSnapshotPath(frame.path);
+      }
+
+      if (arrayIsArray(current)) {
+        return snapshotArray(
+          current,
+          frame,
+          stack,
+          activeAncestors,
+          addSerializedBytes,
+          assign,
+          containerPolicy,
+        );
+      }
+      return snapshotObject(
+        current,
+        frame,
+        stack,
+        activeAncestors,
+        addSerializedBytes,
+        assign,
+        containerPolicy,
+      );
+    };
     while (stack.length > 0) {
       const frame = stack.length === 0 ? undefined : stack[stack.length - 1];
       if (!frame) break;
@@ -229,72 +329,7 @@ function snapshotBoundedJsonWithSize(
         reflectApply(setDelete, activeAncestors, [frame.value]);
         continue;
       }
-      activePath = frame.path;
-
-      if (frame.depth > JSON_VALUE_MAX_DEPTH || ++nodeCount > JSON_VALUE_MAX_NODES) {
-        return invalidJsonSnapshot(frame.path);
-      }
-
-      const current = frame.value;
-      if (current === null || typeof current === "boolean") {
-        const bytes = snapshotPrimitiveBytes(current, maxSourceBytes !== undefined);
-        if (bytes === undefined || !addSerializedBytes(bytes)) {
-          return invalidJsonSnapshot(frame.path);
-        }
-        assign(frame, current);
-        continue;
-      }
-      if (typeof current === "string") {
-        if (
-          utf8LengthWithin(current, maxSourceBytes ?? maxStringBytes) === undefined
-        ) {
-          return invalidJsonSnapshot(frame.path);
-        }
-        const bytes = snapshotPrimitiveBytes(current, maxSourceBytes !== undefined);
-        if (bytes === undefined || !addSerializedBytes(bytes)) {
-          return invalidJsonSnapshot(frame.path);
-        }
-        assign(frame, current);
-        continue;
-      }
-      if (typeof current === "number") {
-        if (!numberIsFinite(current)) return invalidJsonSnapshot(frame.path);
-        const bytes = snapshotPrimitiveBytes(current, maxSourceBytes !== undefined);
-        if (bytes === undefined || !addSerializedBytes(bytes)) {
-          return invalidJsonSnapshot(frame.path);
-        }
-        assign(frame, current);
-        continue;
-      }
-      if (
-        typeof current !== "object" ||
-        reflectApply(setHas, activeAncestors, [current]) as boolean
-      ) {
-        return invalidJsonSnapshot(frame.path);
-      }
-
-      if (arrayIsArray(current)) {
-        const invalidPath = snapshotArray(
-          current,
-          frame,
-          stack,
-          activeAncestors,
-          addSerializedBytes,
-          assign,
-        );
-        if (invalidPath !== null) return invalidJsonSnapshot(invalidPath.path);
-        continue;
-      }
-
-      const invalidPath = snapshotObject(
-        current,
-        frame,
-        stack,
-        activeAncestors,
-        addSerializedBytes,
-        assign,
-        maxSourceBytes !== undefined,
-      );
+      const invalidPath = snapshotVisit(frame);
       if (invalidPath !== null) return invalidJsonSnapshot(invalidPath.path);
     }
 
@@ -308,6 +343,13 @@ function snapshotBoundedJsonWithSize(
   }
 }
 
+interface SnapshotContainerPolicy {
+  readonly maxNodes: number;
+  readonly maxKeyBytes: number;
+  readonly decodedBytes: boolean;
+  readonly detachPrototypes: boolean;
+}
+
 function snapshotArray(
   value: unknown[],
   frame: SnapshotVisitFrame,
@@ -315,7 +357,9 @@ function snapshotArray(
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
+  policy: SnapshotContainerPolicy,
 ): InvalidSnapshotPath | null {
+  const { maxNodes, detachPrototypes } = policy;
   const ownKeys = reflectOwnKeys(value);
   const lengthDescriptor = reflectGetOwnPropertyDescriptor(value, "length");
   const length = lengthDescriptor && "value" in lengthDescriptor
@@ -325,7 +369,7 @@ function snapshotArray(
     typeof length !== "number" ||
     !numberIsSafeInteger(length) ||
     length < 0 ||
-    length > JSON_VALUE_MAX_NODES ||
+    length > maxNodes ||
     hasSymbolKey(ownKeys) ||
     ownKeys.length !== length + 1 ||
     !hasStringKey(ownKeys, "length") ||
@@ -344,6 +388,7 @@ function snapshotArray(
   }
 
   const canonical: BoundedJsonValue[] = [];
+  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
   canonical.length = length;
   assign(frame, canonical);
   reflectApply(setAdd, activeAncestors, [value]);
@@ -368,8 +413,9 @@ function snapshotObject(
   activeAncestors: Set<object>,
   addSerializedBytes: (amount: number) => boolean,
   assign: (frame: SnapshotVisitFrame, canonical: BoundedJsonValue) => void,
-  decodedBytes: boolean,
+  policy: SnapshotContainerPolicy,
 ): InvalidSnapshotPath | null {
+  const { decodedBytes, maxNodes, maxKeyBytes, detachPrototypes } = policy;
   const prototype = reflectGetPrototypeOf(value);
   if (prototype !== OBJECT_PROTOTYPE && prototype !== null) {
     return invalidSnapshotPath(frame.path);
@@ -377,7 +423,7 @@ function snapshotObject(
 
   const ownKeys = reflectOwnKeys(value);
   if (
-    ownKeys.length > JSON_VALUE_MAX_NODES ||
+    ownKeys.length > maxNodes ||
     hasSymbolKey(ownKeys) ||
     !addSerializedBytes(2 + (ownKeys.length > 0 ? ownKeys.length - 1 : 0))
   ) {
@@ -388,7 +434,7 @@ function snapshotObject(
   for (let index = 0; index < ownKeys.length; index++) {
     const key = ownKeys[index] as string;
     const childPath = appendSnapshotPath(frame.path, key);
-    if (utf8LengthWithin(key, JSON_VALUE_MAX_KEY_BYTES) === undefined) {
+    if (utf8LengthWithin(key, maxKeyBytes) === undefined) {
       return invalidSnapshotPath(childPath);
     }
     const keyBytes = decodedBytes ? encodedByteLength(key) + 2 : serializedByteLength(key);
@@ -404,6 +450,7 @@ function snapshotObject(
   }
 
   const canonical: { [key: string]: BoundedJsonValue } = {};
+  if (detachPrototypes) objectSetPrototypeOf(canonical, null);
   assign(frame, canonical);
   reflectApply(setAdd, activeAncestors, [value]);
   defineOwnDataProperty(stack, stack.length, { kind: "exit", value });

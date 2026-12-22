@@ -180,7 +180,7 @@ export const OverrideOneLeaf: Story = {
       type="button"
       className={chatButtonVariants({
         variant: "ghost",
-        className: "hover:bg-[var(--destructive)] hover:text-[var(--destructive-foreground)]",
+        className: "hover:bg-[var(--destructive-solid,var(--destructive))] hover:text-[var(--destructive-foreground)]",
       })}
     >
       Delete (ghost + custom hover)

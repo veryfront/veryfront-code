@@ -5,9 +5,9 @@ import { parse } from "#std/yaml/parse";
 // Use the standard GitHub-hosted pool for PR, main, and merge-queue jobs.
 // The organization has no ubuntu-latest-m runner, so selecting that label
 // leaves publication and merge-queue jobs without an assigned machine.
-const LINUX_RUNNER = "ubuntu-latest";
+const LINUX_RUNNER = "ubuntu-24.04";
 const CANARY_RUNNER =
-  "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}";
+  "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}";
 const OTHER_RUNNERS = ["windows-2022", "${{ matrix.os }}"];
 
 function asRecord(value: unknown, context: string): Record<string, unknown> {
@@ -94,6 +94,58 @@ describe("cicd.yml runner pools", () => {
       }
     }
   });
+
+  // A hung dependency download once held a release run for hours: without a
+  // timeout a job waits out the six-hour runner default. Recent main runs
+  // finish a binary build in under four minutes and the prepare step in under
+  // thirty seconds, so these bounds leave room for cold caches and retries.
+  it("bounds binary builds and their dependency preparation", async () => {
+    const PREPARE_ACTION = "./.github/actions/prepare-build-deps";
+    const jobs = await cicdJobs();
+    const buildTimeout = jobs["build-binaries"]["timeout-minutes"];
+    assert(
+      typeof buildTimeout === "number" && buildTimeout >= 10 && buildTimeout <= 20,
+      "build-binaries must fail a hung build within twenty minutes",
+    );
+
+    let prepareSteps = 0;
+    for (const [name, job] of Object.entries(jobs)) {
+      if (!Array.isArray(job.steps)) continue;
+      for (const step of job.steps) {
+        const record = asRecord(step, `${name} step`);
+        if (record.uses !== PREPARE_ACTION) continue;
+        prepareSteps++;
+        const stepTimeout = record["timeout-minutes"];
+        assert(
+          typeof stepTimeout === "number" && stepTimeout >= 3 && stepTimeout <= 5,
+          `${name} must bound ${PREPARE_ACTION} so a hang names that step`,
+        );
+        if (name === "build-binaries") {
+          assert(stepTimeout < Number(buildTimeout), "the step must time out before the job");
+        }
+      }
+    }
+    assert(prepareSteps >= 2, "expected the pull request and release build legs");
+
+    const action = asRecord(
+      parse(
+        await Deno.readTextFile(
+          new URL(`../../../${PREPARE_ACTION}/action.yml`, import.meta.url),
+        ),
+      ),
+      "prepare-build-deps action",
+    );
+    const steps = asRecord(action.runs, "action runs").steps as Record<string, unknown>[];
+    const script = String(steps[0].run);
+    assert(
+      script.includes('echo "build:prepare attempt ${attempt}/3 started at'),
+      "each attempt must be logged before it starts so a timeout names it",
+    );
+    assert(
+      script.indexOf("build:prepare attempt") < script.indexOf("if deno task build:prepare"),
+      "the attempt must be logged before the command that can hang",
+    );
+  });
 });
 
 // The self-hosted pool is selected only inside this reusable workflow, which
@@ -104,9 +156,10 @@ const POOL_WORKFLOW_REF = `veryfront/veryfront-code/.github/workflows/${POOL_WOR
 const PUBLIC_POOL = "veryfront-public";
 const REPOSITORY = "veryfront/veryfront-code";
 const PUBLIC_POOL_RUNNER =
-  "${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}";
+  "${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}";
 const PUBLIC_POOL_JOBS = [
   "ci",
+  "codeql",
   "coverage-integration-client",
   "coverage-node-executor",
   "coverage-shards",
@@ -188,7 +241,7 @@ describe("public runner pool workflow", () => {
     assertEquals(Object.keys(jobs).sort(), [...PUBLIC_POOL_JOBS, "unknown-job"].sort());
     for (const name of PUBLIC_POOL_JOBS) {
       const job = jobs[name]!;
-      assertEquals(job["runs-on"], PUBLIC_POOL_RUNNER, `${name} runner`);
+      if (name !== "codeql") assertEquals(job["runs-on"], PUBLIC_POOL_RUNNER, `${name} runner`);
       assertEquals(
         job.if,
         `\${{ inputs.job == '${name}' && ${FORK_GUARD} }}`,
@@ -196,7 +249,7 @@ describe("public runner pool workflow", () => {
       );
     }
     const unknown = jobs["unknown-job"]!;
-    assertEquals(unknown["runs-on"], "ubuntu-latest");
+    assertEquals(unknown["runs-on"], "ubuntu-24.04");
     const listed = String(unknown.if).match(/fromJSON\('(\[.*\])'\), inputs\.job\) \}\}$/);
     assert(listed, "an unknown job name must fail instead of skipping every job");
     assertEquals(JSON.parse(listed[1]).sort(), PUBLIC_POOL_JOBS);
@@ -214,7 +267,7 @@ describe("public runner pool workflow", () => {
     ];
     for (const vars of [{}, { CI_RUNNER_PUBLIC: "" }, { CI_RUNNER_PUBLIC: "true" }]) {
       for (const github of events) {
-        assertEquals(selectRunner(github, { ubuntu26: false }, vars), "ubuntu-latest");
+        assertEquals(selectRunner(github, { ubuntu26: false }, vars), "ubuntu-24.04");
       }
     }
   });
@@ -226,24 +279,24 @@ describe("public runner pool workflow", () => {
       ["push to main", event("push"), PUBLIC_POOL],
       ["merge group", event("merge_group", "refs/heads/gh-readonly-queue/main/pr-1"), PUBLIC_POOL],
       ["same-repository pull request", pullRequest(REPOSITORY, "octocat"), PUBLIC_POOL],
-      ["push to another branch", event("push", "refs/heads/feature"), "ubuntu-latest"],
+      ["push to another branch", event("push", "refs/heads/feature"), "ubuntu-24.04"],
       [
         "another repository",
         event("push", "refs/heads/main", "someone/veryfront-code"),
-        "ubuntu-latest",
+        "ubuntu-24.04",
       ],
-      ["fork pull request", pullRequest("someone/veryfront-code", "someone"), "ubuntu-latest"],
-      ["Dependabot pull request", pullRequest(REPOSITORY, "dependabot[bot]"), "ubuntu-latest"],
+      ["fork pull request", pullRequest("someone/veryfront-code", "someone"), "ubuntu-24.04"],
+      ["Dependabot pull request", pullRequest(REPOSITORY, "dependabot[bot]"), "ubuntu-24.04"],
       [
         "Dependabot-triggered pull request run",
         pullRequest(REPOSITORY, "octocat", "dependabot[bot]"),
-        "ubuntu-latest",
+        "ubuntu-24.04",
       ],
-      ["manual dispatch", event("workflow_dispatch"), "ubuntu-latest"],
-      ["pull_request_target", event("pull_request_target"), "ubuntu-latest"],
-      ["workflow_run", event("workflow_run"), "ubuntu-latest"],
-      ["issue_comment", event("issue_comment"), "ubuntu-latest"],
-      ["schedule", event("schedule"), "ubuntu-latest"],
+      ["manual dispatch", event("workflow_dispatch"), "ubuntu-24.04"],
+      ["pull_request_target", event("pull_request_target"), "ubuntu-24.04"],
+      ["workflow_run", event("workflow_run"), "ubuntu-24.04"],
+      ["issue_comment", event("issue_comment"), "ubuntu-24.04"],
+      ["schedule", event("schedule"), "ubuntu-24.04"],
     ];
     for (const [label, github, expected] of cases) {
       assertEquals(selectRunner(github, { ubuntu26: false }, on), expected, label);
@@ -280,11 +333,26 @@ describe("public runner pool workflow", () => {
     }
   });
 
-  it("never names the pool in caller YAML and calls the workflow only from main", async () => {
+  it("keeps runner selection in the trusted workflow and calls it only from main", async () => {
     for await (const entry of Deno.readDir(WORKFLOWS_DIR)) {
       if (!entry.isFile || entry.name === POOL_WORKFLOW) continue;
       const text = await Deno.readTextFile(new URL(entry.name, WORKFLOWS_DIR));
-      assertEquals(text.includes(PUBLIC_POOL), false, `${entry.name} must not name the pool`);
+      const workflow = asRecord(parse(text), entry.name);
+      const jobs = asRecord(workflow.jobs, `${entry.name} jobs`);
+      if (entry.name === "codeql.yml") {
+        const scan = asRecord(jobs["public-analysis"], "public-analysis");
+        assertEquals(scan.uses, POOL_WORKFLOW_REF);
+        // This main-pinned call may inspect eligibility to retain the hosted
+        // timeout for excluded cohorts. It never selects a runner itself.
+        delete scan.if;
+      }
+      const callerConfiguration = JSON.stringify(workflow);
+      assertEquals(
+        callerConfiguration.includes(PUBLIC_POOL) ||
+          callerConfiguration.includes("CI_RUNNER_PUBLIC"),
+        false,
+        `${entry.name} must select the pool only through the trusted workflow`,
+      );
       for (const line of text.split("\n")) {
         if (!line.includes(POOL_WORKFLOW)) continue;
         assertEquals(
@@ -303,7 +371,6 @@ describe("public runner pool workflow", () => {
 // Update these lists whenever either changes.
 const RULESET_REQUIRED_CONTEXTS = [
   "Automated review",
-  "SonarQube Cloud quality gate",
   "ci (format)",
   "ci (lint)",
   "ci (typecheck)",
@@ -328,7 +395,6 @@ const REQUIRED_STATUS_CONTEXTS = ["Automated review"];
 // these must stay a plain job in its workflow.
 const REQUIRED_JOB_CONTEXTS = [
   "Analyze",
-  "SonarQube Cloud quality gate",
   "ci (format)",
   "ci (lint)",
   "ci (typecheck)",
@@ -376,10 +442,10 @@ describe("required status contexts", () => {
   it("covers every ruleset, branch protection and documented quality gate context", async () => {
     const documented = new Set(
       (await Deno.readTextFile(new URL("../../../.github/QUALITY_GATES.md", import.meta.url)))
-        .match(/`(?:quality gate \([a-z]+\)|SonarQube Cloud quality gate)`/g)
+        .match(/`quality gate \([a-z]+\)`/g)
         ?.map((context) => context.slice(1, -1)),
     );
-    assert(documented.size >= 4, "QUALITY_GATES.md must name the stable gate checks");
+    assert(documented.size >= 3, "QUALITY_GATES.md must name the stable gate checks");
     for (
       const context of [
         ...RULESET_REQUIRED_CONTEXTS,

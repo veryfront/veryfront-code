@@ -5,7 +5,11 @@ import type {
   RemoteToolSource,
   ToolExecutionContext,
 } from "#veryfront/tool";
-import { buildStudioMcpHeaders, createLiveStudioMcpTools } from "./live-studio-mcp-tools.ts";
+import {
+  buildStudioMcpHeaders,
+  createLiveStudioMcpTools,
+  STUDIO_PROJECT_REFERENCES_HEADER,
+} from "./live-studio-mcp-tools.ts";
 import type { RuntimeClientProfile } from "../runtime/client-profile.ts";
 
 const trustedStudioProfile: RuntimeClientProfile = {
@@ -78,6 +82,29 @@ Deno.test("buildStudioMcpHeaders includes auth and optional context headers", ()
   assertEquals(buildStudioMcpHeaders("token", null), {
     Authorization: "Bearer token",
   });
+});
+
+Deno.test("buildStudioMcpHeaders marks project references resolved only when asked", () => {
+  // veryfront-studio server/mcp/context.ts reads exactly this header and value.
+  assertEquals(STUDIO_PROJECT_REFERENCES_HEADER, "x-veryfront-project-references");
+  assertEquals(
+    buildStudioMcpHeaders("token", "project-1", undefined, { projectReferencesResolved: true }),
+    {
+      Authorization: "Bearer token",
+      "x-project-id": "project-1",
+      "x-veryfront-project-references": "resolved",
+    },
+  );
+  for (
+    const options of [undefined, {}, { projectReferencesResolved: false }]
+  ) {
+    assertEquals(
+      buildStudioMcpHeaders("token", "project-1", undefined, options)[
+        STUDIO_PROJECT_REFERENCES_HEADER
+      ],
+      undefined,
+    );
+  }
 });
 
 Deno.test("createLiveStudioMcpTools reconnects studio tools when the active project changes", async () => {
@@ -569,4 +596,54 @@ Deno.test("createLiveStudioMcpTools returns no tools without a Studio MCP URL", 
 
   assertEquals(studioTools.tools, {});
   assertEquals(fixtures.createdSources.length, 0);
+});
+
+Deno.test("createLiveStudioMcpTools releases every created source on close and on setup failure", async () => {
+  const disposed: number[] = [];
+  let created = 0;
+  let failListing = false;
+  const createRemoteToolSource = (config: RemoteMCPToolSourceConfig): RemoteToolSource => {
+    const index = created++;
+    return {
+      id: config.id ?? "studio-mcp-live-tools",
+      listTools: async () => {
+        if (failListing) throw new Error("discovery failed");
+        return [{
+          name: "studio_suggestions",
+          description: "studio_suggestions",
+          parameters: { type: "object", properties: {} },
+        }];
+      },
+      executeTool: async () => ({ ok: true }),
+      dispose: async () => {
+        disposed.push(index);
+      },
+    };
+  };
+  let projectId = "project-1";
+  const tools = await createLiveStudioMcpTools({
+    authToken: "token-1",
+    clientProfile: trustedStudioProfile,
+    getProjectId: () => projectId,
+    studioMcpUrl: "https://studio.example/mcp",
+    createRemoteToolSource,
+  });
+  projectId = "project-2";
+  await tools.tools.studio_suggestions!.execute!({}, {} as never);
+  assertEquals(created, 2);
+  assertEquals(disposed, []);
+  await tools.close();
+  assertEquals(disposed.sort(), [0, 1]);
+
+  failListing = true;
+  await assertRejects(() =>
+    createLiveStudioMcpTools({
+      authToken: "token-1",
+      clientProfile: trustedStudioProfile,
+      getProjectId: () => "project-1",
+      studioMcpUrl: "https://studio.example/mcp",
+      createRemoteToolSource,
+    })
+  );
+  assertEquals(disposed.sort(), [0, 1, 2]);
 });

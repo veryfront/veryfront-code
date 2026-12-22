@@ -9,6 +9,7 @@ import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors/index.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   attachDataResponseMetadata,
@@ -19,6 +20,7 @@ import {
   setApplicationErrorReporter,
 } from "#veryfront/observability/application-errors.ts";
 import { createNotFoundLikeError } from "#veryfront/platform/adapters/fs/veryfront/read-operations-helpers.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { resetMetrics, state } from "#veryfront/observability/simple-metrics/index.ts";
 import {
   __injectDepsForTests as __injectPressureDepsForTests,
@@ -429,6 +431,29 @@ describe("server/services/rendering/ssr.service", () => {
           makeRenderOptions({ useNoCache: false }),
         );
         assertEquals(result.cacheStrategy, "short");
+      });
+
+      it("forces no-cache and suppresses etags when a render ran getServerData", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () =>
+            Promise.resolve({
+              html: "<html>request data</html>",
+              stream: undefined,
+              ssrHash: "hash123",
+              frontmatter: {},
+              serverData: true,
+            }),
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(
+          makeCtx(),
+          makeRenderOptions({ useNoCache: false }),
+        );
+        assertEquals(result.cacheStrategy, "no-cache");
+        assertEquals(result.etag, undefined);
       });
 
       it("forces no-cache and suppresses etags when a render sets cookies", async () => {
@@ -1255,6 +1280,133 @@ describe("server/services/rendering/ssr.service", () => {
         }
       });
 
+      it("does not report a render that an aborted request cut short as a failure", async () => {
+        const captured: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captured.push(error);
+            return "event-id";
+          },
+          flush: () => Promise.resolve(true),
+        });
+        const entries: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        try {
+          const cases = [
+            // A client disconnect, as the Node request listener raises it.
+            [makeCtx(), new DOMException("HTTP client disconnected", "AbortError")],
+            [
+              makeSharedCtx({ allowHostProjectCodeExecution: true }),
+              new DOMException("HTTP client disconnected", "AbortError"),
+            ],
+            // A request timeout: the timeout manager aborts without a reason.
+            [makeCtx(), undefined],
+          ] as const;
+          for (const [ctx, reason] of cases) {
+            for (const wrap of [false, true]) {
+              const abort = new AbortController();
+              const adapter = createMockRendererAdapter({
+                renderPage: () => {
+                  abort.abort(reason);
+                  // The pipeline can rethrow the abort wrapped in its own error.
+                  throw wrap
+                    ? new Error("Render pipeline stopped", { cause: abort.signal.reason })
+                    : abort.signal.reason;
+                },
+              });
+              const service = new SSRService({
+                rendererProvider: createMockRendererProvider(adapter),
+              });
+              const url = new URL("http://localhost/test-page");
+
+              const result = await service.renderPage(
+                ctx,
+                makeRenderOptions({ request: new Request(url, { signal: abort.signal }) }),
+              );
+
+              assertEquals(result.status, 499);
+              assertEquals(result.failure, undefined);
+              assertEquals(result.cacheStrategy, "no-cache");
+            }
+          }
+
+          assertEquals(captured.length, 0, "an aborted request is not an application error");
+          const errors = entries.filter((entry) => entry.level === "error");
+          assertEquals(errors, [], "an aborted request must not log at error level");
+          assertEquals(
+            entries.some((entry) => entry.error?.stack !== undefined),
+            false,
+            "an aborted request must not log a stack trace",
+          );
+        } finally {
+          unsubscribe();
+          setApplicationErrorReporter(undefined);
+        }
+      });
+
+      it("still reports a genuine failure that lands after the request aborted", async () => {
+        // The abort must own the error. A renderer that fails for its own
+        // reason after the deadline passed is still a defect worth reporting.
+        const captured: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captured.push(error);
+            return "event-id";
+          },
+          flush: () => Promise.resolve(true),
+        });
+        const entries: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        try {
+          const abort = new AbortController();
+          const adapter = createMockRendererAdapter({
+            renderPage: () => {
+              abort.abort(new DOMException("HTTP client disconnected", "AbortError"));
+              throw new Error("Renderer initialization failed");
+            },
+          });
+          const service = new SSRService({
+            rendererProvider: createMockRendererProvider(adapter),
+          });
+          const url = new URL("http://localhost/test-page");
+
+          const result = await service.renderPage(
+            makeCtx(),
+            makeRenderOptions({ request: new Request(url, { signal: abort.signal }) }),
+          );
+
+          assertEquals(result.status, 500);
+          assertEquals(result.failure?.kind, "runtime");
+          assertEquals(captured.length, 1);
+          assertEquals(entries.some((entry) => entry.level === "error"), true);
+        } finally {
+          unsubscribe();
+          setApplicationErrorReporter(undefined);
+        }
+      });
+
+      it("still reports a render failure when the client stayed connected", async () => {
+        const entries: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        try {
+          const adapter = createMockRendererAdapter({
+            renderPage: () => {
+              throw new DOMException("The operation was aborted", "AbortError");
+            },
+          });
+          const service = new SSRService({
+            rendererProvider: createMockRendererProvider(adapter),
+          });
+
+          const result = await service.renderPage(makeCtx(), makeRenderOptions());
+
+          assertEquals(result.status, 500);
+          assertEquals(entries.some((entry) => entry.level === "error"), true);
+        } finally {
+          unsubscribe();
+        }
+      });
+
       it("preserves attached response metadata on non-control render failures", async () => {
         for (
           const [ctx, expectedKind] of [
@@ -1359,6 +1511,90 @@ describe("server/services/rendering/ssr.service", () => {
         assertEquals(typeof result.html, "string");
         assertEquals(result.html?.includes("503"), true);
         assertEquals(result.html?.includes("Service Temporarily Unavailable"), true);
+      });
+
+      it("names the project's code when a render overran its wall-time budget", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError(
+              "wall_time_budget",
+              "Request exceeded its wall-time budget",
+              "overran",
+            );
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 504);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.cacheStrategy, "no-cache");
+        assertEquals(result.html?.includes("Execution Limit Exceeded"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
+      });
+
+      it("says the project worker was restarted when a budget breach replaced it", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError("memory_budget", "the worker was replaced");
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 503);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.html?.includes("Project Worker Restarted"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
+      });
+
+      it("logs why it refused a render with 503, without project data", async () => {
+        const entries: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+        try {
+          const adapter = createMockRendererAdapter({
+            renderPage: () => {
+              throw SERVICE_OVERLOADED.create({
+                detail: "Hosted configuration evaluation is temporarily unavailable",
+                context: {
+                  configFile: "/private/project/veryfront.config.ts",
+                  code: "evaluator-unavailable",
+                  phase: "worker",
+                  reason: "worker-unavailable",
+                  retryable: true,
+                },
+              });
+            },
+          });
+          const service = new SSRService({ rendererProvider: createMockRendererProvider(adapter) });
+
+          const result = await service.renderPage(makeCtx(), makeRenderOptions());
+
+          assertEquals(result.status, 503);
+          const refusals = entries.filter((entry) =>
+            entry.message === "SSR refused render: service unavailable"
+          );
+          assertEquals(refusals.length, 1);
+          assertEquals(refusals[0]?.level, "warn");
+          assertEquals(refusals[0]?.context?.errorSlug, "service-overloaded");
+          assertEquals(
+            refusals[0]?.context?.detail,
+            "Hosted configuration evaluation is temporarily unavailable",
+          );
+          assertEquals(refusals[0]?.context?.configEvaluation, {
+            code: "evaluator-unavailable",
+            phase: "worker",
+            reason: "worker-unavailable",
+            retryable: true,
+          });
+          assertEquals(JSON.stringify(refusals[0]).includes("/private/project"), false);
+        } finally {
+          unsubscribe();
+        }
       });
 
       it("returns runtime error overlay in dev mode", async () => {

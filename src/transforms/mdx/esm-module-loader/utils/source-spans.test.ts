@@ -1,8 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { cpuUsage } from "node:process";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  __sourceSpanScanInternals,
   findDynamicImportSpans,
   findStaticImportFromSpans,
   findStaticSideEffectImportSpans,
@@ -17,27 +17,20 @@ const UNBOUNDED = Number.MAX_SAFE_INTEGER;
 const SCALING_INPUT_FACTOR = 4;
 /**
  * The steepest growth curve a scan may show, as the exponent `e` in
- * `time ~ size^e`. Linear is 1 and quadratic is 2, and the exponent is what
- * the test is about, so it is measured rather than a wall-clock budget --
- * which coverage instrumentation and parallel load exceed at random -- and
- * rather than a fixed time ratio, which bakes in one engine: the same linear
- * scan measures about 0.9 under V8 (Deno, Node) and about 1.5 under
- * JavaScriptCore (Bun), where a 4x input took 8.1x the time. 1.75 clears that
- * spread and still refuses a quadratic scan.
+ * `work ~ size^e`. Linear is 1 and quadratic is 2. The work is the scanner's
+ * own count of characters visited, not elapsed or CPU time: a count is the
+ * same on every run, engine and host, so load, coverage instrumentation and a
+ * slower JIT cannot move it, and a quadratic term cannot hide behind a fast
+ * native search the way it does on a clock. Every linear scan here measures
+ * 1.00 to 1.01, so 1.25 leaves room for a logarithmic factor and nothing more.
  */
-const MAX_SCALING_EXPONENT = 1.75;
-const SCALING_RUNS = 5;
+const MAX_SCALING_EXPONENT = 1.25;
 
-/** The fastest process CPU time of several runs, excluding scheduler wait. */
-function fastestScanCpuMillis(scan: (source: string) => unknown, source: string): number {
-  let fastest = Number.POSITIVE_INFINITY;
-  for (let run = 0; run < SCALING_RUNS; run++) {
-    const start = cpuUsage();
-    scan(source);
-    const elapsed = cpuUsage(start);
-    fastest = Math.min(fastest, (elapsed.user + elapsed.system) / 1_000);
-  }
-  return fastest;
+/** The scanner work one `scan(source)` call spends, in characters visited. */
+function scanWorkUnits(scan: (source: string) => unknown, source: string): number {
+  const before = __sourceSpanScanInternals.workUnits();
+  scan(source);
+  return __sourceSpanScanInternals.workUnits() - before;
 }
 
 /** Asserts `scan` grows linearly, not super-linearly, with `makeSource(size)`. */
@@ -47,17 +40,15 @@ function assertLinearScan(
   makeSource: (size: number) => string,
   smallSize: number,
 ): void {
-  const small = makeSource(smallSize);
-  const large = makeSource(smallSize * SCALING_INPUT_FACTOR);
-  scan(small); // warm up the JIT so the first timed run is not an outlier
-  const smallMillis = fastestScanCpuMillis(scan, small);
-  const largeMillis = fastestScanCpuMillis(scan, large);
-  const growth = largeMillis / Math.max(smallMillis, 0.01);
+  const smallWork = scanWorkUnits(scan, makeSource(smallSize));
+  const largeWork = scanWorkUnits(scan, makeSource(smallSize * SCALING_INPUT_FACTOR));
+  assert(smallWork > 0, `${name} scanner reported no work for ${smallSize} repetitions`);
+  const growth = largeWork / smallWork;
   const exponent = Math.log(growth) / Math.log(SCALING_INPUT_FACTOR);
   assert(
     exponent < MAX_SCALING_EXPONENT,
-    `${name} scanner time grew ${growth.toFixed(1)}x (${smallMillis.toFixed(1)}ms -> ` +
-      `${largeMillis.toFixed(1)}ms) for ${SCALING_INPUT_FACTOR}x the input, ` +
+    `${name} scanner work grew ${growth.toFixed(1)}x (${smallWork} -> ${largeWork} ` +
+      `characters visited) for ${SCALING_INPUT_FACTOR}x the input, ` +
       `a size^${exponent.toFixed(2)} curve`,
   );
 }
@@ -195,20 +186,51 @@ describe("transforms/mdx/esm-module-loader/utils/source-spans", () => {
       `${'import"pkg";'.repeat(count)}import styles from "../styles/late.css";`;
     const scan = (source: string) => findStaticImportFromSpans(source, matchCss, UNBOUNDED);
 
-    // The size^e check cannot separate this case: its quadratic term is a
-    // cheap per-character loop that a 4x input only grows by about size^1.65.
-    // At the release-file scanner bound (50,000 statements) a quadratic scan
-    // costs tens of seconds of CPU, and a linear one well under a second.
-    const source = makeSource(50_000);
-    const start = cpuUsage();
-    assertEquals(scan(source).map((span) => span.path), ["../styles/late.css"]);
-    const elapsed = cpuUsage(start);
-    const cpuMillis = (elapsed.user + elapsed.system) / 1_000;
-    assert(
-      cpuMillis < 5_000,
-      `Expected a ${Math.round(source.length / 1024)} KB single-line scan to use under 5 s ` +
-        `of CPU, got ${cpuMillis.toFixed(1)} ms`,
-    );
+    assertEquals(scan(makeSource(800)).map((span) => span.path), ["../styles/late.css"]);
+    // 12,500 statements grows to the release-file scanner bound of 50,000.
+    assertLinearScan("single-line statement", scan, makeSource, 12_500);
+  });
+
+  it("keeps brace checks linear inside one long statement", () => {
+    // An unterminated JSX-like statement: many `{` and no `;`. Each brace asks
+    // whether it opens a declaration block; that check must not walk back to
+    // the previous `;` and re-read the statement prefix every time. A
+    // statement that starts with a declaration keyword the checks accept must
+    // not re-derive its start and prefix per brace either.
+    const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
+    const cases = [
+      { name: "plain statement", head: "<p>", tail: "</p>" },
+      { name: "declaration statement", head: "const x = <p>", tail: "</p>" },
+      { name: "exported declaration statement", head: "export const x = <p>", tail: "</p>" },
+      { name: "object declaration statement", head: "const x = ", tail: "" },
+      { name: "type alias statement", head: "export type T = ", tail: "" },
+    ];
+
+    for (const shape of cases) {
+      const makeSource = (count: number) =>
+        `${shape.head}${"{value} text ".repeat(count)}${shape.tail}\nimport("./real.js");`;
+      const scan = (source: string) => findDynamicImportSpans(source, matchRelative, UNBOUNDED);
+      assertEquals(scan(makeSource(800)).map((span) => span.path), ["./real.js"]);
+      assertLinearScan(shape.name, scan, makeSource, 2_000);
+    }
+  });
+
+  it("keeps declaration head checks fast after a run of adjacent block comments", () => {
+    // `/**//**/...` must split into comments one way only. If a comment could
+    // run on to a later `*/`, a head that fails after the comments would
+    // backtrack through exponentially many splits. The work counter does not
+    // see regex backtracking, so this bounds the wall time instead.
+    const matchRelative = (specifier: string) => specifier.startsWith("./") ? specifier : null;
+    for (const body of ["export class A {}", "export function f() {}", "export const x = {a: 1}"]) {
+      const source = `${"/**/".repeat(28)}${body}\nimport("./real.js");`;
+      const started = performance.now();
+      const paths = findDynamicImportSpans(source, matchRelative, UNBOUNDED).map((span) =>
+        span.path
+      );
+      const elapsed = performance.now() - started;
+      assertEquals(paths, ["./real.js"]);
+      assert(elapsed < 1_000, `${body} after block comments took ${elapsed.toFixed(0)}ms`);
+    }
   });
 
   it("still hides imports behind a line comment that follows quoted slashes", () => {

@@ -38,6 +38,97 @@ function createWarningCollector() {
 }
 
 describe("ext-llm-openai/openai-chat-request-builder", () => {
+  it("maps the neutral named tool choice to a forced function", () => {
+    const build = (toolChoice: unknown) =>
+      buildOpenAIChatRequest(
+        "gpt-5.5",
+        "openai",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice,
+        },
+        false,
+        createWarningCollector(),
+      ).tool_choice;
+
+    assertEquals(
+      build({ type: "tool", toolName: "veryfront__search_knowledge" }),
+      { type: "function", function: { name: "veryfront__search_knowledge" } },
+    );
+    assertEquals(build("required"), "required");
+  });
+
+  it("drops the neutral named tool choice with a warning for Kimi models", () => {
+    for (const modelId of ["kimi-k2.6", "moonshotai/kimi-k2.5"]) {
+      const warnings = createWarningCollector();
+      const body = buildOpenAIChatRequest(
+        modelId,
+        "moonshotai",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" },
+        },
+        false,
+        warnings,
+      );
+
+      assertEquals("tool_choice" in body, false);
+      assertEquals(warnings.drain().map((warning) => warning.setting), ["toolChoice"]);
+    }
+  });
+
+  it("sends remote and inline image URLs as image_url", () => {
+    for (const url of ["https://example.test/photo.png", "data:image/png;base64,iVBORw=="]) {
+      const body = buildOpenAIChatRequest(
+        "gpt-4o",
+        "openai",
+        { prompt: [{ role: "user", content: [{ type: "image", url, mediaType: "image/png" }] }] },
+        false,
+        createWarningCollector(),
+      );
+      assertEquals(body.messages, [{
+        role: "user",
+        content: [{ type: "image_url", image_url: { url } }],
+      }]);
+    }
+  });
+
+  for (
+    const url of [
+      "/path/to/photo.png",
+      "file:///path/to/photo.png",
+      "ftp://example.test/photo.png",
+    ]
+  ) {
+    it(`rejects an image URL that is not remote or inline: ${url}`, () => {
+      const error = captureThrownError(() =>
+        buildOpenAIChatRequest(
+          "gpt-4o",
+          "openai",
+          { prompt: [{ role: "user", content: [{ type: "image", url, mediaType: "image/png" }] }] },
+          false,
+          createWarningCollector(),
+        )
+      );
+      assertEquals(
+        error.message,
+        "Chat Completions does not support file input (image/png). Send an https URL or inline data, for example with fileFromBytes.",
+      );
+    });
+  }
+
   it("rejects accessor provider buckets before reading OpenAI Chat options", () => {
     let getterCalls = 0;
     const providerOptions = Object.defineProperty({}, "openai", {

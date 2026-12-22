@@ -1,5 +1,7 @@
 /**
- * Define tools with schema-backed inputs for agents and MCP.
+ * Define tools with schema-backed inputs for agents and MCP. `toolRegistry` is
+ * the local registry. To manage the tool files of a hosted project, use the
+ * tools operations of the Veryfront API.
  *
  * @module tool
  *
@@ -81,13 +83,46 @@ export type {
   Tool,
   ToolConfig,
   ToolDefinition,
+  ToolDiscoveryMetadata,
   ToolExecutionContext,
   ToolExecutionDataEvent,
   ToolSet,
 } from "./types.ts";
 
 export { dynamicTool, tool } from "./factory.ts";
+export { list, requireToolApproval, role, user } from "./approval.ts";
+export type {
+  ApproverAccountRole,
+  ApproverTarget,
+  NamedToolApprovalPolicy,
+  ToolApproval,
+  ToolApprovalContext,
+  ToolApprovalDecision,
+  ToolApprovalFunction,
+  ToolApprovalGate,
+  ToolApprovalPolicy,
+  ToolApprovalRefusal,
+  ToolApprovalRequest,
+  ToolApprovalStatus,
+} from "./approval.ts";
+export { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
+export type { InputRequestApprovalGateOptions } from "./approval-input-request-gate.ts";
 export type { DynamicToolConfig } from "./factory.ts";
+export type {
+  ActsForPeopleDeclaration,
+  ActsForPeopleReadCapability,
+  ActsForPeopleSensitiveCapability,
+  ActsForPeopleWriteCapability,
+  ActsForPersonCapability,
+} from "./acts-for-person.ts";
+export { PERSON_ACTION_METHODS, PersonActionError } from "./as-person.ts";
+export type {
+  PersonActionErrorCode,
+  PersonActionMethod,
+  PersonActionRequest,
+  PersonActionResponse,
+  PersonActions,
+} from "./as-person.ts";
 export { createSleepTool, DEFAULT_SLEEP_TOOL_MAX_SECONDS, sleepTool } from "./sleep.ts";
 export type {
   CreateSleepToolOptions,
@@ -96,8 +131,10 @@ export type {
   SleepToolWait,
 } from "./sleep.ts";
 export {
+  claimPlatformRemoteMCPToolSourceFactory,
   createRemoteMCPToolSource,
   createRemoteMCPToolSourceFactoryWithTransport,
+  getRemoteMCPSharedDiscoveryScope,
   type RemoteMCPToolSourceTransportOptions,
 } from "./remote-mcp.ts";
 export { hasToolExecutionErrorMarker, isErroredToolExecutionResult } from "./result.ts";

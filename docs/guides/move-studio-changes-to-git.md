@@ -1,7 +1,7 @@
 ---
 title: "Move Studio changes into Git"
 description: "Pull an immutable Veryfront Studio release into a Git feature branch and open a reviewed pull request."
-order: 47
+order: 530
 ---
 
 Use this guide to hand a Studio change to a professional developer for Git
@@ -95,8 +95,13 @@ would write or delete. Use it before every pruning Pull.
 Apply the additions, updates, and deletions to the clean feature branch:
 
 ```bash title="Terminal"
-veryfront pull --release "$VERYFRONT_RELEASE" --prune --yes
+veryfront pull --release "$VERYFRONT_RELEASE" --prune --yes --overwrite-local
 ```
+
+The release replaces the committed Git versions of the files it changes, so
+this step needs `--overwrite-local`. Without it, Pull refuses and changes no
+file when a local file differs from the release. Your committed work stays in
+Git history.
 
 Pull fetches every managed remote file before it writes locally. A content
 download failure leaves the feature branch unchanged. A local write or delete
@@ -112,8 +117,8 @@ bootstrap file. Dry-run reports these planned bootstrap writes without changing
 the target directory.
 
 A mutating `--prune` requires a clean Git worktree. `--yes` and `--force` skip
-only the overwrite confirmation and never bypass the clean-worktree, path, or
-symlink checks. Pull preserves the release bytes exactly, including line
+only the overwrite confirmation and never bypass the local-edit, clean-worktree,
+path, or symlink checks. Pull preserves the release bytes exactly, including line
 endings and a missing final newline.
 
 The release is a full managed-source snapshot, not a patch. Pull overwrites

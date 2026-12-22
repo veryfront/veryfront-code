@@ -48,14 +48,20 @@ const SKIPPED_WITH_DEPENDENCY: Record<string, string> = {
 const COVERAGE_GATE = "coverage";
 // Jobs that still run on a reused main run, or never run on main.
 const KEPT = [
+  "component-contracts",
+  "publish-platform-component",
   "tested-run",
   // Required integration check; it accepts skipped shards on a reused run.
   "tests",
-  "sonar-coverage",
-  "sonar-coverage-main",
-  "sonar",
-  "sonar-main",
-  "sonar-quality-gate",
+  "merged-coverage",
+  "merged-coverage-main",
+  "source-coverage-context-ownership",
+  "source-coverage-connected-local",
+  "merged-coverage-gate",
+  // Runs only on pull requests and merge-group runs, never on main.
+  "qlty-check",
+  // Runs only on fork pull requests, never on main.
+  "ci-fork-pull-request",
   "quality-gate-merge",
   "quality-gate-artifact",
   "quality-gate-release",
@@ -63,11 +69,15 @@ const KEPT = [
   "tests-proxy-binary",
   "build-binaries",
   "prerelease",
+  "npm-rc-publication",
   "github-prerelease",
   "release",
   "publish-public-release",
   "registry-validation-rc",
+  "npm-registry-validation-rc",
   "quality-gate-registry",
+  "publish-current-release",
+  "dispatch-framework-pins",
   "update-homebrew",
   // Runs only on pull requests and the merge queue.
   "queue-tree-observation",
@@ -481,7 +491,7 @@ describe("tested merge-queue run workflow", () => {
       "cancel-after-tests-bun",
       "cancel-after-tests-binary-e2e",
       "cancel-after-tests-e2e-rsc-browser",
-      "cancel-after-sonar-quality-gate",
+      "cancel-after-merged-coverage-gate",
       "cancel-after-tested-run",
       "cancel-after-coverage-shards",
       "cancel-after-tests-integration",
@@ -489,14 +499,21 @@ describe("tested merge-queue run workflow", () => {
       "cancel-after-npm-smoke-node-versions",
       "cancel-after-tests-npm-install-smoke",
       "cancel-after-tests-runtime-critical-flow",
-      "cancel-after-sonar",
-      "cancel-after-sonar-coverage",
+      "cancel-after-qlty-check",
+      "cancel-after-merged-coverage",
+      "cancel-after-source-coverage-context-ownership",
+      "cancel-after-source-coverage-connected-local",
       "cancel-after-coverage-node-executor",
       "cancel-after-coverage-integration-client",
+      "cancel-after-quality-gate-merge",
+      "cancel-after-quality-gate-artifact",
     ];
     const jobs = await readJobs();
     for (const name of observers) {
-      assertEquals(job(jobs, name).if, "${{ failure() && github.event_name == 'merge_group' }}");
+      assertEquals(
+        job(jobs, name).if,
+        "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+      );
     }
     const classified = [
       ...observers,

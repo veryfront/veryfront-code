@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isNode } from "#veryfront/platform/compat/runtime.ts";
@@ -34,8 +35,8 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import { getExecutorDataEventSchema } from "../streaming/executor-data-schema.ts";
 import {
-  createRemoteMCPToolSource,
-  createRemoteMCPToolSourceFactoryWithTransport,
+  createPlatformRemoteMCPToolSource,
+  createPlatformRemoteMCPToolSourceFactoryWithTransport,
 } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
@@ -43,6 +44,7 @@ import {
   createHostedRunEventWriterCapability,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
+import { recordApprovedToolCallArguments } from "../../runtime/tool-call-approval-hash.ts";
 
 import {
   HEADER_METHODS,
@@ -415,7 +417,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+    const createSource = createPlatformRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [...owning, ...other.slice(0, -1)],
       requestFetch: (url, init) => {
         configuredRequests.push(new Request(url, init));
@@ -501,6 +503,88 @@ describe("private tool-call admission", () => {
     assertEquals(privateRequests.length, 2);
   });
 
+  it("initializes legacy sessions on the endpoint transport and admits only the call", async () => {
+    const endpoint = "https://api.example.test/prefix/mcp";
+    const sessions = new Set<string>();
+    let nextSession = 0;
+    const privateMethods: string[] = [];
+    const configuredMethods: string[] = [];
+    const legacyServer: HostedRequestFetch = async (_url, init) => {
+      assert(init && "body" in init, "fetch must receive request options");
+      const body = JSON.parse(String(init?.body));
+      const sessionId = new Headers(init && "headers" in init ? init.headers : undefined)
+        .get("Mcp-Session-Id");
+      if (body.method === "initialize") {
+        const minted = `legacy-session-${++nextSession}`;
+        sessions.add(minted);
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { protocolVersion: "2025-11-25" },
+        }, { headers: { "Mcp-Session-Id": minted } });
+      }
+      if (body.method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (!sessionId || !sessions.has(sessionId)) {
+        return new Response("missing session ID", { status: sessionId ? 404 : 400 });
+      }
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: body.method === "tools/list"
+          ? { tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }] }
+          : { structuredContent: { ok: true } },
+      });
+    };
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.test/prefix",
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-private-writer-token",
+      fetch: (url, init) => {
+        privateMethods.push(JSON.parse(String((init as RequestInit).body)).method);
+        return legacyServer(url, init);
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const source = createPlatformRemoteMCPToolSourceFactoryWithTransport({
+      trustedEndpoints: [endpoint],
+      requestFetch: (url, init) => {
+        configuredMethods.push(JSON.parse(String((init as RequestInit).body)).method);
+        return legacyServer(url, init);
+      },
+    })({ endpoint, headers: { Authorization: "Bearer synthetic-application-token" } });
+    // Discovery without a run identity, as the request handler pre-discovers.
+    await source.listTools();
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, async () => {
+      assertEquals(
+        await source.executeTool("lookup", {}, { runId: "external-run" }),
+        { ok: true },
+      );
+      // An expired session renews on the endpoint transport, then the call is admitted again.
+      sessions.clear();
+      assertEquals(
+        await source.executeTool("lookup", {}, { runId: "external-run" }),
+        { ok: true },
+      );
+    }, callback);
+    assertEquals(privateMethods, ["tools/call", "tools/call", "tools/call"]);
+    assertEquals(configuredMethods, [
+      "tools/list",
+      "initialize",
+      "notifications/initialized",
+      "tools/list",
+      "initialize",
+      "notifications/initialized",
+      "initialize",
+      "notifications/initialized",
+    ]);
+  });
+
   it("keeps the admission writer token private through native request conversion", async () => {
     const token = "synthetic-private-admission-token";
     const endpoint = "https://api.example.test/mcp";
@@ -567,6 +651,52 @@ describe("private tool-call admission", () => {
       delivered.length = 0;
       await send();
       assertEquals(delivered, [token]);
+    }, callback);
+  });
+
+  it("sends the approved request hash of the occurrence and never one the caller supplied", async () => {
+    const endpoint = "https://api.example.test/mcp";
+    const sent: Array<Record<string, unknown>> = [];
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl: "https://api.example.test",
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-admission-token",
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        sent.push(body.params._meta);
+        return Response.json({ jsonrpc: "2.0", id: "request", result: {} });
+      },
+    });
+    const own = { ...receipt, occurrenceId: "22222222-2222-4222-8222-222222222299" };
+    const callback = async () => own;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const forged = "f".repeat(64);
+    const send = (
+      dispatch: NonNullable<ReturnType<typeof getHostedToolCallAdmissionRequestFetch>>,
+    ) =>
+      dispatch(endpoint, {
+        method: "POST",
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "request",
+          method: "tools/call",
+          params: { name: "lookup", arguments: {}, _meta: { tool_call_arguments_sha256: forged } },
+        }),
+      });
+    await runWithToolCallAdmissionReceipt(own, () => {}, async () => {
+      const dispatch = getHostedToolCallAdmissionRequestFetch(endpoint);
+      assert(dispatch);
+      await send(dispatch);
+      const approved = "a".repeat(64);
+      recordApprovedToolCallArguments(own.occurrenceId.toUpperCase(), approved);
+      await send(dispatch);
+      assertEquals(sent.map((meta) => meta.tool_call_arguments_sha256), [undefined, approved]);
+      assertEquals("tool_call_arguments_sha256" in sent[0]!, false);
     }, callback);
   });
 
@@ -695,6 +825,9 @@ describe("private tool-call admission", () => {
         assertEquals(headers.get("Authorization"), "Bearer synthetic-application-token");
         assertEquals(headers.get("X-Veryfront-Run-Event-Writer-Token"), "synthetic-append-token");
         assertEquals(body.params._meta, {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientInfo": { name: "veryfront", version: VERSION },
+          "io.modelcontextprotocol/clientCapabilities": {},
           run_id: "external-run",
           tool_call_admission: {
             occurrence_id: occurrenceId,
@@ -770,7 +903,7 @@ describe("private tool-call admission", () => {
       persistence.bindSessionOwnedWork((operation) => operation());
       const f = toolFixture({
         admitToolCall: persistence.admitToolCall,
-        source: createRemoteMCPToolSource({
+        source: createPlatformRemoteMCPToolSource({
           endpoint: "https://api.example.test/mcp",
           headers: {
             Authorization: "Bearer synthetic-application-token",

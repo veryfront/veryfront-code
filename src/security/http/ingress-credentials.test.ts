@@ -21,11 +21,14 @@ import {
 import {
   INGRESS_API_TOKEN_HEADER,
   INGRESS_AUTHORIZATION_HEADER,
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
+  INGRESS_HELPER_TOKEN_HEADER,
   INGRESS_INFERENCE_TOKEN_HEADER,
   INGRESS_RUN_EVENT_TOKEN_HEADER,
   INGRESS_RUN_ROUTE_PREFIX,
   INGRESS_RUN_STOP_TOKEN_HEADER,
   INGRESS_RUN_TERMINAL_TOKEN_HEADER,
+  INGRESS_SOURCE_TOKEN_HEADER,
   inheritIngressCredentials,
   isControlPlaneRunRoute,
   readIngressCredential,
@@ -38,7 +41,9 @@ import { installCredentialProbes } from "./credential-probes.test-helpers.ts";
 const API_TOKEN = "vf-proxy-token-a1b2c3";
 const INFERENCE_TOKEN = "vf-inference-token-d4e5f6";
 const RUN_EVENT_TOKEN = "vf-run-event-token-g7h8i9";
-const SECRETS = [API_TOKEN, INFERENCE_TOKEN, RUN_EVENT_TOKEN];
+const DELEGATED_USER_TOKEN = "vf-delegated-user-token-j1k2l3";
+const HELPER_TOKEN = "synthetic-helper-credential";
+const SECRETS = [API_TOKEN, INFERENCE_TOKEN, RUN_EVENT_TOKEN, DELEGATED_USER_TOKEN, HELPER_TOKEN];
 
 function credentialRequest(init: RequestInit = {}): Request {
   return new Request("https://project.example/api/control-plane/runs/run_1/execute", {
@@ -50,8 +55,10 @@ function credentialRequest(init: RequestInit = {}): Request {
       origin: "https://studio.example",
       "x-veryfront-control-plane-jws": "jws-value",
       "x-token": API_TOKEN,
+      "X-Veryfront-Helper-Token": HELPER_TOKEN,
       "X-Veryfront-Inference-Token": INFERENCE_TOKEN,
       "X-Veryfront-Run-Event-Token": RUN_EVENT_TOKEN,
+      "X-Veryfront-Delegated-User-Token": DELEGATED_USER_TOKEN,
       ...(init.headers as Record<string, string> | undefined),
     },
   });
@@ -79,13 +86,25 @@ function readLikeFramework(request: Request): void {
 const DENO_INTERNALS = { ignore: !isDeno };
 
 describe("security/http/ingress-credentials", () => {
+  it("seals helper credentials before project code receives a request", () => {
+    const request = new Request("https://project.example/run", {
+      headers: { "x-veryfront-helper-token": "synthetic-helper-credential" },
+    });
+    const sealed = sealIngressCredentials(request);
+    assertEquals(sealed.headers.get("x-veryfront-helper-token"), null);
+    assertEquals(readIngressCredential(sealed, INGRESS_HELPER_TOKEN_HEADER), HELPER_TOKEN);
+  });
+
   for (
     const name of [
       INGRESS_API_TOKEN_HEADER,
+      INGRESS_HELPER_TOKEN_HEADER,
       INGRESS_INFERENCE_TOKEN_HEADER,
+      INGRESS_SOURCE_TOKEN_HEADER,
       INGRESS_RUN_EVENT_TOKEN_HEADER,
       INGRESS_RUN_STOP_TOKEN_HEADER,
       INGRESS_RUN_TERMINAL_TOKEN_HEADER,
+      INGRESS_DELEGATED_USER_TOKEN_HEADER,
     ] as const
   ) {
     for (const cookies of [[], ["a=1; Expires=Wed, 01 Oct 2026 07:28:00 GMT", "b=2; Path=/"]]) {
@@ -225,8 +244,13 @@ describe("security/http/ingress-credentials", () => {
         assert((probes.calls[name] ?? 0) > 0, `${name} probe never ran`);
       }
       assertEquals(readIngressCredential(sealed, INGRESS_API_TOKEN_HEADER), API_TOKEN);
+      assertEquals(readIngressCredential(sealed, INGRESS_HELPER_TOKEN_HEADER), HELPER_TOKEN);
       assertEquals(readIngressCredential(sealed, INGRESS_INFERENCE_TOKEN_HEADER), INFERENCE_TOKEN);
       assertEquals(readIngressCredential(sealed, INGRESS_RUN_EVENT_TOKEN_HEADER), RUN_EVENT_TOKEN);
+      assertEquals(
+        readIngressCredential(sealed, INGRESS_DELEGATED_USER_TOKEN_HEADER),
+        DELEGATED_USER_TOKEN,
+      );
       assertEquals(getRequestPeerProvenance(sealed)?.hostname, "10.0.0.7");
     },
   );

@@ -69,6 +69,9 @@ describe("server/handlers/request/internal-agents-list.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(discoveryCalls, 1);
+    const timing = result.response.headers.get("Server-Timing");
+    assertExists(timing);
+    assertEquals(/^discovery;dur=\d+\.\d{2}$/.test(timing), true);
     assertEquals(await result.response.json(), {
       agents: [
         {
@@ -77,6 +80,7 @@ describe("server/handlers/request/internal-agents-list.handler", () => {
           description: "Helps with support issues",
           model: "anthropic/claude-sonnet-4-6",
           version: "1.0.0",
+          schema_snapshot: { version: 1, state: "captured", input: null, output: null },
           skills: [],
         },
       ],
@@ -433,6 +437,7 @@ describe("server/handlers/request/internal-agents-list.handler", () => {
             description: null,
             model: "anthropic/claude-sonnet-4-6",
             version: null,
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           },
         ],
@@ -505,6 +510,7 @@ describe("server/handlers/request/internal-agents-list.handler", () => {
             description: null,
             model: "anthropic/claude-sonnet-4-6",
             version: null,
+            schema_snapshot: { version: 1, state: "captured", input: null, output: null },
             skills: [],
           },
         ],

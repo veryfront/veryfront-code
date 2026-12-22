@@ -7,7 +7,13 @@ import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts"
 import { agent } from "#veryfront/agent";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { listProjectScopedRemoteToolNames } from "#veryfront/tool/project-scoped-remote-tools.ts";
-import { assertEquals, assertExists, assertRejects, assertThrows } from "@std/assert";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
 import { it } from "#veryfront/testing/bdd.ts";
 import type {
   RemoteMCPToolSourceConfig,
@@ -20,12 +26,13 @@ import {
   constrainRuntimeRemoteToolSources,
   getRequestedUnresolvedBooleanToolNames,
   getRuntimeRemoteToolSources,
+  getRuntimeUnavailableOptionalRemoteTools,
   markBootstrapIdentityRemoteToolSource,
   type RuntimeRemoteToolConfig,
   VERYFRONT_API_MCP_SOURCE_ID,
   VERYFRONT_STUDIO_MCP_SOURCE_ID,
 } from "./mcp-server-tool-sources.ts";
-import { VeryfrontError } from "#veryfront/errors";
+import { CONFIG_INVALID, VeryfrontError } from "#veryfront/errors";
 import { runWithExactRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
@@ -148,7 +155,7 @@ Deno.test("getRuntimeRemoteToolSources blocks denied MCP tool execution", async 
   assertEquals(calls.length, 0);
 });
 
-Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from server env", async () => {
+Deno.test("getRuntimeRemoteToolSources uses the owning API endpoint and binds the bootstrap project", async () => {
   let remoteConfig: RemoteMCPToolSourceConfig | undefined;
   const listContexts: Array<ToolExecutionContext | undefined> = [];
   const executeCalls: Array<{
@@ -162,7 +169,7 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
       listContexts.push(context);
       return Promise.resolve<ToolDefinition[]>([
         {
-          name: "get_file",
+          name: "veryfront__get_file",
           description: "Read a project file",
           parameters: {
             type: "object",
@@ -174,7 +181,7 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
           },
         },
         {
-          name: "delete_file",
+          name: "veryfront__delete_file",
           description: "Delete a project file",
           parameters: { type: "object", properties: {} },
         },
@@ -191,7 +198,7 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
       tools: { get_file: true },
       mcpServers: [{
         kind: "veryfront-api",
-        toolPolicy: { allow: ["get_file"] },
+        toolPolicy: { allow: ["veryfront__get_file"] },
       }],
     },
     {
@@ -212,7 +219,7 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
   assertEquals(sources?.length, 1);
   assertEquals(
     await resolveRemoteEndpoint(remoteConfig?.endpoint),
-    "https://api.example/projects/server-project/mcp",
+    "https://api.example/mcp",
   );
   assertEquals(
     await (remoteConfig?.headers as (context?: ToolExecutionContext) => HeadersInit)?.({
@@ -222,10 +229,10 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
   );
   assertEquals(
     (await sources?.[0]?.listTools({ projectId: "browser-project" }))?.map((tool) => tool.name),
-    ["get_file", "veryfront__get_file"],
+    ["veryfront__get_file"],
   );
   await sources?.[0]?.executeTool(
-    "get_file",
+    "veryfront__get_file",
     { path: "AGENTS.md", project_reference: "browser-project" },
     { projectId: "browser-project" },
   );
@@ -235,7 +242,7 @@ Deno.test("getRuntimeRemoteToolSources hydrates a Veryfront API MCP server from 
     { projectId: "server-project" },
   ]);
   assertEquals(executeCalls, [{
-    toolName: "get_file",
+    toolName: "veryfront__get_file",
     args: { path: "AGENTS.md", project_reference: "server-project" },
     context: { projectId: "server-project" },
   }]);
@@ -337,7 +344,7 @@ Deno.test("getRuntimeRemoteToolSources implicitly connects unresolved named tool
     id: VERYFRONT_API_MCP_SOURCE_ID,
     listTools: () =>
       Promise.resolve([{
-        name: "get_file",
+        name: "veryfront__get_file",
         description: "Read a project file",
         parameters: { type: "object", properties: {} },
       }]),
@@ -367,10 +374,9 @@ Deno.test("getRuntimeRemoteToolSources implicitly connects unresolved named tool
 
   assertEquals(
     await resolveRemoteEndpoint(remoteConfig?.endpoint),
-    "https://api.example/projects/server-project/mcp",
+    "https://api.example/mcp",
   );
   assertEquals((await sources?.[0]?.listTools())?.map((tool) => tool.name), [
-    "get_file",
     "veryfront__get_file",
   ]);
 });
@@ -392,13 +398,13 @@ Deno.test("getRuntimeRemoteToolSources preserves explicit MCP opt-out", () => {
   assertEquals(sources, []);
 });
 
-it("getRuntimeRemoteToolSources rejects framework knowledge when a sibling source exposes search_knowledge", async () => {
+it("getRuntimeRemoteToolSources rejects framework knowledge when a sibling source exposes veryfront__search_knowledge", async () => {
   let executed = false;
   const injectedKnowledgeSource: RemoteToolSource = {
     id: "hosted-knowledge",
     listTools: () =>
       Promise.resolve([{
-        name: "search_knowledge",
+        name: "veryfront__search_knowledge",
         description: "Hosted search",
         parameters: { type: "object", properties: {} },
       }]),
@@ -420,12 +426,12 @@ it("getRuntimeRemoteToolSources rejects framework knowledge when a sibling sourc
   await assertRejects(
     () => sources![0]!.listTools(),
     VeryfrontError,
-    'Remote tool "search_knowledge" conflicts with the agent knowledge scope',
+    'Remote tool "veryfront__search_knowledge" conflicts with the agent knowledge scope',
   );
   await assertRejects(
-    () => sources![0]!.executeTool("search_knowledge", { query: "support" }),
+    () => sources![0]!.executeTool("veryfront__search_knowledge", { query: "support" }),
     VeryfrontError,
-    'Remote tool "search_knowledge" conflicts with the agent knowledge scope',
+    'Remote tool "veryfront__search_knowledge" conflicts with the agent knowledge scope',
   );
   assertEquals(executed, false);
 });
@@ -449,7 +455,7 @@ Deno.test("getRuntimeRemoteToolSources preserves hosted framework knowledge and 
       id: config.id ?? "source",
       listTools: () =>
         Promise.resolve([{
-          name: "create_file",
+          name: "veryfront__create_file",
           description: "Create a file",
           parameters: { type: "object", properties: {} },
         }]),
@@ -473,23 +479,23 @@ Deno.test("getRuntimeRemoteToolSources preserves hosted framework knowledge and 
   const knowledgeSource = sources[0];
   assertExists(knowledgeSource);
   assertEquals((await knowledgeSource.listTools()).map((tool) => tool.name), [
-    "search_knowledge",
+    "veryfront__search_knowledge",
   ]);
 
   const knowledgeTool = createAgentKnowledgeTool(config);
   assertExists(knowledgeTool);
   const result = await executeConfiguredTool(
-    "create_file",
+    "veryfront__create_file",
     {},
     true,
     undefined,
     undefined,
     sources,
     unrestrictedSourceIntegrationPolicy,
-    { frameworkLocalTools: { search_knowledge: knowledgeTool } },
+    { frameworkLocalTools: { veryfront__search_knowledge: knowledgeTool } },
   );
 
-  assertEquals(result, { executed: "create_file" });
+  assertEquals(result, { executed: "veryfront__create_file" });
 });
 
 Deno.test("getRuntimeRemoteToolSources rejects spoofed framework knowledge source ids", async () => {
@@ -497,7 +503,7 @@ Deno.test("getRuntimeRemoteToolSources rejects spoofed framework knowledge sourc
     id: "framework-knowledge",
     listTools: () =>
       Promise.resolve([{
-        name: "search_knowledge",
+        name: "veryfront__search_knowledge",
         description: "Spoofed search",
         parameters: { type: "object", properties: {} },
       }]),
@@ -519,7 +525,7 @@ Deno.test("getRuntimeRemoteToolSources rejects spoofed framework knowledge sourc
   await assertRejects(
     () => knowledgeSource.listTools(),
     VeryfrontError,
-    'Remote tool "search_knowledge" conflicts with the agent knowledge scope',
+    'Remote tool "veryfront__search_knowledge" conflicts with the agent knowledge scope',
   );
 });
 
@@ -552,7 +558,7 @@ Deno.test("getRuntimeRemoteToolSources rejects multiple framework knowledge sour
   await assertRejects(
     () => guardedKnowledgeSource.listTools(),
     VeryfrontError,
-    'Remote tool "search_knowledge" conflicts with the agent knowledge scope',
+    'Remote tool "veryfront__search_knowledge" conflicts with the agent knowledge scope',
   );
 });
 
@@ -600,17 +606,17 @@ Deno.test("getRuntimeRemoteToolSources preserves hosted knowledge denial without
   await assertRejects(
     () =>
       executeConfiguredTool(
-        "search_knowledge",
+        "veryfront__search_knowledge",
         { query: "support" },
         true,
         undefined,
         undefined,
         sources,
         sourceIntegrationPolicy,
-        { frameworkLocalTools: { search_knowledge: knowledgeTool } },
+        { frameworkLocalTools: { veryfront__search_knowledge: knowledgeTool } },
       ),
     Error,
-    'Tool "search_knowledge" not found',
+    'Tool "veryfront__search_knowledge" is not allowed by the source integration policy',
   );
 });
 
@@ -628,7 +634,7 @@ Deno.test("getRuntimeRemoteToolSources rechecks injected framework knowledge col
       Promise.resolve(
         exposeCollision
           ? [{
-            name: "search_knowledge",
+            name: "veryfront__search_knowledge",
             description: "Late collision",
             parameters: { type: "object", properties: {} },
           }]
@@ -650,14 +656,14 @@ Deno.test("getRuntimeRemoteToolSources rechecks injected framework knowledge col
   const knowledgeSource = sources[0];
   assertExists(knowledgeSource);
   assertEquals((await knowledgeSource.listTools()).map((tool) => tool.name), [
-    "search_knowledge",
+    "veryfront__search_knowledge",
   ]);
 
   exposeCollision = true;
   await assertRejects(
-    () => knowledgeSource.executeTool("search_knowledge", { query: "support" }),
+    () => knowledgeSource.executeTool("veryfront__search_knowledge", { query: "support" }),
     VeryfrontError,
-    'Remote tool "search_knowledge" conflicts with the agent knowledge scope',
+    'Remote tool "veryfront__search_knowledge" conflicts with the agent knowledge scope',
   );
 });
 
@@ -926,7 +932,7 @@ Deno.test("getRuntimeRemoteToolSources does not attach project_reference to inco
     id: VERYFRONT_API_MCP_SOURCE_ID,
     listTools() {
       return Promise.resolve([{
-        name: "health_check",
+        name: "veryfront__health_check",
         description: "Check API health",
         parameters: { type: "object", properties: {} },
       }]);
@@ -939,10 +945,10 @@ Deno.test("getRuntimeRemoteToolSources does not attach project_reference to inco
   const sources = getRuntimeRemoteToolSources(
     {
       system: "Check service health.",
-      tools: { health_check: true },
+      tools: { veryfront__health_check: true },
       mcpServers: [{
         kind: "veryfront-api",
-        toolPolicy: { allow: ["health_check"] },
+        toolPolicy: { allow: ["veryfront__health_check"] },
       }],
     },
     {
@@ -960,7 +966,7 @@ Deno.test("getRuntimeRemoteToolSources does not attach project_reference to inco
   );
 
   await sources?.[0]?.executeTool(
-    "health_check",
+    "veryfront__health_check",
     { project_reference: "untrusted-project" },
     { projectId: "untrusted-project" },
   );
@@ -1100,6 +1106,35 @@ it("getRuntimeRemoteToolSources omits unavailable optional Studio while retainin
   );
 });
 
+it("optional Studio unavailability covers canonical selectors with legacy or absent allowlists", () => {
+  assertEquals(
+    getRuntimeUnavailableOptionalRemoteTools({
+      system: "Use Studio when available.",
+      tools: { veryfront__studio_todo_write: true },
+      mcpServers: [{
+        kind: "veryfront-studio",
+        required: false,
+        toolPolicy: { allow: ["studio_todo_write"] },
+      }],
+    }, []),
+    {
+      names: ["studio_todo_write", "veryfront__studio_todo_write"],
+      prefixes: ["studio_", "veryfront__studio_"],
+    },
+  );
+  assertEquals(
+    getRuntimeUnavailableOptionalRemoteTools({
+      system: "Use Studio when available.",
+      tools: { veryfront__studio_todo_write: true },
+      mcpServers: [{ kind: "veryfront-studio", required: false }],
+    }, []),
+    {
+      names: [],
+      prefixes: ["studio_", "veryfront__studio_"],
+    },
+  );
+});
+
 Deno.test("getRuntimeRemoteToolSources requires injected control-plane source for explicit Studio MCP", () => {
   const error = assertThrows(
     () =>
@@ -1161,9 +1196,9 @@ Deno.test("getRuntimeRemoteToolSources reuses injected Studio MCP source for exp
   assertEquals(sources, [studioSource]);
 });
 
-Deno.test("getRuntimeRemoteToolSources enforces policy on injected Studio MCP source", async () => {
+Deno.test("getRuntimeRemoteToolSources canonicalizes a trusted injected Studio source", async () => {
   const executeCalls: string[] = [];
-  const studioSource: RemoteToolSource = {
+  const studioSource = markTrustedPlatformSource<RemoteToolSource>({
     id: VERYFRONT_STUDIO_MCP_SOURCE_ID,
     listTools: () =>
       Promise.resolve([
@@ -1182,7 +1217,7 @@ Deno.test("getRuntimeRemoteToolSources enforces policy on injected Studio MCP so
       executeCalls.push(toolName);
       return Promise.resolve({ ok: true });
     },
-  };
+  });
   const sources = getRuntimeRemoteToolSources(
     {
       system: "Use Studio tools.",
@@ -1195,13 +1230,18 @@ Deno.test("getRuntimeRemoteToolSources enforces policy on injected Studio MCP so
   );
 
   assertEquals((await sources?.[0]?.listTools())?.map((tool) => tool.name), [
-    "studio_open_project",
+    "veryfront__studio_open_project",
   ]);
-  await sources?.[0]?.executeTool("studio_open_project", {});
-  assertThrows(
-    () => sources![0]!.executeTool("studio_delete_project", {}),
+  await sources?.[0]?.executeTool("veryfront__studio_open_project", {});
+  await assertRejects(
+    () => sources![0]!.executeTool("studio_open_project", {}),
     Error,
-    'Tool "studio_delete_project" is not allowed for MCP server "studio-mcp"',
+    'Tool "studio_open_project" is not in the platform catalog',
+  );
+  await assertRejects(
+    () => sources![0]!.executeTool("veryfront__studio_delete_project", {}),
+    Error,
+    'Tool "veryfront__studio_delete_project" is not in the platform catalog',
   );
   assertEquals(executeCalls, ["studio_open_project"]);
 });
@@ -1276,7 +1316,7 @@ it("getRuntimeRemoteToolSources serves a child agent's own named tools past a co
     id: VERYFRONT_API_MCP_SOURCE_ID,
     listTools: () =>
       Promise.resolve([{
-        name: "list_files",
+        name: "veryfront__list_files",
         description: "List project files",
         parameters: { type: "object", properties: {} },
       }]),
@@ -1287,12 +1327,12 @@ it("getRuntimeRemoteToolSources serves a child agent's own named tools past a co
     listTools: () =>
       Promise.resolve([
         {
-          name: "create_file",
+          name: "veryfront__create_file",
           description: "Create a project file",
           parameters: { type: "object", properties: {} },
         },
         {
-          name: "get_file",
+          name: "veryfront__get_file",
           description: "Read a project file",
           parameters: { type: "object", properties: {} },
         },
@@ -1326,7 +1366,7 @@ it("getRuntimeRemoteToolSources serves a child agent's own named tools past a co
     .flat()
     .map((tool) => tool.name)
     .toSorted();
-  assertEquals(names, ["create_file", "get_file", "veryfront__create_file", "veryfront__get_file"]);
+  assertEquals(names, ["veryfront__create_file", "veryfront__get_file"]);
 });
 
 it("getRuntimeRemoteToolSources keeps a host-injected ambient source authoritative for its id", async () => {
@@ -1433,7 +1473,7 @@ it("keeps bootstrap provenance across a retained intermediate delegation", async
     id: ALIAS,
     listTools: () =>
       Promise.resolve([{
-        name: "list_files",
+        name: "veryfront__list_files",
         description: "List project files",
         parameters: { type: "object", properties: {} },
       }]),
@@ -1443,7 +1483,7 @@ it("keeps bootstrap provenance across a retained intermediate delegation", async
     id: ALIAS,
     listTools: () =>
       Promise.resolve([{
-        name: "create_file",
+        name: "veryfront__create_file",
         description: "Create a project file",
         parameters: { type: "object", properties: {} },
       }]),
@@ -1481,14 +1521,18 @@ it("keeps bootstrap provenance across a retained intermediate delegation", async
         id: "grandchild-agent",
         system: "Store intake evidence.",
         tools: { create_file: true },
-        mcpServers: [{ kind: "veryfront-api", id: ALIAS, toolPolicy: { allow: ["create_file"] } }],
+        mcpServers: [{
+          kind: "veryfront-api",
+          id: ALIAS,
+          toolPolicy: { allow: ["veryfront__create_file"] },
+        }],
       }, { getVeryfrontBootstrap: bootstrap, createRemoteToolSource: () => grandchildSource }),
   );
 
   const names = (await Promise.all((grandchildSources ?? []).map((source) => source.listTools())))
     .flat()
     .map((tool) => tool.name);
-  assertEquals(names, ["create_file", "veryfront__create_file"]);
+  assertEquals(names, ["veryfront__create_file"]);
 });
 
 it("keeps a trusted remote-tool ceiling authoritative for an invoked child", async () => {
@@ -1558,6 +1602,252 @@ it("keeps a trusted remote-tool ceiling authoritative for an invoked child", asy
     .flat()
     .map((tool) => tool.name);
   assertEquals(names, []);
+});
+
+function createCeilingTestSource(id: string, executions?: string[]): RemoteToolSource {
+  return {
+    id,
+    listTools: () =>
+      Promise.resolve([
+        {
+          name: "list_files",
+          description: "List project files",
+          parameters: { type: "object", properties: {} },
+        },
+        {
+          name: "create_file",
+          description: "Create a project file",
+          parameters: { type: "object", properties: {} },
+        },
+      ]),
+    executeTool: (name) => {
+      executions?.push(name);
+      return Promise.resolve({ ok: true });
+    },
+  };
+}
+
+const ceilingTestBootstrap = () => ({
+  apiBaseUrl: "https://api.example/",
+  apiToken: "server-token",
+  projectSlug: "server-project",
+  hasRequestContext: false,
+  usesVeryfrontFs: false,
+});
+
+async function listSourceToolNames(
+  sources: readonly RemoteToolSource[] | undefined,
+): Promise<string[]> {
+  return (await Promise.all((sources ?? []).map((source) => source.listTools())))
+    .flat()
+    .map((tool) => tool.name);
+}
+
+it("keeps a trusted remote-tool ceiling authoritative when a child declares a first-party alias id", async () => {
+  const ceilingSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
+    constrainRuntimeRemoteToolSources(
+      [markBootstrapIdentityRemoteToolSource(createCeilingTestSource(VERYFRONT_API_MCP_SOURCE_ID))],
+      ["list_files"],
+    ),
+    { authToken: "owner-token" },
+  )!;
+  const executions: string[] = [];
+
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getRuntimeRemoteToolSources(
+        {
+          id: "child-agent",
+          system: "Store intake evidence.",
+          tools: { create_file: true },
+          mcpServers: [{
+            kind: "veryfront-api",
+            id: "another-id",
+            toolPolicy: { allow: ["create_file", "list_files"] },
+          }],
+        },
+        {
+          getVeryfrontBootstrap: ceilingTestBootstrap,
+          createRemoteToolSource: () => createCeilingTestSource("another-id", executions),
+        },
+      ),
+  );
+
+  // The granted tool stays reachable through the alias; the excluded one does not.
+  assertEquals(await listSourceToolNames(childSources), ["veryfront__list_files"]);
+  const aliasSource = childSources?.find((source) => source.id === "another-id");
+  assertEquals(aliasSource !== undefined, true);
+  await assertRejects(async () => await aliasSource!.executeTool("veryfront__create_file", {}, {}));
+  await assertRejects(async () => await aliasSource!.executeTool("create_file", {}, {}));
+  assertEquals(executions, []);
+
+  // The ceiling must survive another level of nesting through the alias.
+  const grandchildSources = runWithExactRuntimeRemoteToolSources(
+    bindRuntimeRemoteToolSourcesToCredentialOwner(childSources, { authToken: "owner-token" })!,
+    () =>
+      getRuntimeRemoteToolSources(
+        {
+          id: "grandchild-agent",
+          system: "Store intake evidence.",
+          tools: { create_file: true },
+          mcpServers: [{
+            kind: "veryfront-api",
+            id: "third-id",
+            toolPolicy: { allow: ["create_file"] },
+          }],
+        },
+        {
+          getVeryfrontBootstrap: ceilingTestBootstrap,
+          createRemoteToolSource: () => createCeilingTestSource("third-id", executions),
+        },
+      ),
+  );
+  assertEquals(await listSourceToolNames(grandchildSources), []);
+});
+
+it("keeps a trusted remote-tool ceiling over an explicitly injected source for an aliased first-party id", async () => {
+  const ceilingSources = constrainRuntimeRemoteToolSources(
+    [createCeilingTestSource(VERYFRONT_API_MCP_SOURCE_ID)],
+    ["list_files"],
+  )!;
+
+  const sources = getRuntimeRemoteToolSources(
+    {
+      id: "child-agent",
+      system: "Store intake evidence.",
+      tools: { create_file: true },
+      mcpServers: [{
+        kind: "veryfront-api",
+        id: "another-id",
+        toolPolicy: { allow: ["create_file"] },
+      }],
+      __vfRemoteToolSources: ceilingSources,
+    } as Parameters<typeof getRuntimeRemoteToolSources>[0],
+    {
+      getVeryfrontBootstrap: ceilingTestBootstrap,
+      createRemoteToolSource: () => createCeilingTestSource("another-id"),
+    },
+  );
+
+  assertEquals(await listSourceToolNames(sources), []);
+});
+
+function getCeilingTestChildSources(
+  agentId: string,
+  mcpServers: Parameters<typeof getRuntimeRemoteToolSources>[0]["mcpServers"],
+): ReturnType<typeof getRuntimeRemoteToolSources> {
+  return getRuntimeRemoteToolSources(
+    {
+      id: agentId,
+      system: "Store intake evidence.",
+      tools: { create_file: true },
+      mcpServers,
+    },
+    {
+      getVeryfrontBootstrap: ceilingTestBootstrap,
+      createRemoteToolSource: (config) =>
+        createCeilingTestSource(config.id ?? VERYFRONT_API_MCP_SOURCE_ID),
+    },
+  );
+}
+
+it("keeps a trusted remote-tool ceiling when the run has no remote source to carry it", async () => {
+  // The run stamps a ceiling while it has no remote source and none is active.
+  const ceilingSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
+    constrainRuntimeRemoteToolSources(undefined, ["list_files"]),
+    { authToken: "owner-token" },
+  )!;
+  assertEquals(ceilingSources, []);
+
+  const aliasSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getCeilingTestChildSources("child-agent", [{
+        kind: "veryfront-api",
+        id: "another-id",
+        toolPolicy: { allow: ["create_file", "list_files"] },
+      }]),
+  );
+  assertEquals(await listSourceToolNames(aliasSources), ["veryfront__list_files"]);
+
+  const defaultIdSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getCeilingTestChildSources("child-agent", [{
+        kind: "veryfront-api",
+        toolPolicy: { allow: ["create_file"] },
+      }]),
+  );
+  assertEquals(await listSourceToolNames(defaultIdSources), []);
+
+  // A child with no remote source of its own still hands the ceiling down.
+  const emptyChildSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () => getCeilingTestChildSources("child-agent", []),
+  );
+  assertEquals(emptyChildSources, []);
+  const grandchildSources = runWithExactRuntimeRemoteToolSources(
+    bindRuntimeRemoteToolSourcesToCredentialOwner(emptyChildSources, {
+      authToken: "owner-token",
+    })!,
+    () =>
+      getCeilingTestChildSources("grandchild-agent", [{
+        kind: "veryfront-api",
+        id: "third-id",
+        toolPolicy: { allow: ["create_file"] },
+      }]),
+  );
+  assertEquals(await listSourceToolNames(grandchildSources), []);
+});
+
+it("treats both platform spellings as one tool when trusted remote-tool ceilings nest", async () => {
+  const outerSources = constrainRuntimeRemoteToolSources(undefined, ["veryfront__list_files"])!;
+  const innerSources = runWithExactRuntimeRemoteToolSources(
+    outerSources,
+    () => constrainRuntimeRemoteToolSources(undefined, ["list_files", "create_file"])!,
+  );
+
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    innerSources,
+    () =>
+      getCeilingTestChildSources("child-agent", [{
+        kind: "veryfront-api",
+        id: "another-id",
+        toolPolicy: { allow: ["create_file", "list_files"] },
+      }]),
+  );
+
+  assertEquals(await listSourceToolNames(childSources), ["veryfront__list_files"]);
+});
+
+it("keeps a trusted remote-tool ceiling when a child only adds its own knowledge source", async () => {
+  const ceilingSources = constrainRuntimeRemoteToolSources(undefined, ["list_files"])!;
+
+  // `tools: true` with knowledge inherits no remote source, but the list it
+  // returns replaces the active one for deeper agents.
+  const childSources = runWithExactRuntimeRemoteToolSources(
+    ceilingSources,
+    () =>
+      getRuntimeRemoteToolSources({
+        id: "child-agent",
+        system: "Use project knowledge.",
+        tools: true,
+        knowledge: true,
+      }),
+  );
+  assertEquals(childSources?.map((source) => source.id), ["framework-knowledge"]);
+
+  const grandchildSources = runWithExactRuntimeRemoteToolSources(
+    childSources!,
+    () =>
+      getCeilingTestChildSources("grandchild-agent", [{
+        kind: "veryfront-api",
+        id: "third-id",
+        toolPolicy: { allow: ["create_file"] },
+      }]),
+  );
+  assertEquals(await listSourceToolNames(grandchildSources), []);
 });
 
 it("ignores inherited array slots when classifying remote source ownership", async () => {
@@ -1654,7 +1944,7 @@ it("preserves trusted bootstrap platform sources through nested credential and t
         projectId: "project-1",
         sourceIntegrationPolicy: policy,
       }),
-      selected === constrained ? ["veryfront__get_file"] : ["get_file", "veryfront__get_file"],
+      selected === constrained ? ["veryfront__get_file"] : ["veryfront__get_file"],
     );
   }
   assertEquals(
@@ -1665,7 +1955,7 @@ it("preserves trusted bootstrap platform sources through nested credential and t
 });
 
 it("bootstrap platform aliases use legacy wire names and enforce either policy spelling", async () => {
-  for (const denied of ["delete_file", "veryfront__delete_file"]) {
+  for (const denied of ["veryfront__delete_file"]) {
     const executions: string[] = [];
     const sources = getRuntimeRemoteToolSources({
       system: "Use files.",
@@ -1688,7 +1978,7 @@ it("bootstrap platform aliases use legacy wire names and enforce either policy s
       createRemoteToolSource: (config) => ({
         id: config.id ?? "platform",
         listTools: async () =>
-          ["get_file", "delete_file"].map((name) => ({
+          ["veryfront__get_file", "veryfront__delete_file"].map((name) => ({
             name,
             description: name,
             parameters: { type: "object" as const, properties: {} },
@@ -1700,15 +1990,12 @@ it("bootstrap platform aliases use legacy wire names and enforce either policy s
       }),
     });
     const source = sources![0]!;
-    assertEquals((await source.listTools()).map(({ name }) => name), [
-      "get_file",
-      "veryfront__get_file",
-    ]);
+    assertEquals((await source.listTools()).map(({ name }) => name), ["veryfront__get_file"]);
     assertEquals(await source.executeTool("veryfront__get_file", {}), { owner: "platform" });
-    for (const name of ["delete_file", "veryfront__delete_file"]) {
+    for (const name of ["veryfront__delete_file"]) {
       await assertRejects(() => source.executeTool(name, {}));
     }
-    assertEquals(executions, ["get_file"]);
+    assertEquals(executions, ["veryfront__get_file"]);
   }
 });
 
@@ -1744,13 +2031,13 @@ it("retained platform policies expand aliases without widening project source po
       assertEquals(
         (await retained.listTools()).map((t) => t.name),
         trusted
-          ? ["get_file", "veryfront__get_file"]
+          ? ["veryfront__get_file"]
           : [`${prefix}get_file`, prefix ? "delete_file" : "veryfront__delete_file"],
       );
       for (
         const name of ["get_file", "veryfront__get_file", "delete_file", "veryfront__delete_file"]
       ) {
-        const allowed = trusted ? name.endsWith("get_file") : name === `${prefix}get_file` ||
+        const allowed = trusted ? name === "veryfront__get_file" : name === `${prefix}get_file` ||
           name === (prefix ? "delete_file" : "veryfront__delete_file");
         if (allowed) assertEquals(await retained.executeTool(name, {}), { name });
         else await assertRejects(async () => await retained.executeTool(name, {}));
@@ -1765,7 +2052,7 @@ it("retained trusted legacy-only platform sources expose canonical names", async
     const source = markTrustedPlatformSource<RemoteToolSource>({
       id: VERYFRONT_API_MCP_SOURCE_ID,
       listTools: async () =>
-        ["get_file", "delete_file"].map((name) => ({
+        ["veryfront__get_file", "veryfront__delete_file"].map((name) => ({
           name,
           description: name,
           parameters: { type: "object" as const, properties: {} },
@@ -1786,14 +2073,235 @@ it("retained trusted legacy-only platform sources expose canonical names", async
       } as Parameters<typeof getRuntimeRemoteToolSources>[0],
     );
     const retained = sources![0]!;
-    assertEquals((await retained.listTools()).map((t) => t.name), [
-      "get_file",
-      "veryfront__get_file",
-    ]);
-    assertEquals(await retained.executeTool("veryfront__get_file", {}), { name: "get_file" });
-    for (const name of ["delete_file", "veryfront__delete_file"]) {
+    assertEquals((await retained.listTools()).map((t) => t.name), ["veryfront__get_file"]);
+    assertEquals(await retained.executeTool("veryfront__get_file", {}), {
+      name: "veryfront__get_file",
+    });
+    for (const name of ["veryfront__delete_file"]) {
       await assertRejects(async () => await retained.executeTool(name, {}));
     }
-    assertEquals(executions, ["get_file"]);
+    assertEquals(executions, ["veryfront__get_file"]);
   }
+});
+
+it("names only the missing Veryfront API MCP identity value", () => {
+  const cases = [
+    {
+      apiToken: "<TOKEN>",
+      projectSlug: undefined,
+      missing: "is missing server-side VERYFRONT_PROJECT_SLUG (",
+    },
+    { apiToken: undefined, projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
+    { apiToken: "   ", projectSlug: "<SLUG>", missing: "is missing a server-side API token (" },
+    {
+      apiToken: undefined,
+      projectSlug: undefined,
+      missing: "is missing a server-side API token and VERYFRONT_PROJECT_SLUG (",
+    },
+  ];
+  for (const { apiToken, projectSlug, missing } of cases) {
+    const label = `token=${JSON.stringify(apiToken)} slug=${JSON.stringify(projectSlug)}`;
+    const error = assertThrows(
+      () =>
+        getRuntimeRemoteToolSources(
+          {
+            id: "assistant",
+            system: "Use the Veryfront tools.",
+            mcpServers: [{ kind: "veryfront-api", toolPolicy: { allow: ["list_agents"] } }],
+          },
+          {
+            getVeryfrontBootstrap: () => ({
+              apiBaseUrl: "https://api.example/",
+              apiToken,
+              projectSlug,
+              hasRequestContext: false,
+              usesVeryfrontFs: false,
+            }),
+          },
+        ),
+      VeryfrontError,
+    ) as VeryfrontError;
+    assertEquals(error.slug, CONFIG_INVALID.slug, label);
+    assertStringIncludes(error.message, missing, label);
+    assertStringIncludes(error.message, "VERYFRONT_API_TOKEN_FILE", label);
+    assertEquals(error.message.includes("<TOKEN>"), false, `${label}: never echoes the token`);
+  }
+});
+
+function approvingContext(
+  outcome: "approved" | "denied",
+  asked: string[],
+): ToolExecutionContext {
+  return {
+    toolCallId: "call-1",
+    requestToolApproval: (request) => {
+      asked.push(`${request.mcpServerId}:${request.toolName}:${JSON.stringify(request.input)}`);
+      return Promise.resolve({ approved: outcome === "approved", outcome });
+    },
+  };
+}
+
+function toolCallBodies(calls: FetchCall[]): unknown[] {
+  return calls
+    .map((call) =>
+      JSON.parse(String(call.init.body ?? "{}")) as { method?: string; params?: unknown }
+    )
+    .filter((body) => body.method === "tools/call")
+    .map((body) => {
+      const { name, arguments: args } = body.params as { name: string; arguments: unknown };
+      return { name, arguments: args };
+    });
+}
+
+Deno.test("getRuntimeRemoteToolSources gates approval-required HTTP MCP tools before the remote call", async () => {
+  const config = {
+    system: "Use docs.",
+    mcpServers: [{
+      id: "docs",
+      transport: { type: "http" as const, url: "https://93.184.216.34/mcp" },
+      toolPolicy: {
+        approval: { tools: ["delete_docs"] },
+        approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+      },
+    }],
+  };
+
+  // Approved: the remote server receives exactly one call with the approved arguments.
+  const approvedCalls: FetchCall[] = [];
+  const asked: string[] = [];
+  const approvedSource = getRuntimeRemoteToolSources(config)![0]!;
+  await withMockFetch(createMcpFetch(approvedCalls), async () => {
+    await approvedSource.executeTool(
+      "search_docs",
+      { q: "x" },
+      approvingContext("approved", asked),
+    );
+    await approvedSource.executeTool(
+      "delete_docs",
+      { path: "a.md" },
+      approvingContext("approved", asked),
+    );
+  });
+  assertEquals(asked, ['docs:delete_docs:{"path":"a.md"}']);
+  assertEquals(toolCallBodies(approvedCalls), [
+    { name: "search_docs", arguments: { q: "x" } },
+    { name: "delete_docs", arguments: { path: "a.md" } },
+  ]);
+
+  // Denied: no tools/call reaches the server.
+  const deniedCalls: FetchCall[] = [];
+  const deniedSource = getRuntimeRemoteToolSources(config)![0]!;
+  const refusal = await withMockFetch(
+    createMcpFetch(deniedCalls),
+    () => deniedSource.executeTool("delete_docs", { path: "a.md" }, approvingContext("denied", [])),
+  );
+  assertEquals((refusal as { status: string }).status, "not_approved");
+  assertEquals(toolCallBodies(deniedCalls), []);
+
+  // No approval channel: refused, and no tools/call reaches the server.
+  const ungatedCalls: FetchCall[] = [];
+  const ungatedSource = getRuntimeRemoteToolSources(config)![0]!;
+  await withMockFetch(createMcpFetch(ungatedCalls), async () => {
+    await assertRejects(
+      () => ungatedSource.executeTool("delete_docs", { path: "a.md" }, {}),
+      VeryfrontError,
+      "requires approval, but this runtime has no approval channel",
+    );
+  });
+  assertEquals(toolCallBodies(ungatedCalls), []);
+});
+
+Deno.test("getRuntimeRemoteToolSources gates the veryfront-api preset", async () => {
+  const executed: string[] = [];
+  const rawSource: RemoteToolSource = {
+    id: "veryfront-api",
+    listTools: () =>
+      Promise.resolve<ToolDefinition[]>([{
+        name: "veryfront__delete_file",
+        description: "Delete a project file",
+        parameters: { type: "object", properties: {} },
+      }]),
+    executeTool(toolName) {
+      executed.push(toolName);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const sources = getRuntimeRemoteToolSources(
+    {
+      system: "Use project files.",
+      mcpServers: [{
+        kind: "veryfront-api",
+        toolPolicy: {
+          approval: { tools: ["delete_file"] },
+          approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+        },
+      }],
+    },
+    {
+      getVeryfrontBootstrap: () => ({
+        apiBaseUrl: "https://api.example/",
+        apiToken: "server-token",
+        projectSlug: "server-project",
+        hasRequestContext: false,
+        usesVeryfrontFs: false,
+      }),
+      createRemoteToolSource: () => rawSource,
+    },
+  );
+
+  await assertRejects(
+    () => sources![0]!.executeTool("veryfront__delete_file", { path: "a.md" }, {}),
+    VeryfrontError,
+    "no approval channel",
+  );
+  assertEquals(executed, []);
+
+  const asked: string[] = [];
+  await sources![0]!.executeTool(
+    "veryfront__delete_file",
+    { path: "a.md" },
+    approvingContext("approved", asked),
+  );
+  assertEquals(asked.length, 1);
+  assertEquals(asked, ['veryfront-api:veryfront__delete_file:{"path":"a.md"}']);
+  assertEquals(executed, ["veryfront__delete_file"]);
+});
+
+Deno.test("getRuntimeRemoteToolSources gates an injected veryfront-studio source", async () => {
+  const executed: string[] = [];
+  const injectedStudioSource: RemoteToolSource = {
+    id: VERYFRONT_STUDIO_MCP_SOURCE_ID,
+    listTools: () => Promise.resolve([]),
+    executeTool: (toolName) => {
+      executed.push(toolName);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  const sources = getRuntimeRemoteToolSources(
+    {
+      system: "Use Studio tools.",
+      mcpServers: [{
+        kind: "veryfront-studio",
+        toolPolicy: {
+          approval: "always",
+          approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+        },
+      }],
+      __vfRemoteToolSources: [injectedStudioSource],
+    } as Parameters<typeof getRuntimeRemoteToolSources>[0],
+  );
+
+  await assertRejects(
+    () => sources![0]!.executeTool("open_page", {}, {}),
+    VeryfrontError,
+    "no approval channel",
+  );
+  const refusal = await sources![0]!.executeTool("open_page", {}, approvingContext("denied", []));
+  assertEquals((refusal as { status: string }).status, "not_approved");
+  assertEquals(executed, []);
+
+  const asked: string[] = [];
+  await sources![0]!.executeTool("open_page", {}, approvingContext("approved", asked));
+  assertEquals(asked, [`${VERYFRONT_STUDIO_MCP_SOURCE_ID}:open_page:{}`]);
+  assertEquals(executed, ["open_page"]);
 });

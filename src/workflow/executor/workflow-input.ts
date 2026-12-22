@@ -8,7 +8,7 @@ import type { WorkflowDefinition } from "../types.ts";
 /**
  * Parse submitted input against the declared inputSchema. Invalid input fails
  * before building or executing steps, with INPUT_VALIDATION_FAILED and the validation
- * errors in `context.errors` (veryfront/veryfront-issue-inbox#2091).
+ * errors in `context.errors`.
  */
 export function parseWorkflowInput(workflow: WorkflowDefinition, input: unknown): unknown {
   if (!workflow.inputSchema) return input;

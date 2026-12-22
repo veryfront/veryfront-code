@@ -31,6 +31,26 @@
  * const history = await client.dependencies.getHistory({ branch: "main" });
  * console.log(history.entries.length);
  * ```
+ *
+ * @example Read the files an environment serves
+ * ```ts
+ * import { VeryfrontApiClient } from "veryfront/platform";
+ *
+ * const client = new VeryfrontApiClient({
+ *   apiBaseUrl: "https://api.veryfront.com",
+ *   apiToken: "<API_KEY>",
+ *   projectSlug: "<PROJECT_SLUG>",
+ * });
+ *
+ * const files = await client.listAllEnvironmentFiles("production");
+ * console.log(files.map((file) => file.path));
+ *
+ * const page = await client.getEnvironmentFile("production", "app/page.tsx");
+ * console.log(page.release_version);
+ *
+ * const lookup = await client.lookupProjectByDomain("www.example.com");
+ * console.log(lookup?.project_slug, lookup?.environment?.name);
+ * ```
  */
 
 // Adapters
@@ -110,6 +130,16 @@ export { isDeno } from "./compat/runtime.ts";
 
 // Adapters: filesystem
 export { createFSAdapter, VeryfrontFSAdapter } from "./adapters/fs/index.ts";
+// The served-revision contract `veryfront up` checks against Preview.
+export {
+  computeSourceSnapshotHeaderValue,
+  type SourceSnapshotFile,
+} from "./adapters/fs/veryfront/adapter.ts";
+export {
+  formatSourceSnapshotHeaderValue,
+  SOURCE_SNAPSHOT_ALGORITHM,
+  SOURCE_SNAPSHOT_HEADER,
+} from "./adapters/fs/veryfront/source-snapshot-header.ts";
 export { enhanceAdapterWithFS, isExtendedFSAdapter } from "./adapters/fs/index.ts";
 
 // Adapters: API client
@@ -119,7 +149,13 @@ export {
   type DependencyResolution,
   type DependencySkipReason,
   type GetDependencyHistoryInput,
+  type GetStyleArtifactInput,
   type ResolveDependenciesInput,
+  type StartStyleArtifactBuildInput,
+  type StyleArtifact,
+  type StyleArtifactSelector,
+  type UpdateStyleArtifactInput,
   VeryfrontApiClient,
   type VeryfrontApiDependencies,
+  type VeryfrontApiStyleArtifacts,
 } from "./adapters/veryfront-api-client/index.ts";

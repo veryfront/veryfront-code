@@ -120,6 +120,25 @@ function getDataRecord(event: AgUiRuntimeStreamEvent): Record<string, unknown> |
   return isRecord(event.data) ? event.data : undefined;
 }
 
+/**
+ * The source a `data-source-url` or `data-source-document` event lists, as the AG-UI
+ * encoder lists it in its `UrlCited` or `DocumentCited` frame: the url or media type is
+ * required and stands in for a missing source id. The chat message then shows the source
+ * it numbers, on either path.
+ */
+function toDataSourceChunk(event: AgUiRuntimeStreamEvent): ChatStreamEvent | null {
+  if (event.type !== "data-source-url" && event.type !== "data-source-document") return null;
+  const data = getDataRecord(event);
+  if (!data) return null;
+  const type = event.type === "data-source-url" ? "source-url" : "source-document";
+  const required = type === "source-url" ? data.url : data.mediaType;
+  if (typeof required !== "string" || required.length === 0) return null;
+  const sourceId = typeof data.sourceId === "string" && data.sourceId.length > 0
+    ? data.sourceId
+    : required;
+  return toRenderableCustomChunk({ ...data, type, sourceId });
+}
+
 function getToolInput(event: AgUiRuntimeStreamEvent): Record<string, unknown> {
   return parseToolInputObject(event.input);
 }
@@ -532,8 +551,29 @@ export function createAgUiRuntimeChatStreamEncoder(
             type: "tool-output-available",
             toolCallId,
             output: event.output,
+            ...(event.preliminary === true ? { preliminary: true } : {}),
             ...(providerExecuted !== undefined ? { providerExecuted } : {}),
           });
+          return events;
+        }
+        case "tool-input-error": {
+          ensureStepStarted(events);
+          const toolCallId = getStringField(event, "toolCallId");
+          if (!toolCallId) return events;
+          const toolPart = toolParts.get(toolCallId);
+          events.push({
+            type: "tool-input-error",
+            toolCallId,
+            toolName: getStringField(event, "toolName") ?? toolPart?.toolName ?? "unknown",
+            input: event.input !== undefined ? getToolInput(event) : toolPart?.input ?? {},
+            errorText: getStringField(event, "errorText") ?? "Tool input failed",
+          });
+          return events;
+        }
+        case "tool-output-denied": {
+          ensureStepStarted(events);
+          const toolCallId = getStringField(event, "toolCallId");
+          if (toolCallId) events.push({ type: "tool-output-denied", toolCallId });
           return events;
         }
         case "tool-output-error": {
@@ -590,7 +630,8 @@ export function createAgUiRuntimeChatStreamEncoder(
           return events;
         }
         default: {
-          const renderableCustomChunk = toRenderableCustomChunk(event);
+          const renderableCustomChunk = toRenderableCustomChunk(event) ??
+            toDataSourceChunk(event);
           if (renderableCustomChunk) {
             events.push(renderableCustomChunk);
             return events;

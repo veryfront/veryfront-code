@@ -259,7 +259,7 @@ describe("server/handlers/request/module/module.handler", () => {
     it("serves the endpoints once the host grants execution", async () => {
       // The granted counterpart to the fail-closed test above. A handler that
       // denies every shared runtime unconditionally, which is what this surface
-      // did before veryfront-issue-inbox#366, passes that test and fails this
+      // once did, passes that test and fails this
       // one. Without the pair, the two are indistinguishable.
       const handler = new ModuleHandler();
       setRendererInitializer(createInitializer({

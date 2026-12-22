@@ -8,6 +8,10 @@ import {
   retryWithBackoff,
 } from "#veryfront/errors";
 import { computeHash } from "#veryfront/utils";
+import {
+  type AgentServiceClientCredentials,
+  createClientCredentialsFetch,
+} from "./registration-credentials.ts";
 
 /** Public API contract for agent service registration mode. */
 export type AgentServiceRegistrationMode = "auto" | "enabled" | "disabled";
@@ -15,9 +19,14 @@ export type AgentServiceRegistrationMode = "auto" | "enabled" | "disabled";
 export type AgentServiceRegistrationConfig = {
   VERYFRONT_API_URL: string;
   VERYFRONT_API_TOKEN?: string;
+  /** The token file selector, when set: `VERYFRONT_API_KEY` is then not read. */
+  VERYFRONT_API_TOKEN_FILE?: string;
   VERYFRONT_PROJECT_ID?: string;
   VERYFRONT_AGENT_SERVICE_URL?: string;
   VERYFRONT_AGENT_SERVICE_KEY?: string;
+  /** With the secret: the service obtains and renews its own registration token. */
+  VERYFRONT_AGENT_SERVICE_CLIENT_ID?: string;
+  VERYFRONT_AGENT_SERVICE_CLIENT_SECRET?: string;
   VERYFRONT_AGENT_SERVICE_REGISTRATION: AgentServiceRegistrationMode;
   VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: number;
   VERYFRONT_AGENT_SERVICE_REGION?: string;
@@ -28,7 +37,10 @@ export type AgentServiceRegistrationConfig = {
 /** Input payload for resolved agent service registration. */
 export type ResolvedAgentServiceRegistrationInput = {
   apiUrl: string;
-  authToken: string;
+  /** Fixed bearer token. Set unless `clientCredentials` is. */
+  authToken?: string;
+  /** Credentials for a token the service renews itself. They win over `authToken`. */
+  clientCredentials?: AgentServiceClientCredentials;
   serviceName: string;
   serviceKey: string;
   scopeKind: "global" | "project";
@@ -40,6 +52,13 @@ export type ResolvedAgentServiceRegistrationInput = {
   runtime?: string;
   region?: string;
   heartbeatIntervalMs: number;
+  /**
+   * The service key belongs to this instance alone, because it was derived from
+   * the instance's own identity. Only then may a stopping instance remove the
+   * registration: a configured key, or one derived without an instance
+   * identity, can be shared with an instance that is still running.
+   */
+  instanceScopedKey?: boolean;
 };
 /** Public API contract for agent push runtime service rest. */
 export type AgentPushRuntimeServiceRest = {
@@ -67,6 +86,9 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   service_name: string;
   service_key: string;
   scope_kind: "global" | "project";
+  /** Project ID or slug of a project-scoped service. */
+  project_reference?: string;
+  /** @deprecated Use {@link RegisterAgentPushRuntimeServiceRequest.project_reference}. */
   project_id?: string;
   agent_id?: string;
   base_url: string;
@@ -74,7 +96,51 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   version?: string;
   runtime?: string;
   region?: string;
+  capabilities?: AgentServiceRegistrationCapabilities;
 };
+
+/**
+ * Registration capability a runtime advertises when it accepts the sealed
+ * `x-veryfront-delegated-user-token` ingress header and gives the grant only
+ * to its own API client. The control plane mints a delegated grant only for a
+ * runtime that advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY = "delegated_user_token";
+
+/**
+ * Registration capability a runtime advertises when its delegated tools wait
+ * on the person's approval card (`user_agent_create`) and never take chat
+ * text as an approval. The control plane mints the write and approval
+ * capabilities of a delegated grant only for a runtime that advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY = "delegated_user_approvals";
+
+/**
+ * Registration capability a runtime advertises when it keeps a per-run DPoP
+ * key (RFC 9449) next to the delegated grant, proves it on every renewal and
+ * sends a grant bound to it (`cnf.jkt`) only as `Authorization: DPoP` with a
+ * fresh proof. The control plane binds a delegated grant only for a runtime
+ * that advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY = "delegated_user_dpop";
+
+/**
+ * Capabilities a runtime advertises to the control plane at registration.
+ * `delegated_user_approvals` and `delegated_user_dpop` are optional so a
+ * token-only registration stays valid; this runtime advertises all three.
+ */
+export type AgentServiceRegistrationCapabilities = {
+  [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
+  [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]?: true;
+  [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]?: true;
+};
+
+const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistrationCapabilities> =
+  Object.freeze({
+    [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const,
+    [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true as const,
+    [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: true as const,
+  });
 
 function agentServiceRegistrationMode(
   v: SchemaValidator,
@@ -92,9 +158,12 @@ export const agentServiceRegistrationConfigSchema = lazySchema(
     v.object({
       VERYFRONT_API_URL: v.string().url(),
       VERYFRONT_API_TOKEN: v.string().min(1).optional(),
+      VERYFRONT_API_TOKEN_FILE: v.string().optional(),
       VERYFRONT_PROJECT_ID: v.string().min(1).optional(),
       VERYFRONT_AGENT_SERVICE_URL: v.string().url().optional(),
       VERYFRONT_AGENT_SERVICE_KEY: v.string().min(1).max(128).optional(),
+      VERYFRONT_AGENT_SERVICE_CLIENT_ID: v.string().min(1).optional(),
+      VERYFRONT_AGENT_SERVICE_CLIENT_SECRET: v.string().min(1).optional(),
       VERYFRONT_AGENT_SERVICE_REGISTRATION: agentServiceRegistrationMode(v),
       VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: v.number().positive(),
       VERYFRONT_AGENT_SERVICE_REGION: v.string().min(1).max(128).optional(),
@@ -110,7 +179,11 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
   defineSchema<ResolvedAgentServiceRegistrationInput>((v) =>
     v.object({
       apiUrl: v.string().url(),
-      authToken: v.string().min(1),
+      authToken: v.string().min(1).optional(),
+      clientCredentials: v.object({
+        clientId: v.string().min(1),
+        clientSecret: v.string().min(1),
+      }).optional(),
       serviceName: v.string().min(1).max(128),
       serviceKey: v.string().min(1).max(128),
       scopeKind: v.enum(["global", "project"] as const),
@@ -122,6 +195,7 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
       runtime: v.string().min(1).max(128).optional(),
       region: v.string().min(1).max(128).optional(),
       heartbeatIntervalMs: v.number().positive(),
+      instanceScopedKey: v.boolean().optional(),
     })
   ),
 );
@@ -165,6 +239,7 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       service_name: v.string().min(1).max(128),
       service_key: v.string().min(1).max(128),
       scope_kind: v.enum(["global", "project"] as const),
+      project_reference: v.string().optional(),
       project_id: v.string().optional(),
       agent_id: v.string().optional(),
       base_url: v.string().url(),
@@ -172,6 +247,11 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       version: v.string().optional(),
       runtime: v.string().optional(),
       region: v.string().optional(),
+      capabilities: v.object({
+        [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
+        [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
+        [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: v.literal(true).optional(),
+      }).optional(),
     })
   ),
 );
@@ -198,6 +278,13 @@ export type AgentServiceRegistrationLifecycle = {
   service: AgentPushRuntimeServiceRest;
   heartbeat: () => Promise<void>;
   stop: () => void;
+  /**
+   * Stops like {@link AgentServiceRegistrationLifecycle.stop}, then removes the
+   * registration so the control plane stops counting this service at once. Best
+   * effort and bounded: it never rejects, and a control plane without the
+   * deregistration route lets the registration age out as before.
+   */
+  deregister: () => Promise<void>;
 };
 
 /** Options accepted by create agent service registration lifecycle. */
@@ -210,7 +297,7 @@ export type CreateAgentServiceRegistrationLifecycleOptions =
 
 function normalizeBaseUrl(value: string): string {
   const url = new URL(value);
-  url.pathname = url.pathname.replace(/\/+$/, "");
+  url.pathname = url.pathname.replace(/(?<!\/)\/+$/, "");
   url.search = "";
   url.hash = "";
   return url.toString().replace(/\/$/, "");
@@ -231,6 +318,16 @@ function getHeartbeatEndpoint(apiUrl: string, serviceId: string): string {
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+function getDeregistrationEndpoint(apiUrl: string, serviceId: string): string {
+  return new URL(`/agent-runtimes/push-services/${serviceId}`, apiUrl).toString();
+}
+
+/**
+ * Time allowed for the one deregistration attempt. Shutdown waits on it, so it
+ * stays well inside a pod's termination grace period.
+ */
+const DEREGISTRATION_TIMEOUT_MS = 3_000;
 
 /** Total heartbeat attempts for one tick, including the first. */
 const HEARTBEAT_MAX_ATTEMPTS = 3;
@@ -297,16 +394,38 @@ async function stableServiceKey(input: {
   return `${input.serviceName}:${hash}`.slice(0, 128);
 }
 
-function requireExplicitRegistrationValue(
-  value: string | undefined,
-  envName: string,
-): string {
+function requireExplicitRegistrationValue(value: string | undefined, detail: string): string {
   if (!value) {
-    throw CONFIG_INVALID.create({
-      detail: `${envName} is required when VERYFRONT_AGENT_SERVICE_REGISTRATION=enabled`,
-    });
+    throw CONFIG_INVALID.create({ detail });
   }
   return value;
+}
+
+/**
+ * The credential slot is `VERYFRONT_API_TOKEN`, but the name operators set is
+ * `VERYFRONT_API_KEY`, so the error names that one. A token file selector
+ * stops the key from being read, so then the error says to unset it first.
+ */
+function missingRegistrationCredential(config: AgentServiceRegistrationConfig): string {
+  const lead = "Agent service registration is enabled but no credential is set: ";
+  return config.VERYFRONT_API_TOKEN_FILE === undefined
+    ? `${lead}set VERYFRONT_API_KEY to an API key.`
+    : `${lead}VERYFRONT_API_TOKEN_FILE is set, so VERYFRONT_API_KEY is not read. Unset VERYFRONT_API_TOKEN_FILE and set VERYFRONT_API_KEY to an API key.`;
+}
+
+function resolveClientCredentials(
+  config: AgentServiceRegistrationConfig,
+): AgentServiceClientCredentials | undefined {
+  const clientId = config.VERYFRONT_AGENT_SERVICE_CLIENT_ID;
+  const clientSecret = config.VERYFRONT_AGENT_SERVICE_CLIENT_SECRET;
+  if (!clientId && !clientSecret) return undefined;
+  if (!clientId || !clientSecret) {
+    throw CONFIG_INVALID.create({
+      detail:
+        "VERYFRONT_AGENT_SERVICE_CLIENT_ID and VERYFRONT_AGENT_SERVICE_CLIENT_SECRET must be set together",
+    });
+  }
+  return { clientId, clientSecret };
 }
 
 /** Input payload for resolve agent service registration. */
@@ -315,20 +434,26 @@ export async function resolveAgentServiceRegistrationInput(
 ): Promise<ResolvedAgentServiceRegistrationInput | null> {
   const config = agentServiceRegistrationConfigSchema.parse(options.config);
   const enabled = config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "enabled";
-  const token = enabled
-    ? requireExplicitRegistrationValue(config.VERYFRONT_API_TOKEN, "VERYFRONT_API_TOKEN")
+  const clientCredentials = config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "disabled"
+    ? undefined
+    : resolveClientCredentials(config);
+  const token = enabled && !clientCredentials
+    ? requireExplicitRegistrationValue(
+      config.VERYFRONT_API_TOKEN,
+      missingRegistrationCredential(config),
+    )
     : config.VERYFRONT_API_TOKEN;
   const serviceUrl = enabled
     ? requireExplicitRegistrationValue(
       config.VERYFRONT_AGENT_SERVICE_URL,
-      "VERYFRONT_AGENT_SERVICE_URL",
+      "VERYFRONT_AGENT_SERVICE_URL is required when VERYFRONT_AGENT_SERVICE_REGISTRATION=enabled",
     )
     : config.VERYFRONT_AGENT_SERVICE_URL;
 
   if (config.VERYFRONT_AGENT_SERVICE_REGISTRATION === "disabled") {
     return null;
   }
-  if (!token || !serviceUrl) {
+  if ((!token && !clientCredentials) || !serviceUrl) {
     return null;
   }
 
@@ -346,7 +471,7 @@ export async function resolveAgentServiceRegistrationInput(
 
   return resolvedAgentServiceRegistrationInputSchema.parse({
     apiUrl: config.VERYFRONT_API_URL,
-    authToken: token,
+    ...(clientCredentials ? { clientCredentials } : { authToken: token }),
     serviceName: options.serviceName,
     serviceKey,
     scopeKind,
@@ -358,6 +483,8 @@ export async function resolveAgentServiceRegistrationInput(
     runtime: options.runtime,
     region: config.VERYFRONT_AGENT_SERVICE_REGION,
     heartbeatIntervalMs: config.VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS,
+    instanceScopedKey: config.VERYFRONT_AGENT_SERVICE_KEY === undefined &&
+      podIdentity !== undefined,
   });
 }
 
@@ -390,10 +517,11 @@ async function readAgentPushRuntimeServiceResponse(
   return parsed.service;
 }
 
-function createHeaders(authToken: string): Headers {
+function createHeaders(authToken: string | undefined): Headers {
   const headers = new Headers();
   try {
-    headers.set("Authorization", `Bearer ${authToken}`);
+    // Absent with client credentials: their fetch sets the header.
+    if (authToken !== undefined) headers.set("Authorization", `Bearer ${authToken}`);
   } catch {
     // Header implementations may include the rejected credential in their error.
     throw CONFIG_INVALID.create({
@@ -411,13 +539,14 @@ function buildRegistrationRequest(
     service_name: input.serviceName,
     service_key: input.serviceKey,
     scope_kind: input.scopeKind,
-    project_id: input.projectId,
+    project_reference: input.projectId,
     agent_id: input.agentId,
     base_url: input.baseUrl,
     invoke_url: input.invokeUrl,
     version: input.version,
     runtime: input.runtime,
     region: input.region,
+    capabilities: AGENT_SERVICE_REGISTRATION_CAPABILITIES,
   });
 }
 
@@ -446,7 +575,7 @@ async function registerAgentPushRuntimeService(
 
 type HeartbeatRequest = {
   apiUrl: string;
-  authToken: string;
+  authToken?: string;
   serviceId: string;
   heartbeatIntervalMs: number;
 };
@@ -483,6 +612,37 @@ async function sendHeartbeatRequest(
   // mapping, so a failed body read is still retried, while a non-ok status
   // keeps its httpStatus and a schema mismatch stays permanent.
   return await readAgentPushRuntimeServiceResponse(response);
+}
+
+/**
+ * Remove the registration through the Veryfront API operation
+ * `deleteAgentPushRuntimeService` (`DELETE /agent-runtimes/push-services/{service_id}`).
+ * A 404 counts as removed: the control plane no longer holds the registration.
+ */
+async function deregisterAgentPushRuntimeService(
+  input: Pick<HeartbeatRequest, "apiUrl" | "authToken" | "serviceId">,
+  fetchImpl: typeof globalThis.fetch,
+  abortSignal?: AbortSignal,
+): Promise<void> {
+  const headers = createHeaders(input.authToken);
+  headers.delete("Content-Type");
+  let response: Response;
+  try {
+    response = await fetchImpl(getDeregistrationEndpoint(input.apiUrl, input.serviceId), {
+      method: "DELETE",
+      headers,
+      signal: abortSignal,
+    });
+  } catch (cause) {
+    if (isVeryfrontError(cause)) throw cause;
+    throw NETWORK_ERROR.create({ detail: getErrorMessage(cause), cause });
+  }
+  await response.body?.cancel().catch(() => {});
+  if (response.ok || response.status === 404) return;
+  throw NETWORK_ERROR.create({
+    detail: `Agent runtime deregistration request failed with HTTP ${response.status}`,
+    context: { httpStatus: response.status },
+  });
 }
 
 /** Upstream response status recorded on a heartbeat failure, if it got one. */
@@ -558,8 +718,18 @@ async function heartbeatAgentPushRuntimeService(
 export async function createAgentServiceRegistrationLifecycle(
   options: CreateAgentServiceRegistrationLifecycleOptions,
 ): Promise<AgentServiceRegistrationLifecycle> {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const input = resolvedAgentServiceRegistrationInputSchema.parse(options);
+  const baseFetch = options.fetch ?? globalThis.fetch;
+  if (!input.authToken && !input.clientCredentials) {
+    throw CONFIG_INVALID.create({ detail: "Agent service registration needs a credential" });
+  }
+  const fetchImpl = input.clientCredentials
+    ? createClientCredentialsFetch({
+      apiUrl: input.apiUrl,
+      credentials: input.clientCredentials,
+      fetch: baseFetch,
+    })
+    : baseFetch;
   // Registration upserts the same scoped service key and immutable source binding.
   let service = await retryWithBackoff(
     (signal) => registerAgentPushRuntimeService(input, fetchImpl, signal),
@@ -708,15 +878,49 @@ export async function createAgentServiceRegistrationLifecycle(
     });
   }, input.heartbeatIntervalMs);
 
+  const stop = () => {
+    stopped = true;
+    clearInterval(interval);
+    teardown.abort();
+  };
+
+  const removeRegistration = async () => {
+    stop();
+    // An aborted tick settles first, so it cannot register again behind the removal.
+    await heartbeatInFlight?.catch(() => {});
+    const serviceId = service.id;
+    try {
+      await retryWithBackoff(
+        (signal) =>
+          deregisterAgentPushRuntimeService(
+            { apiUrl: input.apiUrl, authToken: input.authToken, serviceId },
+            fetchImpl,
+            signal,
+          ),
+        { maxAttempts: 1, timeoutMs: DEREGISTRATION_TIMEOUT_MS },
+      );
+      options.logger?.info?.("Agent service deregistered from control plane", { serviceId });
+    } catch (error) {
+      // Shutdown goes on: the control plane ages the registration out by itself.
+      options.logger?.warn?.("Agent service deregistration failed", {
+        serviceId,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  let deregistration: Promise<void> | undefined;
+  const deregister = () => {
+    deregistration ??= removeRegistration();
+    return deregistration;
+  };
+
   const lifecycle: AgentServiceRegistrationLifecycle = {
     serviceId: service.id,
     service,
     heartbeat,
-    stop: () => {
-      stopped = true;
-      clearInterval(interval);
-      teardown.abort();
-    },
+    stop,
+    deregister,
   };
 
   options.logger?.info?.("Agent service registered with control plane", {

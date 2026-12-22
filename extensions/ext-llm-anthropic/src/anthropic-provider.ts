@@ -12,26 +12,20 @@ import type { LLMProvider, LLMProviderConfig } from "veryfront/extensions/llm";
 import type { RuntimeUsage } from "veryfront/provider/shared";
 import type { ModelRuntime } from "veryfront/provider/types";
 import {
-  buildProviderError,
   createAnthropicRequestInit,
   createWarningCollector,
   DEFAULT_PROVIDER_STREAM_HEADERS_TIMEOUT_MS,
   DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS,
   getAnthropicMessagesUrl,
-  isNumberArray,
   mergeUsage,
   notifyProviderRequestRetry,
-  parseRetryAfterMs,
   ProviderError,
-  ProviderOverloadedError,
-  ProviderQuotaError,
-  ProviderRateLimitError,
   ProviderRequestError,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
   stringifyJsonValue,
-  TOOL_INPUT_PENDING_THRESHOLD_MS,
   waitForProviderStreamRetry,
 } from "veryfront/provider/shared";
 import {
@@ -111,13 +105,19 @@ export {
   ProviderRateLimitError,
   ProviderRequestError,
   TOOL_INPUT_PENDING_THRESHOLD_MS,
-};
+} from "veryfront/provider/shared";
 
 export interface AnthropicRuntimeConfig {
   apiKey?: string;
   authToken?: string;
   baseURL?: string;
   name?: string;
+  /**
+   * Send document and image URLs on private-network or loopback hosts to the
+   * provider. Off by default; set `true` only when the provider endpoint runs
+   * on the network that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -555,6 +555,7 @@ export function createAnthropicModelRuntime(
         options,
         false,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const enableMcpConnector = usesAnthropicMcpConnector(body);
       let requestBody: AnthropicRequestBody = body;
@@ -638,6 +639,7 @@ export function createAnthropicModelRuntime(
         options,
         true,
         warnings,
+        readRemoteFileUrlPolicy(config),
       );
       const enableMcpConnector = usesAnthropicMcpConnector(body);
       throwIfAnthropicRequestAborted(options.abortSignal);
@@ -877,6 +879,7 @@ export class AnthropicProvider implements LLMProvider {
         authToken: typeof config.authToken === "string" ? config.authToken : undefined,
         baseURL: config.baseURL,
         name: config.name ?? "anthropic",
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

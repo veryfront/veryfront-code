@@ -67,13 +67,17 @@ export class UnreachableAttachmentError extends Error {
 const LOOPBACK_HOSTNAMES = new Set(["localhost", "0.0.0.0"]);
 const LOCAL_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
 
-function loopbackReason(hostname: string): string {
-  return `"${hostname}" is a loopback address that resolves to the provider's own machine`;
-}
-
-function privateNetworkReason(hostname: string): string {
-  return `"${hostname}" is a private-network address that is not routable from the public internet`;
-}
+// The reasons below describe the host without naming it: the error reaches
+// whoever sent the turn, and an internal hostname or address is not theirs to
+// see. The caller still has the URL on `UnreachableAttachmentError`.
+const LOOPBACK_REASON =
+  "the URL host is a loopback address that resolves to the provider's own machine";
+const PRIVATE_NETWORK_REASON =
+  "the URL host is a private-network address that is not routable from the public internet";
+const LOCAL_NETWORK_NAME_REASON =
+  "the URL host is a local-network name that does not resolve on the public internet";
+const UNSPECIFIED_ADDRESS_REASON =
+  "the URL host is the unspecified address and names no host the provider could fetch from";
 
 /** Dotted-quad host, or undefined when `hostname` is not an IPv4 literal. */
 function readIPv4Octets(hostname: string): number[] | undefined {
@@ -116,16 +120,16 @@ function readIPv4MappedOctets(address: string): number[] | undefined {
 }
 
 /** Reason these IPv4 octets are unreachable from a provider's network, if any. */
-function describeUnreachableIPv4(octets: number[], hostname: string): string | undefined {
+function describeUnreachableIPv4(octets: number[]): string | undefined {
   const [first, second] = octets as [number, number, number, number];
-  if (first === 127) return loopbackReason(hostname);
+  if (first === 127) return LOOPBACK_REASON;
   if (
     first === 10 ||
     (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168) ||
     (first === 169 && second === 254)
   ) {
-    return privateNetworkReason(hostname);
+    return PRIVATE_NETWORK_REASON;
   }
   return undefined;
 }
@@ -137,17 +141,15 @@ function describeUnreachableIPv4(octets: number[], hostname: string): string | u
  * space that stands in for RFC 1918, and `fe80::/10` is link-local. `::` names
  * no host at all. Anything else is left to the provider.
  */
-function describeUnreachableIPv6(address: string, hostname: string): string | undefined {
-  if (address === "::1") return loopbackReason(hostname);
-  if (address === "::") {
-    return `"${hostname}" is the unspecified address and names no host the provider could fetch from`;
-  }
+function describeUnreachableIPv6(address: string): string | undefined {
+  if (address === "::1") return LOOPBACK_REASON;
+  if (address === "::") return UNSPECIFIED_ADDRESS_REASON;
 
   const firstGroup = address.split(":")[0] ?? "";
   const leading = firstGroup === "" ? 0 : Number.parseInt(firstGroup, 16);
   // fc00::/7 (unique local) and fe80::/10 (link local).
   if ((leading & 0xfe00) === 0xfc00 || (leading & 0xffc0) === 0xfe80) {
-    return privateNetworkReason(hostname);
+    return PRIVATE_NETWORK_REASON;
   }
   return undefined;
 }
@@ -163,21 +165,19 @@ function describeUnreachableIPv6(address: string, hostname: string): string | un
  */
 function describeUnreachableHostname(hostname: string): string | undefined {
   const host = hostname.toLowerCase().replace(/\.$/, "");
-  if (LOOPBACK_HOSTNAMES.has(host)) return loopbackReason(hostname);
+  if (LOOPBACK_HOSTNAMES.has(host)) return LOOPBACK_REASON;
   if (LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
-    return `"${hostname}" is a local-network name that does not resolve on the public internet`;
+    return LOCAL_NETWORK_NAME_REASON;
   }
 
   const address = readIPv6Address(host);
   if (address === undefined) {
     const octets = readIPv4Octets(host);
-    return octets ? describeUnreachableIPv4(octets, hostname) : undefined;
+    return octets ? describeUnreachableIPv4(octets) : undefined;
   }
 
   const mapped = readIPv4MappedOctets(address);
-  return mapped
-    ? describeUnreachableIPv4(mapped, hostname)
-    : describeUnreachableIPv6(address, hostname);
+  return mapped ? describeUnreachableIPv4(mapped) : describeUnreachableIPv6(address);
 }
 
 /**
@@ -193,7 +193,7 @@ export function describeUnreachableAttachmentUrl(
   try {
     parsed = new URL(url);
   } catch {
-    return `"${url}" is not an absolute URL`;
+    return "the URL is not an absolute URL";
   }
 
   // `data:` carries the bytes inline; nothing is fetched.

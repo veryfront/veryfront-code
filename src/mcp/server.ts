@@ -1,3 +1,4 @@
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getMCPRegistry } from "./registry.ts";
 import { executeTool } from "#veryfront/tool";
 import type { ToolExecutionContext } from "#veryfront/tool";
@@ -9,6 +10,10 @@ import type {
   SchemaValidator,
 } from "#veryfront/extensions/schema/index.ts";
 import { zodToJsonSchema } from "#veryfront/tool/schema/index.ts";
+import {
+  readToolDiscoveryMetadata,
+  TOOL_DISCOVERY_META_KEY,
+} from "#veryfront/tool/discovery-metadata.ts";
 import { snapshotJsonSchemaObject } from "#veryfront/schemas/schema-input.ts";
 import { resourceRegistry } from "#veryfront/resource";
 import { resourcePatternToUriTemplate } from "#veryfront/resource/pattern.ts";
@@ -518,6 +523,14 @@ export class MCPServer {
       }
       if (tool.mcp?.title) entry.title = tool.mcp.title;
       if (tool.mcp?.annotations) entry.annotations = tool.mcp.annotations;
+      const discovery = readToolDiscoveryMetadata(tool);
+      if (discovery) {
+        defineOwnDataProperty(entry, "_meta", { [TOOL_DISCOVERY_META_KEY]: discovery }, {
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       tools.push(entry);
     }
 
@@ -979,7 +992,7 @@ export class MCPServer {
 
     // Parse strictly: accept only "Bearer <token>" (scheme case-insensitive) and
     // reject other/no-scheme headers rather than passing a malformed value on.
-    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    const bearerMatch = /^Bearer\s+(\S.*)$/i.exec(authHeader.trim());
     if (!bearerMatch) return false;
     const token = (bearerMatch[1] ?? "").trim();
     if (!token) return false;

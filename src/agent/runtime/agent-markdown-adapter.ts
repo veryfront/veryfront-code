@@ -1,5 +1,5 @@
 import { agent } from "../factory.ts";
-import type { Agent } from "../types.ts";
+import type { Agent, AgentConfig } from "../types.ts";
 import type { RuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "./agent-delegation-names.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -22,15 +22,17 @@ export function createRuntimeAgentFromMarkdownDefinition(
   );
   const failClosedUnrestrictedSelector = definition.tools === true && deniedToolEntries.length > 0;
   const selectedToolMap: Record<string, boolean> = {
-    ...(definition.tools !== undefined && definition.tools !== true
+    ...(definition.tools !== undefined && definition.tools !== true && definition.tools !== false
       ? Object.fromEntries(definition.tools.map((name) => [name, true as const]))
       : {}),
     ...Object.fromEntries(deniedToolEntries),
   };
   // AgentConfig cannot express "all except". When an unrestricted serialized
   // selector also carries denials, retain the false-only map and fail closed.
-  const selectedTools: true | Record<string, boolean> | undefined = definition.tools === true &&
-      !failClosedUnrestrictedSelector
+  const selectedTools: boolean | Record<string, boolean> | undefined = definition.tools === false
+    ? false
+    : definition.tools === true &&
+        !failClosedUnrestrictedSelector
     ? true
     : Object.keys(selectedToolMap).length > 0
     ? selectedToolMap
@@ -49,6 +51,8 @@ export function createRuntimeAgentFromMarkdownDefinition(
     id: definition.id,
     name: definition.name,
     description: definition.description,
+    ...(definition.visibility === undefined ? {} : { visibility: definition.visibility }),
+    ...(definition.listed === undefined ? {} : { listed: definition.listed }),
     ...(definition.avatarUrl ? { avatarUrl: definition.avatarUrl } : {}),
     system: definition.system ?? definition.instructions,
     ...(definition.model ? { model: definition.model } : {}),
@@ -66,14 +70,32 @@ export function createRuntimeAgentFromMarkdownDefinition(
     ...(delegates === undefined ? {} : { delegates }),
     ...(definition.mcpServers === undefined ? {} : { mcpServers: definition.mcpServers }),
     ...(selectedTools !== undefined &&
-        (selectedTools === true || Object.keys(selectedTools).length > 0)
+        (typeof selectedTools === "boolean" || Object.keys(selectedTools).length > 0)
       ? { tools: selectedTools }
       : {}),
     ...(definition.toolLoading === undefined ? {} : { toolLoading: definition.toolLoading }),
+    ...(definition.bootstrapTools === undefined
+      ? {}
+      : { bootstrapTools: definition.bootstrapTools }),
+    ...(definition.optionalBootstrapTools === undefined
+      ? {}
+      : { optionalBootstrapTools: definition.optionalBootstrapTools }),
+    ...(definition.bootstrapSkill === undefined
+      ? {}
+      : { bootstrapSkill: definition.bootstrapSkill }),
     ...(definition.toolResultContext === undefined
       ? {}
       : { toolResultContext: definition.toolResultContext }),
     ...(definition.knowledge === undefined ? {} : { knowledge: definition.knowledge }),
+    ...(definition.knowledgeSearchFirst === undefined
+      ? {}
+      : { knowledgeSearchFirst: definition.knowledgeSearchFirst }),
+    ...(definition.toolApproval === undefined
+      ? {}
+      : { toolApproval: definition.toolApproval as AgentConfig["toolApproval"] }),
+    ...(definition.actsForPeople === undefined
+      ? {}
+      : { actsForPeople: definition.actsForPeople as AgentConfig["actsForPeople"] }),
   });
 
   markdownDefinitionByAgent.set(runtimeAgent, definition);

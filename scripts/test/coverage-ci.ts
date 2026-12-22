@@ -74,8 +74,10 @@ export function buildCoverageCommandArgs(
   profileDirs: string[],
   repositoryRoot = fromFileUrl(new URL("../../", import.meta.url)),
 ): string[] {
-  const sourceRoot = toFileUrl(repositoryRoot.replace(/[\\/]+$/, "") + "/").href
-    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sourceRoot = toFileUrl(
+    repositoryRoot.replace(/(?<![\\/])[\\/]+$/, "") + "/",
+  ).href
+    .replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
   return [
     "coverage",
     ...profileDirs,
@@ -125,7 +127,7 @@ function validateProducerWorkspace(value: unknown): string {
   ) {
     throw new Error("Invalid LCOV producer workspace provenance.");
   }
-  const root = value.replaceAll("\\", "/").replace(/\/+$/, "");
+  const root = value.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "");
   if (!root || /^[A-Za-z]:$/.test(root)) {
     throw new Error("Invalid LCOV producer workspace provenance.");
   }
@@ -147,6 +149,17 @@ export function normalizeLcovArtifacts(
   sourceExists: (relativePath: string) => boolean,
 ): string[] {
   const roots = new Map<string, string>();
+  function recordProducerRoot(directory: string, root: string): void {
+    for (const [scope, existing] of roots) {
+      const related = directory === scope ||
+        directory.startsWith(`${scope}/`) ||
+        scope.startsWith(`${directory}/`);
+      if (related && existing !== root) {
+        throw new Error("Conflicting LCOV producer workspace provenance.");
+      }
+    }
+    roots.set(directory, root);
+  }
   for (const report of reports) {
     const directory = dirname(resolve(report.path)).replaceAll("\\", "/");
     for (const line of report.content.split(/\r?\n/)) {
@@ -158,15 +171,7 @@ export function normalizeLcovArtifacts(
         throw new Error("Invalid LCOV producer workspace provenance.");
       }
       const root = validateProducerWorkspace(value);
-      for (const [scope, existing] of roots) {
-        const related = directory === scope ||
-          directory.startsWith(`${scope}/`) ||
-          scope.startsWith(`${directory}/`);
-        if (related && existing !== root) {
-          throw new Error("Conflicting LCOV producer workspace provenance.");
-        }
-      }
-      roots.set(directory, root);
+      recordProducerRoot(directory, root);
     }
   }
   return reports.map((report) => {
@@ -324,7 +329,7 @@ function normalizeRelativeLcovPath(path: string): string {
 }
 
 function githubWorkspaceRoots(root: string): string[] {
-  const portable = root.replaceAll("\\", "/").replace(/\/+$/, "");
+  const portable = root.replaceAll("\\", "/").replace(/(?<!\/)\/+$/, "");
   const match = /^\/home\/runner\/(_?work)\/([^/]+)\/\2$/.exec(portable);
   if (!match?.[1] || !match[2]) return [];
   const alternate = match[1] === "_work" ? "work" : "_work";
@@ -339,27 +344,60 @@ export function mergeLcovReports(reports: string[]): string {
     branches: Map<string, { key: [number, number, number]; hits: number }>;
   }>();
 
-  for (let reportIndex = 0; reportIndex < reports.length; reportIndex++) {
-    const report = reports[reportIndex];
-    if (report === undefined) continue;
+  function collectReport(report: string, reportIndex: number): void {
     let currentFile: string | undefined;
 
-    for (const line of report.split(/\r?\n/)) {
+    function mergeBranchRecord(
+      file: NonNullable<ReturnType<typeof files.get>>,
+      line: string,
+      sourceFile: string,
+    ): void {
+      // Deno emits numeric BRDA:<line>,<block>,<branch>,<hits|-> only. Other
+      // forms (for example lcov 2.x `e`-prefixed exception blocks) are
+      // intentionally dropped. Deno derives block ids from V8 function
+      // indexes, which can differ between otherwise equivalent reports. If
+      // every report has the same block shape on a line but the ids differ,
+      // use each block's source-order ordinal so coverage tools see one stable
+      // condition set. If a report omits a block or the branch shapes
+      // differ, ordinals would not line up, so the emitted ids are kept.
+      const match = /^BRDA:(\d+),(\d+),(\d+),(\d+|-)\s*$/.exec(line);
+      if (!match) return;
+      const lineNumber = Number(match[1]);
+      const emittedBlock = Number(match[2]);
+      const layout = blockLayouts[reportIndex]?.get(sourceFile)?.get(
+        lineNumber,
+      );
+      const blockOrdinal = layout?.ids.indexOf(emittedBlock) ?? -1;
+      const block = shiftedBlockLines.get(sourceFile)?.has(lineNumber) &&
+          blockOrdinal >= 0
+        ? blockOrdinal
+        : emittedBlock;
+      const key: [number, number, number] = [
+        lineNumber,
+        block,
+        Number(match[3]),
+      ];
+      const hits = match[4] === "-" ? 0 : Number(match[4]);
+      const id = key.join(",");
+      const existing = file.branches.get(id);
+      file.branches.set(id, { key, hits: (existing?.hits ?? 0) + hits });
+    }
+    function mergeRecord(line: string): void {
       if (line.startsWith("SF:")) {
         currentFile = line.slice(3).trim();
         if (!files.has(currentFile)) {
           files.set(currentFile, { lines: new Map(), branches: new Map() });
         }
-        continue;
+        return;
       }
 
       if (line === "end_of_record") {
         currentFile = undefined;
-        continue;
+        return;
       }
-      if (!currentFile) continue;
+      if (!currentFile) return;
       const file = files.get(currentFile);
-      if (!file) continue;
+      if (!file) return;
 
       if (line.startsWith("DA:")) {
         const record = parseLcovLine(line);
@@ -370,37 +408,14 @@ export function mergeLcovReports(reports: string[]): string {
           );
         }
       } else if (line.startsWith("BRDA:")) {
-        // Deno emits numeric BRDA:<line>,<block>,<branch>,<hits|-> only. Other
-        // forms (for example lcov 2.x `e`-prefixed exception blocks) are
-        // intentionally dropped. Deno derives block ids from V8 function
-        // indexes, which can differ between otherwise equivalent reports. If
-        // every report has the same block shape on a line but the ids differ,
-        // use each block's source-order ordinal so Sonar sees one stable
-        // condition set. If a report omits a block or the branch shapes
-        // differ, ordinals would not line up, so the emitted ids are kept.
-        const match = /^BRDA:(\d+),(\d+),(\d+),(\d+|-)\s*$/.exec(line);
-        if (!match) continue;
-        const lineNumber = Number(match[1]);
-        const emittedBlock = Number(match[2]);
-        const layout = blockLayouts[reportIndex]?.get(currentFile)?.get(
-          lineNumber,
-        );
-        const blockOrdinal = layout?.ids.indexOf(emittedBlock) ?? -1;
-        const block = shiftedBlockLines.get(currentFile)?.has(lineNumber) &&
-            blockOrdinal >= 0
-          ? blockOrdinal
-          : emittedBlock;
-        const key: [number, number, number] = [
-          lineNumber,
-          block,
-          Number(match[3]),
-        ];
-        const hits = match[4] === "-" ? 0 : Number(match[4]);
-        const id = key.join(",");
-        const existing = file.branches.get(id);
-        file.branches.set(id, { key, hits: (existing?.hits ?? 0) + hits });
+        mergeBranchRecord(file, line, currentFile);
       }
     }
+    for (const line of report.split(/\r?\n/)) mergeRecord(line);
+  }
+  for (let reportIndex = 0; reportIndex < reports.length; reportIndex++) {
+    const report = reports[reportIndex];
+    if (report !== undefined) collectReport(report, reportIndex);
   }
 
   return [...files.entries()]
@@ -505,19 +520,26 @@ function findShiftedBranchBlockLines(
   const differing = new Map<string, { file: string; line: number }>();
   const mismatched = new Set<string>();
 
+  function observeLine(
+    file: string,
+    line: number,
+    blocks: BranchBlockLayout,
+  ): void {
+    const id = `${file}\0${line}`;
+    const ids = blocks.ids.join(",");
+    const shape = blocks.branchCounts.join(",");
+    const first = seen.get(id);
+    if (first === undefined) {
+      seen.set(id, { ids, shape });
+      return;
+    }
+    if (first.shape !== shape) mismatched.add(id);
+    if (first.ids !== ids) differing.set(id, { file, line });
+  }
   for (const layout of layouts) {
     for (const [file, lines] of layout) {
       for (const [line, blocks] of lines) {
-        const id = `${file}\0${line}`;
-        const ids = blocks.ids.join(",");
-        const shape = blocks.branchCounts.join(",");
-        const first = seen.get(id);
-        if (first === undefined) {
-          seen.set(id, { ids, shape });
-          continue;
-        }
-        if (first.shape !== shape) mismatched.add(id);
-        if (first.ids !== ids) differing.set(id, { file, line });
+        observeLine(file, line, blocks);
       }
     }
   }
@@ -717,6 +739,36 @@ async function removeIfExists(path: string): Promise<void> {
   }
 }
 
+/** The last test file deno test reported, from its `./path.test.ts => ...` progress lines. */
+export function lastReportedTestFile(output: string): string | undefined {
+  let last: string | undefined;
+  for (
+    const match of output.matchAll(/(?:^|\s)(\.\/\S+\.test\.[cm]?[jt]sx?) =>/gm)
+  ) last = match[1];
+  return last;
+}
+
+/**
+ * Why a deno child failed. A signal exit (status.signal, or a code above 128 from the shell)
+ * is a runtime crash, reported apart from test failures so it is not read as missing coverage.
+ */
+export function describeDenoExit(
+  args: string[],
+  status: { code: number; signal: Deno.Signal | null },
+  lastTestFile?: string,
+): string {
+  const command = `deno ${args.join(" ")}`;
+  const signalNumber = status.code > 128 ? status.code - 128 : undefined;
+  if (status.signal === null && signalNumber === undefined) {
+    return `${command} exited with ${status.code}`;
+  }
+  const signal = status.signal ??
+    (signalNumber === 11 ? "SIGSEGV" : `signal ${signalNumber}`);
+  const after = lastTestFile ? ` after ${lastTestFile} passed` : "";
+  return `Deno runtime crash: ${command} died with ${signal} (exit ${status.code})${after}. ` +
+    "This is a runtime crash, not a test failure or a coverage shortfall; rerun the shard.";
+}
+
 async function runDeno(
   args: string[],
   env?: Record<string, string>,
@@ -725,12 +777,28 @@ async function runDeno(
     args,
     clearEnv: true,
     env: buildTestProcessEnv(Deno.env.toObject(), env),
-    stdout: "inherit",
+    stdout: "piped",
     stderr: "inherit",
   }).spawn();
+  // Stream stdout through unchanged, keeping the tail to name the last file reported before a crash.
+  const decoder = new TextDecoder();
+  let tail = "";
+  for await (const chunk of child.stdout) {
+    await Deno.stdout.write(chunk);
+    tail = (tail + decoder.decode(chunk, { stream: true })).slice(-64 * 1024);
+  }
   const status = await child.status;
   if (!status.success) {
-    throw new Error(`deno ${args.join(" ")} exited with ${status.code}`);
+    const message = describeDenoExit(args, status, lastReportedTestFile(tail));
+    const summary = Deno.env.get("GITHUB_STEP_SUMMARY");
+    if (summary && message.startsWith("Deno runtime crash")) {
+      await Deno.writeTextFile(
+        summary,
+        `### Coverage shard: runtime crash\n\n${message}\n`,
+        { append: true },
+      );
+    }
+    throw new Error(message);
   }
 }
 

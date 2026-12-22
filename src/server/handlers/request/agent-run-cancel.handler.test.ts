@@ -8,6 +8,7 @@ import { AgentRunCancelHandler } from "./agent-run-cancel.handler.ts";
 import {
   createControlPlaneSignature,
   createCtx,
+  createCtxWithUnreadableProject,
   stubApplicationErrorReporter,
   withRecordedActiveSpan,
 } from "./internal-agent-run.test-helpers.ts";
@@ -125,6 +126,52 @@ describe("server/handlers/request/agent-run-cancel.handler", () => {
     // Parking an agent must allow the same durable run to resume.
     const settled = sessionManager.stopRegistry.register("run_1", () => {});
     settled();
+  });
+
+  it("cancels an owned run without opening the project filesystem", async () => {
+    const runId = "run_unreadable_project";
+    const sessionManager = new AgentRunSessionManager();
+    sessionManager.startRun({ runId, threadId: crypto.randomUUID() });
+    const body = JSON.stringify({ runId });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+      requestId: runId,
+      requestMethod: "DELETE",
+      requestPath: `/api/control-plane/runs/${runId}`,
+    });
+    const { ctx, projectContexts } = createCtxWithUnreadableProject(publicKeyPem);
+    const result = await new AgentRunCancelHandler(sessionManager).handle(
+      new Request(`https://example.com/api/control-plane/runs/${runId}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
+        body,
+      }),
+      ctx,
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 202);
+    assertEquals(await result.response.json(), { accepted: true });
+    assertEquals(sessionManager.getRunStatus(runId), null);
+    assertEquals(projectContexts, []);
+  });
+
+  it("refuses an unsigned cancel before touching the run or the project", async () => {
+    const runId = "run_unsigned_cancel";
+    const sessionManager = new AgentRunSessionManager();
+    sessionManager.startRun({ runId, threadId: crypto.randomUUID() });
+    const { publicKeyPem } = await createControlPlaneSignature("{}", { requestId: runId });
+    const { ctx, projectContexts } = createCtxWithUnreadableProject(publicKeyPem);
+    const result = await new AgentRunCancelHandler(sessionManager).handle(
+      new Request(`https://example.com/api/control-plane/runs/${runId}`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ runId }),
+      }),
+      ctx,
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 401);
+    assertEquals(sessionManager.getRunStatus(runId) !== null, true);
+    assertEquals(projectContexts, []);
   });
 
   it("accepts the public control-plane cancel route", async () => {

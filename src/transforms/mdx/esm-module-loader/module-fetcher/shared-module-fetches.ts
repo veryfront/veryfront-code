@@ -1,3 +1,4 @@
+import { getModuleFetcherReactRuntimeIdentity } from "./react-runtime-identity.ts";
 /**
  * Process-wide single-flight for entry module fetches.
  *
@@ -22,7 +23,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Singleflight } from "#veryfront/utils/singleflight.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
-import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import type { ModuleFetcherContext } from "../types.ts";
 import { recordModuleToSession, runWithModuleRecorder } from "./render-sessions.ts";
 
@@ -115,10 +115,11 @@ export function replayBorrowedModules(borrowed: BorrowedModules): void {
  * module is part of the key, so results never cross projects, content
  * sources, compile modes, or dependency snapshots.
  */
-export function getSharedModuleFetchKey(
+export async function getSharedModuleFetchKey(
   context: ModuleFetcherContext,
   bindingKey: string,
-): string {
+): Promise<string> {
+  const identity = getModuleFetcherReactRuntimeIdentity(context);
   return JSON.stringify([
     context.projectId,
     context.contentSourceId ?? "",
@@ -126,7 +127,8 @@ export function getSharedModuleFetchKey(
     context.projectDir,
     context.isLocalProject === true,
     context.dev === true,
-    context.reactVersion ?? REACT_DEFAULT_VERSION,
+    identity.reactVersion,
+    await identity.scope,
     context.dependencyPinningCacheKey ?? "off",
     context.moduleServerOrigin ?? "",
     [...(context.serverExternalPackages ?? [])].sort(compareStrings),
@@ -148,27 +150,40 @@ export interface SharedModuleFetchOptions {
    * belong to the leading caller, such as its own deadline.
    */
   retryAloneOn?: (error: unknown) => boolean;
+  /**
+   * Lets this caller stop waiting. The shared resolution keeps running for the
+   * other callers and is cancelled only once no caller waits for it.
+   */
+  signal?: AbortSignal;
 }
 
 /**
  * Run `resolve` once per key across concurrent callers in this process.
  *
+ * `resolve` receives the signal its work must observe: the shared signal that
+ * aborts after every caller detached, or the caller's own signal when it runs
+ * alone.
+ *
  * A call made from inside a shared resolution runs `resolve` directly, so a
  * shared resolution never waits on another one.
  */
 export async function runSharedModuleFetch(
-  key: string,
-  resolve: () => Promise<string | null>,
+  key: string | Promise<string>,
+  resolve: (signal?: AbortSignal) => Promise<string | null>,
   options: SharedModuleFetchOptions = {},
 ): Promise<string | null> {
-  if (sharedResolutionScope.getStore()) return await resolve();
+  if (sharedResolutionScope.getStore()) return await resolve(options.signal);
+  // Capture the pool before asynchronous key preparation. Invalidation swaps
+  // the pool, so a request already started cannot join the replacement pool.
+  const flights = sharedModuleFetches;
+  const resolvedKey = typeof key === "string" ? key : await key;
 
   let leading = false;
   let result: SharedModuleFetchResult;
   try {
-    result = await sharedModuleFetches.do(
-      key,
-      () => {
+    result = await flights.do(
+      resolvedKey,
+      (control) => {
         leading = true;
         const recordedModules = new Set<string>();
         const admittedModules = new Set<string>();
@@ -179,18 +194,23 @@ export async function runSharedModuleFetch(
               admittedModules,
               () =>
                 runWithModuleRecorder(recordedModules, async () => ({
-                  path: await resolve(),
+                  path: await resolve(control.signal),
                   recordedModules,
                   admittedModules,
                 })),
             ),
         );
       },
-      { staleAfterMs: SHARED_MODULE_FETCH_STALE_AFTER_MS },
+      {
+        staleAfterMs: SHARED_MODULE_FETCH_STALE_AFTER_MS,
+        signal: options.signal,
+        cancelWhenUnobserved: true,
+      },
     );
   } catch (error) {
-    if (leading || !options.retryAloneOn?.(error)) throw error;
-    return await resolve();
+    // A caller that detached never retries: its own abort or deadline ended it.
+    if (leading || options.signal?.aborted || !options.retryAloneOn?.(error)) throw error;
+    return await resolve(options.signal);
   }
 
   options.onResolved?.(result.admittedModules);

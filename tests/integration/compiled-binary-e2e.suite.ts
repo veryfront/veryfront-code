@@ -35,6 +35,7 @@ import { afterAll, beforeAll, describe, it as registerTest } from "#veryfront/te
 import { join } from "#veryfront/compat/path/index.ts";
 import { load as loadEnv } from "#veryfront/platform/compat/std/dotenv.ts";
 import { PROVIDER_ENV_KEYS } from "../../scripts/test/suites.ts";
+import { TEMPLATES } from "../../cli/commands/init/catalog.ts";
 import {
   assertCounterHydration,
   assertHtmlDoesNotInclude,
@@ -780,21 +781,112 @@ export function GET() {
     });
   });
 
-  it("fails closed when API isolation conflicts with a broad host execution grant", async () => {
+  it("should load CommonJS dependencies in compiled-binary API routes (#5471)", async () => {
+    // A pg-shaped CommonJS package: a lazily required nested dependency, a
+    // Node built-in, a default export that is an instance, and a subpath.
     const projectDir = await createTestProject(
-      "isolation-fail-closed-test",
+      "api-cjs-deps-test",
       `
 export default function Home() {
   return <div>Home Page</div>;
 }
 `,
       {
-        "pages/api/hello.ts": `
-export function GET() {
-  return Response.json({ message: "Hello from API" });
+        "node_modules/cjs-db/package.json": JSON.stringify({ name: "cjs-db", main: "./lib" }),
+        "node_modules/cjs-db/lib/index.js": `
+const EventEmitter = require("events").EventEmitter;
+class Pool extends EventEmitter {}
+function Db() { this.Pool = Pool; }
+Object.defineProperty(Db.prototype, "native", {
+  get() { return require("cjs-db-types").name; },
+});
+module.exports = new Db();
+module.exports.defaults = { port: 5432 };
+`,
+        "node_modules/cjs-db/lib/extra.js": `module.exports = { name: "extra" };`,
+        "node_modules/cjs-db/node_modules/cjs-db-types/package.json": JSON.stringify({
+          name: "cjs-db-types",
+        }),
+        "node_modules/cjs-db/node_modules/cjs-db-types/index.js":
+          `exports.name = "types:" + typeof module.parent;`,
+        "pages/api/db.ts": `
+import db, { defaults } from "cjs-db";
+import * as namespace from "cjs-db";
+import extra from "cjs-db/lib/extra.js";
+
+export async function GET() {
+  const dynamic = await import("cjs-db");
+  return Response.json({
+    pool: typeof db.Pool,
+    emitter: typeof new db.Pool().on,
+    native: db.native,
+    port: defaults.port,
+    namespace: typeof namespace.default.Pool,
+    extra: extra.name,
+    dynamic: typeof dynamic.default.Pool,
+  });
 }
 `,
       },
+    );
+    const packageJsonPath = join(projectDir, "package.json");
+    const packageJson = JSON.parse(await Deno.readTextFile(packageJsonPath));
+    packageJson.dependencies["cjs-db"] = "1.0.0";
+    await Deno.writeTextFile(packageJsonPath, JSON.stringify(packageJson, null, 2));
+
+    await withServer(projectDir, async (server) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/api/db`);
+      const body = await response.text();
+
+      assertEquals(
+        response.status,
+        200,
+        `Should return 200\nResponse body: ${body}\n${server.logs.join("").slice(-16000)}`,
+      );
+      assertEquals(JSON.parse(body), {
+        pool: "function",
+        emitter: "function",
+        native: "types:object",
+        port: 5432,
+        namespace: "function",
+        extra: "extra",
+        dynamic: "function",
+      });
+    });
+  });
+
+  // The route reports which realm ran it. A project worker may read only the
+  // project and the framework source, so statting "/" throws there; the host
+  // realm of a compiled binary can read it.
+  const REALM_PROBE_ROUTE = `
+export function GET() {
+  let realm = "host";
+  if (typeof Deno === "undefined") {
+    realm = "worker";
+  } else {
+    try {
+      Deno.statSync("/");
+    } catch {
+      realm = "worker";
+    }
+  }
+  return Response.json({ message: "Hello from API", realm });
+}
+`;
+
+  async function assertApiRouteRealm(
+    name: string,
+    env: Record<string, string>,
+    expectedRealm: "host" | "worker",
+  ): Promise<void> {
+    const projectDir = await createTestProject(
+      name,
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      { "pages/api/hello.ts": REALM_PROBE_ROUTE },
     );
 
     await withServer(
@@ -805,16 +897,325 @@ export function GET() {
 
         assertEquals(
           response.status,
-          503,
-          `Should fail closed as 503, not execute in the host realm\nResponse body: ${body}\n${
+          200,
+          `Should serve the API route\nResponse body: ${body}\n${
             server.logs.join("").slice(-16000)
           }`,
         );
-        assertStringIncludes(
-          body,
-          "WORKER_ISOLATION_API",
-          "the response must name the flag",
+        assertEquals(
+          JSON.parse(body),
+          { message: "Hello from API", realm: expectedRealm },
+          `API route ran in the wrong realm\n${server.logs.join("").slice(-16000)}`,
         );
+      },
+      "production",
+      env,
+    );
+  }
+
+  it("runs API routes in the host realm when API isolation is not requested", async () => {
+    // Control: proves the realm probe tells the host realm from a worker.
+    await assertApiRouteRealm(
+      "isolation-off-realm-test",
+      { VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1" },
+      "host",
+    );
+  });
+
+  it("serves an isolated API route end to end from a project worker", async () => {
+    await assertApiRouteRealm(
+      "isolation-served-test",
+      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_API: "1" },
+      "worker",
+    );
+  });
+
+  it("keeps API routes in the project worker despite a broad host execution grant", async () => {
+    // The broad grant must never pull an isolated API route into the host realm.
+    await assertApiRouteRealm(
+      "isolation-grant-test",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_API: "1",
+        VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1",
+      },
+      "worker",
+    );
+  });
+
+  // The route reports the process that ran it. A project worker shares the
+  // server's process; a project runner is a process of its own. The framework
+  // import proves the runner resolves what the route was built against.
+  const PROCESS_PROBE_ROUTE = `
+import { createValidatedHandler } from "veryfront";
+
+export function GET() {
+  return Response.json({ pid: Deno.pid, exportType: typeof createValidatedHandler });
+}
+`;
+
+  async function fetchApiRouteProcess(
+    name: string,
+    env: Record<string, string>,
+  ): Promise<{ routePid: unknown; serverPid: number; exportType: unknown }> {
+    const projectDir = await createTestProject(
+      name,
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      { "pages/api/process.ts": PROCESS_PROBE_ROUTE },
+    );
+    let result: { routePid: unknown; serverPid: number; exportType: unknown } | undefined;
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        const response = await fetch(`http://127.0.0.1:${server.port}/api/process`);
+        const body = await response.text();
+
+        assertEquals(
+          response.status,
+          200,
+          `Should serve the API route\nResponse body: ${body}\n${
+            server.logs.join("").slice(-16000)
+          }`,
+        );
+        const json = JSON.parse(body) as { pid: unknown; exportType: unknown };
+        result = { routePid: json.pid, serverPid: server.process.pid, exportType: json.exportType };
+      },
+      "production",
+      { WORKER_ISOLATION_ENABLED: "1", WORKER_ISOLATION_API: "1", ...env },
+    );
+
+    assert(result, "The server did not answer");
+    return result;
+  }
+
+  it("runs an isolated API route in the server's process by default", async () => {
+    // Control: proves the process probe tells a worker from a runner process.
+    const { routePid, serverPid, exportType } = await fetchApiRouteProcess(
+      "isolation-worker-process-test",
+      {},
+    );
+
+    assertEquals(routePid, serverPid);
+    assertEquals(exportType, "function");
+  });
+
+  it("runs an isolated API route in a compiled runner process of its own", async () => {
+    const { routePid, serverPid, exportType } = await fetchApiRouteProcess(
+      "isolation-runner-process-test",
+      { WORKER_ISOLATION_PROCESS: "1" },
+    );
+
+    assert(Number.isInteger(routePid), `Route did not report a pid: ${routePid}`);
+    assert(routePid !== serverPid, "The route ran in the server's process");
+    assertEquals(exportType, "function");
+  });
+
+  it("sends a runner process's outbound calls through the host's socket files", async () => {
+    const target = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen() {} },
+      () => new Response("egress target"),
+    );
+    const projectDir = await createTestProject(
+      "isolation-runner-egress-test",
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      {
+        "pages/api/egress.ts": `
+async function attempt(run: () => Promise<string>): Promise<string> {
+  try {
+    return await run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+export async function GET(request: Request) {
+  const target = new URL(new URL(request.url).searchParams.get("target") ?? "");
+  const port = Number(target.port);
+  return Response.json({
+    fetched: await attempt(async () => await (await fetch(target)).text()),
+    raw: await attempt(async () => {
+      (await Deno.connect({ hostname: target.hostname, port })).close();
+      return "connected";
+    }),
+    tls: await attempt(async () => {
+      (await Deno.connectTls({ hostname: target.hostname, port })).close();
+      return "connected";
+    }),
+  });
+}
+`,
+      },
+    );
+
+    try {
+      await withServer(
+        projectDir,
+        async (server) => {
+          const url = new URL(`http://127.0.0.1:${server.port}/api/egress`);
+          url.searchParams.set("target", `http://127.0.0.1:${target.addr.port}/`);
+          const response = await fetch(url);
+          const body = await response.text();
+
+          assertEquals(
+            response.status,
+            200,
+            `Should serve the API route\nResponse body: ${body}\n${
+              server.logs.join("").slice(-16000)
+            }`,
+          );
+          // Only the socket-file proxy refuses raw TLS, so the third value
+          // proves which transport the runner was given.
+          assertEquals(JSON.parse(body), {
+            fetched: "egress target",
+            raw: "connected",
+            tls:
+              "Worker network egress blocked: raw TLS connections are unavailable in this runner",
+          });
+        },
+        "production",
+        {
+          WORKER_ISOLATION_ENABLED: "1",
+          WORKER_ISOLATION_API: "1",
+          WORKER_ISOLATION_PROCESS: "1",
+          // The target is on loopback, which the broker refuses by default.
+          VERYFRONT_WORKER_ALLOW_INTERNAL_EGRESS: "1",
+        },
+      );
+    } finally {
+      await target.shutdown();
+    }
+  });
+
+  it("refuses to generate code from a string while rendering a page", async () => {
+    const projectDir = await createTestProject(
+      "code-generation-test",
+      `
+function generate(): string {
+  try {
+    return String(new Function("return 1")());
+  } catch (error) {
+    return (error as Error).name;
+  }
+}
+
+export default function Home() {
+  return <div data-code-generation={generate()}>Home Page</div>;
+}
+`,
+    );
+
+    await withServer(projectDir, async (server) => {
+      const response = await fetch(`http://127.0.0.1:${server.port}/`);
+      const html = await response.text();
+
+      assertEquals(response.status, 200, `${html}\n${server.logs.join("").slice(-16000)}`);
+      assertStringIncludes(html, 'data-code-generation="EvalError"');
+    }, "production");
+  });
+
+  // A project agent is registered in the host realm. A route that serves it
+  // by id runs in the project worker, which hands the agent request back to
+  // the host. The agent here streams a fixed reply, so no model is called.
+  const STATIC_REPLY_AGENT = `
+const encoder = new TextEncoder();
+function event(payload) {
+  return encoder.encode("data: " + JSON.stringify(payload) + "\\n\\n");
+}
+export default {
+  id: "assistant",
+  config: { id: "assistant", system: "Static test agent.", model: "anthropic/claude-sonnet-4-6" },
+  generate() {
+    throw new Error("not used");
+  },
+  stream() {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(event({ type: "message-start", messageId: "msg-1" }));
+        controller.enqueue(event({ type: "text-start", id: "text-1" }));
+        controller.enqueue(event({ type: "text-delta", id: "text-1", delta: "reply from the host agent" }));
+        controller.enqueue(event({ type: "text-end", id: "text-1" }));
+        controller.close();
+      },
+    });
+    return Promise.resolve({
+      toDataStreamResponse: () =>
+        new Response(body, { headers: { "Content-Type": "text/event-stream" } }),
+    });
+  },
+  respond() {
+    return Promise.resolve(new Response("not used"));
+  },
+  getMemory() {
+    throw new Error("not used");
+  },
+  getMemoryStats() {
+    return Promise.resolve({ totalMessages: 0, estimatedTokens: 0, type: "conversation" });
+  },
+  clearMemory() {
+    return Promise.resolve();
+  },
+};
+`;
+
+  it("serves a project agent by id from an isolated API route", async () => {
+    const projectDir = await createTestProject(
+      "isolation-agent-route-test",
+      `
+export default function Home() {
+  return <div>Home Page</div>;
+}
+`,
+      {
+        "agents/assistant.ts": STATIC_REPLY_AGENT,
+        "pages/api/agent.ts": `import { createAgUiHandler } from "veryfront/agent";
+export const POST = createAgUiHandler("assistant");
+`,
+        "pages/api/missing-agent.ts": `import { createAgUiHandler } from "veryfront/agent";
+export const POST = createAgUiHandler("missing-agent");
+`,
+      },
+    );
+    const agUiBody = JSON.stringify({
+      threadId: "8c4f0b8e-2a63-4c55-9d43-0f5a4b8e7c11",
+      messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "hello" }] }],
+    });
+
+    await withServer(
+      projectDir,
+      async (server) => {
+        const post = (path: string) =>
+          fetch(`http://127.0.0.1:${server.port}${path}`, {
+            method: "POST",
+            // A cookieless bearer caller is not a browser, so CSRF does not apply.
+            headers: {
+              authorization: "Bearer e2e-client",
+              "content-type": "application/json",
+            },
+            body: agUiBody,
+          });
+
+        const response = await post("/api/agent");
+        const body = await response.text();
+        const logs = server.logs.join("").slice(-16000);
+        assertEquals(response.status, 200, `Should serve the agent route\n${body}\n${logs}`);
+        assertEquals(response.headers.get("content-type"), "text/event-stream");
+        assert(
+          body.includes("reply from the host agent"),
+          `Should stream the agent reply\n${body}\n${logs}`,
+        );
+
+        const missing = await post("/api/missing-agent");
+        assertEquals(missing.status, 404);
+        assertEquals(await missing.json(), { error: "Agent not found" });
       },
       "production",
       {
@@ -825,42 +1226,317 @@ export function GET() {
     );
   });
 
-  it("returns a typed 503 for API routes when WORKER_ISOLATION_API is unserviceable and ungranted", async () => {
-    const projectDir = await createTestProject(
-      "isolation-unserviceable-test",
-      `
-export default function Home() {
-  return <div>Home Page</div>;
-}
-`,
-      {
-        "pages/api/hello.ts": `
-export function GET() {
-  return Response.json({ message: "Hello from API" });
-}
-`,
-      },
-    );
+  // Tenant isolation across projects served by one process. Each project's
+  // page reports the realm its data function ran in, so a run also proves the
+  // module never ran on the host.
+  const ISOLATION_BUSY_MS = 2_500;
 
+  function isolationProjectPage(
+    name: string,
+    busyData: boolean,
+    busyRender: boolean,
+    hostImportMarker: string,
+  ): string {
+    return `
+function realm() {
+  try {
+    Deno.statSync("/");
+    return "host";
+  } catch {
+    return "worker";
+  }
+}
+
+// A project worker cannot write files: the marker appears only if the host
+// realm ever imports this module.
+try {
+  Deno.writeTextFileSync(${JSON.stringify(hostImportMarker)}, "imported");
+} catch {
+  // project worker
+}
+
+export async function getServerData() {
+  ${busyData ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
+  return { props: { realm: realm() } };
+}
+
+export default function Page({ realm: dataRealm }: { realm: string }) {
+  ${busyRender ? `const end = Date.now() + ${ISOLATION_BUSY_MS}; while (Date.now() < end) {}` : ""}
+  return <div id="out">${name} data realm: {dataRealm}, render realm: {realm()}</div>;
+}
+`;
+  }
+
+  function hostImportMarker(root: string, project: string): string {
+    return join(root, `${project}.host-imported`);
+  }
+
+  async function exists(path: string): Promise<boolean> {
+    try {
+      await Deno.stat(path);
+      return true;
+    } catch (error) {
+      if (error instanceof Deno.errors.NotFound) return false;
+      throw error;
+    }
+  }
+
+  /** Two projects under one served root, addressed by `<slug>.localhost`. */
+  async function createTwoProjectRoot(busyRender: boolean): Promise<string> {
+    const root = await Deno.makeTempDir({ prefix: "vf-e2e-two-projects-" });
+    for (const [name, busy] of [["project-a", true], ["project-b", false]] as const) {
+      const dir = join(root, "projects", name);
+      await Deno.mkdir(join(dir, "pages"), { recursive: true });
+      await Deno.writeTextFile(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name,
+          type: "module",
+          dependencies: { react: "^19.0.0", "react-dom": "^19.0.0" },
+        }),
+      );
+      await Deno.writeTextFile(
+        join(dir, "veryfront.config.ts"),
+        `export default { fs: { type: "local" } };`,
+      );
+      await Deno.writeTextFile(
+        join(dir, "pages", "index.tsx"),
+        isolationProjectPage(name, busy, busy && busyRender, hostImportMarker(root, name)),
+      );
+    }
+    return root;
+  }
+
+  /**
+   * GET a project path by Host header (fetch drops a Host override). A session
+   * cookie keeps the render cache out of the measurement.
+   */
+  async function requestProjectPage(
+    port: number,
+    project: string,
+    path = "/",
+  ): Promise<{ status: number; body: string; ms: number; timing?: string }> {
+    const start = performance.now();
+    const conn = await Deno.connect({ hostname: "127.0.0.1", port });
+    try {
+      const request = `GET ${path} HTTP/1.1\r\nHost: ${project}.localhost:${port}\r\n` +
+        "Cookie: session=isolation-e2e\r\nConnection: close\r\n\r\n";
+      const payload = new TextEncoder().encode(request);
+      for (let written = 0; written < payload.length;) {
+        written += await conn.write(payload.subarray(written));
+      }
+      const chunks: Uint8Array[] = [];
+      const buffer = new Uint8Array(65_536);
+      while (true) {
+        const read = await conn.read(buffer);
+        if (read === null) break;
+        chunks.push(buffer.slice(0, read));
+      }
+      const bytes = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      const raw = new TextDecoder().decode(bytes);
+      const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(raw)?.[1] ?? 0);
+      const separator = raw.indexOf("\r\n\r\n");
+      return {
+        status,
+        body: separator === -1 ? "" : stripReactSSRMarkers(raw.slice(separator + 4)),
+        ms: performance.now() - start,
+        timing: /\r\nserver-timing: ([^\r]*)/i.exec(raw.slice(0, separator))?.[1],
+      };
+    } finally {
+      try {
+        conn.close();
+      } catch {
+        // already closed by the server
+      }
+    }
+  }
+
+  /**
+   * Request project B repeatedly while project A's request is busy and return
+   * A's response with B's latencies over that window. A host-only endpoint is
+   * probed alongside: its latency is the host event-loop lag. Every probe
+   * started inside the window counts, even one that finishes after it.
+   *
+   * `until` sets the window's end:
+   * - `"a-data-spin"` stops well before A's data function stops spinning
+   *   (300 ms to 2,000 ms of its 2,500 ms). With only data isolated, A's page
+   *   then renders on the host by design, which is not what that test measures.
+   * - `"a-response"` runs until A's response arrives, covering both of A's
+   *   busy phases when its page also renders in its worker.
+   *
+   * `timeline` lists each probe as `<kind>@<start ms>+<duration ms>` with B's
+   * Server-Timing phases, for a failure message.
+   */
+  async function measureWhileProjectABusy(
+    port: number,
+    until: "a-data-spin" | "a-response",
+  ): Promise<{
+    a: { status: number; body: string; ms: number };
+    b: { status: number; body: string; ms: number };
+    worstBMs: number;
+    bMs: number[];
+    hostLagMs: number[];
+    timeline: string;
+  }> {
+    let aDone = false;
+    const origin = performance.now();
+    let aDoneAt = 0;
+    const aRequest = requestProjectPage(port, "project-a").finally(() => {
+      aDone = true;
+      aDoneAt = performance.now() - origin;
+    });
+    const windowEnd = origin + ISOLATION_BUSY_MS - 500;
+    const inWindow = () => until === "a-response" ? !aDone : performance.now() < windowEnd;
+    const events: string[] = [];
+    const note = (kind: string, start: number, ms: number, timing?: string) => {
+      const phases = (timing ?? "").split(", ").filter((m) => !/dur=0\.\d\d$/.test(m));
+      events.push(
+        `${kind}@${Math.round(start - origin)}+${Math.round(ms)}` +
+          (phases.length > 1 ? `[${phases.join(" ")}]` : ""),
+      );
+    };
+    // Let project A's request reach its busy loop.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const hostLagMs: number[] = [];
+    const probeHost = (async () => {
+      while (inWindow()) {
+        const start = performance.now();
+        const response = await fetch(`http://127.0.0.1:${port}/healthz`);
+        await response.body?.cancel();
+        const ms = performance.now() - start;
+        hostLagMs.push(ms);
+        note("host", start, ms);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    })();
+    const bMs: number[] = [];
+    let b: Awaited<ReturnType<typeof requestProjectPage>>;
+    do {
+      const start = performance.now();
+      b = await requestProjectPage(port, "project-b");
+      bMs.push(b.ms);
+      note("b", start, b.ms, b.timing);
+    } while (inWindow());
+    await probeHost;
+    const a = await aRequest;
+    const timeline = `A done @${Math.round(aDoneAt)}ms; ${events.join(" ")}`;
+    return { a, b, worstBMs: Math.max(...bMs), bMs, hostLagMs, timeline };
+  }
+
+  function median(values: number[]): number {
+    const sorted = [...values].sort((x, y) => x - y);
+    return sorted[Math.floor(sorted.length / 2)]!;
+  }
+
+  it("serves another project promptly while one project's page data spins in its worker", async () => {
+    const root = await createTwoProjectRoot(false);
     await withServer(
-      projectDir,
+      root,
       async (server) => {
-        const response = await fetch(`http://127.0.0.1:${server.port}/api/hello`);
-        const body = await response.text();
+        const logs = () => server.logs.join("").slice(-16000);
+        // Build both projects once, so the measurement is request handling.
+        for (const project of ["project-a", "project-b"]) {
+          const warm = await requestProjectPage(server.port, project);
+          assertEquals(warm.status, 200, `warm-up of ${project} failed\n${warm.body}\n${logs()}`);
+        }
 
-        assertEquals(
-          response.status,
-          503,
-          `Should fail closed as 503, not a masked 500\nResponse body: ${body}\n${
-            server.logs.join("").slice(-16000)
-          }`,
+        const { a, b, worstBMs, timeline } = await measureWhileProjectABusy(
+          server.port,
+          "a-data-spin",
         );
-        assertStringIncludes(body, "WORKER_ISOLATION_API", "the response must name the flag");
+
+        assertEquals(a.status, 200, `project A failed\n${a.body}\n${logs()}`);
+        assertStringIncludes(a.body, "project-a data realm: worker,");
+        assertEquals(b.status, 200, `project B failed\n${b.body}\n${logs()}`);
+        assertStringIncludes(b.body, "project-b data realm: worker,");
+        assert(a.ms >= ISOLATION_BUSY_MS, `project A did not spin (${Math.round(a.ms)}ms)`);
+        console.log(
+          `[isolation-e2e] data: project A ${Math.round(a.ms)}ms, ` +
+            `project B worst ${Math.round(worstBMs)}ms while A was busy`,
+        );
+        assert(
+          worstBMs < 750,
+          `project B took ${
+            Math.round(worstBMs)
+          }ms while project A's data function spun\ntimeline: ${timeline}\n${logs()}`,
+        );
       },
       "production",
       {
         WORKER_ISOLATION_ENABLED: "1",
-        WORKER_ISOLATION_API: "1",
+        WORKER_ISOLATION_DATA: "1",
+        VERYFRONT_ENABLE_PERF_PROFILING: "1",
+        VERYFRONT_ENABLE_SERVER_TIMING: "1",
+      },
+    );
+  });
+
+  it("renders each project's pages in its own worker under SSR isolation", async () => {
+    const root = await createTwoProjectRoot(true);
+    await withServer(
+      root,
+      async (server) => {
+        const logs = () => server.logs.join("").slice(-16000);
+        // Build both projects once, so the measurement is request handling.
+        // Project A's render spins on every request, warm-up included.
+        for (const project of ["project-a", "project-b"]) {
+          const warm = await requestProjectPage(server.port, project);
+          assertEquals(warm.status, 200, `warm-up of ${project} failed\n${warm.body}\n${logs()}`);
+        }
+
+        const { a, b, bMs, hostLagMs, timeline } = await measureWhileProjectABusy(
+          server.port,
+          "a-response",
+        );
+
+        assertEquals(a.status, 200, `project A failed\n${a.body}\n${logs()}`);
+        assertStringIncludes(a.body, "project-a data realm: worker, render realm: worker");
+        assertEquals(b.status, 200, `project B failed\n${b.body}\n${logs()}`);
+        assertStringIncludes(b.body, "project-b data realm: worker, render realm: worker");
+        assert(
+          a.ms >= ISOLATION_BUSY_MS,
+          `project A's render did not spin (${Math.round(a.ms)}ms)`,
+        );
+        for (const project of ["project-a", "project-b"]) {
+          assertEquals(
+            await exists(hostImportMarker(root, project)),
+            false,
+            `${project}'s page module was imported in the host realm`,
+          );
+        }
+        console.log(
+          `[isolation-e2e] render: project A ${Math.round(a.ms)}ms; project B ` +
+            `${bMs.length} requests p50 ${Math.round(median(bMs))}ms max ${
+              Math.round(Math.max(...bMs))
+            }ms; host probe p50 ${Math.round(median(hostLagMs))}ms max ${
+              Math.round(Math.max(...hostLagMs))
+            }ms while A was busy`,
+        );
+        assert(
+          Math.max(...bMs) < 750,
+          `project B took ${
+            Math.round(Math.max(...bMs))
+          }ms while project A's render spun\ntimeline: ${timeline}\n${logs()}`,
+        );
+        assert(
+          Math.max(...hostLagMs) < 250,
+          `host stalled ${
+            Math.round(Math.max(...hostLagMs))
+          }ms while project A's render spun\ntimeline: ${timeline}`,
+        );
+      },
+      "production",
+      {
+        WORKER_ISOLATION_ENABLED: "1",
+        WORKER_ISOLATION_DATA: "1",
+        WORKER_ISOLATION_SSR: "1",
+        VERYFRONT_ENABLE_PERF_PROFILING: "1",
+        VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
   });
@@ -3433,5 +4109,222 @@ export default function Home() {
         VERYFRONT_API_TOKEN: "",
       },
     );
+  });
+
+  // Every `veryfront init` template, scaffolded by the compiled binary and
+  // served side by side from one compiled `serve` process, as the hosted
+  // runtime serves projects. A compiled binary always bundles a project's
+  // modules and resolves their dependencies differently from a source run, so
+  // a template can pass tests/integration/rendering/template-pages-worker-
+  // isolation.test.ts and still fail here.
+  //
+  // The templates carry no node_modules: their npm imports load from esm.sh,
+  // as React already does for every project in this suite.
+  const TEMPLATE_ISOLATION_ENV = {
+    WORKER_ISOLATION_ENABLED: "1",
+    WORKER_ISOLATION_DATA: "1",
+    WORKER_ISOLATION_API: "1",
+  };
+
+  type TemplateSetting = "isolation off" | "isolation on" | "isolation on, data function";
+  type TemplateRequest = "page" | "api";
+
+  /**
+   * One GET per template that reaches an API route module without a model
+   * provider. The agent routes export only POST, which needs one: a GET is
+   * answered from the loaded module's exports, so it fails if the route does
+   * not build or load.
+   */
+  const TEMPLATE_API_REQUESTS: Record<string, { path: string; status: number; body: string }> = {
+    "ai-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "docs-agent": { path: "/api/uploads", status: 200, body: '{"items":[]}' },
+    "agentic-workflow": { path: "/api/workflows/runs", status: 200, body: '{"runs":[]}' },
+    "multi-agent-system": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "coding-agent": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+    "saas-starter": { path: "/api/ag-ui", status: 405, body: "Allowed methods: POST" },
+  };
+
+  const TEMPLATE_DATA_MARKER = "vf-template-data-ran-in:";
+  const TEMPLATE_DATA_REALM = `
+  let realm = "worker";
+  try {
+    // A project worker may read only the project and framework sources.
+    Deno.statSync("/");
+    realm = "host";
+  } catch {
+    // The worker.
+  }`;
+
+  /**
+   * A data function added to a template's index page, as a project would add
+   * one, that imports and calls a package the template already uses: the
+   * template's Markdown plugin where it has one, React otherwise.
+   */
+  const TEMPLATE_MARKDOWN_DATA_FUNCTION = `
+import templateDataRemarkGfm from "remark-gfm@4.0.1";
+
+export function getServerData() {${TEMPLATE_DATA_REALM}
+  const data: Record<string, unknown> = {};
+  templateDataRemarkGfm.call({ data: () => data });
+  const extensions = Object.keys(data).length > 0 ? "" : "-without-extensions";
+  return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm + extensions } };
+}
+`;
+
+  /**
+   * React is inert in a project worker, which never renders, so the marker
+   * reports the realm and not what the call returned.
+   */
+  const TEMPLATE_REACT_DATA_FUNCTION = `
+import { isValidElement as templateDataIsValidElement } from "react";
+
+export function getServerData() {${TEMPLATE_DATA_REALM}
+  templateDataIsValidElement(null);
+  return { props: { templateData: ${JSON.stringify(TEMPLATE_DATA_MARKER)} + realm } };
+}
+`;
+
+  /**
+   * Rows that fail today, keyed `<setting> | <template> | <request>`, with
+   * text the server logs for the failure. A listed row must keep failing that
+   * way, in the logs of its own request: when a fix lands the row passes, this
+   * suite fails, and the entry is removed so the row is required from then on.
+   */
+  const TEMPLATE_KNOWN_FAILURES: Record<string, { reason: string; logged: string }> = {};
+
+  /** A served root with every template under `projects/<template id>`. */
+  async function createTemplateProjectsRoot(withDataFunction: boolean): Promise<string> {
+    const root = await Deno.makeTempDir({ prefix: "vf-e2e-templates-" });
+    const projects = join(root, "projects");
+    await Deno.mkdir(projects);
+    for (const { id } of TEMPLATES) {
+      const result = await new Deno.Command(BINARY_PATH, {
+        args: ["init", id, "--template", id, "--skip-install", "--skip-env-prompt", "--yes"],
+        cwd: projects,
+        env: { LOG_FORMAT: "text", VERYFRONT_NO_UPDATE_CHECK: "1" },
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+        signal: AbortSignal.timeout(120_000),
+      }).output();
+      assertEquals(
+        result.code,
+        0,
+        `init --template ${id} failed\n${new TextDecoder().decode(result.stdout)}\n${
+          new TextDecoder().decode(result.stderr)
+        }`,
+      );
+      if (!withDataFunction) continue;
+      const pagePath = join(projects, id, "app", "page.tsx");
+      const usesMarkdown = await exists(join(projects, id, "app", "markdown-renderer.tsx"));
+      await Deno.writeTextFile(
+        pagePath,
+        await Deno.readTextFile(pagePath) +
+          (usesMarkdown ? TEMPLATE_MARKDOWN_DATA_FUNCTION : TEMPLATE_REACT_DATA_FUNCTION),
+      );
+    }
+    return root;
+  }
+
+  /**
+   * Request every template's index page and API route from one server and
+   * check each row, so one failing row does not hide the others.
+   */
+  async function assertTemplatesServed(
+    setting: TemplateSetting,
+    env: Record<string, string>,
+    expectedDataRealm?: "worker",
+  ): Promise<void> {
+    const started = performance.now();
+    const root = await createTemplateProjectsRoot(expectedDataRealm !== undefined);
+    await withServer(
+      root,
+      async (server) => {
+        const problems: string[] = [];
+        const results: string[] = [];
+        // Only the logs this request adds count for a known failure, so one
+        // template's error cannot stand in for another's. Log chunks can
+        // arrive after the response.
+        const loggedSince = async (start: number, text: string): Promise<boolean> => {
+          const deadline = Date.now() + 5_000;
+          while (!server.logs.slice(start).join("").includes(text)) {
+            if (Date.now() >= deadline) return false;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          return true;
+        };
+        const rowFailure = (
+          response: { status: number; body: string },
+          expected: { status: number; body?: string },
+        ): string | undefined => {
+          if (response.status !== expected.status) {
+            return `status ${response.status}, expected ${expected.status}`;
+          }
+          if (expected.body !== undefined && !response.body.includes(expected.body)) {
+            return `body does not contain ${JSON.stringify(expected.body)}`;
+          }
+          return undefined;
+        };
+        const check = async (
+          template: string,
+          request: TemplateRequest,
+          path: string,
+          expected: { status: number; body?: string },
+        ) => {
+          const row = `${setting} | ${template} | ${request}`;
+          const known = TEMPLATE_KNOWN_FAILURES[row];
+          const logStart = server.logs.length;
+          const response = await requestProjectPage(server.port, template, path);
+          const failure = rowFailure(response, expected);
+          let result = "pass";
+          if (failure) result = known ? "known failure" : "FAIL";
+          results.push(`${row} | ${result}`);
+          if (!known) {
+            if (failure) problems.push(`${row}: ${failure}\n${response.body.slice(0, 2000)}`);
+          } else if (!failure) {
+            problems.push(
+              `${row}: passes now. Remove it from TEMPLATE_KNOWN_FAILURES (${known.reason}).`,
+            );
+          } else if (!await loggedSince(logStart, known.logged)) {
+            problems.push(
+              `${row}: fails with ${failure}, not with the known ${JSON.stringify(known.logged)}`,
+            );
+          }
+        };
+
+        for (const { id } of TEMPLATES) {
+          await check(id, "page", "/", {
+            status: 200,
+            body: expectedDataRealm && `${TEMPLATE_DATA_MARKER}${expectedDataRealm}"`,
+          });
+          const api = TEMPLATE_API_REQUESTS[id];
+          if (api) await check(id, "api", api.path, api);
+        }
+
+        console.log(
+          `[template-e2e] ${setting}: ${Math.round(performance.now() - started)}ms\n` +
+            results.map((result) => `[template-e2e] ${result}`).join("\n"),
+        );
+        assertEquals(
+          problems,
+          [],
+          `${problems.join("\n\n")}\n\nRecent logs:\n${server.logs.join("").slice(-16000)}`,
+        );
+      },
+      "production",
+      env,
+    );
+  }
+
+  it("serves every init template's index page and API route with isolation off", async () => {
+    await assertTemplatesServed("isolation off", {});
+  });
+
+  it("serves every init template's index page and API route from project workers", async () => {
+    await assertTemplatesServed("isolation on", TEMPLATE_ISOLATION_ENV);
+  });
+
+  it("runs a data function added to every init template's index page in its project worker", async () => {
+    await assertTemplatesServed("isolation on, data function", TEMPLATE_ISOLATION_ENV, "worker");
   });
 });

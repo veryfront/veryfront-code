@@ -1,9 +1,12 @@
+import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
+import { CONFIG_INVALID } from "#veryfront/errors";
 import {
   concatPrivateArrays,
   everyPrivateArray,
   filterPrivateArray,
   flatMapPrivateArray,
   joinPrivateArray,
+  somePrivateArray,
 } from "#veryfront/security/private-array.ts";
 import {
   privateTextIndexOf,
@@ -12,6 +15,7 @@ import {
   privateTextTrimStart,
 } from "#veryfront/security/private-text.ts";
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
+import { clearWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import type { AgentConfig, AgentSystem, Message } from "../types.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
@@ -25,8 +29,10 @@ import { filterToolsAfterSubmittedFormInput } from "./skill-policy-enforcement.t
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import type { RemoteIntegrationToolDiscoveryResult } from "#veryfront/integrations/remote-tools.ts";
 import {
+  getRuntimeRetainedBootstrapToolNames,
   getRuntimeToolBootstrapNames,
   resolveRuntimeToolLoading,
+  snapshotConfiguredToolBootstrapNames,
   SOURCE_INTEGRATION_POLICY_CONTEXT_KEY,
 } from "./runtime-tool-config.ts";
 import {
@@ -42,11 +48,20 @@ import {
   hasRuntimeToolInventory,
   withRuntimeToolInventory,
 } from "./tool-inventory.ts";
-import { getProviderToolProfile } from "./provider-tool-compat.ts";
+import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
+import {
+  getProviderToolProfile,
+  selectProviderCompatibleToolNames,
+} from "./provider-tool-compat.ts";
+import type { VeryfrontCloudSurfaceId } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { resolveModelProviderOptionKey } from "./model-resolution.ts";
 import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { resolveTrustedKnowledgeToolName } from "./knowledge-tools.ts";
+import { isGenuineUserTurnMessage } from "./runtime-message-origin.ts";
+import { inheritTerminalRunControl } from "./terminal-run-control.ts";
 
 const ArrayIsArray = Array.isArray;
+const ObjectHasOwn = Object.hasOwn;
 const IntrinsicSet = Set;
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicSetAdd = Set.prototype.add;
@@ -68,7 +83,7 @@ function collectToolNames(tools: readonly ToolDefinition[]): Set<string> {
 export type AgentRuntimeStepMode = "generate" | "stream";
 
 export type RuntimeStepToolLoader = (
-  toolsConfig: true | Record<string, ToolConfigEntry> | undefined,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
   options?: {
     includeSkillTools?: boolean;
     includeIntegrationTools?: boolean;
@@ -108,6 +123,15 @@ export interface PrepareAgentRuntimeStepInput {
   allowedRemoteToolNames: string[] | undefined;
   config: AgentConfig;
   effectiveModel?: string;
+  /** The authenticated gateway model's resolved wire surface, when available. */
+  wireSurface?: VeryfrontCloudSurfaceId;
+  /** Model ID whose provider tool limit applies, when it differs from `effectiveModel`. */
+  toolSchemaModel?: string;
+  /**
+   * Schemas the runtime appends after planning (such as the tool-result
+   * reader). The plan leaves this many slots under the provider tool limit.
+   */
+  reservedToolSlots?: number;
   modelRuntime?: ModelRuntime;
   excludedToolNames?: ReadonlySet<string>;
   forwardedRemoteToolDefinitions: ToolDefinition[] | undefined;
@@ -115,10 +139,13 @@ export interface PrepareAgentRuntimeStepInput {
   unavailableOptionalRemoteToolNames?: string[];
   unavailableOptionalRemoteToolPrefixes?: string[];
   supportsToolCalling: boolean;
+  /** Load the authorized catalog for a pending startup skill even when the model cannot call tools. */
+  includeStartupAuthorizedTools?: boolean;
   messages: Message[];
   mode: AgentRuntimeStepMode;
   providerOptionKey?: string;
   providerToolNames?: readonly string[];
+  authorizedProviderToolNames?: readonly string[];
   remoteToolSources: RemoteToolSource[] | undefined;
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
   resolveRuntimeState: RuntimeStepStateResolver;
@@ -139,6 +166,15 @@ export interface PreparedAgentRuntimeStep {
   toolContext: ToolExecutionContext;
   tools: ToolDefinition[];
   toolExposurePlan: ToolExposurePlan;
+  /** Authorized catalog before per-step skill restrictions, for host-controlled startup loads. */
+  startupAuthorizedTools: ToolDefinition[];
+  /** Authored startup tools that provider schema capping must retain. */
+  configuredBootstrapToolNames: readonly string[];
+  /**
+   * The knowledge search tool this step's model call must call: set on the
+   * first step of a user turn when the agent's own knowledge search is visible.
+   */
+  requiredToolName?: string;
 }
 
 const INTEGRATION_TOOL_DISCOVERY_STATUS_HEADER = "Integration tool discovery status:";
@@ -236,21 +272,73 @@ function getTrustedAllowedSkillIds(
     : undefined;
 }
 
+/**
+ * A knowledge agent searches before it answers: the knowledge search tool the
+ * first model call of a user turn must call, when the step shows the agent's
+ * own search and the agent did not opt out. The execution loop decides which
+ * call is the first of the turn (see `resolveStepToolChoice`).
+ */
+function resolveSearchFirstToolName(
+  config: AgentConfig,
+  knowledgeToolName: string | undefined,
+  visibleTools: readonly ToolDefinition[],
+): string | undefined {
+  if (knowledgeToolName === undefined || config.knowledgeSearchFirst === false) return undefined;
+  return somePrivateArray(visibleTools, (tool) => tool.name === knowledgeToolName)
+    ? knowledgeToolName
+    : undefined;
+}
+
+/**
+ * Whether an execution starts a user turn: its last message is the user's, not
+ * a tool result or a runtime-written recovery note.
+ */
+export function startsUserTurn(messages: readonly Message[]): boolean {
+  const last = messages[messages.length - 1];
+  return last !== undefined && isGenuineUserTurnMessage(last);
+}
+
+function reserveToolSlots(
+  maxTools: number | undefined,
+  reservedToolSlots: number | undefined,
+): number | undefined {
+  if (maxTools === undefined || reservedToolSlots === undefined || reservedToolSlots <= 0) {
+    return maxTools;
+  }
+  return Math.max(0, maxTools - reservedToolSlots);
+}
+
 /** Resolve per-step runtime state and the tools visible for that step. */
 export async function prepareAgentRuntimeStep(
   input: PrepareAgentRuntimeStepInput,
 ): Promise<PreparedAgentRuntimeStep> {
   const trustedAllowedSkillIds = getTrustedAllowedSkillIds(input);
+  const hasTrustedBranch = input.toolContextBase !== undefined &&
+    ObjectHasOwn(input.toolContextBase, "branch");
+  const trustedBranch = input.toolContextBase?.branch;
   const runtimeState = await input.resolveRuntimeState(
     input.messages,
-    input.runtimeContext,
+    hasTrustedBranch ? { ...input.runtimeContext, branch: trustedBranch } : input.runtimeContext,
     input.mode,
     input.step,
     input.systemPrompt,
     input.providerOptionKey ??
       resolveModelProviderOptionKey(input.effectiveModel ?? input.config.model, input.modelRuntime),
   );
-  const toolContext: ToolExecutionContext = { ...input.toolContextBase, ...runtimeState.context };
+  const toolContext: ToolExecutionContext = inheritTerminalRunControl(
+    runtimeState.context,
+    inheritTerminalRunControl(input.toolContextBase, {
+      ...input.toolContextBase,
+      ...runtimeState.context,
+    }),
+  );
+  // An agent run started from a workflow tool step can be handed that step's
+  // context. Its own tool calls are agent calls: a refused integration call returns
+  // the error result (with its connect action) to the model instead of throwing.
+  clearWorkflowToolStepContext(toolContext);
+  if (hasTrustedBranch) {
+    toolContext.branch = trustedBranch;
+  }
   if (input.toolContextBase?.abortSignal !== undefined) {
     toolContext.abortSignal = input.toolContextBase.abortSignal;
   }
@@ -269,7 +357,17 @@ export async function prepareAgentRuntimeStep(
   }
 
   let integrationToolDiscovery: RemoteIntegrationToolDiscoveryResult | undefined;
-  let tools = input.supportsToolCalling
+  // Host-controlled startup loads need the authorized catalog even when the
+  // model itself cannot call tools; the model still sees no tool schemas.
+  const configuredBootstrapNames = snapshotConfiguredToolBootstrapNames(
+    input.config.bootstrapTools,
+  );
+  const optionalBootstrapNames = snapshotConfiguredToolBootstrapNames(
+    input.config.optionalBootstrapTools,
+    "optionalBootstrapTools",
+  );
+  const authorizedCatalog = input.supportsToolCalling || input.includeStartupAuthorizedTools ||
+      configuredBootstrapNames.length > 0
     ? await input.getAvailableTools(input.config.tools, {
       callerAgentId: input.agentId,
       includeSkillTools: shouldIncludeSkillTools(input.config, input.agentId),
@@ -280,7 +378,7 @@ export async function prepareAgentRuntimeStep(
       unavailableOptionalRemoteToolNames: input.unavailableOptionalRemoteToolNames,
       unavailableOptionalRemoteToolPrefixes: input.unavailableOptionalRemoteToolPrefixes,
       onIntegrationToolDiscovery: (result) => {
-        integrationToolDiscovery = result;
+        if (input.supportsToolCalling) integrationToolDiscovery = result;
       },
       sourceIntegrationPolicy: input.sourceIntegrationPolicy,
       strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
@@ -288,6 +386,10 @@ export async function prepareAgentRuntimeStep(
       includeProviderSchemaHiddenTools: true,
     })
     : [];
+  let tools = input.supportsToolCalling ? authorizedCatalog : [];
+
+  // Validate authored startup choices against the executable catalog before per-step restrictions.
+  const startupAuthorizedTools = authorizedCatalog;
 
   if (input.activeSkillToolAvailability) {
     tools = filterToolsForSkill(tools, input.activeSkillToolAvailability);
@@ -353,7 +455,16 @@ export async function prepareAgentRuntimeStep(
   // bootstrap the loader the skill catalog names, chosen by trusted
   // provenance; a project tool owning a loader spelling is never bootstrapped.
   let bootstrapToolNames = getRuntimeToolBootstrapNames(input.config);
+  // The agent's own knowledge search, chosen by provenance. Search-first reads
+  // it on every run; hosted runs fold it into the names they supply, so only a
+  // direct run bootstraps it here.
+  const knowledgeToolName = resolveTrustedKnowledgeToolName(
+    input.config.tools,
+    input.remoteToolSources,
+  );
+  let trustedKnowledgeToolName: string | undefined;
   if (bootstrapToolNames === undefined) {
+    trustedKnowledgeToolName = knowledgeToolName;
     const trustedSkillLoaderToolName = resolveTrustedSkillLoaderToolName(input.config.tools);
     const provenanceBootstrapToolNames = new IntrinsicSet<string>();
     if (trustedSkillLoaderToolName !== undefined) {
@@ -363,13 +474,95 @@ export async function prepareAgentRuntimeStep(
     }
     bootstrapToolNames = provenanceBootstrapToolNames;
   }
+
+  if (configuredBootstrapNames.length > 0) {
+    const mergedBootstrap = new IntrinsicSet<string>(bootstrapToolNames);
+    const authorizedNativeTools = createProviderNativeToolExposureDefinitions({
+      model: input.effectiveModel ?? input.config.model,
+      toolNames: input.authorizedProviderToolNames ?? input.providerToolNames ?? [],
+    });
+    const executableCatalog = concatPrivateArrays(startupAuthorizedTools, authorizedNativeTools);
+    const isExecutable = (name: string) =>
+      somePrivateArray(
+        executableCatalog,
+        (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
+      );
+    for (let index = 0; index < configuredBootstrapNames.length; index++) {
+      // A name stored under either name of a renamed platform tool selects the
+      // tool the catalog lists under the other name.
+      const name = resolveRenamedPlatformToolName(configuredBootstrapNames[index]!, isExecutable);
+      if (!isExecutable(name)) {
+        throw CONFIG_INVALID.create({
+          detail: "bootstrapTools contains a tool outside the authorized executable catalog",
+        });
+      }
+      // A tool hidden by the active step's restrictions stays hidden.
+      if (setHas(existingToolNames, name)) {
+        IntrinsicReflectApply(IntrinsicSetAdd, mergedBootstrap, [name]);
+      }
+    }
+    bootstrapToolNames = mergedBootstrap;
+  }
+  const maxVisibleTools = reserveToolSlots(
+    getProviderToolProfile(
+      input.toolSchemaModel ?? input.effectiveModel ?? input.config.model,
+      input.wireSurface,
+    ).maxTools,
+    input.reservedToolSlots,
+  );
+  const toolLoadingMode = resolveRuntimeToolLoading(input.config).mode;
+  // Knowledge search joins the optional startup names, so it is shown only when
+  // this step still authorizes it and the provider schema limit leaves room.
+  const startupOptionalBootstrapNames = toolLoadingMode === "deferred" &&
+      trustedKnowledgeToolName !== undefined &&
+      !somePrivateArray(optionalBootstrapNames, (name) => name === trustedKnowledgeToolName)
+    ? concatPrivateArrays(optionalBootstrapNames, [trustedKnowledgeToolName])
+    : optionalBootstrapNames;
+  if (startupOptionalBootstrapNames.length > 0) {
+    const candidates = [...bootstrapToolNames];
+    const isVisible = (name: string) =>
+      setHas(existingToolNames, name) &&
+      somePrivateArray(
+        tools,
+        (tool) => tool.name === name && !isRuntimeProviderSchemaHiddenTool(tool),
+      );
+    for (let index = 0; index < startupOptionalBootstrapNames.length; index++) {
+      const name = resolveRenamedPlatformToolName(
+        startupOptionalBootstrapNames[index]!,
+        isVisible,
+      );
+      if (isVisible(name) && !setHas(bootstrapToolNames, name)) {
+        candidates[candidates.length] = name;
+      }
+    }
+    const selected = selectProviderCompatibleToolNames(candidates, {
+      model: input.toolSchemaModel ?? input.effectiveModel ?? input.config.model,
+      wireSurface: input.wireSurface,
+      requiredToolNames: [...bootstrapToolNames],
+      reservedToolSlots: (input.reservedToolSlots ?? 0) + (toolLoadingMode === "deferred" ? 2 : 0),
+    });
+    for (const name of selected) {
+      IntrinsicReflectApply(IntrinsicSetAdd, bootstrapToolNames, [name]);
+    }
+  }
   const toolExposurePlan = createToolExposurePlan({
     authorized: tools,
-    mode: resolveRuntimeToolLoading(input.config).mode,
+    mode: toolLoadingMode,
     state: toolExposureState,
     bootstrapToolNames,
-    maxVisibleTools: getProviderToolProfile(input.effectiveModel ?? input.config.model).maxTools,
+    maxVisibleTools,
   });
+  // An eager catalog is capped later by provider compatibility selection, which
+  // retains the authored startup tools; only a deferred startup set can overflow.
+  if (
+    toolLoadingMode === "deferred" &&
+    configuredBootstrapNames.length > 0 && maxVisibleTools !== undefined &&
+    toolExposurePlan.visible.length > maxVisibleTools
+  ) {
+    throw CONFIG_INVALID.create({
+      detail: "bootstrapTools exceeds the model's visible tool schema limit",
+    });
+  }
   const baseSystemPrompt = removeIntegrationToolDiscoveryStatus(runtimeState.systemPrompt);
   const instructionsWithToolInventory = hasRuntimeToolInventory(baseSystemPrompt)
     ? withRuntimeToolInventory(
@@ -388,14 +581,99 @@ export async function prepareAgentRuntimeStep(
     ? flattenSystemInstructions(instructionsWithToolInventory)
     : instructionsWithToolInventory;
 
+  const runtimeContext = hasTrustedBranch || trustedAllowedSkillIds !== undefined
+    ? {
+      ...runtimeState.context,
+      ...(hasTrustedBranch ? { branch: trustedBranch } : {}),
+      ...(trustedAllowedSkillIds === undefined
+        ? {}
+        : { allowedSkillIds: [...trustedAllowedSkillIds] }),
+    }
+    : runtimeState.context;
+
   return {
     integrationToolDiscovery,
-    runtimeContext: trustedAllowedSkillIds === undefined
-      ? runtimeState.context
-      : { ...runtimeState.context, allowedSkillIds: [...trustedAllowedSkillIds] },
+    runtimeContext,
     systemPrompt,
     toolContext,
     tools: toolExposurePlan.visible,
     toolExposurePlan,
+    startupAuthorizedTools,
+    configuredBootstrapToolNames: concatPrivateArrays(
+      configuredBootstrapNames,
+      getRuntimeRetainedBootstrapToolNames(input.config),
+    ),
+    ...requiredToolNameField(
+      resolveSearchFirstToolName(
+        input.config,
+        knowledgeToolName,
+        toolExposurePlan.visible,
+      ),
+    ),
   };
+}
+
+function requiredToolNameField(name: string | undefined): { requiredToolName?: string } {
+  return name === undefined ? {} : { requiredToolName: name };
+}
+
+/** Provider-neutral tool choice naming one tool; each provider adapter maps it. */
+export type RuntimeNamedToolChoice = { type: "tool"; toolName: string };
+
+/**
+ * Provider-neutral tool choice that lets the model call no tool; each provider
+ * adapter maps it.
+ */
+export const RUNTIME_NO_TOOL_CHOICE = "none";
+
+/** The tool choice a runtime model call can carry. */
+export type RuntimeStepToolChoice = RuntimeNamedToolChoice | typeof RUNTIME_NO_TOOL_CHOICE;
+
+/**
+ * Whether a model step is the last one a run's step budget allows, so it must
+ * answer instead of calling tools. A run allowed one step only keeps its
+ * tools: that step is its only chance to call one, and a caller that drives
+ * the loop one step at a time continues it. Such a caller sets
+ * `lastStepOfRun` when this runtime runs the last step of its own budget.
+ */
+export function isFinalAnswerStep(input: {
+  runMaxSteps: number;
+  step: number;
+  maxSteps: number;
+  lastStepOfRun?: boolean;
+}): boolean {
+  if (input.step + 1 < input.maxSteps) return false;
+  return input.runMaxSteps > 1 || input.lastStepOfRun === true;
+}
+
+function hasRuntimeTool(runtimeTools: Readonly<Record<string, unknown>>): boolean {
+  for (const name in runtimeTools) {
+    if (ObjectHasOwn(runtimeTools, name)) return true;
+  }
+  return false;
+}
+
+/**
+ * The tool choice a model call carries. On the last step the run's budget
+ * allows, the model may call no tool, so the run ends with an answer built from
+ * what it gathered instead of a tool call nothing will read. Otherwise it is
+ * the step's required tool on the first model call of a user turn, when the
+ * request still sends it and another step can answer with its result. Startup
+ * skill loading before that call does not count; recovery notes and
+ * tool-result continuations come after it. Exact model call capture records
+ * either choice with the request.
+ */
+export function resolveStepToolChoice(
+  requiredToolName: string | undefined,
+  runtimeTools: Readonly<Record<string, unknown>> | undefined,
+  step: { firstCallOfUserTurn: boolean; hasNextStep: boolean; finalAnswerStep?: boolean },
+): { toolChoice?: RuntimeStepToolChoice } {
+  if (runtimeTools === undefined) return {};
+  if (step.finalAnswerStep === true) {
+    return hasRuntimeTool(runtimeTools) ? { toolChoice: RUNTIME_NO_TOOL_CHOICE } : {};
+  }
+  if (requiredToolName === undefined) return {};
+  if (!step.firstCallOfUserTurn || !step.hasNextStep) return {};
+  if (!ObjectHasOwn(runtimeTools, requiredToolName)) return {};
+  return { toolChoice: { type: "tool", toolName: requiredToolName } };
 }

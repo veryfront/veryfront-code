@@ -1,4 +1,6 @@
+import type { CreditLimit } from "#veryfront/chat/provider-errors.ts";
 import { isPersistedReasoningPart } from "./streamed-assistant-message.ts";
+import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { isTerminalRunControlError } from "./terminal-run-control.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -30,6 +32,7 @@ import { forwardVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-c
 import {
   createRuntimeProviderStreamFailure,
   readRuntimeProviderStreamFailureCause,
+  recordStreamFailureDiagnosticCause,
 } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { sendSSE } from "./sse-utils.ts";
 import {
@@ -48,6 +51,7 @@ import {
   getStreamErrorMessage,
   hasCompletedStepSignal,
   isLateProviderBodyReadError,
+  readStreamOutcomeFailureCause,
   resolveKnownProviderTerminalError,
 } from "../streaming/stream-outcome.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -56,6 +60,10 @@ import { SpanKind } from "#veryfront/observability";
 import { setActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  createStreamFirstTokenTiming,
+  type StreamFirstTokenTiming,
+} from "./stream-first-token-timing.ts";
 import { withToolInputStatusTransitions } from "#veryfront/provider/runtime-loader/tool-input-status.ts";
 import {
   applyLifecycleSnapshotToChatStreamState,
@@ -89,6 +97,8 @@ import {
 } from "#veryfront/tool/result.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { isStatefulTurnCycleError } from "#veryfront/agent/runtime/stateful-turn-lineage.ts";
+import { AGENT_CONTEXT_WINDOW_EXCEEDED } from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import {
   EMPTY_RESPONSE_ERROR_CODE,
   isRuntimeEmptyResponseError,
@@ -100,8 +110,26 @@ const isArray = Array.isArray;
 const logger = serverLogger.component("agent");
 const LOCAL_TOOL_COMMIT_GRACE_MS = 250;
 const LOCAL_TOOL_INPUT_IDLE_MS = 15_000;
-const STREAM_START_IDLE_MS = 60_000;
-const STREAM_OUTPUT_IDLE_MS = 15_000;
+
+class ProviderFirstProgressTimeoutError extends Error {
+  constructor() {
+    super("Provider stream timed out before producing output");
+    this.name = "ProviderFirstProgressTimeoutError";
+  }
+}
+
+const FIRST_PROGRESS_TIMEOUT_CODE = "FIRST_PROGRESS_TIMEOUT";
+const SEMANTIC_IDLE_TIMEOUT_CODE = "SEMANTIC_IDLE_TIMEOUT";
+const FIRST_PROGRESS_TIMEOUT_MESSAGE = "Provider did not produce semantic progress";
+
+/** Curated public event for a provider stream that never produced output. */
+function resolveProviderFirstProgressTimeout(
+  error: unknown,
+): RuntimeStreamErrorEvent | undefined {
+  return error instanceof ProviderFirstProgressTimeoutError
+    ? { type: "error", error: FIRST_PROGRESS_TIMEOUT_MESSAGE, code: FIRST_PROGRESS_TIMEOUT_CODE }
+    : undefined;
+}
 
 type TraceAttributePrimitive = string | number | boolean;
 type TraceAttributeValue = TraceAttributePrimitive | readonly TraceAttributePrimitive[];
@@ -131,6 +159,12 @@ export interface RuntimeStreamErrorEvent extends Record<string, unknown> {
   type: "error";
   error: string;
   code?: string;
+  /** Which credit limit refused the request, for INSUFFICIENT_CREDITS. */
+  limit?: CreditLimit;
+}
+
+function creditLimitField(limit: CreditLimit | undefined): { limit?: CreditLimit } {
+  return limit ? { limit: { kind: limit.kind } } : {};
 }
 
 function wrapRuntimeProviderReadableStream(
@@ -222,6 +256,21 @@ function resolveRuntimeFallbackErrorEvent(error: unknown): RuntimeStreamErrorEve
   }
 }
 
+/** A pre-dispatch request budget rejection carries only its registered public title. */
+function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEvent | undefined {
+  const snapshot = snapshotVeryfrontError(error);
+  return snapshot?.slug === AGENT_CONTEXT_WINDOW_EXCEEDED.slug &&
+      snapshot.category === AGENT_CONTEXT_WINDOW_EXCEEDED.category &&
+      snapshot.status === AGENT_CONTEXT_WINDOW_EXCEEDED.status &&
+      snapshot.title === AGENT_CONTEXT_WINDOW_EXCEEDED.title
+    ? {
+      type: "error",
+      error: AGENT_CONTEXT_WINDOW_EXCEEDED.title,
+      code: "AGENT_CONTEXT_WINDOW_EXCEEDED",
+    }
+    : undefined;
+}
+
 /**
  * The subset of an execution failure that may cross into a PUBLIC RunError.
  *
@@ -239,8 +288,14 @@ export function resolveRelayableExecutionFailure(
   if (isRuntimeEmptyResponseError(error)) {
     return { message: error.message, code: EMPTY_RESPONSE_ERROR_CODE };
   }
+  const contextWindowError = registeredContextWindowErrorEvent(error);
+  if (contextWindowError) {
+    return { message: contextWindowError.error, code: contextWindowError.code };
+  }
   const providerFailure = readRuntimeProviderStreamFailureCause(error);
   if (providerFailure.found) {
+    const timeout = resolveProviderFirstProgressTimeout(providerFailure.cause);
+    if (timeout) return { message: timeout.error, code: timeout.code };
     const knownProviderError = resolveKnownProviderTerminalError(providerFailure.cause);
     if (!knownProviderError) return undefined;
     return {
@@ -269,14 +324,19 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
       code: EMPTY_RESPONSE_ERROR_CODE,
     };
   }
+  const contextWindowError = registeredContextWindowErrorEvent(error);
+  if (contextWindowError) return contextWindowError;
   const providerFailure = readRuntimeProviderStreamFailureCause(error);
   if (providerFailure.found) {
+    const timeout = resolveProviderFirstProgressTimeout(providerFailure.cause);
+    if (timeout) return timeout;
     const knownProviderError = resolveKnownProviderTerminalError(providerFailure.cause);
     return knownProviderError
       ? {
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       }
       : { type: "error", error: "Provider stream failed" };
   }
@@ -287,13 +347,21 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
 /** Preserve only curated provider terminal details across the runtime stream boundary. */
 export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErrorEvent {
   try {
+    const contextWindowError = registeredContextWindowErrorEvent(error);
+    if (contextWindowError) return contextWindowError;
     if (error instanceof StreamLifecycleFailure) {
+      const lifecycleCode = error.lifecycleError.code;
       return {
         type: "error",
         error: error.lifecycleError.publicMessage,
-        ...(error.lifecycleError.code === "PROVIDER_TERMINAL_ERROR" &&
-            error.lifecycleError.providerCode
+        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR" && error.lifecycleError.providerCode
           ? { code: error.lifecycleError.providerCode }
+          : lifecycleCode === FIRST_PROGRESS_TIMEOUT_CODE ||
+              lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
+          ? { code: lifecycleCode }
+          : {}),
+        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
+          ? creditLimitField(error.lifecycleError.providerLimit)
           : {}),
       };
     }
@@ -304,6 +372,7 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       };
     }
 
@@ -334,12 +403,13 @@ export function announceStreamedToolCallInput(
   controller: ReadableStreamDefaultController,
   encoder: TextEncoder,
   toolCall: StreamingToolCall,
+  isDynamic: (toolName: string) => boolean = isDynamicTool,
 ): void {
   if (toolCall.inputAnnounced === true) {
     return;
   }
 
-  const dynamic = toolCall.dynamic ?? isDynamicTool(toolCall.name);
+  const dynamic = toolCall.dynamic ?? isDynamic(toolCall.name);
   const occurrenceId = introduceToolCallOccurrence(toolCall);
   sendSSE(controller, encoder, {
     type: "tool-input-start",
@@ -433,9 +503,12 @@ export interface ChatStreamCallbacks {
   }) => void;
   providerExecutedToolNames?: readonly string[];
   availableToolNames?: readonly string[];
+  /** Configured tools to flag as dynamic beyond the project registry. */
+  dynamicToolNames?: readonly string[];
   localToolInputIdleTimeoutMs?: number;
   localToolCommitGraceMs?: number;
   requireProviderFinish?: boolean;
+  streamRequiresFinish?: boolean;
   streamIdleTimeoutMs?: number;
   streamLifecycleMode?: StreamLifecycleMode;
   streamLifecyclePolicy?: Partial<StreamLifecyclePolicy>;
@@ -623,6 +696,7 @@ async function readNextStreamPartWithTimeout(
   setTimeoutFn: typeof setTimeout = setTimeout,
   clearTimeoutFn: typeof clearTimeout = clearTimeout,
   abortSignal?: AbortSignal,
+  detachOnAbort = false,
 ): Promise<IteratorResult<unknown> | "timeout"> {
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const pending = createPrivateDeferred<IteratorResult<unknown> | "timeout">();
@@ -633,7 +707,7 @@ async function readNextStreamPartWithTimeout(
       pending.reject,
     );
     timeoutId = setTimeoutFn(() => pending.resolve("timeout"), timeoutMs);
-    return await pending.promise;
+    return await (detachOnAbort ? awaitAbortable(pending.promise, abortSignal) : pending.promise);
   } finally {
     if (timeoutId !== undefined) {
       clearTimeoutFn(timeoutId);
@@ -709,6 +783,7 @@ export function resolveRuntimeLifecyclePolicy(
     ...compatibility,
     ...callbacks?.streamLifecyclePolicy,
     ...(callbacks?.requireProviderFinish ? { requireProviderFinish: true } : {}),
+    ...(callbacks?.streamRequiresFinish ? { streamRequiresFinish: true } : {}),
   });
 }
 
@@ -772,6 +847,7 @@ async function processActiveStream(
   textPartId: string | undefined,
   callbacks: ChatStreamCallbacks | undefined,
   abortSignal: AbortSignal | undefined,
+  firstTokenTiming: StreamFirstTokenTiming,
 ): Promise<void> {
   const baseAdapter = createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
@@ -782,11 +858,17 @@ async function processActiveStream(
       providerExecutedToolNames: createPrivateSet(
         callbacks?.providerExecutedToolNames ?? [],
       ),
+      dynamicToolNames: createPrivateSet(callbacks?.dynamicToolNames ?? []),
     },
   });
   const adapter: typeof baseAdapter = {
     ...baseAdapter,
     decode(part, snapshot) {
+      // The raw provider-part boundary. Lifecycle frames come after decoding,
+      // and parts such as response metadata or an error that settles the
+      // outcome yield no frame at all, so the first chunk has to be taken here
+      // to keep the attribute's meaning the same as in legacy mode.
+      firstTokenTiming.noteChunk();
       try {
         return baseAdapter.decode(part, snapshot);
       } catch (error) {
@@ -829,6 +911,15 @@ async function processActiveStream(
   let streamOutcome!: StreamOutcome;
   try {
     for await (const frame of getPrivateAsyncIterator(run.frames)) {
+      // An empty delta is not a generated token, matching both legacy branches
+      // and the reducer's own semantic-progress check.
+      if (
+        frame.class === "semantic" &&
+        (frame.event.type === "text_content" || frame.event.type === "reasoning_content") &&
+        frame.event.delta.length > 0
+      ) {
+        firstTokenTiming.noteToken();
+      }
       if (frame.class === "semantic" && frame.event.type === "text_content") {
         callbacks?.onChunk?.(frame.event.delta);
       }
@@ -877,7 +968,18 @@ async function processActiveStream(
     }
   }
   if (streamOutcome.status === "failed") {
-    throw new StreamLifecycleFailure(streamOutcome.error);
+    const failure = new StreamLifecycleFailure(streamOutcome.error);
+    // Diagnostics name the same cause in every lifecycle mode. It stays off
+    // the error object, so the public message and classification are unchanged.
+    const thrown = readStreamOutcomeFailureCause(streamOutcome);
+    if (thrown.found) {
+      const providerFailure = readRuntimeProviderStreamFailureCause(thrown.cause);
+      recordStreamFailureDiagnosticCause(
+        failure,
+        providerFailure.found ? providerFailure.cause : thrown.cause,
+      );
+    }
+    throw failure;
   }
   if (streamOutcome.status === "cancelled" && abortSignal?.aborted) {
     throw abortSignal.reason;
@@ -929,6 +1031,9 @@ export function processStreamInternal(
     ...(callbacks?.traceAttributes ?? {}),
   };
   const traceSpanName = callbacks?.traceSpanName ?? "agent.runtime.processStream";
+  // Started before the stream is opened, so the timing covers the request head
+  // as well as the model's own generation delay.
+  const firstTokenTiming = createStreamFirstTokenTiming();
 
   if (callbacks?.streamLifecycleMode === "active") {
     if (!isRuntimeStreamSource(resultOrSource)) {
@@ -947,6 +1052,7 @@ export function processStreamInternal(
           textPartId,
           callbacks,
           abortSignal,
+          firstTokenTiming,
         ),
       traceAttributes,
       { kind: SpanKind.CLIENT },
@@ -957,6 +1063,12 @@ export function processStreamInternal(
   // provider wrappers. After Gate 2 the extensions emit raw streams, so the
   // legacy compatibility boundary reinstates the wrapper for source-opened
   // streams only; pre-opened results keep their historical unwrapped shape.
+  const requiredFinishPolicy = callbacks?.streamRequiresFinish
+    ? resolveRuntimeLifecyclePolicy(callbacks)
+    : undefined;
+  const requiredFinishDeadline = requiredFinishPolicy
+    ? requiredFinishPolicy.clock.nowMs() + requiredFinishPolicy.attemptTimeoutMs
+    : undefined;
   const result = isRuntimeStreamSource(resultOrSource)
     ? wrapLegacyRuntimeStreamResult(
       resultOrSource.open(abortSignal ?? new AbortController().signal),
@@ -969,6 +1081,7 @@ export function processStreamInternal(
       ? internals.createShadow({
         availableToolNames: callbacks?.availableToolNames ?? null,
         providerExecutedToolNames: callbacks?.providerExecutedToolNames ?? [],
+        dynamicToolNames: callbacks?.dynamicToolNames ?? [],
       })
       : null;
     let shadowLifecycleFailed = false;
@@ -981,6 +1094,9 @@ export function processStreamInternal(
     let sawProviderFinishPart = false;
     let hasActiveLocalToolInput = false;
     const providerExecutedToolNames = createPrivateSet(callbacks?.providerExecutedToolNames ?? []);
+    const dynamicToolNames = createPrivateSet(callbacks?.dynamicToolNames ?? []);
+    const isDynamic = (toolName: string) =>
+      dynamicToolNames.has(toolName) || isDynamicTool(toolName);
     const availableToolNames = callbacks?.availableToolNames
       ? createPrivateSet(callbacks.availableToolNames)
       : null;
@@ -1181,7 +1297,7 @@ export function processStreamInternal(
           continue;
         }
         tc.inputAvailable = true;
-        const dynamic = tc.dynamic ?? isDynamicTool(tc.name);
+        const dynamic = tc.dynamic ?? isDynamic(tc.name);
         if (dynamic) {
           tc.dynamic = true;
         }
@@ -1199,7 +1315,7 @@ export function processStreamInternal(
     };
 
     const announceToolInputStart = (toolCall: StreamingToolCall) => {
-      announceStreamedToolCallInput(controller, encoder, toolCall);
+      announceStreamedToolCallInput(controller, encoder, toolCall, isDynamic);
     };
 
     const ensureToolLifecycle = (part: {
@@ -1209,7 +1325,7 @@ export function processStreamInternal(
       providerExecuted?: boolean;
       dynamic?: boolean;
     }) => {
-      const dynamic = part.dynamic ?? isDynamicTool(part.toolName);
+      const dynamic = part.dynamic ?? isDynamic(part.toolName);
       const providerExecuted = resolveProviderExecuted(part.toolName, part.providerExecuted);
       const existing = state.toolCalls.get(part.toolCallId);
 
@@ -1295,6 +1411,33 @@ export function processStreamInternal(
       requestStreamIteratorReturn(streamIterator);
     };
 
+    // Host-owned model stream budgets apply to the legacy loop as well as the
+    // active lifecycle runner. Without overrides these equal the historical
+    // 60s first-output and 15s output-idle defaults.
+    const idlePolicy = resolveRuntimeLifecyclePolicy(callbacks);
+    const streamStartedAt = idlePolicy.clock.nowMs();
+    let lastSemanticProgressAt = streamStartedAt;
+    const noteSemanticProgress = () => {
+      lastSemanticProgressAt = idlePolicy.clock.nowMs();
+    };
+    let lastToolProgressAt = streamStartedAt;
+    const noteToolProgress = () => {
+      noteSemanticProgress();
+      lastToolProgressAt = lastSemanticProgressAt;
+    };
+    // Metadata and empty reasoning delimiters must not grant a fresh budget.
+    const readUntilDeadline = (deadline: number) => {
+      const remaining = deadline - idlePolicy.clock.nowMs();
+      if (remaining <= 0) return Promise.resolve("timeout" as const);
+      return readNextStreamPartWithTimeout(
+        streamIterator,
+        state,
+        Math.ceil(remaining),
+        callbacks?.setTimeoutFn,
+        callbacks?.clearTimeoutFn,
+        abortSignal,
+      );
+    };
     try {
       while (true) {
         // A pending provider-executed call outranks the local commit grace: its
@@ -1304,61 +1447,70 @@ export function processStreamInternal(
         const shouldStopForCommittedLocalToolCallNow = shouldStopForCommittedLocalToolCall &&
           pendingProviderExecutedToolCallIds.size === 0 &&
           (!callbacks?.requireProviderFinish || sawProviderFinishPart);
+        // Persisted reasoning is semantic progress, as the timeout classification
+        // below already treats it, so it moves the stream onto the idle budget.
+        const hasSemanticProgress = hasStreamOutput(state) ||
+          somePrivateArray(state.reasoningParts, isPersistedReasoningPart);
         const shouldStopForIdleOutput = !hasActiveLocalToolInput &&
-          !shouldStopForCommittedLocalToolCallNow && hasStreamOutput(state);
+          !shouldStopForCommittedLocalToolCallNow && hasSemanticProgress;
         const shouldStopForIdleStart = !hasActiveLocalToolInput &&
-          !shouldStopForCommittedLocalToolCallNow && !hasStreamOutput(state);
+          !shouldStopForCommittedLocalToolCallNow && !hasSemanticProgress;
         // A timeout means "the turn is over" only when nothing local is in flight
         // and nothing local was committed. Classifying a committed local tool call
         // as "stop" makes shouldContinueAfterStreamStep() bail, so the tool never
         // executes and its card is stranded at input-available.
         const wouldTimeOutIdle = !hasActiveLocalToolInput && !shouldStopForCommittedLocalToolCall;
-        const next = hasActiveLocalToolInput
+        const remainingFinishWait = requiredFinishDeadline === undefined
+          ? undefined
+          : requiredFinishDeadline - requiredFinishPolicy!.clock.nowMs();
+        if (
+          !sawProviderFinishPart && remainingFinishWait !== undefined && remainingFinishWait <= 0
+        ) {
+          throw createRuntimeProviderStreamFailure(
+            new Error("Provider stream exceeded required finish deadline"),
+          );
+        }
+        // Hosted streams wait for terminal metadata within the provider deadline and
+        // caller signal, rather than the short local-model compatibility idle windows.
+        const next = callbacks?.streamRequiresFinish && !sawProviderFinishPart
           ? await readNextStreamPartWithTimeout(
             streamIterator,
             state,
-            callbacks?.localToolInputIdleTimeoutMs ?? LOCAL_TOOL_INPUT_IDLE_MS,
+            remainingFinishWait!,
             callbacks?.setTimeoutFn,
             callbacks?.clearTimeoutFn,
             abortSignal,
+            true,
+          )
+          : hasActiveLocalToolInput
+          ? await readUntilDeadline(
+            lastToolProgressAt +
+              (callbacks?.localToolInputIdleTimeoutMs ?? LOCAL_TOOL_INPUT_IDLE_MS),
           )
           : shouldStopForCommittedLocalToolCallNow
-          ? await readNextStreamPartWithTimeout(
-            streamIterator,
-            state,
-            callbacks?.localToolCommitGraceMs ?? LOCAL_TOOL_COMMIT_GRACE_MS,
-            callbacks?.setTimeoutFn,
-            callbacks?.clearTimeoutFn,
-            abortSignal,
+          ? await readUntilDeadline(
+            lastToolProgressAt +
+              (callbacks?.localToolCommitGraceMs ?? LOCAL_TOOL_COMMIT_GRACE_MS),
           )
           : shouldStopForIdleOutput
-          ? await readNextStreamPartWithTimeout(
-            streamIterator,
-            state,
-            callbacks?.streamIdleTimeoutMs ?? STREAM_OUTPUT_IDLE_MS,
-            callbacks?.setTimeoutFn,
-            callbacks?.clearTimeoutFn,
-            abortSignal,
+          ? await readUntilDeadline(
+            lastSemanticProgressAt + idlePolicy.semanticIdleTimeoutMs,
           )
           : shouldStopForIdleStart
-          ? await readNextStreamPartWithTimeout(
-            streamIterator,
-            state,
-            callbacks?.streamIdleTimeoutMs ?? STREAM_START_IDLE_MS,
-            callbacks?.setTimeoutFn,
-            callbacks?.clearTimeoutFn,
-            abortSignal,
-          )
+          ? await readUntilDeadline(streamStartedAt + idlePolicy.firstProgressTimeoutMs)
           : await readNextStreamPart(streamIterator, state, abortSignal);
         throwIfAborted(abortSignal);
         if (next === "timeout") {
+          if (callbacks?.streamRequiresFinish && !sawProviderFinishPart) {
+            throw createRuntimeProviderStreamFailure(
+              new Error("Provider stream exceeded required finish deadline"),
+            );
+          }
           if (
             wouldTimeOutIdle && !sawProviderFinishPart && !hasStreamOutput(state) &&
             !somePrivateArray(state.reasoningParts, isPersistedReasoningPart)
           ) {
-            throw createRuntimeProviderStreamFailure(
-              new Error("Provider stream timed out before producing output"),
-            );
+            throw createRuntimeProviderStreamFailure(new ProviderFirstProgressTimeoutError());
           }
           if (
             callbacks?.requireProviderFinish && !sawProviderFinishPart &&
@@ -1376,6 +1528,13 @@ export function processStreamInternal(
           break;
         }
         if (next.done) {
+          if (callbacks?.streamRequiresFinish && !sawProviderFinishPart) {
+            throw createRuntimeProviderStreamFailure(
+              Object.assign(new Error("Provider stream ended before required finish"), {
+                retryable: true,
+              }),
+            );
+          }
           if (
             callbacks?.requireProviderFinish && !sawProviderFinishPart &&
             somePrivateArray(
@@ -1399,6 +1558,7 @@ export function processStreamInternal(
           shadowLifecycle = null;
         }
         eventCount++;
+        firstTokenTiming.noteChunk();
 
         if (!isRecord(part) || typeof part.type !== "string") {
           continue;
@@ -1419,6 +1579,10 @@ export function processStreamInternal(
             closeReasoningSegment();
             openTextSegment();
             state.accumulatedText += typedPart.text;
+            if (typedPart.text.length > 0) {
+              noteSemanticProgress();
+              firstTokenTiming.noteToken();
+            }
             sendSSE(
               controller,
               encoder,
@@ -1443,8 +1607,16 @@ export function processStreamInternal(
             const reasoningId = normalizeReasoningId(typedPart);
             openReasoningSegment(reasoningId);
             const reasoningPart = reasoningParts.get(reasoningId);
+            // A reasoning token is a generated token the caller waits for, so
+            // it opens the time to first token even when no text follows.
+            if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {
+              firstTokenTiming.noteToken();
+            }
             if (reasoningPart) {
               reasoningPart.text += typeof typedPart.delta === "string" ? typedPart.delta : "";
+              if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {
+                noteSemanticProgress();
+              }
             }
             sendSSE(
               controller,
@@ -1466,9 +1638,20 @@ export function processStreamInternal(
             const reasoningPart = reasoningParts.get(activeReasoningId);
             if (reasoningPart) {
               if (typeof typedPart.signature === "string") {
+                if (
+                  typedPart.signature.length > 0 && reasoningPart.signature !== typedPart.signature
+                ) {
+                  noteSemanticProgress();
+                }
                 reasoningPart.signature = typedPart.signature;
               }
               if (typeof typedPart.redactedData === "string") {
+                if (
+                  typedPart.redactedData.length > 0 &&
+                  reasoningPart.redactedData !== typedPart.redactedData
+                ) {
+                  noteSemanticProgress();
+                }
                 reasoningPart.redactedData = typedPart.redactedData;
               }
             }
@@ -1495,6 +1678,7 @@ export function processStreamInternal(
               typedPart.providerExecuted,
             );
             hasActiveLocalToolInput = providerExecuted !== true;
+            noteToolProgress();
             state.toolCalls.set(toolId, {
               id: toolId,
               name: typedPart.toolName,
@@ -1515,7 +1699,9 @@ export function processStreamInternal(
             const tc = state.toolCalls.get(toolId);
             if (!tc) break;
 
+            const previousArguments = tc.arguments;
             tc.arguments = mergeToolInputDelta(tc.arguments, typedPart.delta);
+            if (tc.arguments !== previousArguments) noteToolProgress();
             tc.inputDeltas ??= [];
             pushPrivateArray(tc.inputDeltas, typedPart.delta);
             break;
@@ -1532,10 +1718,11 @@ export function processStreamInternal(
             const tc = state.toolCalls.get(toolId);
             if (!tc) break;
 
+            if (!tc.inputAvailable) noteToolProgress();
             tc.inputAvailable = true;
             trackProviderExecutedToolCall(toolId, tc.providerExecuted);
             hasActiveLocalToolInput = false;
-            const dynamic = tc.dynamic ?? isDynamicTool(tc.name);
+            const dynamic = tc.dynamic ?? isDynamic(tc.name);
             if (dynamic) {
               tc.dynamic = true;
             }
@@ -1579,7 +1766,10 @@ export function processStreamInternal(
             const previousArguments = previous?.arguments ?? "";
             const resolvedArguments = mergeToolCallInput(previousArguments, inputStr);
             const wasInputAvailable = previous?.inputAvailable === true;
-            const dynamic = typedPart.dynamic ?? isDynamicTool(typedPart.toolName);
+            if (!wasInputAvailable || resolvedArguments !== previousArguments) {
+              noteToolProgress();
+            }
+            const dynamic = typedPart.dynamic ?? isDynamic(typedPart.toolName);
             const toolCall: StreamingToolCall = {
               id: toolId,
               name: typedPart.toolName,
@@ -1632,6 +1822,9 @@ export function processStreamInternal(
             const previousArguments = previous?.arguments ?? "";
             const resolvedArguments = mergeToolCallInput(previousArguments, inputStr);
             const wasInputAvailable = previous?.inputAvailable === true;
+            if (!wasInputAvailable || resolvedArguments !== previousArguments) {
+              noteToolProgress();
+            }
             const toolCall: StreamingToolCall = {
               id: toolId,
               name: typedPart.toolName,
@@ -1645,7 +1838,7 @@ export function processStreamInternal(
             retainToolCallOccurrence(previous, toolCall);
             state.toolCalls.set(toolId, toolCall);
 
-            const dynamic = isDynamicTool(typedPart.toolName);
+            const dynamic = typedPart.dynamic ?? isDynamic(typedPart.toolName);
             const inputObj = parseToolInputObject(typedPart.input);
             announceToolInputStart(toolCall);
             if (!wasInputAvailable) {
@@ -1702,6 +1895,7 @@ export function processStreamInternal(
               providerExecuted,
               dynamic: typedPart.dynamic,
             });
+            const dynamic = typedPart.dynamic ?? isDynamic(typedPart.toolName);
             const toolResultOutput = resolveToolResultOutput(typedPart);
             const inferredToolError = getToolResultError(toolResultOutput);
             const isExplicitError = (typedPart.isError === true ||
@@ -1721,6 +1915,7 @@ export function processStreamInternal(
               preliminary: typedPart.preliminary,
               isError,
             });
+            noteToolProgress();
             // Preliminary provider output is progress, not a terminal tool
             // result. Keep the call pending without exposing a success-shaped
             // result to live clients, durable history, or continuation input.
@@ -1731,14 +1926,14 @@ export function processStreamInternal(
                 toolName: typedPart.toolName,
                 error: toolResultError,
                 ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-                ...(typedPart.dynamic ? { dynamic: true } : {}),
+                ...(dynamic ? { dynamic: true } : {}),
               });
               sendSSE(controller, encoder, {
                 type: "tool-output-error",
                 toolCallId: typedPart.toolCallId,
                 errorText: stringifyToolError(toolResultError),
                 ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-                ...(typedPart.dynamic ? { dynamic: true } : {}),
+                ...(dynamic ? { dynamic: true } : {}),
               });
               break;
             }
@@ -1748,7 +1943,7 @@ export function processStreamInternal(
               toolName: typedPart.toolName,
               output: toolResultOutput,
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-              ...(typedPart.dynamic ? { dynamic: true } : {}),
+              ...(dynamic ? { dynamic: true } : {}),
               ...(typedPart.preliminary !== undefined
                 ? { preliminary: typedPart.preliminary }
                 : {}),
@@ -1758,7 +1953,7 @@ export function processStreamInternal(
               toolCallId: typedPart.toolCallId,
               output: toolResultOutput,
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-              ...(typedPart.dynamic ? { dynamic: true } : {}),
+              ...(dynamic ? { dynamic: true } : {}),
               ...(typedPart.preliminary !== undefined
                 ? { preliminary: typedPart.preliminary }
                 : {}),
@@ -1791,6 +1986,8 @@ export function processStreamInternal(
               providerExecuted,
               dynamic: typedPart.dynamic,
             });
+            const dynamic = typedPart.dynamic ?? isDynamic(typedPart.toolName);
+            noteToolProgress();
             logProviderToolPart("tool-error", {
               toolCallId: typedPart.toolCallId,
               toolName: typedPart.toolName,
@@ -1804,14 +2001,14 @@ export function processStreamInternal(
               toolName: typedPart.toolName,
               error: typedPart.error,
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-              ...(typedPart.dynamic ? { dynamic: true } : {}),
+              ...(dynamic ? { dynamic: true } : {}),
             });
             sendSSE(controller, encoder, {
               type: "tool-output-error",
               toolCallId: typedPart.toolCallId,
               errorText: stringifyToolError(typedPart.error),
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
-              ...(typedPart.dynamic ? { dynamic: true } : {}),
+              ...(dynamic ? { dynamic: true } : {}),
             });
             break;
           }
@@ -1901,6 +2098,10 @@ export function processStreamInternal(
           case "error": {
             closeTextSegment();
             closeReasoningSegment();
+            if (callbacks?.streamRequiresFinish) {
+              throwIfAborted(abortSignal);
+              throw createRuntimeProviderStreamFailure(typedPart.error);
+            }
             logger.warn("Runtime stream error:", typedPart.error);
             sendSSE(controller, encoder, resolveRuntimeStreamErrorEvent(typedPart.error));
             break;

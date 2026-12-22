@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { cliLogger } from "#cli/utils";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertStringIncludes,
@@ -13,7 +14,9 @@ import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
+import { scriptedModel } from "../../../src/agent/runtime/model-runtime.test-helpers.ts";
 import { VeryfrontError } from "veryfront/errors";
+import { createRemoteMCPToolSourceFactoryWithTransport } from "../../../src/tool/remote-mcp.ts";
 import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
 import {
@@ -22,6 +25,7 @@ import {
   EVAL_REPORT_SCHEMA_VERSION,
   evalAgent,
   evalDataset,
+  type EvalDefinition,
   type EvalReport,
   evalTool,
   metrics,
@@ -33,7 +37,7 @@ import {
   getCurrentVeryfrontCloudContext,
   markCurrentVeryfrontCloudBillingGroupUsed,
 } from "#veryfront/provider/veryfront-cloud/context.ts";
-import { type Tool, tool } from "veryfront/tool";
+import { loadRemoteToolsFromSource, type Tool, tool } from "veryfront/tool";
 import type { ProjectAgentRuntimeDiscovery } from "../../../src/agent/project/agent-runtime.ts";
 import { getActiveSourceIntegrationPolicy } from "../../../src/integrations/source-policy-context.ts";
 import {
@@ -72,6 +76,8 @@ import {
 } from "./command.ts";
 import { parseEvalArgs } from "./handler.ts";
 import { createEvalModelAccessDeniedError } from "../../../src/eval/model-access.ts";
+import { getLocalEvalIdentity } from "../../../src/runtime/local-eval-context.ts";
+import { isActiveEvalMockTool } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { __installOutboundFetchTransportForTests } from "#cli/outbound-fetch";
 import { buildProviderError } from "../../../src/provider/runtime-loader/provider-http.ts";
 import { deleteHostSecret, getHostEnv } from "#cli/process-env";
@@ -82,6 +88,12 @@ import {
   trustOperatorConfiguredVeryfrontApiOrigins,
 } from "#cli/outbound-fetch";
 
+const MISSING_PROJECT_NOTICE = "No Veryfront project is configured";
+const MISSING_PROJECT_WARNING =
+  "No Veryfront project is configured, so veryfront-cloud model calls bill the project your API " +
+  "key is bound to, or your account's credits with an account API key. A login without an API key " +
+  "needs a project. To choose " +
+  "the project, set VERYFRONT_PROJECT_SLUG in .env or add projectSlug to veryfront.config.ts.";
 const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
 const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_BASE_URL");
 const originalProjectSlug = Deno.env.get("VERYFRONT_PROJECT_SLUG");
@@ -170,6 +182,20 @@ function restoreEnv(): void {
   }
 
   restoreMockFetch();
+}
+
+/** Answers the stored-login check with `status`, recording each request path. */
+function installStoredLoginCheck(status: number): string[] {
+  const paths: string[] = [];
+  installMockFetch(
+    ((input: URL | Request | string, init?: RequestInit) => {
+      paths.push(new URL(new Request(input, init).url).pathname);
+      return Promise.resolve(
+        status === 200 ? Response.json({ id: "user-1" }) : new Response(null, { status }),
+      );
+    }) as typeof fetch,
+  );
+  return paths;
 }
 
 function createReport(): EvalReport {
@@ -421,6 +447,30 @@ function evalMetricLines(output: { stdout: string[] }): string[] {
     .map((line) => line.slice(4));
 }
 
+/** A dataset eval whose judge metric makes the run reach a model call. */
+function createJudgedDatasetRuntime(
+  projectDir: string,
+  onJudge: () => void,
+): ProjectAgentRuntimeDiscovery {
+  const definition = evalDataset({
+    id: "eval:judged-dataset",
+    dataset: [{ id: "case", input: "value" }],
+    metrics: [
+      metrics.judge.rubric({
+        rubric: "Is it good?",
+        judge: () => {
+          onJudge();
+          return Promise.resolve({ score: 1 });
+        },
+      }),
+    ],
+  });
+  definition.source = { filePath: `${projectDir}/evals/judged.eval.ts`, exportName: "default" };
+  const runtime = createProjectRuntimeDiscovery(normalizeSourceIntegrationPolicy({ allow: {} }));
+  runtime.evals.set(definition.id, definition);
+  return runtime;
+}
+
 function parseLastJsonEnvelope(output: { stdout: string[] }): {
   success: boolean;
   command: string;
@@ -462,6 +512,7 @@ describe("eval CLI command helpers", () => {
       "baseline-model": "anthropic/claude-opus-4-6",
       "candidate-model": ["moonshotai/kimi-k2.6"],
       "comparison-policy": "evals/model-comparison.policy.json",
+      concurrency: 4,
     });
 
     assertEquals(parsed.success, true);
@@ -484,7 +535,66 @@ describe("eval CLI command helpers", () => {
       assertEquals(parsed.data.baselineModel, "anthropic/claude-opus-4-6");
       assertEquals(parsed.data.candidateModels, ["moonshotai/kimi-k2.6"]);
       assertEquals(parsed.data.comparisonPolicy, "evals/model-comparison.policy.json");
+      assertEquals(parsed.data.concurrency, 4);
     }
+  });
+
+  it("rejects an invalid eval concurrency limit", () => {
+    for (const concurrency of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const parsed = parseEvalArgs({ _: ["eval"], concurrency });
+      assertEquals(parsed.success, false, `invalid concurrency: ${concurrency}`);
+    }
+  });
+
+  it("passes the CLI concurrency limit through to record execution", async () => {
+    await withTempDir(async (projectDir) => {
+      const bothStarted = Promise.withResolvers<void>();
+      let active = 0;
+      let maximum = 0;
+      const definition = evalDataset({
+        id: "eval:parallel-checks",
+        dataset: [{ id: "one", input: "one" }, { id: "two", input: "two" }],
+        async check({ expect }) {
+          maximum = Math.max(maximum, ++active);
+          if (active === 2) bothStarted.resolve();
+          try {
+            await bothStarted.promise;
+            expect.completed().gate();
+          } finally {
+            active--;
+          }
+        },
+      });
+      definition.source = {
+        filePath: `${projectDir}/evals/parallel.eval.ts`,
+        exportName: "default",
+      };
+      const runtime = createProjectRuntimeDiscovery(
+        normalizeSourceIntegrationPolicy({ allow: {} }),
+      );
+      runtime.evals.set(definition.id, definition);
+      setJsonMode(true);
+      try {
+        await captureConsoleOutput(async () => {
+          const exitCode = await runEvalCommand(
+            createEvalOptions({
+              id: definition.id,
+              projectDir,
+              concurrency: 2,
+              recordTimeout: 2,
+            }),
+            {
+              discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+              hydrateEvalRuntimeAuth: () => Promise.resolve({ apiToken: "token" }),
+            },
+          );
+          assertEquals(exitCode, 0);
+        });
+        assertEquals(maximum, 2);
+      } finally {
+        bothStarted.resolve();
+      }
+    }, { prefix: "vf-eval-concurrency-" });
   });
 
   it("normalizes eval ids without requiring users to type the namespace", () => {
@@ -670,8 +780,170 @@ describe("eval CLI command helpers", () => {
         cliLogger.warn = originalWarn;
       }
 
-      assertEquals(warnings.filter((line) => line.includes("gateway_project_required")), []);
+      assertEquals(warnings.filter((line) => line.includes(MISSING_PROJECT_NOTICE)), []);
     }, { prefix: "vf-eval-list-no-project-" });
+  });
+
+  describe("a linked project with an expired stored login", () => {
+    /** Stores a fresh login (a rejection is remembered per process) and links the project. */
+    async function useExpiredLinkedLogin(configHome: string): Promise<string[]> {
+      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      Deno.env.delete("VERYFRONT_EVAL_EXPORT");
+      Deno.env.delete("VERYFRONT_EVAL_EXPORTERS");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "linked-eval-project");
+      Deno.env.set("XDG_CONFIG_HOME", configHome);
+      _resetEnvironmentConfig();
+      await saveToken(
+        `expired-${crypto.randomUUID()}`,
+        createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+      );
+      return installStoredLoginCheck(401);
+    }
+
+    function runtimeWith(definition: EvalDefinition, projectDir: string) {
+      definition.source = {
+        filePath: `${projectDir}/evals/fixture.eval.ts`,
+        exportName: "default",
+      };
+      const runtime = createProjectRuntimeDiscovery(
+        normalizeSourceIntegrationPolicy({ allow: {} }),
+      );
+      runtime.evals.set(definition.id, definition);
+      return runtime;
+    }
+
+    async function runQuietly(run: () => Promise<number | undefined>) {
+      setJsonMode(true);
+      try {
+        let exitCode: number | undefined;
+        await captureConsoleOutput(async () => {
+          exitCode = await run();
+        });
+        return exitCode;
+      } finally {
+        setJsonMode(false);
+        restoreMockFetch();
+        Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+        Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      }
+    }
+
+    it("runs a model-free dataset eval without checking the login", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          const definition = evalDataset({
+            id: "eval:model-free",
+            dataset: [{ id: "case", input: "value" }],
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const exitCode = await runQuietly(() =>
+            runEvalCommand(createEvalOptions({ id: definition.id, projectDir }), {
+              discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+            })
+          );
+
+          assertEquals(exitCode, 0);
+          assertEquals(paths, []);
+        }, { prefix: "vf-eval-model-free-auth-" });
+      }, { prefix: "vf-eval-model-free-" });
+    });
+
+    it("reports a usage error without checking the login", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          const definition = evalDataset({
+            id: "eval:checked",
+            dataset: [{ id: "case", input: "value" }],
+            check: ({ expect }) => {
+              expect.completed().gate();
+            },
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const exitCode = await runQuietly(() =>
+            runEvalCommand(
+              createEvalOptions({ id: definition.id, projectDir, requireExport: true }),
+              { discoverProjectAgentRuntime: () => Promise.resolve(runtime) },
+            )
+          );
+
+          assertEquals(exitCode, 2);
+          assertEquals(paths, []);
+        }, { prefix: "vf-eval-usage-auth-" });
+      }, { prefix: "vf-eval-usage-" });
+    });
+
+    it("stops an eval that may call a model before it runs", async () => {
+      await withTempDir(async (projectDir) => {
+        await withTempDir(async (configHome) => {
+          let checkRan = false;
+          const definition = evalDataset({
+            id: "eval:checked",
+            dataset: [{ id: "case", input: "value" }],
+            check: ({ expect }) => {
+              checkRan = true;
+              expect.completed().gate();
+            },
+          });
+          const runtime = runtimeWith(definition, projectDir);
+          const paths = await useExpiredLinkedLogin(configHome);
+
+          const error = await assertRejects(
+            () =>
+              runQuietly(() =>
+                runEvalCommand(createEvalOptions({ id: definition.id, projectDir }), {
+                  discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+                })
+              ),
+            VeryfrontError,
+          ) as VeryfrontError;
+
+          assertEquals(error.slug, "login-expired");
+          assertEquals(checkRan, false);
+          assertEquals(paths, ["/me"]);
+        }, { prefix: "vf-eval-model-auth-" });
+      }, { prefix: "vf-eval-model-" });
+    });
+  });
+
+  it("lists evals of a linked project without checking its expired stored login", async () => {
+    await withTempDir(async (projectDir) => {
+      await withTempDir(async (configHome) => {
+        const runtime = createProjectRuntimeDiscovery(
+          normalizeSourceIntegrationPolicy({ allow: {} }),
+        );
+        Deno.env.delete("VERYFRONT_API_TOKEN");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "linked-eval-project");
+        Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+        Deno.env.set("XDG_CONFIG_HOME", configHome);
+        _resetEnvironmentConfig();
+        // A rejection is remembered per process, so this case stores its own login.
+        await saveToken(
+          `expired-${crypto.randomUUID()}`,
+          createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+        );
+        const paths = installStoredLoginCheck(401);
+
+        try {
+          const exitCode = await runEvalCommand(
+            { list: true, exporters: [], debug: false, candidateModels: [], projectDir },
+            { discoverProjectAgentRuntime: () => Promise.resolve(runtime) },
+          );
+
+          assertEquals(exitCode, undefined);
+          // Listing reads local definitions only: the login is not sent anywhere.
+          assertEquals(paths, []);
+        } finally {
+          restoreMockFetch();
+          Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+          Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+        }
+      }, { prefix: "vf-eval-list-expired-auth-" });
+    }, { prefix: "vf-eval-list-expired-" });
   });
 
   it("treats only dataset evals without metrics or checks as model-free", () => {
@@ -877,6 +1149,269 @@ describe("eval CLI command helpers", () => {
     ]);
   });
 
+  it("passes a declared local agent error without changing completion", async () => {
+    const agent = makeAgentStub(async () => ({
+      ...completedAgentResponse("search_docs"),
+      status: "error",
+      text: "Invalid reference",
+    }));
+    const report = await runEval(
+      evalAgent({
+        target: "agent:test",
+        dataset: [{ id: "invalid-reference", input: {}, expectedOutcome: "error" }],
+        check({ record }) {
+          assertEquals(record.error, "Invalid reference");
+        },
+      }),
+      { adapters: { agent: createAgentAdapter(agent, createEvalOptions()) } },
+    );
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.records[0]?.completed, false);
+  });
+
+  it("advertises and executes canonical mocks only during an eval", async () => {
+    const observed: string[][] = [];
+    let step = 0;
+    const model: ModelRuntime = {
+      provider: "hosted",
+      modelId: "hosted/eval-canonical-mock",
+      async doGenerate(options) {
+        const tools =
+          (options as { tools?: Array<{ name: string }> | Record<string, unknown> }).tools;
+        observed.push(
+          Array.isArray(tools)
+            ? tools.map((entry) => entry.name).toSorted()
+            : Object.keys(tools ?? {}).toSorted(),
+        );
+        if (++step === 1) {
+          return {
+            content: [{
+              type: "tool-call",
+              toolCallId: "call-canonical",
+              toolName: "veryfront__invoke_agent",
+              input: '{"query":"delegated"}',
+            }],
+            finishReason: "tool-calls",
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          };
+        }
+        return {
+          content: [{ type: "text", text: "done" }],
+          finishReason: "stop",
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        };
+      },
+      async doStream() {
+        return { stream: new ReadableStream() };
+      },
+    };
+    const assistant = createAgent({
+      id: "eval-canonical-mock-runtime",
+      model: "hosted/eval-canonical-mock",
+      system: "Call the canonical mock.",
+      skills: false,
+      tools: {},
+      resolveModelTransport: async () => ({ model }),
+    });
+    const canonical = makeEvalTool("veryfront__invoke_agent", "canonical-mock");
+    const mocks = { veryfront__invoke_agent: canonical, local_mock: makeEvalTool("local_mock") };
+    const definition = evalAgent({
+      id: "eval:canonical-mock-runtime",
+      target: "agent:eval-canonical-mock-runtime",
+      dataset: [{ id: "one", input: "delegate" }],
+      mockTools: mocks,
+    });
+    const result = await createAgentAdapter(assistant, createEvalOptions())({
+      definition,
+      example: { id: "one", input: "delegate" },
+      repetition: 1,
+    });
+    assertEquals(observed[0], ["local_mock", "veryfront__invoke_agent"]);
+    assertEquals(result.trace?.toolCalls?.map((call) => [call.name, call.status]), [[
+      "veryfront__invoke_agent",
+      "ok",
+    ]]);
+    await assistant.generate({ input: "outside eval", tools: mocks });
+    assertEquals(observed.at(-1), ["local_mock"]);
+  });
+
+  it("sends the eval or example environment context as the agent's environment_context", async () => {
+    const model = scriptedModel(
+      [{ text: "eval" }, { text: "example" }, { text: "outside" }],
+      { modelId: "hosted/eval-environment-context", only: "generate" },
+    );
+    const assistant = createAgent({
+      id: "eval-environment-context",
+      model: "hosted/eval-environment-context",
+      system: "Answer briefly.",
+      skills: false,
+      environmentContext: "configured context",
+      resolveModelTransport: () => ({ model }),
+    });
+    const definition = evalAgent({
+      id: "eval:environment-context",
+      target: "agent:eval-environment-context",
+      environmentContext: "<studio_tabs>\nactive: app/page.tsx\n</studio_tabs>",
+      dataset: [{ id: "one", input: "hi" }],
+    });
+    const adapter = createAgentAdapter(assistant, createEvalOptions());
+    const systemText = (index: number) => {
+      const call = model.calls[index];
+      assertExists(call);
+      return JSON.stringify(call.prompt.filter((message) => message.role === "system"));
+    };
+
+    await adapter({ definition, example: { id: "one", input: "hi" }, repetition: 1 });
+    await adapter({
+      definition,
+      example: { id: "two", input: "hi", environmentContext: "selected node: Header" },
+      repetition: 1,
+    });
+    await assistant.generate({ input: "outside eval" });
+
+    assertStringIncludes(
+      systemText(0),
+      "<environment_context>\\n<studio_tabs>\\nactive: app/page.tsx\\n</studio_tabs>\\n</environment_context>",
+    );
+    assertEquals(systemText(0).includes("configured context"), false);
+    assertStringIncludes(
+      systemText(1),
+      "<environment_context>\\nselected node: Header\\n</environment_context>",
+    );
+    assertEquals(systemText(1).includes("studio_tabs"), false);
+    assertStringIncludes(systemText(2), "configured context");
+    assertEquals(systemText(2).includes("studio_tabs"), false);
+  });
+
+  it("applies the eval environment context and mock tools in the same case", async () => {
+    const model = scriptedModel(
+      [{ text: "done" }],
+      { modelId: "hosted/eval-context-mocks", only: "generate" },
+    );
+    const assistant = createAgent({
+      id: "eval-context-mocks",
+      model: "hosted/eval-context-mocks",
+      system: "Answer briefly.",
+      skills: false,
+      tools: {},
+      environmentContext: "configured context",
+      resolveModelTransport: () => ({ model }),
+    });
+    const definition = evalAgent({
+      id: "eval:context-mocks",
+      target: "agent:eval-context-mocks",
+      environmentContext: "active tab: app/page.tsx",
+      dataset: [{ id: "one", input: "hi" }],
+      mockTools: { local_mock: makeEvalTool("local_mock") },
+    });
+
+    await createAgentAdapter(assistant, createEvalOptions())({
+      definition,
+      example: { id: "one", input: "hi" },
+      repetition: 1,
+    });
+
+    const [call] = model.calls;
+    assertExists(call);
+    assertEquals((call.tools ?? []).map((entry) => entry.name), ["local_mock"]);
+    const system = JSON.stringify(call.prompt.filter((message) => message.role === "system"));
+    assertStringIncludes(
+      system,
+      "<environment_context>\\nactive tab: app/page.tsx\\n</environment_context>",
+    );
+    assertEquals(system.includes("configured context"), false);
+  });
+
+  it("binds one runtime identity to each example repetition and its mock tools", async () => {
+    const generatedIds: unknown[] = [];
+    const bindings: unknown[] = [];
+    const mockIds: unknown[] = [];
+    const agent = makeAgentStub(async (input) => {
+      generatedIds.push(input.context?.runId);
+      bindings.push(input.context?.runIdBindsToolAuthorization);
+      return completedAgentResponse("search_docs");
+    });
+    const definition = evalAgent({
+      id: "eval:runtime-identity",
+      target: "agent:assistant",
+      dataset: datasets.inline([{ id: "q1", input: "Find docs" }]),
+      mockTools: (context) => {
+        mockIds.push(context.runId);
+        return {};
+      },
+    });
+    const adapter = createAgentAdapter(agent, createEvalOptions());
+    for (const [exampleId, repetition] of [["q1", 1], ["q2", 1], ["q1", 2]] as const) {
+      await adapter({ definition, example: { id: exampleId, input: "Find docs" }, repetition });
+    }
+    assertEquals(
+      generatedIds.every((id) => typeof id === "string" && /^[0-9a-f-]{36}$/.test(id)),
+      true,
+    );
+    assertEquals(bindings, [false, false, false]);
+    assertEquals(mockIds, generatedIds);
+    assertEquals(new Set(generatedIds).size, 3);
+  });
+
+  it("exposes the local case UUID to the real agent and validates its mocked run lookup", async () => {
+    let expectedRunId: string | undefined;
+    const executed: unknown[] = [];
+    const model = scriptedModel([
+      () => {
+        const prompt = model.systemPrompts().at(-1) ?? "";
+        const runId = /run_id: ([^\s]+)/.exec(prompt)?.[1];
+        assertEquals(runId, expectedRunId);
+        return {
+          toolCalls: [{ id: "lookup", name: "veryfront__get_run", input: { run_id: runId } }],
+        };
+      },
+      { text: "done" },
+      { text: "outside" },
+    ]);
+    const assistant = createAgent({
+      id: "eval-run-identity",
+      system: "Read the current run using the runtime identity.",
+      model: "test/identity",
+      skills: false,
+      resolveModelTransport: () => Promise.resolve({ model }),
+    });
+    const definition = evalAgent({
+      target: "agent:eval-run-identity",
+      dataset: [{ id: "one", input: "Read current run" }],
+      mockTools: ({ runId }) => {
+        expectedRunId = runId;
+        return {
+          veryfront__get_run: tool({
+            id: "veryfront__get_run",
+            description: "Read this eval case run",
+            // GetRunReference uses PublicRunIdSchema (1..128 letters, digits, underscore or hyphen).
+            // UUID is also required here so the harness cannot regress to an arbitrary label.
+            inputSchema: defineSchema((v) =>
+              v.object({
+                run_id: v.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/).uuid(),
+              }).strict()
+            )(),
+            execute: (input, context) => {
+              assertEquals(input.run_id, runId);
+              assertEquals(context?.runIdBindsToolAuthorization, false);
+              executed.push(input.run_id);
+              return { status: "running" };
+            },
+          }) as Tool,
+        };
+      },
+    });
+    const result = await createAgentAdapter(assistant, createEvalOptions())({
+      definition,
+      example: { id: "one", input: "Read current run" },
+      repetition: 1,
+    });
+    assertEquals(executed, [expectedRunId]);
+    assertEquals(result.text, "done");
+    await assistant.generate({ input: "Outside eval", context: { runId: crypto.randomUUID() } });
+    assertEquals(/run_id: /.test(model.systemPrompts().at(-1) ?? ""), false);
+  });
+
   it("passes static mock tools into real agent.generate and keeps real traces", async () => {
     const mockTools = { search_docs: makeEvalTool("search_docs", "mock") };
     let capturedGenerateInput: Parameters<Agent["generate"]>[0] | undefined;
@@ -931,6 +1466,45 @@ describe("eval CLI command helpers", () => {
 
     assertEquals(report.records.map((record) => record.completed), [true, true, true, true]);
     assertEquals(calls, ["q1:1", "q1:2", "q2:1", "q2:2"]);
+  });
+
+  it("isolates identities and mock tool authority across concurrent agent cases", async () => {
+    const bothStarted = Promise.withResolvers<void>();
+    const ids = new Map<string, string>();
+    const ownTools = new Map<string, Tool>();
+    const agent = makeAgentStub(async (input) => {
+      const caseId = input.input as string;
+      const ownTool = input.tools!.search_docs as Tool;
+      const identity = getLocalEvalIdentity()!;
+      ids.set(caseId, identity);
+      ownTools.set(caseId, ownTool);
+      if (ids.size === 2) bothStarted.resolve();
+      await bothStarted.promise;
+      assertEquals(getLocalEvalIdentity(), identity);
+      assertEquals(input.context?.runId, identity);
+      assertEquals(isActiveEvalMockTool("search_docs", ownTool), true);
+      const otherTool = ownTools.get(caseId === "one" ? "two" : "one");
+      assertEquals(isActiveEvalMockTool("search_docs", otherTool), false);
+      return completedAgentResponse("search_docs");
+    });
+    const definition = evalAgent({
+      id: "eval:isolated-cases",
+      target: "agent:assistant",
+      dataset: datasets.inline([{ id: "q1", input: "one" }, { id: "q2", input: "two" }]),
+      mockTools: ({ example }) => ({ search_docs: makeEvalTool("search_docs", example.id) }),
+    });
+    try {
+      const report = await runEval(definition, {
+        concurrency: 2,
+        recordTimeoutMs: 2_000,
+        adapters: { agent: createAgentAdapter(agent, createEvalOptions()) },
+      });
+      assertEquals(report.records.map((record) => record.completed), [true, true]);
+      assertEquals(new Set(ids.values()).size, 2);
+      assertEquals(getLocalEvalIdentity(), undefined);
+    } finally {
+      bothStarted.resolve();
+    }
   });
 
   it("starts no model request when a mock tool resolver returns after the record deadline", async () => {
@@ -1168,8 +1742,6 @@ describe("eval CLI command helpers", () => {
     });
 
     assertEquals(observedToolNames, [[
-      "load_skill",
-      "load_skill_reference",
       "search_docs",
       "veryfront__load_skill",
       "veryfront__load_skill_reference",
@@ -1243,8 +1815,6 @@ describe("eval CLI command helpers", () => {
 
     assertEquals(observedToolNames, [
       [
-        "load_skill",
-        "load_skill_reference",
         "search_docs",
         "veryfront__load_skill",
         "veryfront__load_skill_reference",
@@ -1354,6 +1924,102 @@ describe("eval CLI command helpers", () => {
       runId: "evalrun_lookup",
       projectSlug: "support-app",
     });
+  });
+
+  it("counts a thrown tool error as the error outcome", async () => {
+    const calculator = {
+      id: "calculator",
+      type: "function",
+      description: "Divide two numbers.",
+      inputSchema: {} as Tool["inputSchema"],
+      execute: async (input: unknown) => {
+        const { a, b } = input as { a: number; b: number };
+        if (b === 0) throw new Error("Cannot divide by zero");
+        return { result: a / b };
+      },
+    } as Tool;
+    const definition = evalTool({
+      id: "eval:calculator-errors",
+      target: "tool:calculator",
+      dataset: datasets.inline([
+        { id: "by-zero", input: { a: 1, b: 0 }, expectedOutcome: "error" },
+        { id: "by-one", input: { a: 1, b: 1 }, expectedOutcome: "error" },
+      ]),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(calculator) },
+    });
+
+    assertEquals(report.records[0]?.outcome, "error");
+    assertEquals(report.records[0]?.error, "Cannot divide by zero");
+    assertEquals(report.records[1]?.outcome, undefined);
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.failed, 1);
+  });
+
+  it("does not count any thrown remote MCP failure as the error outcome", async () => {
+    // Each case is how the remote MCP server or its transport answers tools/call.
+    const answers: Array<(id: string) => Promise<Response>> = [
+      () => Promise.resolve(new Response("unavailable", { status: 503 })),
+      () => Promise.resolve(new Response("internal error", { status: 500 })),
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => Promise.reject(new DOMException("fetch timed out", "TimeoutError")),
+      (id) =>
+        Promise.resolve(Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: "unknown order" }] },
+        })),
+    ];
+    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+      trustedEndpoints: ["http://mcp.test/mcp"],
+      requestFetch: (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          id: string;
+          method: string;
+          params?: { arguments?: { index?: number } };
+        };
+        if (body.method === "tools/list") {
+          return Promise.resolve(Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [{ name: "lookup", description: "Look up an order.", inputSchema: {} }],
+            },
+          }));
+        }
+        return answers[body.params?.arguments?.index ?? -1]!(body.id);
+      },
+    });
+    const remote = (await loadRemoteToolsFromSource(
+      createSource({ id: "remote", endpoint: "http://mcp.test/mcp" }),
+    )).lookup!;
+    const definition = evalTool({
+      id: "eval:remote-failures",
+      target: "tool:lookup",
+      dataset: datasets.inline(
+        answers.map((_, index) => ({
+          id: `answer-${index}`,
+          input: { index },
+          expectedOutcome: "error" as const,
+        })),
+      ),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(remote) },
+    });
+
+    const failures = report.records.slice(0, -1);
+    for (const record of failures) {
+      assertEquals(record.outcome, undefined);
+      assertEquals(typeof record.error, "string");
+    }
+    // A tool error the server returns as a result is the terminal error outcome.
+    assertEquals(report.records.at(-1)?.outcome, "error");
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.failed, failures.length);
   });
 
   it("keeps evalTool execution independent from agent mockTools support", async () => {
@@ -1503,7 +2169,7 @@ describe("eval CLI command helpers", () => {
       );
 
       assertEquals(exitCode, 1);
-      assertEquals(contexts, [
+      assertEquals(contexts.map((context) => ({ eval: (context as { eval: unknown }).eval })), [
         {
           eval: {
             definitionId: "eval:alpha",
@@ -2319,6 +2985,7 @@ describe("eval CLI command helpers", () => {
     });
 
     assertEquals(result.completed, false);
+    assertEquals(result.outcome, "error");
     assertEquals(result.error, "Rate limited");
     assertEquals(result.output, { error: "Rate limited" });
   });
@@ -2334,6 +3001,7 @@ describe("eval CLI command helpers", () => {
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
       await saveToken("stored-token", createTestEnvironmentConfig({ xdgConfigHome: configHome }));
+      const paths = installStoredLoginCheck(200);
 
       await hydrateEvalRuntimeAuth(projectDir, {
         projectSlug: "configured-eval-project",
@@ -2345,18 +3013,61 @@ describe("eval CLI command helpers", () => {
       assertEquals(Deno.env.get("VERYFRONT_API_BASE_URL"), undefined);
       assertEquals(Deno.env.get("VERYFRONT_PROJECT_SLUG"), "configured-eval-project");
       assertEquals(Deno.env.get("VERYFRONT_SERVICE_LAYER"), "cloud");
+      // The linked project's stored login is checked before any model request.
+      assertEquals(paths, ["/me"]);
     } finally {
+      restoreMockFetch();
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(configHome, { recursive: true });
     }
   });
 
-  it("warns before the run when a Veryfront token has no project to bill", () => {
+  it("stops before the eval runs when a linked project's stored login expired", async () => {
+    const projectDir = await Deno.makeTempDir({ prefix: "vf-eval-command-" });
+    const configHome = await Deno.makeTempDir({ prefix: "vf-eval-auth-" });
+
+    try {
+      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+      Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      Deno.env.set("XDG_CONFIG_HOME", configHome);
+      _resetEnvironmentConfig();
+      // A rejection is remembered per process, so this case stores its own login.
+      await saveToken(
+        `expired-${crypto.randomUUID()}`,
+        createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+      );
+      const paths = installStoredLoginCheck(401);
+
+      const error = await assertRejects(
+        () => hydrateEvalRuntimeAuth(projectDir, { projectSlug: "configured-eval-project" }),
+        VeryfrontError,
+      ) as VeryfrontError;
+
+      assertEquals(error.slug, "login-expired");
+      assertEquals(error.detail, "Your Veryfront login expired. Run `veryfront login`.");
+      // Only the login check: no model or provider request is made.
+      assertEquals(paths, ["/me"]);
+    } finally {
+      restoreMockFetch();
+      Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+      Deno.env.delete("VERYFRONT_SERVICE_LAYER");
+      await Deno.remove(projectDir, { recursive: true });
+      await Deno.remove(configHome, { recursive: true });
+    }
+  });
+
+  it("says where model calls bill before the run when a Veryfront token has no project", () => {
     const warning = formatMissingEvalProjectWarning({ apiToken: "token" });
 
-    assertEquals(typeof warning, "string");
-    assertEquals(warning?.includes("gateway_project_required"), true);
-    assertEquals(warning?.includes("VERYFRONT_PROJECT_SLUG"), true);
+    // The gateway accepts a call that names no project and bills the account,
+    // so the notice must not predict a rejection the run never meets.
+    assertEquals(warning, MISSING_PROJECT_WARNING);
+    assertEquals(warning?.includes("reject"), false);
+    // A project API key bills its own project with no slug set, so the notice
+    // must not say the calls run without a project.
+    assertEquals(warning?.includes("without a project"), false);
+    assertEquals(warning?.includes("the project your API key is bound to"), true);
     assertEquals(warning?.includes("veryfront link"), false);
     assertEquals(
       formatMissingEvalProjectWarning({ apiToken: "token", projectSlug: "eval-project" }),
@@ -2377,7 +3088,12 @@ describe("eval CLI command helpers", () => {
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
       await saveToken("stored-token", createTestEnvironmentConfig({ xdgConfigHome: configHome }));
-      await hydrateEvalRuntimeAuth(projectDir, { projectSlug: "eval-project" });
+      installStoredLoginCheck(200);
+      try {
+        await hydrateEvalRuntimeAuth(projectDir, { projectSlug: "eval-project" });
+      } finally {
+        restoreMockFetch();
+      }
 
       assertEquals(getHostEnv("VERYFRONT_API_TOKEN"), "stored-token");
       const context = createEvalToolExecutionContext({ projectSlug: "eval-project" });
@@ -2679,7 +3395,8 @@ describe("eval CLI command helpers", () => {
       {
         kind: "project-required",
         code: "gateway_project_required",
-        message: "A project is required to use Veryfront-managed AI inference",
+        message:
+          "Veryfront-managed AI inference refused the project: the request named none, or one that does not exist or that this credential cannot use",
       },
       undefined,
     );
@@ -2760,7 +3477,8 @@ describe("eval CLI command helpers", () => {
       {
         kind: "project-required",
         code: "gateway_project_required",
-        message: "A project is required to use Veryfront-managed AI inference",
+        message:
+          "Veryfront-managed AI inference refused the project: the request named none, or one that does not exist or that this credential cannot use",
       },
       undefined,
     );
@@ -3040,6 +3758,21 @@ describe("eval CLI command helpers", () => {
     ]);
   });
 
+  it("accepts every policy metric advertised by the model comparison guide", async () => {
+    const guide = await Deno.readTextFile(
+      new URL("../../../docs/guides/eval-comparison.md", import.meta.url),
+    );
+    const paragraph = /Policy metrics can reference([\s\S]*?)\.\n/.exec(guide)?.[1] ?? "";
+    const metrics = [...paragraph.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+    assertEquals(metrics.length > 0, true, "the guide must list its supported policy metrics");
+    const constraints = Object.fromEntries(metrics.map((metric) => [metric, { max: 1 }]));
+    await withTempDir(async (projectDir) => {
+      await Deno.writeTextFile(`${projectDir}/policy.json`, JSON.stringify({ constraints }));
+      const policy = await loadEvalModelComparisonPolicy(projectDir, "policy.json");
+      assertEquals(policy.constraints, constraints);
+    });
+  });
+
   it("loads model comparison policy files relative to the project directory", async () => {
     const projectDir = await Deno.makeTempDir();
     try {
@@ -3281,98 +4014,133 @@ describe("eval CLI command helpers", () => {
         cliLogger.warn = originalWarn;
       }
 
-      assertEquals(warnings.filter((line) => line.includes("gateway_project_required")), []);
+      assertEquals(warnings.filter((line) => line.includes(MISSING_PROJECT_NOTICE)), []);
     }, { prefix: "vf-eval-dataset-no-project-" });
   });
 
-  it("warns about a missing project for a dataset suite with metrics", async () => {
+  it("warns once with the billing notice before a model run, for a suite and a single eval, when a token has no project", async () => {
     await withTempDir(async (projectDir) => {
-      const definition = evalDataset({
-        id: "eval:judged-dataset",
-        dataset: [{ id: "case", input: "value" }],
-        metrics: [
-          metrics.judge.rubric({
-            rubric: "Is it good?",
-            judge: () => Promise.resolve({ score: 1 }),
-          }),
-        ],
-      });
-      definition.source = { filePath: `${projectDir}/evals/judged.eval.ts`, exportName: "default" };
-      const runtime = createProjectRuntimeDiscovery(
-        normalizeSourceIntegrationPolicy({ allow: {} }),
-      );
-      runtime.evals.set(definition.id, definition);
-      const warnings: string[] = [];
-      const originalWarn = cliLogger.warn;
-      cliLogger.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-      try {
-        await runEvalCommand(
-          {
-            list: false,
-            exporters: [],
-            debug: false,
-            candidateModels: [],
-            projectDir,
-            reportDir: `${projectDir}/reports`,
-          },
-          {
-            discoverProjectAgentRuntime: () => Promise.resolve(runtime),
-            hydrateEvalRuntimeAuth: () => Promise.resolve({ apiToken: "token" }),
-          },
-        );
-      } finally {
-        cliLogger.warn = originalWarn;
-      }
+      for (const id of [undefined, "eval:judged-dataset"]) {
+        // One timeline for warnings and judge calls pins the notice before the run's first model call.
+        const timeline: string[] = [];
+        const runtime = createJudgedDatasetRuntime(projectDir, () => timeline.push("judge called"));
+        const originalWarn = cliLogger.warn;
+        cliLogger.warn = (...args: unknown[]) => timeline.push(args.map(String).join(" "));
+        let exitCode: number | undefined;
+        try {
+          exitCode = await runEvalCommand(
+            {
+              ...(id ? { id } : {}),
+              list: false,
+              exporters: [],
+              debug: false,
+              candidateModels: [],
+              projectDir,
+              reportDir: `${projectDir}/reports-${id ?? "suite"}`,
+            },
+            {
+              discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+              hydrateEvalRuntimeAuth: () => Promise.resolve({ apiToken: "token" }),
+            },
+          );
+        } finally {
+          cliLogger.warn = originalWarn;
+        }
 
-      assertEquals(
-        warnings.filter((line) => line.includes("gateway_project_required")).length,
-        1,
-      );
+        assertEquals(exitCode, 0, `exit code for ${id ?? "suite"}`);
+        assertEquals(
+          timeline.filter((line) =>
+            line === "judge called" || line.includes(MISSING_PROJECT_NOTICE)
+          ),
+          [MISSING_PROJECT_WARNING, "judge called"],
+          `timeline for ${id ?? "suite"}`,
+        );
+        assertEquals(timeline.some((line) => line.includes("gateway_project_required")), false);
+      }
     }, { prefix: "vf-eval-judged-no-project-" });
   });
 
-  it("does not warn about a missing project in JSON mode", async () => {
+  it("does not warn about a missing project when a project is configured", async () => {
     await withTempDir(async (projectDir) => {
-      const definition = evalDataset({
-        id: "eval:judged-dataset",
-        dataset: [{ id: "case", input: "value" }],
-        metrics: [
-          metrics.judge.rubric({
-            rubric: "Is it good?",
-            judge: () => Promise.resolve({ score: 1 }),
-          }),
-        ],
-      });
-      definition.source = { filePath: `${projectDir}/evals/judged.eval.ts`, exportName: "default" };
-      const runtime = createProjectRuntimeDiscovery(
-        normalizeSourceIntegrationPolicy({ allow: {} }),
-      );
-      runtime.evals.set(definition.id, definition);
-      const warnings: string[] = [];
-      const originalWarn = cliLogger.warn;
-      cliLogger.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-      setJsonMode(true);
-      try {
-        await runEvalCommand(
-          {
-            list: false,
-            exporters: [],
-            debug: false,
-            candidateModels: [],
-            projectDir,
-            reportDir: `${projectDir}/reports`,
-          },
-          {
-            discoverProjectAgentRuntime: () => Promise.resolve(runtime),
-            hydrateEvalRuntimeAuth: () => Promise.resolve({ apiToken: "token" }),
-          },
-        );
-      } finally {
-        setJsonMode(false);
-        cliLogger.warn = originalWarn;
-      }
+      for (const id of [undefined, "eval:judged-dataset"]) {
+        let judgeCalls = 0;
+        const runtime = createJudgedDatasetRuntime(projectDir, () => judgeCalls++);
+        const warnings: string[] = [];
+        const originalWarn = cliLogger.warn;
+        cliLogger.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+        try {
+          await runEvalCommand(
+            {
+              ...(id ? { id } : {}),
+              list: false,
+              exporters: [],
+              debug: false,
+              candidateModels: [],
+              projectDir,
+              reportDir: `${projectDir}/reports-${id ?? "suite"}`,
+            },
+            {
+              discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+              hydrateEvalRuntimeAuth: () =>
+                Promise.resolve({ apiToken: "token", projectSlug: "eval-project" }),
+            },
+          );
+        } finally {
+          cliLogger.warn = originalWarn;
+        }
 
-      assertEquals(warnings.filter((line) => line.includes("gateway_project_required")), []);
+        // The run reached its model call, so the absent notice is not an early exit.
+        assertEquals(judgeCalls, 1, `judge calls for ${id ?? "suite"}`);
+        assertEquals(warnings.filter((line) => line.includes(MISSING_PROJECT_NOTICE)), []);
+      }
+    }, { prefix: "vf-eval-judged-with-project-" });
+  });
+
+  it("keeps the missing-project notice out of JSON mode output, with and without a project", async () => {
+    await withTempDir(async (projectDir) => {
+      const auths = [{ apiToken: "token" }, { apiToken: "token", projectSlug: "eval-project" }];
+      for (const [index, runtimeAuth] of auths.entries()) {
+        const runtime = createJudgedDatasetRuntime(projectDir, () => {});
+        const warnings: string[] = [];
+        const originalWarn = cliLogger.warn;
+        cliLogger.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+        setJsonMode(true);
+        let output: { stdout: string[]; stderr: string[] };
+        try {
+          output = await captureConsoleOutput(() =>
+            runEvalCommand(
+              {
+                list: false,
+                exporters: [],
+                debug: false,
+                candidateModels: [],
+                projectDir,
+                reportDir: `${projectDir}/reports-${index}`,
+              },
+              {
+                discoverProjectAgentRuntime: () => Promise.resolve(runtime),
+                hydrateEvalRuntimeAuth: () => Promise.resolve(runtimeAuth),
+              },
+            )
+          );
+        } finally {
+          setJsonMode(false);
+          cliLogger.warn = originalWarn;
+        }
+
+        const label = "projectSlug" in runtimeAuth ? "with a project" : "without a project";
+        assertEquals(warnings.filter((line) => line.includes(MISSING_PROJECT_NOTICE)), [], label);
+        assertEquals(
+          [...output.stdout, ...output.stderr].some((line) =>
+            line.includes(MISSING_PROJECT_NOTICE)
+          ),
+          false,
+          label,
+        );
+        const envelope = parseLastJsonEnvelope(output);
+        assertEquals(envelope.success, true, label);
+        assertEquals(envelope.command, "eval", label);
+      }
     }, { prefix: "vf-eval-json-no-project-" });
   });
 });

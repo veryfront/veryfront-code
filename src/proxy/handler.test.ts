@@ -7,12 +7,17 @@ import {
 } from "#veryfront/testing/assert";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import { createMockServer } from "../../tests/_helpers/utils.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
 import { createProxyHandler, injectContextHeaders, type ProxyContext } from "./handler.ts";
 import { extractRequestHeaders } from "#veryfront/server/runtime-handler/project-resolution.ts";
 import { parseRuntimeAgentRunInvocation } from "#veryfront/agent/runtime/agent-invocation-contract.ts";
 import { register, reset } from "../extensions/contracts.ts";
 import type { AuthProvider, TokenHeader, TokenPayload } from "../extensions/auth/index.ts";
 
+const TEST_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "test");
+const STALE_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "stale");
+const FRESH_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "fresh");
+const PREVIEW_SERVICE_TOKEN = createTestServiceToken({ projectId: "proj-123" }, "preview");
 const TEST_JWT_SECRET = "test-jwt-secret-for-proxy-handler-tests";
 
 // Set JWT_SECRET so extractUserIdFromToken can verify tokens
@@ -242,7 +247,7 @@ function createMockAuthProvider(options: MockAuthOptions = {}): AuthProvider {
 
 function createTokenResponse(): Response {
   return Response.json({
-    access_token: "test-token",
+    access_token: TEST_SERVICE_TOKEN,
     token_type: "Bearer",
     expires_in: 3600,
   });
@@ -433,7 +438,7 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.error, undefined);
-        assertEquals(ctx.token, "test-token");
+        assertEquals(ctx.token, TEST_SERVICE_TOKEN);
 
         await handler.close();
       } finally {
@@ -1127,10 +1132,19 @@ describe("Proxy Handler", () => {
 
     it("invalidates routing metadata only for the targeted project", async () => {
       const routingLookups = new Map<string, number>();
-      const { server, port } = createMockServer((req: Request) => {
+      const { server, port } = createMockServer(async (req: Request) => {
         const { pathname } = new URL(req.url);
 
-        if (pathname === "/auth/token") return createTokenResponse();
+        if (pathname === "/auth/token") {
+          const { custom_domain: tokenDomain } = await req.json();
+          return Response.json({
+            access_token: createTestServiceToken({
+              projectId: tokenDomain === "alpha.example.com" ? "proj-alpha" : "proj-beta",
+            }),
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
 
         const routingPrefix = "/projects/-/proxy-routing/";
         const accessPrefix = "/projects/-/proxy-access/";
@@ -1370,7 +1384,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1379,7 +1393,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/-/proxy-routing/")) {
           routingLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1399,7 +1413,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/-/proxy-access/")) {
           accessLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1418,7 +1432,7 @@ describe("Proxy Handler", () => {
         if (pathname.startsWith("/projects/")) {
           fullProjectLookups++;
           authorizationHeaders.push(req.headers.get("authorization") ?? "");
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1461,15 +1475,15 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(accessLookups, 1);
         assertEquals(fullProjectLookups, 0);
         assertEquals(authorizationHeaders, [
-          "Bearer stale-token",
-          "Bearer fresh-token",
-          "Bearer fresh-token",
+          `Bearer ${STALE_SERVICE_TOKEN}`,
+          `Bearer ${FRESH_SERVICE_TOKEN}`,
+          `Bearer ${FRESH_SERVICE_TOKEN}`,
         ]);
         assertEquals(
           entries.some((entry) =>
@@ -1495,7 +1509,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1518,7 +1532,7 @@ describe("Proxy Handler", () => {
 
         if (pathname.startsWith("/projects/-/proxy-access/")) {
           accessLookups++;
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1550,7 +1564,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(accessLookups, 2);
@@ -1571,7 +1585,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1584,7 +1598,7 @@ describe("Proxy Handler", () => {
 
         if (pathname.startsWith("/projects/")) {
           fullProjectLookups++;
-          if (req.headers.get("authorization") === "Bearer stale-token") {
+          if (req.headers.get("authorization") === `Bearer ${STALE_SERVICE_TOKEN}`) {
             return new Response("Unauthorized", { status: 401 });
           }
 
@@ -1618,7 +1632,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error, undefined);
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.releaseId, "rel-123");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
         assertEquals(fullProjectLookups, 2);
@@ -1638,7 +1652,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: tokenRequests === 1 ? "stale-token" : "fresh-token",
+            access_token: tokenRequests === 1 ? STALE_SERVICE_TOKEN : FRESH_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -1664,7 +1678,7 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 502);
         assertEquals(ctx.error?.message, "Proxy API token rejected by API");
-        assertEquals(ctx.token, "fresh-token");
+        assertEquals(ctx.token, FRESH_SERVICE_TOKEN);
         assertEquals(tokenRequests, 2);
         assertEquals(routingLookups, 2);
       } finally {
@@ -2173,7 +2187,7 @@ describe("Proxy Handler", () => {
         if (pathname === "/auth/token") {
           tokenRequests++;
           return Response.json({
-            access_token: "preview-service-token",
+            access_token: PREVIEW_SERVICE_TOKEN,
             token_type: "Bearer",
             expires_in: 3600,
           });
@@ -2236,8 +2250,8 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.token, "user-cookie-token");
         assertEquals(tokenRequests, 1);
         assertEquals(metadataAuthorizationHeaders, [
-          "Bearer preview-service-token",
-          "Bearer preview-service-token",
+          `Bearer ${PREVIEW_SERVICE_TOKEN}`,
+          `Bearer ${PREVIEW_SERVICE_TOKEN}`,
         ]);
       } finally {
         await handler?.close();
@@ -2466,8 +2480,8 @@ describe("Proxy Handler", () => {
       const previousKey = Deno.env.get("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
       let handler: ReturnType<typeof createHandler> | undefined;
       try {
-        // An environment runtime target paired with a branch agent source is
-        // un-signable: validation rejects it before any branch binding exists.
+        // Source and runtime targets may differ. This environment runtime is
+        // invalid because its own environment ID is missing.
         const body = JSON.stringify({
           run: {
             agentServiceId: "veryfront-platform-agent",
@@ -2508,7 +2522,7 @@ describe("Proxy Handler", () => {
         );
 
         assertEquals(ctx.error?.status, 400);
-        assertEquals(ctx.error?.message, "Invalid control-plane environment source");
+        assertEquals(ctx.error?.message, "Invalid control-plane runtime target");
         assertEquals(ctx.projectId, "proj-123");
 
         const rejectionWarnings = entries.filter((entry) =>
@@ -2518,7 +2532,7 @@ describe("Proxy Handler", () => {
         assertEquals(rejectionWarnings.length, 1);
         assertEquals(rejectionWarnings[0]?.extra, {
           status: 400,
-          message: "Invalid control-plane environment source",
+          message: "Invalid control-plane runtime target",
           projectSlug: "protected-project",
           projectId: "proj-123",
           host: "protected.example.com",
@@ -2799,6 +2813,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=%2Fpage",
+        );
         assertEquals(ctx.projectId, "proj-123");
 
         await handler.close();
@@ -2836,7 +2855,10 @@ describe("Proxy Handler", () => {
         const req = new Request(
           "http://protected-project.staging.veryfront.com/page",
           {
-            headers: { host: "protected-project.staging.veryfront.com" },
+            headers: {
+              host: "protected-project.staging.veryfront.com",
+              "x-forwarded-host": "attacker.tld",
+            },
           },
         );
 
@@ -2846,7 +2868,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          "https://veryfront.com/sign-in?from=%2Fpage",
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.staging.veryfront.com%2Fpage",
         );
 
         await handler.close();
@@ -2947,6 +2969,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.staging.veryfront.com%2Fpage",
+        );
 
         await handler.close();
       } finally {
@@ -2981,8 +3008,12 @@ describe("Proxy Handler", () => {
       try {
         const handler = createHandler(port);
 
+        // A forwarded host naming a platform domain must not earn a full return address.
         const req = new Request("http://protected.example.com/dashboard?tab=settings", {
-          headers: { host: "protected.example.com" },
+          headers: {
+            host: "protected.example.com",
+            "x-forwarded-host": "protected-project.staging.veryfront.com",
+          },
         });
 
         const ctx = await handler.processRequest(req);
@@ -3131,7 +3162,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          "https://veryfront.com/sign-in?from=%2Fpage",
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.preview.veryfront.com%2Fpage",
         );
 
         await handler.close();
@@ -3176,7 +3207,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.message, "Authentication required");
         assertEquals(
           ctx.error?.redirectUrl,
-          `https://veryfront.com/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
+          `https://veryfront.org/sign-in?from=${encodeURIComponent(deploymentUrl)}`,
         );
 
         await handler.close();
@@ -3758,7 +3789,7 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.error?.status, 404);
         assertEquals(ctx.error?.message, "Project not found");
         assertEquals(ctx.error?.slug, "project-not-found");
-        assertEquals(ctx.token, "test-token");
+        assertEquals(ctx.token, TEST_SERVICE_TOKEN);
 
         await handler.close();
       } finally {
@@ -3926,6 +3957,11 @@ describe("Proxy Handler", () => {
 
         assertEquals(ctx.error?.status, 403);
         assertEquals(ctx.error?.message, "Access denied");
+        assertEquals(ctx.error?.redirectUrl, undefined);
+        assertEquals(
+          ctx.error?.switchAccountUrl,
+          "https://veryfront.com/sign-in?from=https%3A%2F%2Fprotected-project.preview.veryfront.com%2Fpage",
+        );
 
         await handler.close();
       } finally {
@@ -4143,6 +4179,234 @@ describe("Proxy Handler", () => {
     });
   });
 
+  // `veryfront up` opens a protected Preview with an environment access token
+  // the API mints for the gate. The API refuses that token as a session, so the
+  // proxy must read the project with its service token while the gate still
+  // verifies the cookie.
+  describe("preview environment access tokens", () => {
+    const SERVICE_TOKEN = PREVIEW_SERVICE_TOKEN;
+
+    function environmentAccessClaims(overrides: Record<string, unknown> = {}) {
+      return {
+        userId: "user-123",
+        sub: "user-123",
+        aud: "environment-gate",
+        tokenUse: "environment_access",
+        projectId: "proj-123",
+        environmentId: "env-1",
+        ...overrides,
+      };
+    }
+
+    async function processPreview(
+      cookieToken: string | undefined,
+      options: { protected?: boolean } = {},
+    ) {
+      const projectAuthorizations: string[] = [];
+      const recorder = createRecordingLogger();
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === "/auth/token") {
+          return Response.json({
+            access_token: SERVICE_TOKEN,
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
+        if (pathname.startsWith("/projects/")) {
+          const authorization = req.headers.get("authorization") ?? "";
+          projectAuthorizations.push(authorization);
+          if (authorization !== `Bearer ${SERVICE_TOKEN}`) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json({
+            id: "proj-123",
+            slug: "protected-project",
+            name: "Protected Project",
+            users: [{ id: "user-123" }],
+            environments: [{
+              id: "env-1",
+              name: "preview",
+              active_release_id: null,
+              protected: options.protected ?? true,
+            }],
+          });
+        }
+        return createNotFoundResponse();
+      });
+
+      const handler = createHandler(port, "", recorder.logger);
+      const headers: Record<string, string> = {
+        host: "protected-project.preview.veryfront.com",
+      };
+      if (cookieToken) headers.cookie = `authToken=${cookieToken}; theme=dark`;
+      const req = new Request("http://protected-project.preview.veryfront.com/page", { headers });
+      try {
+        const ctx = await handler.processRequest(req);
+        // The same visitor calling the API passthrough the page's client code uses.
+        const api = await handler.resolveTokenForApi(
+          new Request("http://protected-project.preview.veryfront.com/_vf/api/projects", {
+            headers,
+          }),
+        );
+        return { ctx, api, req, projectAuthorizations, logEntries: recorder.entries };
+      } finally {
+        await handler.close();
+        await server.shutdown();
+      }
+    }
+
+    it("opens a protected preview and forwards only the service token to the runtime", async () => {
+      const accessToken = await signTestJwt(environmentAccessClaims());
+      const { ctx, req, projectAuthorizations, logEntries } = await processPreview(accessToken);
+
+      assertEquals(ctx.error, undefined);
+      assertEquals(ctx.projectId, "proj-123");
+      assertEquals(ctx.environmentId, "env-1");
+      assertEquals(ctx.token, SERVICE_TOKEN);
+      assertEquals(projectAuthorizations.length > 0, true);
+      assertEquals(projectAuthorizations.every((h) => h === `Bearer ${SERVICE_TOKEN}`), true);
+
+      const forwarded = injectContextHeaders(req, ctx).headers;
+      assertEquals(forwarded.get("x-token"), SERVICE_TOKEN);
+      assertEquals(forwarded.get("cookie"), "theme=dark");
+      for (const [name, value] of forwarded) {
+        assertEquals(value.includes(accessToken), false, `${name} carries the access token`);
+      }
+
+      const logged = JSON.stringify(logEntries);
+      assertEquals(logged.includes(SERVICE_TOKEN), false, "logs carry the service token");
+      assertEquals(logged.includes(accessToken), false, "logs carry the access token");
+    });
+
+    it("keeps a signed-in member's session token as the preview credential", async () => {
+      const sessionToken = await signTestJwt({ userId: "user-123", sub: "user-123" });
+      const { ctx, projectAuthorizations } = await processPreview(sessionToken);
+
+      assertEquals(ctx.error, undefined);
+      assertEquals(ctx.token, sessionToken);
+      assertEquals(projectAuthorizations.every((h) => h === `Bearer ${SERVICE_TOKEN}`), true);
+    });
+
+    it("discloses the served source snapshot only past a protected preview's gate", async () => {
+      const accessToken = await signTestJwt(environmentAccessClaims());
+
+      const gated = await processPreview(accessToken);
+      const unprotected = await processPreview(accessToken, { protected: false });
+      const anonymous = await processPreview(undefined, { protected: false });
+
+      assertEquals(gated.ctx.error, undefined);
+      assertEquals(gated.ctx.discloseSourceSnapshot, true);
+      assertEquals(unprotected.ctx.error, undefined);
+      assertEquals(unprotected.ctx.discloseSourceSnapshot, undefined);
+      assertEquals(anonymous.ctx.discloseSourceSnapshot, undefined);
+    });
+
+    it("sends a forged environment access token to sign-in on a protected preview", async () => {
+      const forged = await signTestJwt(environmentAccessClaims(), "HS256", "not-the-signing-key");
+      const { ctx } = await processPreview(forged);
+
+      assertEquals(ctx.error?.status, 302);
+      assertEquals(ctx.error?.message, "Authentication required");
+      assertEquals(ctx.error?.redirectUrl?.includes("/sign-in"), true);
+      assertEquals(JSON.stringify(ctx.error).includes(SERVICE_TOKEN), false);
+    });
+
+    it("sends an expired environment access token to sign-in on a protected preview", async () => {
+      const expired = await signTestJwt(
+        environmentAccessClaims({ exp: Math.floor(Date.now() / 1000) - 60 }),
+      );
+      const { ctx } = await processPreview(expired);
+
+      assertEquals(ctx.error?.status, 302);
+      assertEquals(ctx.error?.message, "Authentication required");
+    });
+
+    it("denies an environment access token bound to another project or environment", async () => {
+      for (
+        const overrides of [{ projectId: "proj-other" }, { environmentId: "env-other" }]
+      ) {
+        const boundElsewhere = await signTestJwt(environmentAccessClaims(overrides));
+        const { ctx } = await processPreview(boundElsewhere);
+
+        assertEquals(ctx.error?.status, 403, JSON.stringify(overrides));
+        assertEquals(ctx.error?.message, "Access denied");
+      }
+    });
+
+    it("denies an environment access token whose owner is not a project member", async () => {
+      const nonMember = await signTestJwt(
+        environmentAccessClaims({ userId: "user-999", sub: "user-999" }),
+      );
+      const { ctx } = await processPreview(nonMember);
+
+      assertEquals(ctx.error?.status, 403);
+      assertEquals(ctx.error?.message, "Access denied");
+    });
+
+    it("gives a forged claim on an unprotected preview the same service read as no cookie", async () => {
+      const forged = await signTestJwt(environmentAccessClaims(), "HS256", "not-the-signing-key");
+      const withClaim = await processPreview(forged, { protected: false });
+      const anonymous = await processPreview(undefined, { protected: false });
+
+      assertEquals(anonymous.ctx.error, undefined);
+      assertEquals(anonymous.ctx.token, SERVICE_TOKEN);
+      assertEquals(withClaim.ctx.error, undefined);
+      assertEquals(withClaim.ctx.token, anonymous.ctx.token);
+      assertEquals(withClaim.ctx.projectId, anonymous.ctx.projectId);
+    });
+
+    it("never returns the environment access token as the API proxy credential", async () => {
+      const accessToken = await signTestJwt(environmentAccessClaims());
+      const { api } = await processPreview(accessToken);
+
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, SERVICE_TOKEN);
+    });
+
+    // #4389: /_vf/api forwards with the project's service token when the
+    // visitor brings none, so it must admit only a visitor the page admits.
+    it("refuses an anonymous API passthrough call on a protected preview", async () => {
+      const { ctx, api } = await processPreview(undefined);
+
+      assertEquals(ctx.error?.status, 302);
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied, { status: 401, message: "Authentication required" });
+    });
+
+    it("refuses the API passthrough to a signed-in visitor who is not a project member", async () => {
+      const outsider = await signTestJwt({ userId: "user-999", sub: "user-999" });
+      const { ctx, api } = await processPreview(outsider);
+
+      assertEquals(ctx.error?.status, 403);
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied, { status: 403, message: "Access denied" });
+    });
+
+    it("refuses the API passthrough for a forged environment access token", async () => {
+      const forged = await signTestJwt(environmentAccessClaims(), "HS256", "not-the-signing-key");
+      const { api } = await processPreview(forged);
+
+      assertEquals(api.token, undefined);
+      assertEquals(api.denied?.status, 401);
+    });
+
+    it("gives a member's API passthrough call their own session token", async () => {
+      const sessionToken = await signTestJwt({ userId: "user-123", sub: "user-123" });
+      const { api } = await processPreview(sessionToken);
+
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, sessionToken);
+    });
+
+    it("keeps the service token for an anonymous API passthrough call on an unprotected preview", async () => {
+      const { api } = await processPreview(undefined, { protected: false });
+
+      assertEquals(api.denied, undefined);
+      assertEquals(api.token, SERVICE_TOKEN);
+    });
+  });
+
   describe("injectContextHeaders", () => {
     it("replaces client environment identity with the canonical proxy pair", () => {
       const req = new Request("http://example.com/api/test", {
@@ -4175,6 +4439,11 @@ describe("Proxy Handler", () => {
       const injected = injectContextHeaders(req, ctx);
       assertEquals(injected.headers.get("x-environment-id"), "env-789");
       assertEquals(injected.headers.get("x-environment-name"), "staging");
+      const unicode = injectContextHeaders(req, { ...ctx, environmentName: "日本語\nblue" });
+      assertEquals(
+        unicode.headers.get("x-environment-name"),
+        "vf-utf8:%E6%97%A5%E6%9C%AC%E8%AA%9E%0Ablue",
+      );
       assertEquals(injected.headers.get("x-project-id"), "proj-123");
       assertEquals(injected.headers.get("x-release-id"), "rel-456");
     });

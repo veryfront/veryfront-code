@@ -57,7 +57,7 @@ export class FileListIndex {
   }
 
   private async ensureReady(): Promise<void> {
-    if (this.readyPromise) {
+    if (this.readyPromise !== null) {
       try {
         await this.readyPromise;
       } catch (_) {
@@ -122,6 +122,30 @@ export class FileListIndex {
       path: normalizedPath,
       content,
     };
+  }
+
+  /**
+   * Whether the index already built for this scope says the path is absent.
+   *
+   * Reads only what an earlier `match` left in memory: it never waits for the
+   * file list and never refreshes it. Anything short of a fresh index for the
+   * same scope and source snapshot answers `false`, so the caller falls back
+   * to its normal lookups.
+   */
+  isKnownMissing(
+    normalizedPath: string,
+    cacheKey?: string,
+    contentContext?: ResolvedContentContext | null,
+  ): boolean {
+    if (!this.index || !this.pathSet || !this.indexFresh) return false;
+    if (this.indexScopeKey !== (cacheKey ?? null)) return false;
+    if (Date.now() - this.indexBuiltAt >= INDEX_STALENESS_LIMIT_MS) return false;
+    if (
+      this.indexSnapshotVersion === undefined ||
+      this.indexSnapshotVersion !== this.getSnapshotVersion?.()
+    ) return false;
+    if (this.isSourceInvalidated?.(contentContext)) return false;
+    return !this.pathSet.has(normalizedPath);
   }
 
   async findFirstWithContent(
@@ -205,7 +229,7 @@ export class FileListIndex {
     const stableSnapshotVersion = versionBeforeRead === versionAfterRead
       ? versionAfterRead
       : undefined;
-    if (!fileList) {
+    const reusePreviousIndex = () => {
       // Cache entry expired or unavailable. If we already have a built index from a
       // previous successful cache read, keep using it rather than forcing network fetches.
       // The index stays valid until explicitly cleared via clear() (triggered by WebSocket pokes)
@@ -238,7 +262,8 @@ export class FileListIndex {
         "[ReadOperations] getOrBuildFileListIndex: getFileListCache returned null/undefined",
       );
       return null;
-    }
+    };
+    if (!fileList) return reusePreviousIndex();
 
     const currentIndex = this.index;
     const currentPathSet = this.pathSet;

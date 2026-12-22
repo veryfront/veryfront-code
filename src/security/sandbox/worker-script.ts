@@ -16,10 +16,13 @@ import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
 import type {
+  DataFunctionKind,
+  DataFunctionSelection,
   ExecuteAppRouteRequest,
   ExecutePagesRouteRequest,
   FetchDataRequest,
   InspectApiRouteMethodsRequest,
+  IsolatedHeadRegistration,
   PreparedWorkerModule,
   RenderSSRRequest,
   SerializedDataContext,
@@ -28,12 +31,18 @@ import type {
   SerializedPagesContext,
   SerializedRequest,
   SerializedResponse,
+  WorkerAgentHandoffResponse,
   WorkerDataResultResponse,
   WorkerErrorResponse,
   WorkerPreparedModuleCapacityResponse,
   WorkerRequest,
   WorkerResultResponse,
+  WorkerRouteCancelled,
   WorkerRouteMethodsResponse,
+  WorkerRouteStreamEnd,
+  WorkerRouteStreamError,
+  WorkerRouteStreamFrame,
+  WorkerRouteStreamHead,
   WorkerSSRExecutionOpen,
   WorkerSSROutputLimit,
   WorkerSSRWireError,
@@ -44,10 +53,12 @@ import type {
 } from "./worker-types.ts";
 import {
   MAX_WORKER_BODY_BYTES,
+  MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_MODULE_SOURCE_BYTES,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_RETAINED_MODULE_SOURCE_BYTES,
   MAX_WORKER_RETAINED_MODULES,
+  MAX_WORKER_ROUTE_STREAM_FRAME_BYTES,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
@@ -93,12 +104,47 @@ import {
 } from "#veryfront/extensions/rendering/index.ts";
 import {
   isTrustedRouteResponsePromise,
+  prepareRouteResponseTransfer,
   serializeRouteResponse,
+  type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
+import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import {
+  enableHostAgentHandoff,
+  type HostAgentHandoff,
+  takeHostAgentHandoff,
+} from "#veryfront/agent/ag-ui/host-agent-handoff.ts";
+import { enableHostRagStore, HOST_RAG_STORE_SERVICE } from "#veryfront/embedding/host-rag-store.ts";
+import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import { enableHostApplicationInferenceAdmission } from "#veryfront/agent/runtime/host-application-inference-admitter.ts";
+import {
+  createWorkerHostApplicationInferenceAdmitter,
+  createWorkerHostModelProvider,
+  HOST_AGENT_MODEL_SERVICE,
+  type HostAgentModelCall,
+  isHostAgentModelControlCall,
+  MAX_HOST_AGENT_MODEL_WORK_CALLS,
+} from "#veryfront/agent/hosted/worker-model-bridge.ts";
+import {
+  applyWorkerSkillCatalog,
+  WORKER_SKILL_CATALOG_MAX_ENTRIES,
+  WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
+  type WorkerSkillCatalog,
+  type WorkerSkillCatalogEntry,
+} from "#veryfront/skill/worker-catalog.ts";
+import {
+  abandonWorkerHostCalls,
+  callWorkerHost,
+  holdWorkerRequest,
+  installWorkerHostCallSender,
+  runWithWorkerHostCalls,
+  settleWorkerHostCall,
+  settleWorkerRequestHolds,
+} from "./worker-host-call.ts";
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
@@ -122,6 +168,10 @@ const objectKeys = Object.keys;
 const ownKeys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const isProxy = nodeUtilTypes.isProxy;
+const NativeAbortController = AbortController;
+const abortControllerAbort = AbortController.prototype.abort;
+const abortControllerSignalGetter = getOwnPropertyDescriptor(AbortController.prototype, "signal")!
+  .get!;
 const NativeArray = Array;
 const NativeError = Error;
 const NativeMap = Map;
@@ -173,6 +223,11 @@ const readableStreamGetReader = ReadableStream.prototype.getReader;
 const readableStreamReaderCancel = ReadableStreamDefaultReader.prototype.cancel;
 const readableStreamReaderRead = ReadableStreamDefaultReader.prototype.read;
 const readableStreamReaderReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
+const requestUrlGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+const requestMethodGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
+const requestHeadersGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
+const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get;
+const headersForEach = Headers.prototype.forEach;
 const arrayPush = Array.prototype.push;
 const mapDelete = Map.prototype.delete;
 const mapGet = Map.prototype.get;
@@ -216,8 +271,8 @@ const DATA_JAVASCRIPT_URL_PATTERN =
   /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,[^ \t\r\n]*/g;
 const DATA_JAVASCRIPT_URL_PRESENCE_PATTERN =
   /data:(?:text|application)\/javascript(?:;[a-zA-Z0-9=+._-]+)*,/;
-const STACK_LOCATION_PATTERN = /:([0-9]+):([0-9]+)\)?$/;
-const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::[0-9]+:[0-9]+)?/;
+const STACK_LOCATION_PATTERN = /:(\d+):(\d+)\)?$/;
+const SANITIZED_DATA_MODULE_LABEL_PATTERN = /vf-api:(?:[0-9a-f]{64}|unknown)(?::\d+:\d+)?/;
 const MAX_WORKER_PATH_CHARS = 32 * 1024;
 const MAX_WORKER_URL_CHARS = 64 * 1024;
 const MAX_WORKER_HEADER_COUNT = 1_024;
@@ -521,14 +576,16 @@ function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRender
   const renderer = value as Record<string, unknown>;
   const keys = objectKeys(renderer);
   const reflectedKeys = ownKeys(renderer);
+  const hasReact = includesExpectedKey(keys, "react");
+  const expectedKeyCount = hasReact ? 3 : 2;
   if (
-    keys.length !== 2 ||
-    reflectedKeys.length !== 2 ||
+    keys.length !== expectedKeyCount ||
+    reflectedKeys.length !== expectedKeyCount ||
     !includesExpectedKey(keys, "createElement") ||
     !includesExpectedKey(keys, "renderToReadableStream")
   ) {
     throw new NativeTypeError(
-      'Isolated SSR renderer must contain only "createElement" and "renderToReadableStream"',
+      'Isolated SSR renderer must contain only "createElement", "renderToReadableStream" and an optional "react"',
     );
   }
 
@@ -555,9 +612,27 @@ function snapshotIsolatedSsrRenderer(value: unknown): Readonly<IsolatedSsrRender
     );
   }
 
+  let react: unknown;
+  if (hasReact) {
+    const reactDescriptor = getOwnPropertyDescriptor(renderer, "react");
+    react = reactDescriptor && "value" in reactDescriptor ? reactDescriptor.value : undefined;
+    if (
+      !reactDescriptor?.enumerable ||
+      react === null ||
+      typeof react !== "object" ||
+      isProxy(react) ||
+      typeof (getOwnPropertyDescriptor(react, "createElement")?.value) !== "function"
+    ) {
+      throw new NativeTypeError(
+        "Isolated SSR renderer react must be a non-proxy React namespace data property",
+      );
+    }
+  }
+
   return objectFreeze({
     createElement: createElementDescriptor.value as IsolatedSsrRenderer["createElement"],
     renderToReadableStream: renderDescriptor.value as IsolatedSsrRenderer["renderToReadableStream"],
+    ...(hasReact ? { react } : {}),
   });
 }
 
@@ -1113,6 +1188,38 @@ function snapshotProjectEnv(
   return env;
 }
 
+function snapshotPolicyAllowedToolIds(
+  rawToolIds: unknown,
+  policyBudget: StringSnapshotBudget,
+): string[] | null {
+  let allowedToolIds: string[] | null = null;
+  if (rawToolIds !== null) {
+    allowedToolIds = snapshotStringArray(
+      rawToolIds,
+      "sourceIntegrationPolicy.allowedToolIds",
+      MAX_WORKER_RECORD_ENTRIES,
+      MAX_WORKER_POLICY_SEGMENT_CHARS,
+      policyBudget,
+    );
+    const seenToolIds = new NativeSet<string>();
+    for (let index = 0; index < allowedToolIds.length; index++) {
+      const toolId = allowedToolIds[index]!;
+      if (!matches(CANONICAL_POLICY_SEGMENT_PATTERN, toolId)) {
+        return invalidWorkerRequest("sourceIntegrationPolicy.allowedToolIds");
+      }
+      if (apply(setHas, seenToolIds, [toolId])) {
+        return invalidWorkerRequest(
+          "sourceIntegrationPolicy.allowedToolIds",
+        );
+      }
+      apply(setAdd, seenToolIds, [toolId]);
+    }
+    apply(arraySort, allowedToolIds, [compareStrings]);
+    freezeObject(allowedToolIds);
+  }
+  return allowedToolIds;
+}
+
 function snapshotSourceIntegrationPolicy(
   value: unknown,
 ): SourceIntegrationPolicyManifest {
@@ -1178,31 +1285,7 @@ function snapshotSourceIntegrationPolicy(
       "sourceIntegrationPolicy.integrations",
     );
     const rawToolIds = readDataProperty(restriction, "allowedToolIds");
-    let allowedToolIds: string[] | null = null;
-    if (rawToolIds !== null) {
-      allowedToolIds = snapshotStringArray(
-        rawToolIds,
-        "sourceIntegrationPolicy.allowedToolIds",
-        MAX_WORKER_RECORD_ENTRIES,
-        MAX_WORKER_POLICY_SEGMENT_CHARS,
-        policyBudget,
-      );
-      const seenToolIds = new NativeSet<string>();
-      for (let index = 0; index < allowedToolIds.length; index++) {
-        const toolId = allowedToolIds[index]!;
-        if (!matches(CANONICAL_POLICY_SEGMENT_PATTERN, toolId)) {
-          return invalidWorkerRequest("sourceIntegrationPolicy.allowedToolIds");
-        }
-        if (apply(setHas, seenToolIds, [toolId])) {
-          return invalidWorkerRequest(
-            "sourceIntegrationPolicy.allowedToolIds",
-          );
-        }
-        apply(setAdd, seenToolIds, [toolId]);
-      }
-      apply(arraySort, allowedToolIds, [compareStrings]);
-      freezeObject(allowedToolIds);
-    }
+    const allowedToolIds = snapshotPolicyAllowedToolIds(rawToolIds, policyBudget);
     defineDataProperty(
       integrations,
       integrationName,
@@ -1225,6 +1308,128 @@ function snapshotRequiredSourceIntegrationPolicy(
   );
   if (!field.present) return invalidWorkerRequest("sourceIntegrationPolicy");
   return snapshotSourceIntegrationPolicy(field.value);
+}
+
+const SKILL_CATALOG_ID_MAX_CHARS = 256;
+const SKILL_CATALOG_SHORT_NAME_MAX_CHARS = 64;
+const SKILL_CATALOG_DESCRIPTION_MAX_CHARS = 1_024;
+const SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES = 100;
+const SKILL_CATALOG_ENTRY_MAX_STRINGS = 6 + SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES;
+
+function snapshotSkillCatalogString(
+  entry: DataRecord,
+  key: string,
+  maxChars: number,
+  budget: StringSnapshotBudget,
+): string {
+  const value = requireString(readDataProperty(entry, key), "skills", maxChars, false);
+  consumeStringBudget(budget, value, "skills");
+  return value;
+}
+
+function snapshotOptionalSkillCatalogString(
+  entry: DataRecord,
+  key: string,
+  maxChars: number,
+  budget: StringSnapshotBudget,
+): string | undefined {
+  if (!readOptionalDataProperty(entry, key).present) return undefined;
+  return snapshotSkillCatalogString(entry, key, maxChars, budget);
+}
+
+function snapshotSkillCatalogEntry(
+  value: unknown,
+  budget: StringSnapshotBudget,
+): WorkerSkillCatalogEntry {
+  const entry = requireRecordShape(
+    value,
+    ["id", "name", "description"],
+    ["displayName", "allowedTools", "ownerAgentId", "shortName"],
+    "skills",
+  );
+  const output: WorkerSkillCatalogEntry = {
+    id: snapshotSkillCatalogString(entry, "id", SKILL_CATALOG_ID_MAX_CHARS, budget),
+    name: snapshotSkillCatalogString(entry, "name", SKILL_CATALOG_ID_MAX_CHARS, budget),
+    description: snapshotSkillCatalogString(
+      entry,
+      "description",
+      SKILL_CATALOG_DESCRIPTION_MAX_CHARS,
+      budget,
+    ),
+  };
+  const displayName = snapshotOptionalSkillCatalogString(
+    entry,
+    "displayName",
+    SKILL_CATALOG_ID_MAX_CHARS,
+    budget,
+  );
+  if (displayName !== undefined) defineDataProperty(output, "displayName", displayName);
+  const allowedTools = readOptionalDataProperty(entry, "allowedTools");
+  if (allowedTools.present) {
+    defineDataProperty(
+      output,
+      "allowedTools",
+      freezeObject(snapshotStringArray(
+        allowedTools.value,
+        "skills",
+        SKILL_CATALOG_ALLOWED_TOOL_MAX_ENTRIES,
+        SKILL_CATALOG_ID_MAX_CHARS,
+        budget,
+      )),
+    );
+  }
+  const ownerAgentId = snapshotOptionalSkillCatalogString(
+    entry,
+    "ownerAgentId",
+    SKILL_CATALOG_ID_MAX_CHARS,
+    budget,
+  );
+  const shortName = snapshotOptionalSkillCatalogString(
+    entry,
+    "shortName",
+    SKILL_CATALOG_SHORT_NAME_MAX_CHARS,
+    budget,
+  );
+  if (shortName !== undefined && ownerAgentId === undefined) {
+    return invalidWorkerRequest("skills");
+  }
+  if (ownerAgentId !== undefined) defineDataProperty(output, "ownerAgentId", ownerAgentId);
+  if (shortName !== undefined) defineDataProperty(output, "shortName", shortName);
+  return freezeObject(output);
+}
+
+/**
+ * Detach and bound the project skill catalog a request carries. Entries keep
+ * the host's order, which is ascending by id with no id repeated.
+ */
+function snapshotWorkerSkillCatalog(request: DataRecord): WorkerSkillCatalog | undefined {
+  const field = readOptionalDataProperty(request, "skills");
+  if (!field.present || field.value === undefined) return undefined;
+  const rawEntries = requireDenseArray(field.value, "skills", WORKER_SKILL_CATALOG_MAX_ENTRIES);
+  const budget: StringSnapshotBudget = {
+    values: 0,
+    utf8Bytes: 0,
+    maxValues: WORKER_SKILL_CATALOG_MAX_ENTRIES * SKILL_CATALOG_ENTRY_MAX_STRINGS,
+    maxUtf8Bytes: WORKER_SKILL_CATALOG_MAX_UTF8_BYTES,
+  };
+  const catalog = new NativeArray<WorkerSkillCatalogEntry>(rawEntries.length);
+  let previousId: string | undefined;
+  for (let index = 0; index < rawEntries.length; index++) {
+    const entry = snapshotSkillCatalogEntry(arrayElement(rawEntries, index, "skills"), budget);
+    if (previousId !== undefined && compareStrings(previousId, entry.id) >= 0) {
+      return invalidWorkerRequest("skills");
+    }
+    previousId = entry.id;
+    defineDataProperty(catalog, NativeString(index), entry);
+  }
+  return freezeObject(catalog);
+}
+
+function snapshotWorkerSkillCatalogField(
+  request: DataRecord,
+): { skills?: WorkerSkillCatalog } {
+  const skills = snapshotWorkerSkillCatalog(request);
+  return skills === undefined ? {} : { skills };
 }
 
 function snapshotHeaders(value: unknown): [string, string][] {
@@ -1372,6 +1577,35 @@ function consumeDataBudget(
   }
 }
 
+function snapshotStructuredDataArray(
+  value: unknown,
+  budget: DataSnapshotBudget,
+  depth: number,
+): unknown[] {
+  const input = requireDenseArray(
+    value,
+    "render data",
+    MAX_WORKER_DATA_NODES,
+  );
+  budget.nodes++;
+  if (budget.nodes > MAX_WORKER_DATA_NODES) {
+    return invalidWorkerRequest("render data");
+  }
+  const output = new NativeArray<unknown>(input.length);
+  for (let index = 0; index < input.length; index++) {
+    defineDataProperty(
+      output,
+      NativeString(index),
+      snapshotStructuredData(
+        arrayElement(input, index, "render data"),
+        budget,
+        depth + 1,
+      ),
+    );
+  }
+  return output;
+}
+
 function snapshotStructuredData(
   value: unknown,
   budget: DataSnapshotBudget,
@@ -1401,30 +1635,7 @@ function snapshotStructuredData(
     }
     return value;
   }
-  if (isArray(value)) {
-    const input = requireDenseArray(
-      value,
-      "render data",
-      MAX_WORKER_DATA_NODES,
-    );
-    budget.nodes++;
-    if (budget.nodes > MAX_WORKER_DATA_NODES) {
-      return invalidWorkerRequest("render data");
-    }
-    const output = new NativeArray<unknown>(input.length);
-    for (let index = 0; index < input.length; index++) {
-      defineDataProperty(
-        output,
-        NativeString(index),
-        snapshotStructuredData(
-          arrayElement(input, index, "render data"),
-          budget,
-          depth + 1,
-        ),
-      );
-    }
-    return output;
-  }
+  if (isArray(value)) return snapshotStructuredDataArray(value, budget, depth);
   if (typeof value !== "object") {
     return invalidWorkerRequest("render data");
   }
@@ -1486,6 +1697,41 @@ function snapshotDataResponseHeaders(value: unknown): Record<string, string> {
   );
 }
 
+type DataResponseCookie = NonNullable<SerializedDataResult["cookies"]>[number];
+
+function snapshotCookieOptionalStrings(record: DataRecord, cookie: DataResponseCookie): void {
+  const domain = snapshotOptionalString(record, "domain", MAX_WORKER_VALUE_CHARS);
+  const path = snapshotOptionalString(record, "path", MAX_WORKER_VALUE_CHARS);
+  const expires = snapshotOptionalString(record, "expires", MAX_WORKER_VALUE_CHARS);
+  const sameSite = snapshotOptionalString(record, "sameSite", 6);
+  if (domain !== undefined) cookie.domain = domain;
+  if (path !== undefined) cookie.path = path;
+  if (expires !== undefined) cookie.expires = expires;
+  if (sameSite !== undefined) {
+    if (sameSite !== "lax" && sameSite !== "strict" && sameSite !== "none") {
+      return invalidIsolatedDataResult();
+    }
+    cookie.sameSite = sameSite;
+  }
+}
+
+function snapshotCookieOptionFlags(record: DataRecord, cookie: DataResponseCookie): void {
+  const maxAge = readOptionalDataProperty(record, "maxAge");
+  if (maxAge.present && maxAge.value !== undefined) {
+    if (typeof maxAge.value !== "number" || !numberIsSafeInteger(maxAge.value)) {
+      return invalidIsolatedDataResult();
+    }
+    cookie.maxAge = maxAge.value;
+  }
+  for (const key of ["httpOnly", "secure"] as const) {
+    const field = readOptionalDataProperty(record, key);
+    if (field.present && field.value !== undefined) {
+      if (typeof field.value !== "boolean") return invalidIsolatedDataResult();
+      cookie[key] = field.value;
+    }
+  }
+}
+
 function snapshotDataResponseCookies(
   value: unknown,
 ): NonNullable<SerializedDataResult["cookies"]> {
@@ -1519,37 +1765,69 @@ function snapshotDataResponseCookies(
       value: requireString(readDataProperty(record, "value"), "data result cookie value"),
     };
 
-    const domain = snapshotOptionalString(record, "domain", MAX_WORKER_VALUE_CHARS);
-    const path = snapshotOptionalString(record, "path", MAX_WORKER_VALUE_CHARS);
-    const expires = snapshotOptionalString(record, "expires", MAX_WORKER_VALUE_CHARS);
-    const sameSite = snapshotOptionalString(record, "sameSite", 6);
-    if (domain !== undefined) cookie.domain = domain;
-    if (path !== undefined) cookie.path = path;
-    if (expires !== undefined) cookie.expires = expires;
-    if (sameSite !== undefined) {
-      if (sameSite !== "lax" && sameSite !== "strict" && sameSite !== "none") {
-        return invalidIsolatedDataResult();
-      }
-      cookie.sameSite = sameSite;
-    }
-    const maxAge = readOptionalDataProperty(record, "maxAge");
-    if (maxAge.present && maxAge.value !== undefined) {
-      if (typeof maxAge.value !== "number" || !numberIsSafeInteger(maxAge.value)) {
-        return invalidIsolatedDataResult();
-      }
-      cookie.maxAge = maxAge.value;
-    }
-    for (const key of ["httpOnly", "secure"] as const) {
-      const field = readOptionalDataProperty(record, key);
-      if (field.present && field.value !== undefined) {
-        if (typeof field.value !== "boolean") return invalidIsolatedDataResult();
-        cookie[key] = field.value;
-      }
-    }
+    snapshotCookieOptionalStrings(record, cookie);
+    snapshotCookieOptionFlags(record, cookie);
     defineDataProperty(output, NativeString(index), cookie);
   }
 
   return output;
+}
+
+type OptionalWorkerDataField = ReturnType<typeof readOptionalDataProperty>;
+
+function snapshotDataResponseRedirect(
+  value: unknown,
+): NonNullable<SerializedDataResult["redirect"]> {
+  const { record: redirectRecord } = requirePlainDataRecord(
+    value,
+    "data result redirect",
+  );
+  const destinationField = readOptionalDataProperty(
+    redirectRecord,
+    "destination",
+  );
+  if (!destinationField.present) return invalidIsolatedDataResult();
+  const destination = requireString(
+    destinationField.value,
+    "data result redirect destination",
+    MAX_WORKER_URL_CHARS,
+    true,
+  );
+  const permanent = readOptionalDataProperty(redirectRecord, "permanent");
+  const hasPermanent = permanent.present && permanent.value !== undefined;
+  if (hasPermanent && typeof permanent.value !== "boolean") {
+    return invalidIsolatedDataResult();
+  }
+  return {
+    destination,
+    ...(hasPermanent ? { permanent: permanent.value as boolean } : {}),
+  };
+}
+
+function appendDataResultContent(
+  normalized: Record<string, unknown>,
+  rawProps: OptionalWorkerDataField,
+  normalizedNotFound: boolean | undefined,
+  rawRevalidate: OptionalWorkerDataField,
+): void {
+  let normalizedRevalidate: number | false | undefined;
+  if (rawRevalidate.present && rawRevalidate.value !== undefined) {
+    if (
+      rawRevalidate.value !== false &&
+      (typeof rawRevalidate.value !== "number" || !numberIsFinite(rawRevalidate.value) ||
+        rawRevalidate.value < 0)
+    ) return invalidIsolatedDataResult();
+    normalizedRevalidate = rawRevalidate.value as number | false;
+  }
+  if (rawProps.present && rawProps.value !== undefined) {
+    defineDataProperty(normalized, "props", rawProps.value);
+  }
+  if (normalizedNotFound !== undefined) {
+    defineDataProperty(normalized, "notFound", normalizedNotFound);
+  }
+  if (normalizedRevalidate !== undefined) {
+    defineDataProperty(normalized, "revalidate", normalizedRevalidate);
+  }
 }
 
 function snapshotDataResultForBoundary(value: unknown): SerializedDataResult {
@@ -1564,42 +1842,14 @@ function snapshotDataResultForBoundary(value: unknown): SerializedDataResult {
     const rawRevalidate = readOptionalDataProperty(result, "revalidate");
     const rawHeaders = readOptionalDataProperty(result, "headers");
     const rawCookies = readOptionalDataProperty(result, "cookies");
-    const hasProps = rawProps.present && rawProps.value !== undefined;
     const hasRedirect = rawRedirect.present && rawRedirect.value !== undefined;
     const hasNotFound = rawNotFound.present && rawNotFound.value !== undefined;
-    const hasRevalidate = rawRevalidate.present && rawRevalidate.value !== undefined;
     const hasHeaders = rawHeaders.present && rawHeaders.value !== undefined;
     const hasCookies = rawCookies.present && rawCookies.value !== undefined;
 
-    let normalizedRedirect:
-      | { destination: string; permanent?: boolean }
-      | undefined;
-    if (hasRedirect) {
-      const { record: redirectRecord } = requirePlainDataRecord(
-        rawRedirect.value,
-        "data result redirect",
-      );
-      const destinationField = readOptionalDataProperty(
-        redirectRecord,
-        "destination",
-      );
-      if (!destinationField.present) return invalidIsolatedDataResult();
-      const destination = requireString(
-        destinationField.value,
-        "data result redirect destination",
-        MAX_WORKER_URL_CHARS,
-        true,
-      );
-      const permanent = readOptionalDataProperty(redirectRecord, "permanent");
-      const hasPermanent = permanent.present && permanent.value !== undefined;
-      if (hasPermanent && typeof permanent.value !== "boolean") {
-        return invalidIsolatedDataResult();
-      }
-      normalizedRedirect = {
-        destination,
-        ...(hasPermanent ? { permanent: permanent.value as boolean } : {}),
-      };
-    }
+    const normalizedRedirect = hasRedirect
+      ? snapshotDataResponseRedirect(rawRedirect.value)
+      : undefined;
 
     if (hasNotFound && typeof rawNotFound.value !== "boolean") {
       return invalidIsolatedDataResult();
@@ -1612,25 +1862,7 @@ function snapshotDataResultForBoundary(value: unknown): SerializedDataResult {
     } else if (normalizedNotFound === true) {
       defineDataProperty(normalized, "notFound", true);
     } else {
-      let normalizedRevalidate: number | false | undefined;
-      if (hasRevalidate) {
-        if (
-          rawRevalidate.value !== false &&
-          (typeof rawRevalidate.value !== "number" ||
-            !numberIsFinite(rawRevalidate.value) ||
-            rawRevalidate.value < 0)
-        ) {
-          return invalidIsolatedDataResult();
-        }
-        normalizedRevalidate = rawRevalidate.value as number | false;
-      }
-      if (hasProps) defineDataProperty(normalized, "props", rawProps.value);
-      if (normalizedNotFound !== undefined) {
-        defineDataProperty(normalized, "notFound", normalizedNotFound);
-      }
-      if (normalizedRevalidate !== undefined) {
-        defineDataProperty(normalized, "revalidate", normalizedRevalidate);
-      }
+      appendDataResultContent(normalized, rawProps, normalizedNotFound, rawRevalidate);
     }
     if (hasHeaders) {
       defineDataProperty(
@@ -1768,6 +2000,346 @@ export function assertIsolatedSsrDependencySnapshotSupported(
   );
 }
 
+function readRouteWorkerRequest(
+  cloned: unknown,
+  envelope: DataRecord,
+  kind: "execute-app-route" | "execute-pages-route",
+) {
+  const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
+    envelope,
+  );
+  const request = requireRecordShape(
+    cloned,
+    kind === "execute-app-route"
+      ? [
+        "type",
+        "id",
+        "module",
+        "modulePath",
+        "method",
+        "request",
+        "params",
+        "projectDir",
+        "sourceIntegrationPolicy",
+      ]
+      : [
+        "type",
+        "id",
+        "module",
+        "modulePath",
+        "method",
+        "context",
+        "projectDir",
+        "sourceIntegrationPolicy",
+      ],
+    ["projectEnv", "applicationIdentity", "traceparent", "skills"],
+    "payload",
+  );
+  const applicationIdentity = readOptionalDataProperty(
+    request,
+    "applicationIdentity",
+  );
+  if (!applicationIdentity.present) {
+    return invalidWorkerRequest("applicationIdentity");
+  }
+  return { request, sourceIntegrationPolicy, applicationIdentity };
+}
+
+function snapshotRouteWorkerRequestHead(request: DataRecord) {
+  return {
+    traceparent: readOptionalDataProperty(request, "traceparent").present
+      ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
+      : undefined,
+    id: requireString(
+      readDataProperty(request, "id"),
+      "id",
+      MAX_WORKER_REQUEST_ID_CHARS,
+      false,
+    ),
+    module: snapshotPreparedWorkerModule(
+      readDataProperty(request, "module"),
+    ),
+    modulePath: requireString(
+      readDataProperty(request, "modulePath"),
+      "modulePath",
+      MAX_WORKER_PATH_CHARS,
+      false,
+    ),
+    method: requireString(
+      readDataProperty(request, "method"),
+      "method",
+      64,
+      false,
+    ),
+  };
+}
+
+function snapshotAppRouteWorkerRequest(
+  cloned: unknown,
+  envelope: DataRecord,
+): ExecuteAppRouteRequest {
+  const type = "execute-app-route" as const;
+  const { request, sourceIntegrationPolicy, applicationIdentity } = readRouteWorkerRequest(
+    cloned,
+    envelope,
+    type,
+  );
+  return {
+    type,
+    ...snapshotRouteWorkerRequestHead(request),
+    request: snapshotSerializedRequest(
+      readDataProperty(request, "request"),
+    ),
+    params: snapshotStringRecord(
+      readDataProperty(request, "params"),
+      "params",
+      false,
+    ),
+    projectDir: requireString(
+      readDataProperty(request, "projectDir"),
+      "projectDir",
+      MAX_WORKER_PATH_CHARS,
+      false,
+    ),
+    sourceIntegrationPolicy,
+    projectEnv: snapshotProjectEnv(
+      readOptionalDataProperty(request, "projectEnv").present
+        ? readDataProperty(request, "projectEnv")
+        : undefined,
+    ),
+    ...snapshotWorkerSkillCatalogField(request),
+    applicationIdentity: snapshotWorkerApplicationIdentity(
+      applicationIdentity.value,
+    ),
+  };
+}
+
+function snapshotRouteMethodsWorkerRequest(
+  cloned: unknown,
+  envelope: DataRecord,
+): InspectApiRouteMethodsRequest {
+  const type = "inspect-api-route-methods" as const;
+  const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
+    envelope,
+  );
+  const request = requireRecordShape(
+    cloned,
+    [
+      "type",
+      "id",
+      "module",
+      "modulePath",
+      "projectDir",
+      "sourceIntegrationPolicy",
+    ],
+    ["requestedMethod", "includeFrameworkOptions", "projectEnv", "skills"],
+    "payload",
+  );
+  return {
+    type,
+    id: requireString(
+      readDataProperty(request, "id"),
+      "id",
+      MAX_WORKER_REQUEST_ID_CHARS,
+      false,
+    ),
+    module: snapshotPreparedWorkerModule(
+      readDataProperty(request, "module"),
+    ),
+    modulePath: requireString(
+      readDataProperty(request, "modulePath"),
+      "modulePath",
+      MAX_WORKER_PATH_CHARS,
+      false,
+    ),
+    requestedMethod: snapshotOptionalString(
+      request,
+      "requestedMethod",
+      64,
+    ),
+    includeFrameworkOptions: (() => {
+      const field = readOptionalDataProperty(request, "includeFrameworkOptions");
+      if (!field.present) return undefined;
+      if (typeof field.value !== "boolean") {
+        throw new NativeTypeError(
+          "Invalid worker request includeFrameworkOptions",
+        );
+      }
+      return field.value;
+    })(),
+    projectDir: requireString(
+      readDataProperty(request, "projectDir"),
+      "projectDir",
+      MAX_WORKER_PATH_CHARS,
+      false,
+    ),
+    sourceIntegrationPolicy,
+    projectEnv: snapshotProjectEnv(
+      readOptionalDataProperty(request, "projectEnv").present
+        ? readDataProperty(request, "projectEnv")
+        : undefined,
+    ),
+    ...snapshotWorkerSkillCatalogField(request),
+  };
+}
+
+function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): RenderSSRRequest {
+  const type = "render-ssr" as const;
+  const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
+    envelope,
+  );
+  const request = requireRecordShape(
+    cloned,
+    [
+      "type",
+      "id",
+      "pageModulePath",
+      "layoutModulePaths",
+      "pageProps",
+      "layoutProps",
+      "delivery",
+      "sourceIntegrationPolicy",
+    ],
+    [
+      "dependencyPinningCacheKey",
+      "dependencyPinningDependencies",
+      "pageModule",
+      "layoutModules",
+      "pageRender",
+      "skills",
+    ],
+    "payload",
+  );
+  const budget: DataSnapshotBudget = { nodes: 0, utf8Bytes: 0 };
+  const layoutPathBudget: StringSnapshotBudget = {
+    values: 0,
+    utf8Bytes: 0,
+    maxValues: MAX_WORKER_RECORD_ENTRIES,
+    maxUtf8Bytes: MAX_WORKER_STRING_COLLECTION_UTF8_BYTES,
+  };
+  const layoutModulePaths = snapshotStringArray(
+    readDataProperty(request, "layoutModulePaths"),
+    "layoutModulePaths",
+    MAX_WORKER_RECORD_ENTRIES,
+    MAX_WORKER_PATH_CHARS,
+    layoutPathBudget,
+  );
+  const rawLayoutProps = requireDenseArray(
+    readDataProperty(request, "layoutProps"),
+    "layoutProps",
+    MAX_WORKER_RECORD_ENTRIES,
+  );
+  if (rawLayoutProps.length !== layoutModulePaths.length) {
+    return invalidWorkerRequest("layoutProps");
+  }
+  const layoutProps = new NativeArray<Record<string, unknown>>(
+    rawLayoutProps.length,
+  );
+  for (let index = 0; index < rawLayoutProps.length; index++) {
+    defineDataProperty(
+      layoutProps,
+      NativeString(index),
+      snapshotStructuredDataRecord(
+        arrayElement(rawLayoutProps, index, "layoutProps"),
+        budget,
+      ),
+    );
+  }
+  const delivery = readDataProperty(request, "delivery");
+  if (delivery !== "string" && delivery !== "stream") {
+    return invalidWorkerRequest("delivery");
+  }
+  const dependencyPinning = snapshotSSRDependencyPinning(request);
+  const prepared = snapshotPreparedPageRender(request, layoutModulePaths.length, budget);
+  return {
+    type,
+    id: requireString(
+      readDataProperty(request, "id"),
+      "id",
+      MAX_WORKER_REQUEST_ID_CHARS,
+      false,
+    ),
+    pageModulePath: requireString(
+      readDataProperty(request, "pageModulePath"),
+      "pageModulePath",
+      MAX_WORKER_PATH_CHARS,
+      false,
+    ),
+    layoutModulePaths,
+    pageProps: snapshotStructuredDataRecord(
+      readDataProperty(request, "pageProps"),
+      budget,
+    ),
+    layoutProps,
+    delivery,
+    ...dependencyPinning,
+    sourceIntegrationPolicy,
+    ...prepared,
+    ...snapshotWorkerSkillCatalogField(request),
+  };
+}
+
+/** The prepared-module fields of a render request: all three or none. */
+function snapshotPreparedPageRender(
+  request: DataRecord,
+  layoutCount: number,
+  budget: DataSnapshotBudget,
+): Pick<RenderSSRRequest, "pageModule" | "layoutModules" | "pageRender"> {
+  const pageModule = readOptionalDataProperty(request, "pageModule");
+  const layoutModules = readOptionalDataProperty(request, "layoutModules");
+  const pageRender = readOptionalDataProperty(request, "pageRender");
+  if (!pageModule.present && !layoutModules.present && !pageRender.present) return {};
+  if (!pageModule.present || !layoutModules.present || !pageRender.present) {
+    return invalidWorkerRequest("pageModule");
+  }
+  const rawLayouts = requireDenseArray(layoutModules.value, "layoutModules");
+  if (rawLayouts.length !== layoutCount) return invalidWorkerRequest("layoutModules");
+  const layouts = new NativeArray<PreparedWorkerModule>(rawLayouts.length);
+  for (let index = 0; index < rawLayouts.length; index++) {
+    defineDataProperty(
+      layouts,
+      NativeString(index),
+      snapshotPreparedWorkerModule(arrayElement(rawLayouts, index, "layoutModules")),
+    );
+  }
+
+  const render = requireRecordShape(
+    pageRender.value,
+    ["router", "pageContext"],
+    ["nonce"],
+    "pageRender",
+  );
+  const router = requireRecordShape(
+    readDataProperty(render, "router"),
+    ["domain", "path", "pathname", "params", "query", "isPreview"],
+    [],
+    "pageRender.router",
+  );
+  const isPreview = readDataProperty(router, "isPreview");
+  if (typeof isPreview !== "boolean") return invalidWorkerRequest("pageRender.router");
+  const nonce = readOptionalDataProperty(render, "nonce");
+  return {
+    pageModule: snapshotPreparedWorkerModule(pageModule.value),
+    layoutModules: layouts,
+    pageRender: {
+      router: {
+        domain: requireString(readDataProperty(router, "domain"), "pageRender.router"),
+        path: requireString(readDataProperty(router, "path"), "pageRender.router"),
+        pathname: requireString(readDataProperty(router, "pathname"), "pageRender.router"),
+        params: snapshotStringRecord(
+          readDataProperty(router, "params"),
+          "pageRender.router",
+          false,
+        ),
+        query: snapshotStringRecord(readDataProperty(router, "query"), "pageRender.router", false),
+        isPreview,
+      },
+      pageContext: snapshotStructuredDataRecord(readDataProperty(render, "pageContext"), budget),
+      ...(nonce.present ? { nonce: requireString(nonce.value, "pageRender.nonce", 256) } : {}),
+    },
+  };
+}
+
 /**
  * Synchronously detach and validate one control-port request before it can be
  * observed or mutated by any later project task.
@@ -1792,137 +2364,17 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
     false,
   );
 
-  if (type === "execute-app-route") {
-    const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
-      envelope,
-    );
-    const request = requireRecordShape(
-      cloned,
-      [
-        "type",
-        "id",
-        "module",
-        "modulePath",
-        "method",
-        "request",
-        "params",
-        "projectDir",
-        "sourceIntegrationPolicy",
-      ],
-      ["projectEnv", "applicationIdentity", "traceparent"],
-      "payload",
-    );
-    const applicationIdentity = readOptionalDataProperty(
-      request,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
-    return {
-      type,
-      traceparent: readOptionalDataProperty(request, "traceparent").present
-        ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
-        : undefined,
-      id: requireString(
-        readDataProperty(request, "id"),
-        "id",
-        MAX_WORKER_REQUEST_ID_CHARS,
-        false,
-      ),
-      module: snapshotPreparedWorkerModule(
-        readDataProperty(request, "module"),
-      ),
-      modulePath: requireString(
-        readDataProperty(request, "modulePath"),
-        "modulePath",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      method: requireString(
-        readDataProperty(request, "method"),
-        "method",
-        64,
-        false,
-      ),
-      request: snapshotSerializedRequest(
-        readDataProperty(request, "request"),
-      ),
-      params: snapshotStringRecord(
-        readDataProperty(request, "params"),
-        "params",
-        false,
-      ),
-      projectDir: requireString(
-        readDataProperty(request, "projectDir"),
-        "projectDir",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      sourceIntegrationPolicy,
-      projectEnv: snapshotProjectEnv(
-        readOptionalDataProperty(request, "projectEnv").present
-          ? readDataProperty(request, "projectEnv")
-          : undefined,
-      ),
-      applicationIdentity: snapshotWorkerApplicationIdentity(
-        applicationIdentity.value,
-      ),
-    };
-  }
+  if (type === "execute-app-route") return snapshotAppRouteWorkerRequest(cloned, envelope);
 
   if (type === "execute-pages-route") {
-    const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
-      envelope,
-    );
-    const request = requireRecordShape(
+    const { request, sourceIntegrationPolicy, applicationIdentity } = readRouteWorkerRequest(
       cloned,
-      [
-        "type",
-        "id",
-        "module",
-        "modulePath",
-        "method",
-        "context",
-        "projectDir",
-        "sourceIntegrationPolicy",
-      ],
-      ["projectEnv", "applicationIdentity", "traceparent"],
-      "payload",
+      envelope,
+      type,
     );
-    const applicationIdentity = readOptionalDataProperty(
-      request,
-      "applicationIdentity",
-    );
-    if (!applicationIdentity.present) {
-      return invalidWorkerRequest("applicationIdentity");
-    }
     return {
       type,
-      traceparent: readOptionalDataProperty(request, "traceparent").present
-        ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
-        : undefined,
-      id: requireString(
-        readDataProperty(request, "id"),
-        "id",
-        MAX_WORKER_REQUEST_ID_CHARS,
-        false,
-      ),
-      module: snapshotPreparedWorkerModule(
-        readDataProperty(request, "module"),
-      ),
-      modulePath: requireString(
-        readDataProperty(request, "modulePath"),
-        "modulePath",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      method: requireString(
-        readDataProperty(request, "method"),
-        "method",
-        64,
-        false,
-      ),
+      ...snapshotRouteWorkerRequestHead(request),
       context: snapshotPagesContext(readDataProperty(request, "context")),
       projectDir: requireString(
         readDataProperty(request, "projectDir"),
@@ -1936,6 +2388,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
           ? readDataProperty(request, "projectEnv")
           : undefined,
       ),
+      ...snapshotWorkerSkillCatalogField(request),
       applicationIdentity: snapshotWorkerApplicationIdentity(
         applicationIdentity.value,
       ),
@@ -1943,67 +2396,7 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
   }
 
   if (type === "inspect-api-route-methods") {
-    const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
-      envelope,
-    );
-    const request = requireRecordShape(
-      cloned,
-      [
-        "type",
-        "id",
-        "module",
-        "modulePath",
-        "projectDir",
-        "sourceIntegrationPolicy",
-      ],
-      ["requestedMethod", "includeFrameworkOptions", "projectEnv"],
-      "payload",
-    );
-    return {
-      type,
-      id: requireString(
-        readDataProperty(request, "id"),
-        "id",
-        MAX_WORKER_REQUEST_ID_CHARS,
-        false,
-      ),
-      module: snapshotPreparedWorkerModule(
-        readDataProperty(request, "module"),
-      ),
-      modulePath: requireString(
-        readDataProperty(request, "modulePath"),
-        "modulePath",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      requestedMethod: snapshotOptionalString(
-        request,
-        "requestedMethod",
-        64,
-      ),
-      includeFrameworkOptions: (() => {
-        const field = readOptionalDataProperty(request, "includeFrameworkOptions");
-        if (!field.present) return undefined;
-        if (typeof field.value !== "boolean") {
-          throw new NativeTypeError(
-            "Invalid worker request includeFrameworkOptions",
-          );
-        }
-        return field.value;
-      })(),
-      projectDir: requireString(
-        readDataProperty(request, "projectDir"),
-        "projectDir",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      sourceIntegrationPolicy,
-      projectEnv: snapshotProjectEnv(
-        readOptionalDataProperty(request, "projectEnv").present
-          ? readDataProperty(request, "projectEnv")
-          : undefined,
-      ),
-    };
+    return snapshotRouteMethodsWorkerRequest(cloned, envelope);
   }
 
   if (type === "fetch-data") {
@@ -2019,9 +2412,22 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         "context",
         "sourceIntegrationPolicy",
       ],
-      ["projectEnv"],
+      ["projectEnv", "module", "select", "skills"],
       "payload",
     );
+    const moduleField = readOptionalDataProperty(request, "module");
+    const selectField = readOptionalDataProperty(request, "select");
+    let select: DataFunctionSelection | undefined;
+    if (selectField.present) {
+      if (
+        selectField.value !== "server-preferred" &&
+        selectField.value !== "static-preferred" &&
+        selectField.value !== "static-only"
+      ) {
+        return invalidWorkerRequest("select");
+      }
+      select = selectField.value;
+    }
     return {
       type,
       id: requireString(
@@ -2036,6 +2442,8 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
         MAX_WORKER_PATH_CHARS,
         false,
       ),
+      ...(moduleField.present ? { module: snapshotPreparedWorkerModule(moduleField.value) } : {}),
+      ...(select ? { select } : {}),
       context: snapshotDataContext(readDataProperty(request, "context")),
       sourceIntegrationPolicy,
       projectEnv: snapshotProjectEnv(
@@ -2043,96 +2451,11 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
           ? readDataProperty(request, "projectEnv")
           : undefined,
       ),
+      ...snapshotWorkerSkillCatalogField(request),
     };
   }
 
-  if (type === "render-ssr") {
-    const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(
-      envelope,
-    );
-    const request = requireRecordShape(
-      cloned,
-      [
-        "type",
-        "id",
-        "pageModulePath",
-        "layoutModulePaths",
-        "pageProps",
-        "layoutProps",
-        "delivery",
-        "sourceIntegrationPolicy",
-      ],
-      [
-        "dependencyPinningCacheKey",
-        "dependencyPinningDependencies",
-      ],
-      "payload",
-    );
-    const budget: DataSnapshotBudget = { nodes: 0, utf8Bytes: 0 };
-    const layoutPathBudget: StringSnapshotBudget = {
-      values: 0,
-      utf8Bytes: 0,
-      maxValues: MAX_WORKER_RECORD_ENTRIES,
-      maxUtf8Bytes: MAX_WORKER_STRING_COLLECTION_UTF8_BYTES,
-    };
-    const layoutModulePaths = snapshotStringArray(
-      readDataProperty(request, "layoutModulePaths"),
-      "layoutModulePaths",
-      MAX_WORKER_RECORD_ENTRIES,
-      MAX_WORKER_PATH_CHARS,
-      layoutPathBudget,
-    );
-    const rawLayoutProps = requireDenseArray(
-      readDataProperty(request, "layoutProps"),
-      "layoutProps",
-      MAX_WORKER_RECORD_ENTRIES,
-    );
-    if (rawLayoutProps.length !== layoutModulePaths.length) {
-      return invalidWorkerRequest("layoutProps");
-    }
-    const layoutProps = new NativeArray<Record<string, unknown>>(
-      rawLayoutProps.length,
-    );
-    for (let index = 0; index < rawLayoutProps.length; index++) {
-      defineDataProperty(
-        layoutProps,
-        NativeString(index),
-        snapshotStructuredDataRecord(
-          arrayElement(rawLayoutProps, index, "layoutProps"),
-          budget,
-        ),
-      );
-    }
-    const delivery = readDataProperty(request, "delivery");
-    if (delivery !== "string" && delivery !== "stream") {
-      return invalidWorkerRequest("delivery");
-    }
-    const dependencyPinning = snapshotSSRDependencyPinning(request);
-    return {
-      type,
-      id: requireString(
-        readDataProperty(request, "id"),
-        "id",
-        MAX_WORKER_REQUEST_ID_CHARS,
-        false,
-      ),
-      pageModulePath: requireString(
-        readDataProperty(request, "pageModulePath"),
-        "pageModulePath",
-        MAX_WORKER_PATH_CHARS,
-        false,
-      ),
-      layoutModulePaths,
-      pageProps: snapshotStructuredDataRecord(
-        readDataProperty(request, "pageProps"),
-        budget,
-      ),
-      layoutProps,
-      delivery,
-      ...dependencyPinning,
-      sourceIntegrationPolicy,
-    };
-  }
+  if (type === "render-ssr") return snapshotRenderWorkerRequest(cloned, envelope);
 
   return invalidWorkerRequest("type");
 }
@@ -2141,16 +2464,18 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
 // Serialization Helpers
 // ---------------------------------------------------------------------------
 
-function deserializeRequest(s: SerializedRequest): Request {
+function deserializeRequest(s: SerializedRequest, signal?: AbortSignal): Request {
   return new NativeRequest(s.url, {
     method: s.method,
     headers: s.headers,
     body: s.body as BodyInit | null,
+    signal,
   });
 }
 
 function deserializePagesRequest(
   s: SerializedPagesContext,
+  signal?: AbortSignal,
 ): {
   request: Request;
   params: Record<string, string | string[]>;
@@ -2160,6 +2485,7 @@ function deserializePagesRequest(
     method: s.method,
     headers: s.headers,
     body: s.body as BodyInit | null,
+    signal,
   });
   return { request, params: s.params, cookies: s.cookies };
 }
@@ -2181,12 +2507,11 @@ function dataModuleStackLabel(
   const digest = digestStart < 0
     ? "unknown"
     : apply(stringSlice, match, [digestStart, digestStart + 64]) as string;
-  const safeDigest = matches(LOWERCASE_SHA256_PATTERN, digest)
-    ? digest
-    : fallbackDigest !== undefined &&
-        matches(LOWERCASE_SHA256_PATTERN, fallbackDigest)
-    ? fallbackDigest
-    : "unknown";
+  let safeDigest: string;
+  if (matches(LOWERCASE_SHA256_PATTERN, digest)) safeDigest = digest;
+  else if (fallbackDigest !== undefined && matches(LOWERCASE_SHA256_PATTERN, fallbackDigest)) {
+    safeDigest = fallbackDigest;
+  } else safeDigest = "unknown";
 
   const location = apply(regexpExec, STACK_LOCATION_PATTERN, [
     match,
@@ -2433,7 +2758,8 @@ export async function loadModule(modulePath: string): Promise<Record<string, unk
 }
 
 function compareStrings(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 function sortedOwnKeys(record: Record<string, unknown>): string[] {
@@ -2565,6 +2891,11 @@ interface PreparedModuleLoadOptions {
   logicalModuleId: string;
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   projectEnv?: Record<string, string>;
+  /**
+   * Validate the evaluated module as an API route (default). Page modules
+   * prepared for data fetching export components, not route handlers.
+   */
+  kind?: "route" | "page";
 }
 
 /**
@@ -2597,7 +2928,8 @@ export async function loadPreparedModule(
 
   const logicalModuleHash = await sha256Hex(encodeUtf8(logicalModuleId));
   const semanticContextHash = await sha256Hex(encodeUtf8(semanticIdentity));
-  const cacheKey = `${logicalModuleHash}:${semanticContextHash}:${prepared.sha256}`;
+  const cacheKey = `${options.kind ?? "route"}:${logicalModuleHash}:${semanticContextHash}:` +
+    prepared.sha256;
   const cached = apply(mapGet, preparedModuleCache, [cacheKey]) as
     | Promise<Record<string, unknown>>
     | undefined;
@@ -2610,7 +2942,7 @@ export async function loadPreparedModule(
   const pending = (async () => {
     try {
       const module = await import(moduleUrl) as Record<string, unknown>;
-      return validatePreparedRouteModule(module);
+      return options.kind === "page" ? module : validatePreparedRouteModule(module);
     } catch (error) {
       throw wrapPreparedModuleFailure(error, prepared.sha256);
     }
@@ -2659,10 +2991,113 @@ function runWithWorkerSourceIntegrationPolicy<T>(
   return runWithExactSourceIntegrationPolicy(policy, fn);
 }
 
-async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedResponse> {
+/** An agent request the route handed back to the host, ready to post. */
+type SerializedAgentHandoff = Pick<
+  WorkerAgentHandoffResponse,
+  "agentId" | "request" | "context"
+>;
+
+/** What a route invocation produced: a response, whole or to stream, or an agent handoff. */
+type RouteOutcome =
+  | { kind: "response"; response: SerializedResponse }
+  | { kind: "stream"; streamed: StreamedRouteResponse }
+  | { kind: "handoff"; handoff: SerializedAgentHandoff };
+
+async function readHandoffRequestBody(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
+  const reader = apply(readableStreamGetReader, stream, []) as ReadableStreamDefaultReader<
+    Uint8Array
+  >;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const result = await apply(readableStreamReaderRead, reader, []) as ReadableStreamReadResult<
+        Uint8Array
+      >;
+      if (result.done) break;
+      const chunk = copyUint8Array(result.value, "agent handoff body", MAX_WORKER_BODY_BYTES);
+      total += byteLengthOf(chunk);
+      if (total > MAX_WORKER_BODY_BYTES) {
+        throw new NativeError("Agent request body exceeds the worker limit");
+      }
+      apply(arrayPush, chunks, [chunk]);
+    }
+  } catch (error) {
+    try {
+      await apply(readableStreamReaderCancel, reader, [error]);
+    } catch (cancelError) {
+      // The read failure is the outcome; a failed cancel adds nothing to it.
+      void cancelError;
+    }
+    throw error;
+  } finally {
+    apply(readableStreamReaderReleaseLock, reader, []);
+  }
+
+  const body = new NativeUint8Array(total);
+  let offset = 0;
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index]!;
+    apply(setBytes, body, [chunk, offset]);
+    offset += byteLengthOf(chunk);
+  }
+  return body;
+}
+
+async function serializeAgentHandoff(
+  handoff: HostAgentHandoff,
+): Promise<SerializedAgentHandoff> {
+  if (
+    !requestUrlGetter || !requestMethodGetter || !requestHeadersGetter || !requestBodyGetter
+  ) {
+    throw new NativeError("Request accessors are unavailable");
+  }
+  const request = handoff.request;
+  const headers: [string, string][] = [];
+  apply(headersForEach, apply(requestHeadersGetter, request, []), [
+    (value: string, name: string) => {
+      apply(arrayPush, headers, [[name, value]]);
+    },
+  ]);
+  const stream = apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
+  return {
+    ...(handoff.agentId === undefined ? {} : { agentId: handoff.agentId }),
+    request: {
+      url: apply(requestUrlGetter, request, []) as string,
+      method: apply(requestMethodGetter, request, []) as string,
+      headers,
+      body: stream === null ? null : await readHandoffRequestBody(stream),
+    },
+    ...(handoff.context === undefined ? {} : { context: handoff.context }),
+  };
+}
+
+/**
+ * Serialize what a route returned. The AG-UI handler's placeholder for an
+ * agent this worker cannot resolve becomes a handoff to the host instead.
+ */
+async function settleRouteResponse(
+  response: unknown,
+  requestMethod: string,
+): Promise<RouteOutcome> {
+  const handoff = takeHostAgentHandoff(response);
+  if (handoff) return { kind: "handoff", handoff: await serializeAgentHandoff(handoff) };
+  const transfer = await prepareRouteResponseTransfer(response, requestMethod);
+  return transfer.streamed
+    ? { kind: "stream", streamed: transfer.streamed }
+    : { kind: "response", response: transfer.buffered };
+}
+
+async function handleAppRoute(
+  req: ExecuteAppRouteRequest,
+  signal: AbortSignal,
+): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const env = createRequestProjectEnv(req.projectEnv);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
@@ -2683,13 +3118,16 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedRe
         | undefined;
 
       if (!handlerFn) {
-        return serializeResponse(
-          createAppRouteMethodNotAllowed(mod),
-          req.method,
-        );
+        return {
+          kind: "response",
+          response: await serializeResponse(
+            createAppRouteMethodNotAllowed(mod),
+            req.method,
+          ),
+        };
       }
 
-      const pendingResponse = handlerFn(deserializeRequest(req.request), {
+      const pendingResponse = handlerFn(deserializeRequest(req.request, signal), {
         params: req.params ?? {},
         env,
         identity: req.applicationIdentity,
@@ -2698,7 +3136,7 @@ async function handleAppRoute(req: ExecuteAppRouteRequest): Promise<SerializedRe
       const response = isTrustedRouteResponsePromise(pendingResponse)
         ? await pendingResponse
         : pendingResponse;
-      return serializeResponse(response, req.method);
+      return await settleRouteResponse(response, req.method);
     },
   );
 }
@@ -2751,31 +3189,89 @@ async function runServerData(
   }
 }
 
-async function handleFetchData(req: FetchDataRequest): Promise<SerializedDataResult> {
+type DataFunction = (ctx: unknown) => unknown;
+
+/** Digest of the prepared module a request carried, if any. */
+function preparedModuleDigest(request: WorkerRequest): string | undefined {
+  switch (request.type) {
+    case "execute-app-route":
+    case "execute-pages-route":
+    case "inspect-api-route-methods":
+      return request.module.sha256;
+    case "fetch-data":
+      return request.module?.sha256;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * Pick the data function exactly as the host's `DataFetcher.fetchData` does.
+ * The legacy wire shape (no `select`) only ever called `getServerData`.
+ */
+function selectDataFunction(
+  mod: Record<string, unknown>,
+  select: DataFunctionSelection | undefined,
+): { kind: DataFunctionKind; fn: DataFunction | null } {
+  const server = typeof mod.getServerData === "function" ? mod.getServerData as DataFunction : null;
+  const staticFn = typeof mod.getStaticData === "function"
+    ? mod.getStaticData as DataFunction
+    : null;
+  if (select === undefined) {
+    return server ? { kind: "server", fn: server } : { kind: "none", fn: null };
+  }
+  if (select === "static-only") {
+    return staticFn ? { kind: "static", fn: staticFn } : { kind: "none", fn: null };
+  }
+  const preferServer = select === "server-preferred" || !staticFn;
+  if (preferServer && server) return { kind: "server", fn: server };
+  if (staticFn) return { kind: "static", fn: staticFn };
+  return { kind: "none", fn: null };
+}
+
+async function handleFetchData(
+  req: FetchDataRequest,
+): Promise<{ result: SerializedDataResult; fetcher: DataFunctionKind }> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
-      const mod = await loadModule(req.modulePath);
-      const getServerData = mod.getServerData as
-        | ((ctx: unknown) => unknown | Promise<unknown>)
-        | undefined;
-
-      if (typeof getServerData !== "function") {
-        return { props: {} };
-      }
+      applyWorkerSkillCatalog(req.skills);
+      const mod = req.module
+        ? await loadPreparedModule(req.module, {
+          logicalModuleId: req.modulePath,
+          sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+          projectEnv: req.projectEnv,
+          kind: "page",
+        })
+        : await loadModule(req.modulePath);
+      const selected = selectDataFunction(mod, req.select);
+      if (!selected.fn) return { result: { props: {} }, fetcher: "none" };
 
       const context = deserializeDataContext(req.context);
-      return snapshotDataResultForBoundary(
-        await runServerData(getServerData, context),
-      );
+      // Signals cannot cross the worker boundary. The pool terminates the
+      // worker on cancellation, including fetches using this local signal.
+      const signal = context.request.signal;
+      const dataContext = selected.kind === "static"
+        ? { params: context.params, url: context.url, signal }
+        : { ...context, signal };
+      return {
+        result: snapshotDataResultForBoundary(
+          await runServerData(selected.fn, dataContext),
+        ),
+        fetcher: selected.kind,
+      };
     },
   );
 }
 
-async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<SerializedResponse> {
+async function handlePagesRoute(
+  req: ExecutePagesRouteRequest,
+  signal: AbortSignal,
+): Promise<RouteOutcome> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const env = createRequestProjectEnv(req.projectEnv);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
@@ -2788,13 +3284,16 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<Serializ
         | undefined;
 
       if (!handlerFn) {
-        return serializeResponse(
-          createPagesRouteMethodNotAllowed(mod),
-          req.method,
-        );
+        return {
+          kind: "response",
+          response: await serializeResponse(
+            createPagesRouteMethodNotAllowed(mod),
+            req.method,
+          ),
+        };
       }
 
-      const { request, params, cookies } = deserializePagesRequest(req.context);
+      const { request, params, cookies } = deserializePagesRequest(req.context, signal);
       const url = new NativeURL(request.url);
 
       // Build a minimal read-only fs adapter scoped to the project directory.
@@ -2855,7 +3354,7 @@ async function handlePagesRoute(req: ExecutePagesRouteRequest): Promise<Serializ
       const response = isTrustedRouteResponsePromise(pendingResponse)
         ? await pendingResponse
         : pendingResponse;
-      return serializeResponse(response, req.method);
+      return await settleRouteResponse(response, req.method);
     },
   );
 }
@@ -2866,6 +3365,7 @@ async function handleInspectApiRouteMethods(
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
     async () => {
+      applyWorkerSkillCatalog(req.skills);
       const mod = await loadPreparedModule(req.module, {
         logicalModuleId: req.modulePath,
         sourceIntegrationPolicy: req.sourceIntegrationPolicy,
@@ -2898,10 +3398,13 @@ async function handleInspectApiRouteMethods(
 async function handleRenderSSR(
   req: RenderSSRRequest,
   execution: SSRExecutionContext,
-): Promise<string | null> {
+): Promise<SSRRenderOutput> {
   return await runWithWorkerSourceIntegrationPolicy(
     req.sourceIntegrationPolicy,
-    async () => await renderSSR(req, execution),
+    async () => {
+      applyWorkerSkillCatalog(req.skills);
+      return await renderSSR(req, execution);
+    },
   );
 }
 
@@ -3109,12 +3612,84 @@ async function consumeSSRByteStream(
   }
 }
 
+/**
+ * Render a page from host-prepared modules: nothing is imported from disk, and
+ * React is the renderer's own instance, published before any module runs.
+ */
+async function renderPreparedPage(
+  req: RenderSSRRequest,
+  renderer: Readonly<IsolatedSsrRenderer>,
+): Promise<{ stream: ReadableStream<Uint8Array>; head: () => IsolatedHeadRegistration[] }> {
+  const react = renderer.react;
+  if (!react || !req.pageModule || !req.layoutModules || !req.pageRender) {
+    throw new NativeError(
+      "The isolated SSR renderer does not expose React for project page modules",
+    );
+  }
+  publishWorkerRenderReact(react);
+  const load = (module: PreparedWorkerModule, logicalModuleId: string) =>
+    loadPreparedModule(module, {
+      logicalModuleId,
+      sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+      kind: "page",
+    });
+  const component = (mod: Record<string, unknown>, label: string): unknown => {
+    const value = mod.default;
+    if (typeof value !== "function" && (value === null || typeof value !== "object")) {
+      throw new NativeTypeError(`${label} module does not export a default component`);
+    }
+    return value;
+  };
+
+  const page = component(await load(req.pageModule, req.pageModulePath), "Page");
+  const layouts = new NativeArray<unknown>(req.layoutModules.length);
+  for (let index = 0; index < req.layoutModules.length; index++) {
+    defineDataProperty(
+      layouts,
+      NativeString(index),
+      component(
+        await load(req.layoutModules[index]!, req.layoutModulePaths[index]!),
+        "Layout",
+      ),
+    );
+  }
+
+  const composed = composeIsolatedPage(
+    react as Parameters<typeof composeIsolatedPage>[0],
+    page,
+    req.pageProps,
+    layouts,
+    req.layoutProps,
+    req.pageRender,
+  );
+  const stream = await renderer.renderToReadableStream(composed.element, {
+    identifierPrefix: "vf",
+    ...(req.pageRender.nonce ? { nonce: req.pageRender.nonce } : {}),
+  });
+  return { stream, head: composed.headRegistrations };
+}
+
+interface SSRRenderOutput {
+  html: string | null;
+  head?: IsolatedHeadRegistration[];
+}
+
 async function renderSSR(
   req: RenderSSRRequest,
   execution: SSRExecutionContext,
-): Promise<string | null> {
+): Promise<SSRRenderOutput> {
   assertIsolatedSsrDependencySnapshotSupported(req);
   const renderer = await getIsolatedSsrRenderer();
+  if (req.pageModule) {
+    // Head registrations return with the string result; frame delivery has
+    // no channel for them, so it would silently drop the page head.
+    if (execution.delivery !== "string") {
+      throw new NativeError("Prepared page rendering requires string delivery");
+    }
+    const prepared = await renderPreparedPage(req, renderer);
+    const html = await collectSSRStream(prepared.stream, execution);
+    return { html, head: prepared.head() };
+  }
   const createElement = renderer.createElement;
   const renderToReadableStream = renderer.renderToReadableStream;
 
@@ -3144,6 +3719,14 @@ async function renderSSR(
   }
 
   const stream = await renderToReadableStream(element);
+  return { html: await collectSSRStream(stream, execution) };
+}
+
+/** Forward frames for streaming delivery, or collect them for string delivery. */
+async function collectSSRStream(
+  stream: ReadableStream<Uint8Array>,
+  execution: SSRExecutionContext,
+): Promise<string | null> {
   if (execution.delivery === "stream") {
     await consumeSSRByteStream(
       stream,
@@ -3201,7 +3784,7 @@ async function processSSRWorkerRequest(
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
     }
-    const html = await handleRenderSSR(request, execution);
+    const { html, head } = await handleRenderSSR(request, execution);
     if (execution.delivery === "stream") {
       const end: WorkerStreamEnd = {
         type: "stream-end",
@@ -3222,6 +3805,7 @@ async function processSSRWorkerRequest(
         token: execution.token,
         sequence: 0,
         html,
+        ...(head ? { head } : {}),
       };
       sendControlMessage(result);
     }
@@ -3261,6 +3845,222 @@ async function processSSRWorkerRequest(
   }
 }
 
+/** One API route request this worker is running, until its last message is sent. */
+interface RouteRequestState {
+  /** Aborts the request its handler received. */
+  readonly abort: AbortController;
+  /** The host cancelled the request; `route-cancelled` answers it. */
+  cancelled: boolean;
+  headSent: boolean;
+  /** Reader of the response body being streamed. */
+  reader: ReadableStreamDefaultReader<Uint8Array> | null;
+  /** Settles when the body's own cancel work has finished. Never rejects. */
+  cancellation: Promise<void> | null;
+  /** Stops the request from inside its own context, once the route has started. */
+  stopInRequestContext: (() => void) | null;
+  /** Sequence of the next frame, and of the end that follows the last one. */
+  sequence: number;
+  /** Latest sequence the host has granted, or -1 before the first credit. */
+  credit: number;
+  /** Resumes the body loop when a credit or a cancellation arrives. */
+  wake: (() => void) | null;
+}
+
+const activeRouteRequests = new NativeMap<string, RouteRequestState>();
+
+function openRouteRequest(id: string): RouteRequestState {
+  const state: RouteRequestState = {
+    abort: new NativeAbortController(),
+    cancelled: false,
+    headSent: false,
+    reader: null,
+    cancellation: null,
+    stopInRequestContext: null,
+    sequence: 0,
+    credit: -1,
+    wake: null,
+  };
+  apply(mapSet, activeRouteRequests, [id, state]);
+  return state;
+}
+
+function wakeRouteStream(state: RouteRequestState): void {
+  const wake = state.wake;
+  state.wake = null;
+  wake?.();
+}
+
+function cancelRouteBody(state: RouteRequestState): void {
+  if (!state.reader || state.cancellation) return;
+  // Cancelling a body that already ended or failed rejects; nothing is left to stop.
+  const cancellation = apply(readableStreamReaderCancel, state.reader, ["Request cancelled"]);
+  state.cancellation = apply(promiseThen, cancellation, [() => {}, () => {}]) as Promise<void>;
+}
+
+/**
+ * The host cancelled one request, because its client went away. The request
+ * its handler holds is aborted and its response body is no longer read. A
+ * request that has already sent its last message needs no answer.
+ */
+function cancelRouteRequest(id: string): void {
+  const state = apply(mapGet, activeRouteRequests, [id]) as RouteRequestState | undefined;
+  if (!state || state.cancelled) return;
+  state.cancelled = true;
+  if (state.stopInRequestContext) state.stopInRequestContext();
+  else stopRouteRequest(state);
+}
+
+/** Abort the request its handler holds and stop reading its response body. */
+function stopRouteRequest(state: RouteRequestState): void {
+  apply(abortControllerAbort, state.abort, []);
+  cancelRouteBody(state);
+  wakeRouteStream(state);
+}
+
+/**
+ * Arrange for a cancellation to stop the request from inside the context this
+ * is called in. An abort listener or a body's cancel hook is project code, and
+ * runs under the same request context as the route that registered it.
+ */
+function stopRouteRequestInThisContext(state: RouteRequestState): void {
+  const requested = new NativePromise<void>((resolve) => {
+    state.stopInRequestContext = resolve;
+  });
+  // A promise reaction runs in the context it was registered in.
+  apply(promiseThen, requested, [() => stopRouteRequest(state)]);
+}
+
+/** The host has room for the frame, or the end, with this sequence. */
+function acceptRouteStreamCredit(id: string, sequence: unknown): void {
+  const state = apply(mapGet, activeRouteRequests, [id]) as RouteRequestState | undefined;
+  if (!state) return;
+  if (!state.headSent || sequence !== state.sequence || state.credit === sequence) {
+    closeForSSRProtocolViolation();
+    return;
+  }
+  state.credit = sequence;
+  wakeRouteStream(state);
+}
+
+function waitForRouteStreamCredit(state: RouteRequestState): Promise<void> | undefined {
+  if (state.cancelled || state.credit === state.sequence) return undefined;
+  return new NativePromise<void>((resolve) => {
+    state.wake = resolve;
+  });
+}
+
+/** Send one chunk a route produced, as frames no larger than the frame limit. */
+async function sendRouteStreamChunk(
+  id: string,
+  state: RouteRequestState,
+  value: unknown,
+): Promise<void> {
+  let source: FixedUint8View;
+  try {
+    source = inspectFixedUint8View(value);
+  } catch {
+    throw new NativeTypeError("API response body must be a stream of Uint8Array chunks");
+  }
+  let offset = 0;
+  while (offset < source.byteLength) {
+    await waitForRouteStreamCredit(state);
+    if (state.cancelled) return;
+    const frameBytes = Math.min(MAX_WORKER_ROUTE_STREAM_FRAME_BYTES, source.byteLength - offset);
+    const frame = copyTightSSRFrame(source, offset, frameBytes);
+    const message: WorkerRouteStreamFrame = {
+      type: "route-stream-frame",
+      id,
+      sequence: state.sequence,
+      chunk: frame,
+    };
+    state.sequence += 1;
+    sendControlMessage(message, [apply(typedArrayBufferGetter!, frame, []) as ArrayBuffer]);
+    offset += frameBytes;
+  }
+}
+
+/**
+ * Send a response head, then its body in frames. Each frame, and the end of
+ * the body, waits for a credit from the host, so the route's stream is read
+ * only as fast as the client takes it.
+ */
+async function sendRouteResponseStream(
+  id: string,
+  state: RouteRequestState,
+  streamed: StreamedRouteResponse,
+): Promise<void> {
+  const reader = streamed.reader;
+  state.reader = reader;
+  let completed = false;
+  try {
+    if (state.cancelled) return;
+    const head: WorkerRouteStreamHead = { type: "route-stream-head", id, response: streamed.head };
+    sendControlMessage(head);
+    state.headSent = true;
+    // What was read while deciding to stream goes out first, in order.
+    for (let index = 0; index < streamed.chunks.length; index++) {
+      await sendRouteStreamChunk(id, state, streamed.chunks[index]);
+    }
+    let pendingRead = streamed.pendingRead;
+    while (!state.cancelled) {
+      await waitForRouteStreamCredit(state);
+      if (state.cancelled) return;
+      const { done, value } = await (pendingRead ??
+        apply(readableStreamReaderRead, reader, []) as Promise<
+          ReadableStreamReadResult<Uint8Array>
+        >);
+      pendingRead = null;
+      if (done) {
+        completed = true;
+        return;
+      }
+      await sendRouteStreamChunk(id, state, value);
+    }
+  } finally {
+    if (!completed) cancelRouteBody(state);
+    state.reader = null;
+    // The body's own cancel work belongs to the request: the request ends,
+    // and the host's grace period stops, only when that work has finished.
+    if (state.cancellation) await state.cancellation;
+    try {
+      apply(readableStreamReaderReleaseLock, reader, []);
+    } catch {
+      // The request's outcome is already decided.
+    }
+  }
+}
+
+/** The last message of a request that streamed its response or was cancelled. */
+function routeStreamTerminal(
+  id: string,
+  state: RouteRequestState,
+  traceRecords: string | undefined,
+): WorkerRouteCancelled | WorkerRouteStreamEnd {
+  if (state.cancelled) return { type: "route-cancelled", id, traceRecords };
+  return { type: "route-stream-end", id, sequence: state.sequence, traceRecords };
+}
+
+function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel", message: unknown) {
+  try {
+    const record = requireRecordShape(
+      cloneStructuredValue(message),
+      type === "route-cancel" ? ["type", "id"] : ["type", "id", "sequence"],
+      [],
+      "route control message",
+    );
+    const id = requireString(
+      readDataProperty(record, "id"),
+      "id",
+      MAX_WORKER_REQUEST_ID_CHARS,
+      false,
+    );
+    if (type === "route-cancel") cancelRouteRequest(id);
+    else acceptRouteStreamCredit(id, readDataProperty(record, "sequence"));
+  } catch {
+    closeForSSRProtocolViolation();
+  }
+}
+
 async function processWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
@@ -3275,6 +4075,7 @@ async function processWorkerRequest(
   }
 
   let recorder: ReturnType<typeof createWorkerTraceRecorder>;
+  let route: RouteRequestState | undefined;
   try {
     if (!egressInitialized) {
       throw new NativeError("Worker egress guard is not initialized");
@@ -3282,11 +4083,15 @@ async function processWorkerRequest(
 
     // Data fetcher returns a different response shape than HTTP handlers
     if (request.type === "fetch-data") {
-      const dataResult = await handleFetchData(request);
+      const dataResult = await runWithWorkerHostCalls(
+        request.id,
+        () => handleFetchData(request),
+      );
       const response: WorkerDataResultResponse = {
         type: "data-result",
         id: request.id,
-        result: dataResult,
+        result: dataResult.result,
+        ...(request.select ? { fetcher: dataResult.fetcher } : {}),
       };
       sendControlMessage(response);
       return;
@@ -3303,20 +4108,80 @@ async function processWorkerRequest(
     }
 
     recorder = createWorkerTraceRecorder(request.traceparent);
-    const executeRoute = () =>
-      request.type === "execute-app-route"
-        ? handleAppRoute(request)
-        : handlePagesRoute(request as ExecutePagesRouteRequest);
-    const serializedResponse = await (recorder ? recorder.run(executeRoute) : executeRoute());
+    const running = route = openRouteRequest(request.id);
+    const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
+    const executeRoute = async () => {
+      runWithWorkerSourceIntegrationPolicy(
+        request.sourceIntegrationPolicy,
+        () => stopRouteRequestInThisContext(running),
+      );
+      const routed = await (request.type === "execute-app-route"
+        ? handleAppRoute(request, signal)
+        : handlePagesRoute(request as ExecutePagesRouteRequest, signal));
+      // The body is read where the route ran, so its stream keeps the
+      // request's trace and host services.
+      // A body that does integration work as it is pulled stays under the
+      // route's own source integration policy.
+      if (routed.kind === "stream") {
+        await runWithWorkerSourceIntegrationPolicy(
+          request.sourceIntegrationPolicy,
+          () =>
+            sendRouteResponseStream(request.id, running, routed.streamed),
+        );
+      }
+      return routed;
+    };
+    const outcome = await runWithWorkerHostCalls(
+      request.id,
+      async () => {
+        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+        // A recorded run flushes its events and finishes after its response
+        // closed. The host ends the runs of a cancelled request itself.
+        if (!running.cancelled) {
+          await settleWorkerRequestHolds();
+        }
+        return routed;
+      },
+    );
+
+    if (running.cancelled || outcome.kind === "stream") {
+      sendControlMessage(routeStreamTerminal(request.id, running, recorder?.finish()));
+      return;
+    }
+
+    if (outcome.kind === "handoff") {
+      const handoff: WorkerAgentHandoffResponse = {
+        type: "agent-handoff",
+        id: request.id,
+        ...outcome.handoff,
+        traceRecords: recorder?.finish(),
+      };
+      sendControlMessage(handoff);
+      return;
+    }
 
     const result: WorkerResultResponse = {
       type: "result",
       id: request.id,
-      response: serializedResponse,
+      response: outcome.response,
       traceRecords: recorder?.finish(),
     };
     sendControlMessage(result);
   } catch (error) {
+    if (route?.headSent) {
+      // The head is with the host: only the stream protocol can end this request.
+      const traceRecords = recorder?.finish();
+      const failure: WorkerRouteStreamError = {
+        type: "route-stream-error",
+        id: request.id,
+        traceRecords,
+        error: serializeError(error),
+      };
+      sendControlMessage(
+        route.cancelled ? routeStreamTerminal(request.id, route, traceRecords) : failure,
+      );
+      return;
+    }
     if (error === WORKER_MODULE_CAPACITY_ERROR) {
       const capacityResponse: WorkerPreparedModuleCapacityResponse = {
         type: "prepared-module-capacity",
@@ -3326,11 +4191,7 @@ async function processWorkerRequest(
       return;
     }
 
-    const dataModuleDigest = request.type === "execute-app-route" ||
-        request.type === "execute-pages-route" ||
-        request.type === "inspect-api-route-methods"
-      ? request.module.sha256
-      : undefined;
+    const dataModuleDigest = preparedModuleDigest(request);
     const preparedFailure = preparedModuleFailureCause(error);
     const errorResponse: WorkerErrorResponse = {
       type: "error",
@@ -3345,6 +4206,8 @@ async function processWorkerRequest(
     if (preparedFailure.failed) {
       closeWorkerProcess?.();
     }
+  } finally {
+    if (route) apply(mapDelete, activeRouteRequests, [request.id]);
   }
 }
 
@@ -3368,13 +4231,28 @@ function snapshotControlMessageId(value: unknown): string {
     : "";
 }
 
+/**
+ * Start one request. API, data and method-inspection requests run
+ * concurrently: every piece of per-request state they use (env, identity,
+ * source policy, trace scope) is passed in the request or held in an
+ * AsyncLocalStorage scope, so while one awaits I/O another can run. Page
+ * renders keep their serialized queue, because their wire protocol pairs one
+ * open execution with one request.
+ */
 function enqueueWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
 ): void {
-  // Project code may mutate Promise.prototype after its first import. Invoke
-  // the captured intrinsic directly so the serialized env overlay queue
-  // remains framework-owned.
+  if (request.type !== "render-ssr") {
+    // Project code may mutate Promise.prototype after its first import, so
+    // invoke the captured intrinsic directly.
+    // A finished request can no longer use a host service result.
+    const finish = (): void => {
+      abandonWorkerHostCalls(request.id);
+    };
+    apply(promiseThen, processWorkerRequest(request), [finish, finish]);
+    return;
+  }
   requestQueue = apply(promiseThen, requestQueue, [
     () => processWorkerRequest(request, ssrExecution),
     () => processWorkerRequest(request, ssrExecution),
@@ -3524,6 +4402,32 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
     messageType = descriptor && "value" in descriptor ? descriptor.value : undefined;
   }
 
+  if (messageType === "host-call-result") {
+    try {
+      const result = requireRecordShape(
+        message,
+        ["type", "id", "callId", "ok"],
+        ["value"],
+        "host call result",
+      );
+      const callId = requireString(
+        readDataProperty(result, "callId"),
+        "callId",
+        MAX_WORKER_HOST_CALL_NAME_CHARS,
+        false,
+      );
+      const value = readOptionalDataProperty(result, "value");
+      settleWorkerHostCall(
+        callId,
+        readDataProperty(result, "ok") === true,
+        value.present ? value.value : undefined,
+      );
+    } catch {
+      // A malformed result settles nothing; the request's own deadline applies.
+    }
+    return;
+  }
+
   // The host posts an SSR open and its request synchronously on one ordered
   // channel. Pair them at admission so queued valid work does not consume a
   // separate hard-coded "pending open" capacity.
@@ -3532,6 +4436,11 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
     messageType !== "render-ssr"
   ) {
     closeForSSRProtocolViolation();
+    return;
+  }
+
+  if (messageType === "route-stream-credit" || messageType === "route-cancel") {
+    handleRouteControlMessage(messageType, message);
     return;
   }
 
@@ -3604,25 +4513,37 @@ function handleControlPortMessage(event: MessageEvent<unknown>): void {
   }
 }
 
+function snapshotOptionalSocketPath(
+  record: Record<PropertyKey, unknown>,
+  label: string,
+): string | undefined {
+  const path = readOptionalDataProperty(record, "path");
+  if (!path.present || path.value === undefined) return undefined;
+  return requireString(path.value, label, MAX_WORKER_URL_CHARS, false);
+}
+
 function snapshotWorkerEgressSocksProxy(
   value: unknown,
 ): WorkerEgressSocksProxyConfig {
   const record = requireRecordShape(
     value,
     ["hostname", "port", "username", "password"],
-    [],
+    ["path"],
     "bootstrap options socksProxy",
   );
+  const path = snapshotOptionalSocketPath(record, "bootstrap options socksProxy path");
   const port = readDataProperty(record, "port");
+  // A proxy on a socket file has no port.
   if (
     typeof port !== "number" ||
     !numberIsSafeInteger(port) ||
-    port < 1 ||
+    port < (path === undefined ? 1 : 0) ||
     port > 65_535
   ) {
     return invalidWorkerRequest("bootstrap options socksProxy");
   }
   return {
+    ...(path === undefined ? {} : { path }),
     hostname: requireString(
       readDataProperty(record, "hostname"),
       "bootstrap options socksProxy hostname",
@@ -3651,10 +4572,12 @@ function snapshotWorkerEgressHttpBroker(
   const record = requireRecordShape(
     value,
     ["url", "token"],
-    [],
+    ["path"],
     "bootstrap options httpBroker",
   );
+  const path = snapshotOptionalSocketPath(record, "bootstrap options httpBroker path");
   return {
+    ...(path === undefined ? {} : { path }),
     url: requireString(
       readDataProperty(record, "url"),
       "bootstrap options httpBroker url",
@@ -3760,6 +4683,22 @@ function handleWorkerBootstrapMessage(
   ]);
 
   installWorkerEgressGuard(options);
+  // Agents live in the host realm; this worker hands their requests back.
+  enableHostAgentHandoff();
+  // The local RAG store writes files; the host runs it for this worker.
+  installWorkerHostCallSender(sendControlMessage);
+  enableHostRagStore((call) => callWorkerHost(HOST_RAG_STORE_SERVICE, call));
+  // An agent that runs here has its model routed and called by the host.
+  const callHostAgentModel = (call: HostAgentModelCall) =>
+    callWorkerHost(
+      HOST_AGENT_MODEL_SERVICE,
+      call,
+      isHostAgentModelControlCall(call) ? undefined : MAX_HOST_AGENT_MODEL_WORK_CALLS,
+    );
+  enableHostModelProvider(createWorkerHostModelProvider(callHostAgentModel));
+  enableHostApplicationInferenceAdmission(
+    createWorkerHostApplicationInferenceAdmitter(callHostAgentModel, holdWorkerRequest),
+  );
   egressInitialized = true;
 }
 

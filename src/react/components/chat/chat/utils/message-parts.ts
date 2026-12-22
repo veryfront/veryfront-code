@@ -1,3 +1,4 @@
+import { withToolApprovals } from "./tool-approval.ts";
 /**
  * Message Parts Utilities
  * @module react/components/chat/utils/message-parts
@@ -93,7 +94,7 @@ export function isReasoningPart(part: ChatMessagePart): part is ChatReasoningPar
  * AG-UI allows a reasoning message to open and close with no content events,
  * and leaves it to the consumer to decide whether to display the result. A
  * model that did no thinking on a step still produces the pair, so rendering it
- * would put an empty "Thought process" disclosure in the transcript. A part that
+ * would put an empty "Thought for …" disclosure in the transcript. A part that
  * is still streaming has yet to say, and a redacted or signed part carries
  * meaning without visible text.
  */
@@ -126,7 +127,7 @@ export function groupPartsInOrder(parts: ChatMessagePart[]): PartGroup[] {
     textBuffer = "";
   }
 
-  for (const part of parts) {
+  for (const part of withToolApprovals(parts)) {
     if (part.type === "text") {
       textBuffer += part.text;
       continue;
@@ -197,7 +198,11 @@ export function extractSourcesFromParts(parts: ChatMessagePart[]): Source[] {
     }
 
     if (part.type === "source-document") {
-      sources.push({ title: part.title });
+      sources.push({
+        title: part.title,
+        ...(part.page != null ? { page: part.page } : {}),
+        ...(part.passage ? { snippet: part.passage } : {}),
+      });
       continue;
     }
 

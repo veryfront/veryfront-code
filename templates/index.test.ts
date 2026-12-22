@@ -499,12 +499,15 @@ describe("templates", () => {
   });
 
   it("uses the current app-mode chat surface in starter templates", async () => {
-    const simpleStarters: Array<{ template: TemplateName; page: string; agentId: string }> = [
-      { template: "ai-agent", page: "app/page.tsx", agentId: "assistant" },
-      { template: "multi-agent-system", page: "app/page.tsx", agentId: "orchestrator" },
-      { template: "coding-agent", page: "app/page.tsx", agentId: "coder" },
-      { template: "saas-starter", page: "app/dashboard/page.tsx", agentId: "assistant" },
-    ];
+    // `ai-agent` names no agent: one agent, resolved at runtime, so an agent
+    // built with another id keeps a working published chat.
+    const simpleStarters: Array<{ template: TemplateName; page: string; agentId: string | null }> =
+      [
+        { template: "ai-agent", page: "app/page.tsx", agentId: null },
+        { template: "multi-agent-system", page: "app/page.tsx", agentId: "orchestrator" },
+        { template: "coding-agent", page: "app/page.tsx", agentId: "coder" },
+        { template: "saas-starter", page: "app/dashboard/page.tsx", agentId: "assistant" },
+      ];
 
     for (const { template, page, agentId } of simpleStarters) {
       const pageSource = await Deno.readTextFile(
@@ -515,12 +518,38 @@ describe("templates", () => {
         false,
         `${template} should use app-mode Chat instead of wiring useChat manually`,
       );
+      if (agentId === null) {
+        assertEquals(
+          pageSource.includes("agentId"),
+          false,
+          `${template} should let Chat resolve the project's agent`,
+        );
+        continue;
+      }
       assertEquals(
         pageSource.includes(`agentId="${agentId}"`),
         true,
         `${template} should pass its generated agent id to Chat`,
       );
     }
+  });
+
+  it("keeps the ai-agent starter's chat, route and title free of a hard-wired agent id", async () => {
+    // The published page answered 404 and rendered blank whenever the
+    // project's agent carried an id other than `assistant`.
+    const [page, route, layout] = await Promise.all([
+      Deno.readTextFile(new URL("./files/ai-agent/app/page.tsx", import.meta.url)),
+      Deno.readTextFile(new URL("./files/ai-agent/app/api/ag-ui/route.ts", import.meta.url)),
+      Deno.readTextFile(new URL("./files/ai-agent/app/layout.tsx", import.meta.url)),
+    ]);
+
+    assertEquals(page.includes('"assistant"'), false);
+    assertEquals(route.includes('createAgUiHandler("assistant")'), false);
+    assertEquals(route.includes("createAgUiHandler()"), true);
+    // The tab title follows the resolved agent's name.
+    assertEquals(page.includes("useAppAgent()"), true);
+    assertEquals(page.includes('<title>{agent?.name ?? "Chat"}</title>'), true);
+    assertEquals(layout.includes("<title>"), false);
   });
 
   it("keeps docs-agent on the shared chat shell and uploads components", async () => {
@@ -934,7 +963,7 @@ describe("templates", () => {
       }
     }
 
-    assertEquals(toolCount, 26, "Expected every Drive, Docs, and Sheets tool");
+    assertEquals(toolCount, 27, "Expected every Drive, Docs, and Sheets tool");
     assertEquals(
       offenders,
       [],

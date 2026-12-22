@@ -27,6 +27,67 @@ function createLargeSkillCatalog(count = 128) {
 }
 
 describe("managed broker project state", () => {
+  it("keeps instructions and skill reads on the captured release during preparation and refresh", async () => {
+    const calls: URL[] = [];
+    const options = {
+      apiUrl: "https://api.example.test",
+      authToken: "release-bound-token",
+      agentId: "coder",
+      projectId: "project-1",
+      releaseId: "release-1",
+      fetch: (value: string) => {
+        const url = new URL(value);
+        calls.push(url);
+        assertStringIncludes(url.pathname, "/projects/project-1/releases/release-1/files");
+        assertEquals(url.searchParams.has("ref"), false);
+        if (decodeURIComponent(url.pathname).endsWith("/skills/check/SKILL.md")) {
+          return Promise.resolve(
+            Response.json({
+              path: "skills/check/SKILL.md",
+              content: "---\nname: check\ndescription: Check\n---\nCheck data.",
+            }),
+          );
+        }
+        return Promise.resolve(
+          url.pathname.endsWith("/AGENTS.md")
+            ? Response.json({ path: "AGENTS.md", content: "Captured release instructions" })
+            : Response.json({
+              data: url.searchParams.get("pattern") === "skills/**"
+                ? [{ path: "skills/check/SKILL.md" }]
+                : [],
+              page_info: { next: null },
+            }),
+        );
+      },
+    };
+    const state = createManagedBrokerProjectState(options);
+    options.releaseId = "release-2";
+    options.agentId = "different-agent";
+    const prepared = await state.prepareProjectSteering({
+      definition,
+      projectId: "project-1",
+      releaseId: "release-1",
+      signal: new AbortController().signal,
+    });
+    assertEquals(prepared.initialProjectInstructions, "Captured release instructions");
+    await state.refreshProjectSteering(new AbortController().signal);
+    assertEquals(calls.length > 2, true);
+    assertEquals(
+      calls.some((url) => decodeURIComponent(url.pathname).endsWith("/skills/check/SKILL.md")),
+      true,
+    );
+    const count = calls.length;
+    await assertRejects(() =>
+      state.prepareProjectSteering({
+        definition,
+        projectId: "project-1",
+        releaseId: "release-2",
+        signal: new AbortController().signal,
+      })
+    );
+    assertEquals(calls.length, count);
+  });
+
   for (
     const availableToolNames of [
       undefined,
@@ -77,7 +138,7 @@ describe("managed broker project state", () => {
     });
   }
 
-  it("uses the canonical hosted skill loader in refreshed bounded discovery guidance", async () => {
+  it("reports refreshed bounded skill inventory without loader recipes", async () => {
     const state = createManagedBrokerProjectState({
       apiUrl: "https://api.example.test",
       authToken: "broker-token",
@@ -98,11 +159,13 @@ describe("managed broker project state", () => {
     });
     const refreshed = await state.refreshProjectSteering(
       new AbortController().signal,
-      ["tool_search", "veryfront__load_skill"],
+      ["veryfront__load_skill", "veryfront__tool_search"],
     );
     const text = JSON.stringify(refreshed);
-    assertStringIncludes(text, "Call veryfront__load_skill({ inventory:");
-    assertEquals(text.includes("Call load_skill({ inventory:"), false);
+    assertStringIncludes(text, "additional authorized skill IDs");
+    assertStringIncludes(text, "available through the skill inventory");
+    assertEquals(text.includes("Call veryfront__load_skill("), false);
+    assertEquals(text.includes("Call load_skill("), false);
   });
 
   it("joins the original catalog lookup before propagating an instruction failure", async () => {

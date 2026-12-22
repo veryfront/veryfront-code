@@ -17,7 +17,11 @@ export interface InitOptions {
   name?: string;
   /** Parent directory for a named project. Defaults to the current directory. */
   parentDir?: string;
-  template?: InitTemplate;
+  /**
+   * A bundled starter, a curated template slug from the Veryfront template
+   * catalog, or a public GitHub repository as `<owner>/<repo>`.
+   */
+  template?: InitTemplate | (string & Record<never, never>);
   skipInstall?: boolean;
   skipEnvPrompt?: boolean;
   integrations?: IntegrationName[];

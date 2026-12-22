@@ -12,12 +12,16 @@ import {
 import {
   createExecutorAgentOperations,
   createExecutorHostedChatRuntimeAgent,
+  encodeExecutorBrokerEvent,
 } from "./executor-agent-bridge.ts";
 import { ExecutorAgentError } from "./executor-agent-schema.ts";
+import { EXECUTOR_AGENT_MAX_PAYLOAD_BYTES } from "./executor-agent-schema.ts";
+import { sendSSE } from "../runtime/sse-utils.ts";
 import { ProviderRequestError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { getRuntimeObservation } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { createRuntimeProviderStreamFailure } from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { resolveConversationHostedStreamErrorState } from "#veryfront/agent/conversation/hosted-terminal.ts";
+import { captureAgentRunRuntimeContext } from "#veryfront/agent/runtime/run-runtime-context.ts";
 
 const handle = "prepared-synthetic-runtime";
 const sourceIntegrationPolicy = { schemaVersion: 1, mode: "unrestricted" } as const;
@@ -201,6 +205,37 @@ describe("executor hosted agent bridge", () => {
     }
   });
 
+  it("sends one structured result copy across each executor wire boundary", async () => {
+    const payload = { value: "x".repeat(Math.floor(EXECUTOR_AGENT_MAX_PAYLOAD_BYTES * 0.55)) };
+    const channels = pair(createExecutorAgentOperations({
+      preparedRuntimeHandle: handle,
+      startStream: () =>
+        Promise.resolve(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              sendSSE(controller, encoder, {
+                type: "message-finish",
+                data: payload,
+                object: payload,
+              });
+              controller.close();
+            },
+          }),
+        ),
+    }));
+    try {
+      const runtime = await createExecutorHostedChatRuntimeAgent({
+        channel: channels.broker,
+        preparedRuntimeHandle: handle,
+      }).stream({ messages, abortSignal: new AbortController().signal });
+      const chunks = await collect(runtime.toUIMessageStream());
+      assertEquals(chunks.at(-1)?.type, "finish");
+      assertEquals(chunks.some((chunk) => chunk.type === "error"), false);
+    } finally {
+      await channels.close();
+    }
+  });
+
   it("does not yield finish before the broker persistence callback settles", async () => {
     const persisted = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
@@ -233,6 +268,36 @@ describe("executor hosted agent bridge", () => {
       assertEquals(chunks.at(-1)?.type, "finish");
     } finally {
       persisted.resolve();
+      await channels.close();
+    }
+  });
+
+  it("gives the executor's agent loop the broker's canonical run id", async () => {
+    const canonicalRunId = "44444444-4444-4444-8444-444444444444";
+    const captured: Array<string | undefined> = [];
+    const channels = pair(
+      createExecutorAgentOperations({
+        preparedRuntimeHandle: handle,
+        startStream() {
+          captured.push(captureAgentRunRuntimeContext().runId);
+          return Promise.resolve(sse([
+            { type: "message-start", messageId: "executor-message" },
+            { type: "message-finish" },
+          ]));
+        },
+      }),
+    );
+    try {
+      const runtime = await createExecutorHostedChatRuntimeAgent({
+        channel: channels.broker,
+        preparedRuntimeHandle: handle,
+        canonicalRunId,
+      }).stream({ messages, abortSignal: new AbortController().signal });
+      await collect(runtime.toUIMessageStream({ generateMessageId: () => "broker-message" }));
+
+      assertEquals(captured, [canonicalRunId]);
+      assertEquals(captureAgentRunRuntimeContext().runId, undefined);
+    } finally {
       await channels.close();
     }
   });
@@ -1084,4 +1149,14 @@ describe("executor hosted agent bridge", () => {
       await channels.close();
     }
   });
+});
+
+it("serializes reconstructed structured output once at the broker SSE boundary", () => {
+  const payload = { category: "synthetic" };
+  const wire = new TextDecoder().decode(encodeExecutorBrokerEvent({
+    type: "message-finish",
+    data: payload,
+    object: payload,
+  }));
+  assertEquals(JSON.parse(wire.slice(6).trim()), { type: "message-finish", data: payload });
 });

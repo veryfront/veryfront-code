@@ -133,14 +133,19 @@ export function cn(...inputs: ClassValue[]): string {
 
 type VariantMap = Record<string, Record<string, ClassValue>>;
 
+/**
+ * Optional `class` / `className` props. Built with `Partial<Record<…>>` so the
+ * value type stays the full `ClassValue` (including `undefined`): callers that
+ * compile with `exactOptionalPropertyTypes` can still pass an explicit
+ * `className: undefined`, e.g. forwarding their own optional prop.
+ */
+type ClassProps = Partial<Record<"class" | "className", ClassValue>>;
+
 type VariantOptions<TVariants extends VariantMap> =
   & {
     [TKey in keyof TVariants]?: keyof TVariants[TKey] | null | undefined;
   }
-  & {
-    class?: ClassValue;
-    className?: ClassValue;
-  };
+  & ClassProps;
 
 type VariantClassFunction<TVariants extends VariantMap> = (
   options?: VariantOptions<TVariants>,

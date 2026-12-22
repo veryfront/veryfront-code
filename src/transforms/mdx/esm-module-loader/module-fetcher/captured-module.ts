@@ -74,7 +74,10 @@ export async function captureResolvedModule(
   fetchDependency: (path: string, parent?: string) => Promise<string | null>,
   capture: ModuleSourceCapture,
   importSuffix = "",
+  signal?: AbortSignal,
 ): Promise<string | null> {
+  // A cancelled resolution stops between stages and records nothing.
+  signal?.throwIfAborted();
   if (frameworkSourceKeyOf(normalizedPath) === "_deno-config.js") {
     const id = await computeHash(JSON.stringify(["framework-config"]));
     const path = join(context.esmCacheDir, `captured-${id}.mjs`);
@@ -122,8 +125,10 @@ export async function captureResolvedModule(
     }
     throw error;
   }
+  signal?.throwIfAborted();
   if (!resolved) return null;
   const importMap = await loadImportMap(context.projectDir, context.adapter);
+  signal?.throwIfAborted();
   const compiled = await runPipeline(
     resolved.sourceCode,
     resolved.actualFilePath,
@@ -137,11 +142,13 @@ export async function captureResolvedModule(
       moduleServerOrigin: context.moduleServerOrigin,
       dependencyPinningCacheKey: context.dependencyPinningCacheKey,
       dependencyPinningDependencies: context.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: context.dependencyPinningConfiguredVersions,
       dependencyPinningSource: context.dependencyPinningSource,
       preloadedImportMap: importMap,
     },
     { ssrImports: "references" },
   );
+  signal?.throwIfAborted();
   await assertLogicalCaptureImports(compiled.code, true);
   const cachedHttp = await cacheHttpImportsToLocal(compiled.code, {
     cacheDir: getHttpBundleCacheDir(),
@@ -151,6 +158,7 @@ export async function captureResolvedModule(
     moduleServerOrigin: context.moduleServerOrigin,
     dependencyPinningCacheKey: context.dependencyPinningCacheKey,
   }, capture);
+  signal?.throwIfAborted();
   const linked = await resolveNestedModuleImports({
     moduleCode: cachedHttp.code,
     esmCacheDir: context.esmCacheDir,
@@ -167,6 +175,7 @@ export async function captureResolvedModule(
     sourceCapture: capture,
     log: context.logger,
   });
+  signal?.throwIfAborted();
   const id = await computeHash(JSON.stringify(["file", resolved.actualFilePath]));
   // An identifier for the linker, not a published file or a legacy path-cache entry.
   const path = join(context.esmCacheDir, `captured-${id}.mjs`);

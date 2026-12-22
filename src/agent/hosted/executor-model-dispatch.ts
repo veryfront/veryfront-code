@@ -5,7 +5,9 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import {
   buildModelCallContextRequest,
+  readModelCallToolChoice,
   resolveModelCallProvider,
+  snapshotModelCallAssistantProviderMetadata,
   snapshotModelCallProviderOptions,
 } from "#veryfront/runtime/model-call-context-request.ts";
 import type {
@@ -23,10 +25,15 @@ import type { ExecutorOperation, ExecutorOperationContext } from "../executor/ch
 import { type ExecutorBinding, getExecutorBindingSchema } from "../executor/protocol.ts";
 import type { AgentModelRuntimeResolver } from "../runtime/model-transport.ts";
 import { createExecutorModelBroker, type ExecutorModelDispatch } from "./executor-model-bridge.ts";
-import { executorModelJson, parseExecutorModelData } from "./executor-model-schema.ts";
+import {
+  executorModelContextJson,
+  executorModelJson,
+  parseExecutorModelData,
+} from "./executor-model-schema.ts";
 import { assertPersistedModelOptions } from "./executor-model-dispatch-options.ts";
 import { createExecutorModelAdmission, type ExecutorModelGrant } from "./executor-model-grant.ts";
 import { executorModelFailure } from "./executor-model-errors.ts";
+import { getManagedToolResultFence } from "./managed-tool-result-fence.ts";
 import type { ExecutorSkillObservation } from "./executor-skill-observation.ts";
 
 const cloneStructuredValue = globalThis.structuredClone;
@@ -169,7 +176,16 @@ export function createHostedExecutorModelBroker(
     throw new TypeError("Hosted model capture receipts require a project scope");
   }
   const captureEnabled = input.modelCallCaptureReceipts === true;
+  const resultFence = getManagedToolResultFence(sink);
   return createScopedHostedModelBroker(input, async (request, context) => {
+    // The output stream is drained independently of model RPCs. Wait before
+    // entering its shared persistence queue, or the result would deadlock
+    // behind this context append.
+    await resultFence?.waitBeforeContext(
+      request.privateToolResultSequence,
+      context.signal,
+      context.deadline,
+    );
     const acknowledgement = await acknowledgePersistence(
       () => sink(createContextEvent(request, captureEnabled)),
       context.signal,
@@ -195,7 +211,7 @@ export function createHostedExecutorModelBroker(
       );
     }
     return ReflectApply(ObjectFreeze, Object, [receipt]) as AgentRunModelCallCaptureReceipt;
-  });
+  }, captureEnabled);
 }
 
 /**
@@ -215,12 +231,28 @@ export function createEphemeralHostedExecutorModelBroker(
   return createScopedHostedModelBroker(input);
 }
 
+/**
+ * Exact capture records only `"none"` or a tool choice that names one tool, so
+ * a captured call drops any other kind: the provider then receives the request
+ * the capture records.
+ */
+function withoutUncapturedToolChoice<T extends { toolChoice?: unknown }>(
+  options: T,
+  captureEnabled: boolean,
+): T {
+  if (!captureEnabled || options.toolChoice === undefined) return options;
+  if (readModelCallToolChoice(options.toolChoice) !== undefined) return options;
+  const { toolChoice: _uncaptured, ...captured } = options;
+  return captured as T;
+}
+
 function createScopedHostedModelBroker(
   input: HostedModelBrokerInput,
   persist?: (
     request: ExecutorModelDispatch,
     context: ExecutorOperationContext,
   ) => Promise<AgentRunModelCallCaptureReceipt | undefined>,
+  captureEnabled = false,
 ): ReadonlyMap<string, ExecutorOperation> {
   const binding = parseExecutorModelData(getExecutorBindingSchema(), input.scope.binding);
   const lifetime = input.scope.signal;
@@ -250,7 +282,11 @@ function createScopedHostedModelBroker(
       assertScope(context);
       const snapshot = {
         ...request,
-        options: snapshotModelCallProviderOptions(request.model, request.options),
+        options: snapshotModelCallProviderOptions(
+          request.model,
+          withoutUncapturedToolChoice(request.options, captureEnabled),
+          captureEnabled,
+        ),
       };
       return admission.normalize(snapshot);
     },
@@ -347,9 +383,9 @@ async function acknowledgePersistence<T>(
 
 /**
  * Match the existing durable projection: neutral messages/tools/controls and
- * validated system cache metadata. Provider options and assistant replay
- * metadata remain excluded. The request uses the existing ModelCallRequest
- * subset; toolChoice and userId are not durable event fields.
+ * validated system cache metadata. Exact capture retains assistant replay
+ * metadata, complete native provider options and a named tool choice; legacy observations omit them. The request uses
+ * the ModelCallRequest subset; userId is not a durable event field.
  * Provider-result assistant content cannot be represented by that contract and
  * refuses hosted dispatch. The broker's local call sequence is not a new
  * durable event field.
@@ -360,7 +396,7 @@ function createContextEvent(
 ): AgentRunModelCallContextEvent {
   const options = call.options;
   const modelProvider = resolveModelCallProvider(call.model);
-  const request = buildModelCallContextRequest(call.model, options);
+  const request = buildModelCallContextRequest(call.model, options, captureEnabled);
   const event: AgentRunModelCallContextEvent = {
     type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED",
     ...(captureEnabled ? { modelCallId: call.identity.modelCallId } : {}),
@@ -369,12 +405,16 @@ function createContextEvent(
         model: { id: call.model.modelId, ...(modelProvider ? { modelProvider } : {}) },
       }
       : {}),
-    messages: mapPrivateArray(options.prompt, projectMessage),
+    messages: mapPrivateArray(options.prompt, (message) => projectMessage(message, captureEnabled)),
     ...(options.tools ? { tools: mapPrivateArray(options.tools, (tool) => tool) } : {}),
     ...(request ? { request } : {}),
   };
   const snapshot = cloneStructured(event);
-  if (!isPrivateConversationRunEvent(executorModelJson(snapshot))) {
+  if (
+    !isPrivateConversationRunEvent(
+      captureEnabled ? executorModelContextJson(snapshot) : executorModelJson(snapshot),
+    )
+  ) {
     throw new DurableRunEventPersistenceError("Hosted model context cannot be persisted");
   }
   return snapshot;
@@ -398,7 +438,10 @@ function projectSystemOptions(
   return objectKeys(projected).length ? projected : undefined;
 }
 
-function projectMessage(message: ModelRuntimeCallOptions["prompt"][number]): ModelCallMessage {
+function projectMessage(
+  message: ModelRuntimeCallOptions["prompt"][number],
+  captureEnabled: boolean,
+): ModelCallMessage {
   switch (message.role) {
     case "system": {
       const providerOptions = projectSystemOptions(message.providerOptions);
@@ -415,6 +458,11 @@ function projectMessage(message: ModelRuntimeCallOptions["prompt"][number]): Mod
     case "assistant":
       return {
         role: "assistant",
+        ...(captureEnabled && message.providerMetadata !== undefined
+          ? {
+            providerMetadata: snapshotModelCallAssistantProviderMetadata(message.providerMetadata),
+          }
+          : {}),
         content: mapPrivateArray(message.content, (part) => {
           if (part.type === "text") return { type: "text", text: part.text };
           if (part.type === "tool-call") {

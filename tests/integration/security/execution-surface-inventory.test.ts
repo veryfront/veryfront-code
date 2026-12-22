@@ -124,6 +124,10 @@ const GUARDED_SURFACES: Record<
     surface: "Renderer capability",
     guards: 2,
   },
+  "src/rendering/snippet-renderer.ts": {
+    surface: "Snippet compilation and SSR capability",
+    guards: 3,
+  },
   "src/routing/api/handler.ts": {
     surface: "API route ownership and host-realm selection",
     guards: 11,
@@ -174,7 +178,16 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 4,
+    guards: 5,
+  },
+  "src/server/handlers/request/account-agent-protocol.ts": {
+    surface:
+      "Account-agent protocol version and dispatch admission on tenant-pinned or opted-in shared runtimes",
+    guards: 1,
+  },
+  "src/server/handlers/request/runtime-capabilities.handler.ts": {
+    surface: "Selected-agent capability advertisement requires project execution isolation",
+    guards: 1,
   },
   "src/server/handlers/request/public-agent-metadata.handler.ts": {
     surface: "Public agent metadata",
@@ -189,8 +202,8 @@ const GUARDED_SURFACES: Record<
     guards: 2,
   },
   "src/server/handlers/request/snippet.handler.ts": {
-    surface: "Component snippets",
-    guards: 1,
+    surface: "Component snippets and captured host grant",
+    guards: 3,
   },
   "src/server/handlers/request/ssr/ssr.handler.ts": {
     surface: "SSR handler",
@@ -206,7 +219,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/production-server.ts": {
     surface: "Startup execution posture",
-    guards: 6,
+    guards: 7,
   },
   "src/server/runtime-handler/adapter-factory.ts": {
     surface: "Preview configuration refresh",
@@ -218,7 +231,8 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/runtime-handler/index.ts": {
     surface: "Root middleware and hosted ingress",
-    guards: 5,
+    // Includes the managed-agent ingress startup posture guard.
+    guards: 8,
   },
   "src/server/runtime-handler/project-middleware.ts": {
     surface: "Project middleware",

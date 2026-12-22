@@ -2,6 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_DELEGATED_USER_TOKEN_HEADER,
   INGRESS_INFERENCE_TOKEN_HEADER,
   readIngressCredential,
   requestForWebSocketUpgrade,
@@ -10,6 +11,7 @@ import {
 
 const API_TOKEN = "vf-proxy-token-a1b2c3";
 const INFERENCE_TOKEN = "vf-inference-token-d4e5f6";
+const DELEGATED_USER_TOKEN = "vf-delegated-user-token-j1k2l3";
 
 describe("security/http/ingress-credentials over Deno.serve", () => {
   it("seals a request received from Deno.serve, whose headers are immutable", async () => {
@@ -17,6 +19,7 @@ describe("security/http/ingress-credentials over Deno.serve", () => {
       headers: [string, string][];
       apiToken: string | null;
       inferenceToken: string | null;
+      delegatedUserToken: string | null;
       body: string;
     } | undefined;
     const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, async (req) => {
@@ -25,6 +28,7 @@ describe("security/http/ingress-credentials over Deno.serve", () => {
         headers: [...sealed.headers].filter(([name]) => name.startsWith("x-")),
         apiToken: readIngressCredential(sealed, INGRESS_API_TOKEN_HEADER),
         inferenceToken: readIngressCredential(sealed, INGRESS_INFERENCE_TOKEN_HEADER),
+        delegatedUserToken: readIngressCredential(sealed, INGRESS_DELEGATED_USER_TOKEN_HEADER),
         body: await sealed.text(),
       };
       return new Response("ok");
@@ -35,6 +39,7 @@ describe("security/http/ingress-credentials over Deno.serve", () => {
         headers: {
           "x-token": API_TOKEN,
           "x-veryfront-inference-token": INFERENCE_TOKEN,
+          "x-veryfront-delegated-user-token": DELEGATED_USER_TOKEN,
           "x-veryfront-project-slug": "demo",
         },
         body: "streamed body",
@@ -48,6 +53,7 @@ describe("security/http/ingress-credentials over Deno.serve", () => {
       headers: [["x-veryfront-project-slug", "demo"]],
       apiToken: API_TOKEN,
       inferenceToken: INFERENCE_TOKEN,
+      delegatedUserToken: DELEGATED_USER_TOKEN,
       body: "streamed body",
     });
   });

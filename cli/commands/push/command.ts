@@ -1,3 +1,4 @@
+import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
 /**
  * Push command - Upload local project files to a Veryfront branch
  *
@@ -10,9 +11,17 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { join, relative } from "veryfront/platform/path";
-import { cliLogger } from "#cli/utils";
-import { cwd } from "veryfront/platform";
-import { createFileSystem, VeryfrontApiClient } from "veryfront/platform";
+import {
+  cliLogger,
+  confirmPrompt,
+  isTTY,
+  isVerbose,
+  logInfo,
+  logSuccess,
+  logWarning,
+  promptUser,
+} from "#cli/utils";
+import { createFileSystem, cwd, VeryfrontApiClient } from "veryfront/platform";
 import {
   type ApiClient,
   createApiClient,
@@ -22,8 +31,10 @@ import {
 } from "#cli/shared/config";
 import {
   canPersistAlternativeSlug,
-  describeStaleProjectReference,
   getErrorStatus,
+  type InferredProjectPolicy,
+  inferredProjectQuestion,
+  isLocalLinkReference,
   projectApiReference,
   ProjectReferenceNotFoundError,
   type ProjectResolutionClient,
@@ -31,15 +42,17 @@ import {
   resolveOrCreateProject,
   shouldPersistProjectLink,
   slugConflictAction,
-  staleProjectReferenceContext,
+  staleProjectLinkError,
+  UnlinkedProjectError,
+  unlinkedProjectMessage,
 } from "#cli/shared/project-resolution";
 import { ProjectSlugConflictError, reserveProjectSlug } from "#cli/shared/reserve-slug";
-import { confirmPrompt, isTTY, isVerbose, logInfo, logSuccess, logWarning } from "#cli/utils";
 import {
   DEPLOYMENT_ERROR,
   INVALID_ARGUMENT,
+  PERMISSION_DENIED,
   PREVIEW_HOSTNAME_TOO_LONG,
-  PROJECT_LINK_STALE,
+  PROJECT_SLUG_TAKEN,
   PUSH_CONFLICT,
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
@@ -47,6 +60,10 @@ import {
 import { brand, createNoopSpinner, createSpinner, formatDuration } from "#cli/ui";
 import { withSpan } from "veryfront/observability/otlp-setup";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";
+import {
+  annotateOkfBundleMembers,
+  collectReferencedOkfCompanions,
+} from "../../sync/okf-companions.ts";
 import { listAllFiles, type PullSource } from "../pull/index.ts";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { isNotFoundError, lstat } from "veryfront/fs";
@@ -67,6 +84,7 @@ import {
   resolveGitTrackedSourcePaths,
   writePushReceipt,
 } from "../../shared/deployment-provenance.ts";
+import { getBranchByName } from "../merge/command.ts";
 import { buildStudioUrl } from "../studio/command.ts";
 import { getCloudDomain } from "#cli/shared/constants";
 import { isJsonMode, streamJsonLine } from "../../shared/json-output.ts";
@@ -80,6 +98,11 @@ import {
   pinsRequiringConsent,
 } from "./dependency-pins.ts";
 import { isInteractive } from "../../shared/interactive.ts";
+import { lookupSignedInAccount } from "../../shared/signed-in-account.ts";
+import {
+  offerStaleLinkRecovery,
+  type StaleLinkRecoveryDependencies,
+} from "../../shared/stale-link-recovery.ts";
 import {
   computeContentDigest,
   preflightSyncState,
@@ -152,6 +175,16 @@ export function parsePushArgs(
  * Push command options
  */
 export interface PushOptions {
+  /** Internal host transport supplied by an embedding command after project configuration. */
+  transport?: typeof fetch;
+  /**
+   * Internal: how an embedding command that already settled an inferred
+   * project reference lets this push use it. Left unset, an interactive push
+   * asks, and any other push refuses.
+   */
+  inferredProject?: InferredProjectPolicy;
+  /** Internal immutable target resolved by an embedding command; missing IDs fail closed. */
+  projectId?: string;
   /** Project slug to push to (overrides config) */
   projectSlug?: string;
   /** Project directory (defaults to cwd) */
@@ -189,6 +222,16 @@ export interface PushOptions {
   expectedRepositoryAvailable?: boolean;
   /** Discover Git deletions and missing receipt-owned paths for this push. */
   discoverDeletedGitPaths?: boolean;
+  /**
+   * Internal: how push asks about a local link whose project cannot be found.
+   * Left unset, an interactive push asks; `false` never asks, as in the push
+   * that runs again after the answer. Tests supply the terminal.
+   */
+  staleLinkRecovery?:
+    | false
+    | (Pick<StaleLinkRecoveryDependencies, "prompt" | "link" | "unlink"> & {
+      canPrompt: () => boolean;
+    });
 }
 
 /**
@@ -232,13 +275,6 @@ interface PushRemoteTarget {
   branchExists: boolean;
 }
 
-interface ListBranchesResponse {
-  data: BranchListItem[];
-  page_info?: {
-    next?: string;
-  };
-}
-
 interface RemoteFile {
   path: string;
   content?: string;
@@ -255,7 +291,8 @@ export async function scanLocalFiles(
   await ignoreChecker.refreshGitIgnores();
   const fs = createFileSystem();
   const ops: UploadOp[] = [];
-  const supportedSymlinks: string[] = [];
+  const symlinks: string[] = [];
+  const opaquePaths: string[] = [];
 
   async function walk(currentDir: string): Promise<void> {
     const entries = await fs.readDir(currentDir);
@@ -267,7 +304,7 @@ export async function scanLocalFiles(
       if (ignoreChecker.isIgnored(relativePath, { isDirectory: entry.isDirectory })) continue;
 
       if (entry.isSymlink) {
-        if (ignoreChecker.isSupportedExtension(entry.name)) supportedSymlinks.push(relativePath);
+        symlinks.push(relativePath);
         continue;
       }
 
@@ -276,7 +313,10 @@ export async function scanLocalFiles(
         continue;
       }
 
-      if (!ignoreChecker.isSupportedExtension(entry.name)) continue;
+      if (!ignoreChecker.isSupportedExtension(entry.name)) {
+        opaquePaths.push(relativePath);
+        continue;
+      }
 
       const content = await fs.readTextFile(entryPath);
       ops.push({ path: relativePath, content });
@@ -284,23 +324,54 @@ export async function scanLocalFiles(
   }
 
   await walk(projectDir);
-  // The Git ignore listing is a snapshot taken when the checker was loaded. Ask
-  // Git about every file this scan found, so one created since then is still
-  // excluded when the checkout ignores it.
+  // Resolve document ignore state before discovering references: an ignored
+  // index or document must not admit otherwise unsupported companions.
+  await ignoreChecker.resolveGitIgnoredCandidates(ops.map((op) => op.path));
+  const referencedCompanions = collectReferencedOkfCompanions(
+    ops,
+    ignoreChecker,
+    new Set([...ops.map((op) => op.path), ...opaquePaths, ...symlinks]),
+  );
+  // Unreferenced opaque assets and unsupported links cannot affect this push.
+  // Ask Git only about supported links and explicitly referenced companions.
   await ignoreChecker.resolveGitIgnoredCandidates([
-    ...ops.map((op) => op.path),
-    ...supportedSymlinks,
+    ...opaquePaths.filter((path) => referencedCompanions.has(path)),
+    ...symlinks.filter((path) =>
+      ignoreChecker.isSupportedExtension(path) || referencedCompanions.has(path)
+    ),
   ]);
-  // A symbolic link is rejected only once Git confirms the checkout does not
-  // ignore it, so an ignored link created since the listing is skipped instead.
-  const rejectedSymlink = supportedSymlinks.find((path) => !ignoreChecker.isIgnored(path));
+  // An ignored link created since the initial listing must still be skipped.
+  const rejectedSymlink = symlinks.find((path) =>
+    !ignoreChecker.isIgnored(path) &&
+    (ignoreChecker.isSupportedExtension(path) || referencedCompanions.has(path))
+  );
   if (rejectedSymlink !== undefined) {
     throw INVALID_ARGUMENT.create({
       detail:
         `Veryfront push does not support symbolic links: "${rejectedSymlink}". Replace the link with a file and run veryfront push again.`,
     });
   }
-  return ops.filter((op) => !ignoreChecker.isIgnored(op.path));
+  for (const path of opaquePaths) {
+    if (!referencedCompanions.has(path) || ignoreChecker.isIgnored(path)) continue;
+    // Recheck after discovery so a replaced path cannot become a symlink read.
+    const info = await lstat(join(projectDir, path));
+    if (!info.isFile || info.isSymlink) {
+      throw INVALID_ARGUMENT.create({
+        detail: `Veryfront push requires a regular file: "${path}".`,
+      });
+    }
+    const bytes = await fs.readFile(join(projectDir, path));
+    let content: string;
+    try {
+      content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      throw INVALID_ARGUMENT.create({
+        detail: `Veryfront push requires a UTF-8 text companion: "${path}".`,
+      });
+    }
+    ops.push({ path, content });
+  }
+  return annotateOkfBundleMembers(ops.filter((op) => !ignoreChecker.isIgnored(op.path)));
 }
 
 function gitSourcesMatch(left: GitSource, right: GitSource): boolean {
@@ -361,10 +432,12 @@ function gitProvenanceError(source?: GitSource): Error {
 function projectSlugConflictError(
   error: ProjectSlugConflictError,
   source: ProjectReferenceSource,
-): Error {
-  return new Error(
-    `${error.message} ${slugConflictAction(source)}, then run veryfront push again.`,
-  );
+): VeryfrontError {
+  return PROJECT_SLUG_TAKEN.create({
+    detail: `${error.message} ${slugConflictAction(source)}, then run veryfront push again.`,
+    context: { projectSlug: error.slug },
+    cause: error,
+  });
 }
 
 async function sourceFilesForGitTracking(
@@ -483,7 +556,7 @@ function suggestPreviewBranchName(branchName: string): string {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 63)
-    .replace(/-+$/g, "") || "preview";
+    .replace(/(?<!-)-+$/g, "") || "preview";
 }
 
 function assertPreviewBranchName(branchName: string): void {
@@ -610,34 +683,6 @@ export function createBranch(
   });
 }
 
-async function getBranchByName(
-  client: ApiClient,
-  projectSlug: string,
-  branchName: string,
-): Promise<BranchListItem | null> {
-  let cursor: string | undefined;
-
-  do {
-    const params: Record<string, string> = {
-      search: branchName,
-      limit: "100",
-      ...(cursor ? { cursor } : {}),
-    };
-
-    const response = await client.get<ListBranchesResponse>(
-      `/projects/${encodeURIComponent(projectSlug)}/branches`,
-      params,
-    );
-
-    const branch = response.data.find((candidate) => candidate.name === branchName);
-    if (branch) return branch;
-
-    cursor = response.page_info?.next;
-  } while (cursor);
-
-  return null;
-}
-
 export async function ensureBranch(
   client: ApiClient,
   projectSlug: string,
@@ -682,17 +727,44 @@ function buildFileUrl(projectSlug: string, path: string, branchId: string | null
   return branchId ? `${base}?branch_id=${branchId}` : base;
 }
 
+interface UploadResult {
+  uploaded: number;
+  failed: number;
+  conflicts: string[];
+  applied: string[];
+  permissionError?: VeryfrontError;
+}
+
+function uploadPermissionError(client: ApiClient, error: unknown, path: string): VeryfrontError {
+  const sources = {
+    env: "shell environment",
+    "env-file": "project .env file",
+    "config-file": "config file",
+    "token-store": "veryfront login",
+  };
+  const source = client.apiTokenSource ? sources[client.apiTokenSource] : "unknown source";
+  return PERMISSION_DENIED.create({
+    detail: `Permission denied while uploading ${
+      sanitizeTerminalDiagnosticText(path)
+    }. Token source: ${source}. Check that this token has write access to this project. ${
+      sanitizeTerminalDiagnosticText(error instanceof Error ? error.message : String(error))
+    }`,
+    context: { tokenSource: client.apiTokenSource ?? "unknown" },
+  });
+}
+
 export async function uploadFiles(
   client: ApiClient,
   projectSlug: string,
   branchId: string | null,
   ops: UploadOp[],
   dryRun: boolean,
-): Promise<{ uploaded: number; failed: number; conflicts: string[]; applied: string[] }> {
+): Promise<UploadResult> {
   let uploaded = 0;
   let failed = 0;
   const conflicts: string[] = [];
   const applied: string[] = [];
+  let permissionError: VeryfrontError | undefined;
 
   for (const op of ops) {
     if (dryRun) {
@@ -706,6 +778,7 @@ export async function uploadFiles(
         buildFileUrl(projectSlug, op.path, branchId),
         {
           content: op.content,
+          ...(op.expectedAbsent && op.metadata ? { metadata: op.metadata } : {}),
           ...(op.expectedVersionId ? { expected_version_id: op.expectedVersionId } : {}),
           ...(op.expectedAbsent ? { expected_absent: true } : {}),
         },
@@ -718,12 +791,17 @@ export async function uploadFiles(
         conflicts.push(op.path);
         break;
       }
+      if (getErrorStatus(error) === 403) {
+        permissionError = uploadPermissionError(client, error, op.path);
+        failed++;
+        break;
+      }
       cliLogger.error(`Failed to upload ${op.path}:`, error);
       failed++;
     }
   }
 
-  return { uploaded, failed, conflicts, applied };
+  return { uploaded, failed, conflicts, applied, ...(permissionError ? { permissionError } : {}) };
 }
 
 function reportDeleteFailure(path: string, error: unknown): void {
@@ -813,7 +891,7 @@ async function uploadForcedPlannedFiles(
   remoteFiles: readonly RemoteFile[],
   ignoreChecker: IgnoreChecker,
   uploads: readonly UploadOp[],
-): Promise<{ uploaded: number; failed: number; conflicts: string[]; applied: string[] }> {
+): Promise<UploadResult> {
   const remoteSnapshot = await buildManagedRemoteSnapshot(remoteFiles, ignoreChecker, false);
   const restoreUploads: UploadOp[] = [];
   for (const upload of uploads) {
@@ -900,7 +978,10 @@ function attachProtectedDeleteContext(
   if (error instanceof VeryfrontError) {
     try {
       defineOwnProperty(error, "context", {
-        value: { protectedDeleted: normalized },
+        value: {
+          ...(typeof error.context === "object" && error.context !== null ? error.context : {}),
+          protectedDeleted: normalized,
+        },
         configurable: true,
         enumerable: true,
         writable: true,
@@ -1379,13 +1460,15 @@ function reportDeclinedPinAdoption(): void {
  *
  * The refusal names `veryfront push --adopt-new-deps` rather than telling the
  * reader to "re-run with" the flag, because the command they ran is usually
- * not `push`. `--adopt-new-deps` is registered on `push` only, and every
- * embedded caller — the `veryfront up` / `veryfront deploy` refresh push and
- * the `veryfront dev` watch push — reaches here with `quiet: true`, which is
- * exactly what makes `canPrompt` false. Those callers cannot be given the flag
- * without also letting a watch-triggered background push write a server-chosen
- * package into the tree unattended, so the honest recovery is the explicit
- * push, which any of them can run first.
+ * not `push`. Two embedded callers reach here, both with `quiet: true`, which
+ * is exactly what makes `canPrompt` false: the `veryfront up` refresh push and
+ * the `veryfront dev` watch push. `up` forwards its own `--adopt-new-deps`, an
+ * explicit opt-in for that one run, so the refusal names it. The watch push
+ * takes no such flag: it would let a background push write a server-chosen
+ * package into the tree unattended. The explicit push is the recovery both
+ * can run first, so it is named first. `veryfront deploy` forwards the flag
+ * too but never reaches here today: its only push is a project's first
+ * upload, which runs with `force` and skips reconciliation.
  */
 async function confirmAdoptedDependencyChanges(
   changed: readonly AdoptedPin[],
@@ -1400,7 +1483,7 @@ async function confirmAdoptedDependencyChanges(
         `Veryfront's dependency resolver changed ${subject}. Those changes were not written ` +
           `to this checkout, so this push is still reported as a conflict. Run ` +
           `"veryfront push --adopt-new-deps" to accept them and then retry; ` +
-          `veryfront up and veryfront deploy do not take that flag; or run ` +
+          `veryfront up also takes --adopt-new-deps; or run ` +
           `"veryfront pull" to take the platform's ${PACKAGE_JSON_PATH}.`,
       );
     }
@@ -1495,7 +1578,9 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
       let projectReferenceSource: ProjectReferenceSource;
       try {
         // Use interactive auth - prompts for login if not authenticated
-        const resolved = await resolveConfigWithAuthDetails(projectDir);
+        const resolved = await resolveConfigWithAuthDetails(projectDir, undefined, {
+          transport: options.transport,
+        });
         config = resolved.config;
         projectReferenceSource = resolved.projectReferenceSource;
       } catch (error) {
@@ -1508,10 +1593,21 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
         projectReferenceSource = { kind: "argument", name: "--project" };
       }
 
+      if (options.projectId) {
+        config = { ...config, projectId: options.projectId };
+        projectReferenceSource = { kind: "argument", name: "resolved project ID" };
+      }
+
       await preflightSyncState(projectDir);
 
       spinner.update("Loading ignore patterns...");
-      const ignoreChecker = await loadIgnoreChecker(projectDir);
+      const baseIgnoreChecker = await loadIgnoreChecker(projectDir);
+      const companionPaths = new Set<string>();
+      const ignoreChecker: IgnoreChecker = {
+        ...baseIgnoreChecker,
+        isSupportedExtension: (path) =>
+          baseIgnoreChecker.isSupportedExtension(path) || companionPaths.has(path),
+      };
       // Remote files need not exist locally, so ask Git about each listing:
       // otherwise a remote path the checkout ignores would count as managed
       // and prune would delete it, which `.vfignore` rules already prevent.
@@ -1520,11 +1616,14 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
       ): Promise<RemoteFile[]> => {
         const files = await listAllFiles(...args);
         await ignoreChecker.resolveGitIgnoredCandidates(files.map((file) => file.path));
+        for (const path of collectReferencedOkfCompanions(files, ignoreChecker)) {
+          companionPaths.add(path);
+        }
         return files;
       };
 
       spinner.update("Fetching remote files...");
-      const client = createApiClient(config);
+      const client = createApiClient(config, options.transport);
       const branchName = branch;
       const isMainBranch = branchName === "main";
 
@@ -1540,18 +1639,32 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
 
       const resolutionClient: ProjectResolutionClient = {
         getProject: (reference) => getProjectTarget(client, reference),
-        reserveSlug: async (slug, options) => {
+        reserveSlug: async (slug, reservationOptions) => {
           spinner.update("Creating project...");
           const reserved = await reserveProjectSlug(
             slug,
             config.apiToken,
             undefined,
             config.apiUrl,
-            options,
+            { ...reservationOptions, transport: options.transport },
           );
           return { slug: reserved.slug, projectId: reserved.projectId };
         },
       };
+
+      // A folder name names a project only by chance, so an inferred slug is
+      // used only after the operator says yes. `--yes`, JSON mode and a
+      // missing terminal leave no one to ask, so the push stops instead.
+      const canAskAboutInferredProject = isInteractive() && isTTY() && !quiet && !jsonOutput;
+      const inferredProject: InferredProjectPolicy | undefined = options.inferredProject ??
+        (canAskAboutInferredProject
+          ? async (choice) => {
+            spinner.stop();
+            const confirmed = await confirmPrompt(inferredProjectQuestion("push", choice), false);
+            if (confirmed) spinner = createSpinner("Resolving project...");
+            return confirmed;
+          }
+          : undefined);
 
       let outcome: ProjectResolutionOutcome;
       try {
@@ -1563,9 +1676,19 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           createMissingReference: true,
           allowAlternativeSlug: canPersistAlternativeSlug(projectReferenceSource),
           dryRun,
+          ...(inferredProject ? { inferredProject } : {}),
+          linkAccountId: async () =>
+            (await lookupSignedInAccount(config, options.transport))?.id ?? null,
         });
       } catch (error) {
         spinner.stop();
+        if (error instanceof UnlinkedProjectError) {
+          throw INVALID_ARGUMENT.create({
+            detail: unlinkedProjectMessage("push"),
+            context: { inferredSlug: error.inferredSlug, declined: error.declined },
+            cause: error,
+          });
+        }
         if (error instanceof ProjectSlugConflictError) {
           throw projectSlugConflictError(error, projectReferenceSource);
         }
@@ -1574,15 +1697,39 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           // TENANT_PROJECT_ID also resolve by id, and PROJECT_LINK_STALE's
           // suggestion names `.veryfront/project.json`, which those references
           // do not come from. Only the local link gets the classified error.
-          if (error.source.kind === "local-link") {
-            throw PROJECT_LINK_STALE.create({
-              detail: describeStaleProjectReference(error),
-              context: staleProjectReferenceContext(error),
-              cause: error,
-            });
+          if (isLocalLinkReference(error.source)) {
+            const signedIn = lookupSignedInAccount(config, options.transport);
+            const stale = await staleProjectLinkError(error, projectDir, () => signedIn);
+            // Only a person at a terminal is asked; every other push fails
+            // with the classified error, and no project is created unasked.
+            const recovery = options.staleLinkRecovery === false
+              ? null
+              : await offerStaleLinkRecovery(stale, {
+                projectDir,
+                config,
+                sourceUploaded: false,
+                // --force skips the remote-conflict check, so it must never be
+                // carried over to a project picked at the prompt.
+                unattended: jsonOutput || dryRun || quiet || force ||
+                  options.projectId !== undefined,
+              }, {
+                canPrompt: () => isInteractive() && isTTY(),
+                prompt: promptUser,
+                ...options.staleLinkRecovery,
+                accountId: (await signedIn)?.id ?? null,
+                announceNextStep: false,
+                ...(options.transport ? { transport: options.transport } : {}),
+              });
+            if (recovery === "linked" || recovery === "unlinked") {
+              // A new link names a project with source of its own, which this
+              // run uploads to with its normal remote-conflict checks. With no
+              // link, the run asks before it creates a project.
+              return await pushCommand({ ...options, staleLinkRecovery: false });
+            }
+            throw stale;
           }
           throw new Error(
-            `Project "${error.reference}" was not found. Check ${projectReferenceSource.name} or remove it to let Veryfront create a project for this directory.`,
+            `Project "${error.reference}" was not found. Check ${projectReferenceSource.name} or remove it and run veryfront up to create a project for this directory.`,
           );
         }
         throw error;
@@ -1616,12 +1763,15 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
         }
       }
 
+      if (!dryRun && outcome.kind !== "planned-create" && outcome.persisted) {
+        await saveSharedProjectAssociation(projectDir, outcome.project.slug, config.apiUrl);
+      }
       spinner.update("Scanning local files...");
       let sourceSnapshot: PushSourceSnapshot;
       try {
         sourceSnapshot = await capturePushSourceSnapshot(
           projectDir,
-          ignoreChecker,
+          baseIgnoreChecker,
           options.expectedCommitSha,
           options.discoverDeletedGitPaths ?? false,
           options.expectedRepositoryAvailable,
@@ -1651,6 +1801,9 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           branchExists: isMainBranch,
         };
       await ignoreChecker.resolveGitIgnoredCandidates(target.remoteFiles.map((file) => file.path));
+      for (const path of collectReferencedOkfCompanions(target.remoteFiles, ignoreChecker)) {
+        companionPaths.add(path);
+      }
       let remoteFilesAreBaseline = !isMainBranch && !target.branchExists;
 
       if (!dryRun && !isMainBranch && !target.branchId) {
@@ -1693,6 +1846,14 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           const message = error instanceof Error ? error.message : String(error);
           throw new Error(`Failed to prepare branch "${branchName}": ${message}`);
         }
+      }
+
+      // Main was listed to resolve/create the target branch, but its references
+      // do not grant ownership over unsupported files in an existing preview.
+      // Classify only the final target snapshot before planning pruning/receipts.
+      companionPaths.clear();
+      for (const path of collectReferencedOkfCompanions(target.remoteFiles, baseIgnoreChecker)) {
+        companionPaths.add(path);
       }
 
       const project = outcome.kind === "planned-create" ? null : outcome.project;
@@ -1754,6 +1915,8 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           }
         }
       }
+
+      for (const file of sourceSnapshot.files) companionPaths.add(file.path);
 
       const remoteFilesMissingLocally = findRemoteFilesMissingLocally(
         target.remoteFiles,
@@ -1906,7 +2069,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
             // proves itself against has to describe the directory as it stands.
             const recaptured = await capturePushSourceSnapshot(
               projectDir,
-              ignoreChecker,
+              baseIgnoreChecker,
               options.expectedCommitSha,
               options.discoverDeletedGitPaths ?? false,
               options.expectedRepositoryAvailable,
@@ -2143,7 +2306,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
                 projectDir,
                 branchName,
                 sourceSnapshot,
-                ignoreChecker,
+                baseIgnoreChecker,
                 pushedSourceDigest,
                 retainedTrackedLocalPaths,
               );
@@ -2245,7 +2408,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
         : `Creating branch "${branchName}"...`;
       spinner = quiet || jsonOutput ? createNoopSpinner() : createSpinner(uploadMsg);
 
-      let uploadResult = {
+      let uploadResult: UploadResult = {
         uploaded: 0,
         failed: 0,
         conflicts: [] as string[],
@@ -2360,7 +2523,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           uploadOps.filter((op) => appliedUploads.has(op.path)),
           [],
         );
-        throw new Error(
+        throw uploadResult.permissionError ?? new Error(
           `Push failed for ${uploadResult.failed} file${
             uploadResult.failed === 1 ? "" : "s"
           }. Remote files were not deleted.`,
@@ -2468,6 +2631,12 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
             }
             if (lateUploadResult.failed > 0) {
               await writeVerifiedAppliedSyncTarget();
+              if (lateUploadResult.permissionError) {
+                throw attachProtectedDeleteContext(
+                  lateUploadResult.permissionError,
+                  protectedDeleteContext(),
+                );
+              }
               throw pushMutationError(
                 `Push failed for ${lateUploadResult.failed} file${
                   lateUploadResult.failed === 1 ? "" : "s"
@@ -2549,6 +2718,12 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           }
           if (repairUploadResult.failed > 0) {
             await writeVerifiedAppliedSyncTarget();
+            if (repairUploadResult.permissionError) {
+              throw attachProtectedDeleteContext(
+                repairUploadResult.permissionError,
+                protectedDeleteContext(),
+              );
+            }
             throw pushMutationError(
               `Push failed for ${repairUploadResult.failed} file${
                 repairUploadResult.failed === 1 ? "" : "s"
@@ -2635,7 +2810,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
             projectDir,
             branchName,
             sourceSnapshot,
-            ignoreChecker,
+            baseIgnoreChecker,
             pushedSourceDigest,
             retainedTrackedLocalPaths,
           );

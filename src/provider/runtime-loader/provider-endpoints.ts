@@ -20,7 +20,7 @@ function joinUrl(base: string, path: string): string {
   const pathname = queryIndex === -1 ? path : path.slice(0, queryIndex);
   const pathQuery = queryIndex === -1 ? undefined : path.slice(queryIndex + 1);
 
-  url.pathname = `${url.pathname.replace(/\/+$/, "")}/${pathname.replace(/^\/+/, "")}`;
+  url.pathname = `${url.pathname.replace(/(?<!\/)\/+$/, "")}/${pathname.replace(/^\/+/, "")}`;
   if (pathQuery !== undefined) {
     const pathParams = new URLSearchParams(pathQuery);
     const overriddenNames = new Set(pathParams.keys());
@@ -62,6 +62,11 @@ export function getOpenAIChatCompletionsUrl(baseURL?: string): string {
 /** Return OpenAI responses URL. */
 export function getOpenAIResponsesUrl(baseURL?: string): string {
   return joinUrl(baseURL ?? DEFAULT_OPENAI_BASE_URL, "responses");
+}
+
+/** Return OpenAI decisions URL. */
+export function getOpenAIDecisionsUrl(baseURL?: string): string {
+  return joinUrl(baseURL ?? DEFAULT_OPENAI_BASE_URL, "decisions");
 }
 
 /** Return Google generate content URL. */

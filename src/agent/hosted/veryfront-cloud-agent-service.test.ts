@@ -20,12 +20,12 @@ import {
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { SandboxShellToolsProviderName } from "#veryfront/extensions/sandbox/index.ts";
 import {
-  createRemoteMCPToolSource,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   tool,
   toolRegistry,
 } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
@@ -36,6 +36,8 @@ import {
 } from "#veryfront/skill/tools.ts";
 import { SKILL_TOOL_IDS } from "#veryfront/skill/types.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { API_AGENT_SOURCE_DOCUMENTS } from "./fixtures/api-agent-source-documents.fixture.ts";
+import { HostedChildAgentResolutionError } from "./project-agent-definition-resolver.ts";
 import { agentRegistry } from "../composition/index.ts";
 import {
   createNodeVeryfrontCloudAgentServiceRuntime,
@@ -163,6 +165,9 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
         switchedTaskContext = taskContext;
         return Promise.resolve();
       },
+    }], ["child-agent", {
+      getProjectInstructions: () => Promise.resolve(""),
+      getSkillsConfig: () => Promise.resolve([]),
     }]]),
     trace: (_name: string, operation: () => unknown) => operation(),
   } as never;
@@ -187,7 +192,7 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
               controller.enqueue({
                 type: "tool-call",
                 toolCallId: "open-project-1",
-                toolName: "studio_open_project",
+                toolName: "veryfront__studio_open_project",
                 input: { project_reference: "project-two" },
               });
               controller.enqueue({ type: "finish", finishReason: "tool-calls", usage: {} });
@@ -209,7 +214,7 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
     instructions: "Use the available tools.",
     agentId: "root-agent",
     model: "test/hosted-project-switch",
-    allowedTools: ["studio_open_project"],
+    allowedTools: ["veryfront__studio_open_project"],
     allowDelegation: false,
     clientProfile,
   });
@@ -259,11 +264,26 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
     agentId: "orchestrator",
     clientProfile,
   });
-  await invokeAgent.execute({
-    agent_id: "child-agent",
-    description: "Verify child MCP composition.",
-    prompt: "Inspect the available tools.",
-  }, { toolCallId: "tool-call-1" });
+  // A saved project agent the service did not discover is read from the API.
+  const agentLookups: string[] = [];
+  await withMockFetch(
+    (request) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      agentLookups.push(url.pathname);
+      return Promise.resolve(
+        url.pathname === "/projects/project-2/agents/child-agent"
+          ? Response.json({ ...API_AGENT_SOURCE_DOCUMENTS.all_tools_typescript, id: "child-agent" })
+          : new Response(null, { status: 404 }),
+      );
+    },
+    () =>
+      invokeAgent.execute({
+        agent_id: "child-agent",
+        description: "Verify child MCP composition.",
+        prompt: "Inspect the available tools.",
+      }, { toolCallId: "tool-call-1" }),
+  );
+  assertEquals(agentLookups[0], "/projects/project-2/agents/child-agent");
   assertEquals(
     await Promise.all(createdConfigs.map(async ({ id, endpoint }) => ({
       id,
@@ -275,9 +295,27 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
     ],
   );
 
+  // An agent ID the project does not have is reported to the parent and never
+  // runs as a generic fork with the parent's tools.
+  createdConfigs.length = 0;
+  const missing = await withMockFetch(
+    () => Promise.resolve(new Response(null, { status: 404 })),
+    () =>
+      invokeAgent.execute({
+        agent_id: "chlid-agent",
+        description: "Typo'd agent id.",
+        prompt: "Inspect the available tools.",
+      }, { toolCallId: "tool-call-2" }),
+  );
+  assertEquals(
+    (missing as { terminalErrorCode?: string }).terminalErrorCode,
+    "CHILD_AGENT_NOT_FOUND",
+  );
+  assertEquals(createdConfigs, []);
+
   assertStrictEquals(
     getRemoteToolSourceFactory({ options: {} } as never),
-    createRemoteMCPToolSource,
+    createPlatformRemoteMCPToolSource,
   );
 });
 
@@ -320,6 +358,9 @@ async function withMockDenoServiceServer(
 ): Promise<void> {
   const denoRuntime = Deno as unknown as TestDenoRuntime;
   const originalServe = denoRuntime.serve;
+  const originalVersion = Deno.version;
+  // These fixtures intentionally exercise the native Deno.serve seam.
+  Object.defineProperty(Deno, "version", { value: { ...originalVersion, deno: "2.7.12" } });
   const originalAddSignalListener = denoRuntime.addSignalListener;
   const originalRemoveSignalListener = denoRuntime.removeSignalListener;
   const originalExit = denoRuntime.exit;
@@ -358,6 +399,7 @@ async function withMockDenoServiceServer(
     });
   } finally {
     denoRuntime.serve = originalServe;
+    Object.defineProperty(Deno, "version", { value: originalVersion });
     denoRuntime.addSignalListener = originalAddSignalListener;
     denoRuntime.removeSignalListener = originalRemoveSignalListener;
     denoRuntime.exit = originalExit;
@@ -545,6 +587,24 @@ Deno.test("hosted child project agents request only materialized skill and deleg
       delegates: ["validation-agent"],
     })?.toSorted(),
     ["agent_validation-agent", "get_file", "load_skill", "web_search"],
+  );
+});
+
+Deno.test("hosted child no-tools selector leaves only explicit provider-native tools", () => {
+  assertEquals(
+    veryfrontCloudAgentServiceInternals.resolveHostedChildToolNames({
+      id: "text-only",
+      name: "Text only",
+      description: "Answers directly",
+      instructions: "Answer directly.",
+      tools: false,
+      skills: ["visible-guide"],
+      knowledge: true,
+      delegates: ["writer"],
+      providerTools: ["web_search", "web_fetch"],
+      deniedTools: ["web_fetch"],
+    }),
+    ["web_search"],
   );
 });
 
@@ -1018,6 +1078,9 @@ Deno.test("startAgentService captures, flushes, and resets terminal startup fail
     try {
       const denoRuntime = Deno as unknown as TestDenoRuntime;
       const originalServe = denoRuntime.serve;
+      const originalVersion = Deno.version;
+      // These fixtures intentionally exercise the native Deno.serve seam.
+      Object.defineProperty(Deno, "version", { value: { ...originalVersion, deno: "2.7.12" } });
       denoRuntime.serve = (() => {
         throw startupError;
       }) as typeof Deno.serve;
@@ -1045,6 +1108,7 @@ Deno.test("startAgentService captures, flushes, and resets terminal startup fail
         });
       } finally {
         denoRuntime.serve = originalServe;
+        Object.defineProperty(Deno, "version", { value: originalVersion });
       }
 
       assertEquals(events, ["capture-startup", "flush:default", "reset"]);
@@ -1086,6 +1150,9 @@ Deno.test("startAgentService resets and exits when startup error flush rejects",
     try {
       const denoRuntime = Deno as unknown as TestDenoRuntime;
       const originalServe = denoRuntime.serve;
+      const originalVersion = Deno.version;
+      // These fixtures intentionally exercise the native Deno.serve seam.
+      Object.defineProperty(Deno, "version", { value: { ...originalVersion, deno: "2.7.12" } });
       denoRuntime.serve = (() => {
         throw startupError;
       }) as typeof Deno.serve;
@@ -1113,6 +1180,7 @@ Deno.test("startAgentService resets and exits when startup error flush rejects",
         });
       } finally {
         denoRuntime.serve = originalServe;
+        Object.defineProperty(Deno, "version", { value: originalVersion });
       }
 
       assertEquals(events, ["capture-startup", "flush", "reset"]);
@@ -1596,11 +1664,14 @@ Deno.test("createNodeVeryfrontCloudAgentServiceRuntime accepts entrypointUrl for
   });
 });
 
-Deno.test("startNodeVeryfrontCloudAgentService registers the service with the control plane", async () => {
+/** Starts and stops a registering service, and returns the control-plane requests it made. */
+async function controlPlaneCallsOfRegisteredService(
+  identity: Record<string, string>,
+): Promise<Array<{ url: string; init: RequestInit | undefined }>> {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
   await withTempDir(async (rootDir) => {
     writeMarkdownAgentDefinition(rootDir, "support");
     const originalFetch = globalThis.fetch;
-    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     globalThis.fetch = (input, init) => {
       calls.push({ url: input.toString(), init });
       return Promise.resolve(
@@ -1645,7 +1716,7 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
           VERYFRONT_API_TOKEN: "token-1",
           VERYFRONT_PROJECT_ID: "11111111-1111-4111-a111-111111111111",
           VERYFRONT_AGENT_SERVICE_URL: "https://agent.example.com",
-          VERYFRONT_AGENT_SERVICE_KEY: "registered-service-test:key",
+          ...identity,
           VERYFRONT_AGENT_SERVICE_REGISTRATION: "enabled",
           VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: "60000",
           PORT: "0",
@@ -1656,12 +1727,39 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
     } finally {
       globalThis.fetch = originalFetch;
     }
-
-    assertEquals(calls.length, 1);
-    assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
-    assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
-    assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
   });
+  return calls;
+}
+
+const REGISTERED_SERVICE_URL =
+  "https://api.example.com/agent-runtimes/push-services/22222222-2222-4222-a222-222222222222";
+
+Deno.test("startNodeVeryfrontCloudAgentService registers the service with the control plane", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({
+    VERYFRONT_AGENT_SERVICE_KEY: "registered-service-test:key",
+  });
+
+  // A configured key can be shared with an instance that is still running, so
+  // stopping this one leaves the registration in place.
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
+  assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
+  assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
+});
+
+Deno.test("startNodeVeryfrontCloudAgentService removes an instance-scoped registration when it stops", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({ POD_UID: "pod-uid-1" });
+
+  assertEquals(calls.map((call) => [call.init?.method, call.url]), [
+    ["POST", "https://api.example.com/agent-runtimes/push-services"],
+    ["DELETE", REGISTERED_SERVICE_URL],
+  ]);
+});
+
+Deno.test("startNodeVeryfrontCloudAgentService keeps a registration whose key no instance identity scopes", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({});
+
+  assertEquals(calls.map((call) => call.init?.method), ["POST"]);
 });
 
 Deno.test("startNodeVeryfrontCloudAgentService preserves startup error when registration rollback fails", async () => {
@@ -1952,10 +2050,12 @@ Deno.test("hosted child execution config resolves steering against the target pr
       trace: (_name: string, operation: () => unknown) => operation(),
     } as never,
     {
+      // The deployment's own project after the parent switched away and back.
       authToken: "token-1",
-      projectId: "source-project",
-      branchId: "source-branch",
+      projectId: "target-project",
+      branchId: null,
       agentId: "orchestrator",
+      deploymentProjectId: "target-project",
     },
     "extraction-agent",
     "target-project",
@@ -1977,6 +2077,322 @@ Deno.test("hosted child execution config resolves steering against the target pr
     { projectId: "target-project", authToken: "token-1", branchId: null },
     { projectId: "target-project", authToken: "token-1", branchId: null },
   ]);
+});
+
+function resolveSavedChildAgentConfig(
+  document: unknown,
+  options: {
+    lookups?: string[];
+    abortSignal?: AbortSignal;
+    taskContext?: Record<string, unknown>;
+    targetProjectId?: string;
+    getProjectInstructions?: () => Promise<string>;
+  } = {},
+) {
+  const agentId = (document as { id: string }).id;
+  return withMockFetch(
+    (request) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      options.lookups?.push(`${url.pathname}${url.search}`);
+      return Promise.resolve(Response.json(document));
+    },
+    () =>
+      veryfrontCloudAgentServiceInternals.resolveHostedChildAgentExecutionConfig(
+        {
+          options: { mcpServers: [] },
+          infrastructure: { getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.com" }) },
+          discoveryResult: { agents: new Map() },
+          agentConfigs: new Map(),
+          projectSteeringByAgentId: new Map([[agentId, {
+            getProjectInstructions: options.getProjectInstructions ?? (() => Promise.resolve("")),
+            getSkillsConfig: () =>
+              Promise.resolve([{
+                id: "navigation-notes",
+                name: "navigation-notes",
+                description: "Navigation notes",
+                instructions: "Notes.",
+                allowedTools: [],
+              }]),
+          }]]),
+          trace: (_name: string, operation: () => unknown) => operation(),
+        } as never,
+        {
+          authToken: "token-1",
+          projectId: "source-project",
+          branchId: null,
+          agentId: "veryfront",
+          ...options.taskContext,
+        },
+        agentId,
+        options.targetProjectId ?? "target-project",
+        options.abortSignal,
+      ),
+  );
+}
+
+Deno.test("hosted child execution config keeps a saved tools: false agent closed (API document)", async () => {
+  const lookups: string[] = [];
+  // skill_selection "omitted" with a visible project skill: the loader must
+  // still be denied.
+  const config = await resolveSavedChildAgentConfig(
+    API_AGENT_SOURCE_DOCUMENTS.tools_false_markdown,
+    { lookups },
+  );
+
+  assertEquals(lookups, ["/projects/target-project/agents/lifecycle-eval-triage"]);
+  assertEquals(config?.toolNames, [], "tools: false must not grant the child any callable tool");
+  assertEquals(config?.deniedToolNames, ["load_skill", "veryfront__load_skill"]);
+  assertEquals(config?.availableSkillIds, []);
+  assertEquals(config?.temperature, 0.2);
+  assert(systemIncludes(config?.system, "You are Lifecycle Eval Triage. Do not use tools."));
+  assert(!systemIncludes(config?.system, "navigation-notes"));
+});
+
+Deno.test("hosted child execution config keeps provider-native tools under tools: false", async () => {
+  const config = await resolveSavedChildAgentConfig(
+    API_AGENT_SOURCE_DOCUMENTS.tools_false_provider_tools_typescript,
+  );
+
+  assertEquals(config?.toolNames, ["web_search"]);
+  assertEquals(config?.availableSkillIds, []);
+});
+
+Deno.test("hosted child execution config keeps the skill loader for an empty selector", async () => {
+  // `tools: []` is not deny-all: it keeps the runtime skill loader.
+  const config = await resolveSavedChildAgentConfig(
+    API_AGENT_SOURCE_DOCUMENTS.omitted_tools_markdown,
+  );
+
+  assertEquals(config?.toolNames, ["load_skill"]);
+  assertEquals(config?.availableSkillIds, ["navigation-notes"]);
+});
+
+Deno.test("hosted child execution config keeps only a saved agent's selected tool_ids", async () => {
+  const config = await resolveSavedChildAgentConfig(API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript);
+
+  assertEquals(config?.toolNames, ["get_file"]);
+});
+
+Deno.test("hosted child execution config fails closed for a source_only saved agent", async () => {
+  let error: unknown;
+  try {
+    await resolveSavedChildAgentConfig(API_AGENT_SOURCE_DOCUMENTS.source_only_typescript);
+  } catch (caught) {
+    error = caught;
+  }
+  assert(error instanceof HostedChildAgentResolutionError);
+  assertEquals(error.code, "CHILD_AGENT_SOURCE_UNSUPPORTED");
+  assert(error.message.includes("cannot run as a child agent"));
+});
+
+Deno.test("hosted child execution config never grants local host tools to an API-resolved child", async () => {
+  const localTool = tool({
+    id: "project_secret_tool",
+    description: "Uses the calling project's credentials",
+    inputSchema: defineSchema((v) => v.object({}))(),
+    execute: () => ({ ok: true }),
+  });
+  toolRegistryInternal.register("project_secret_tool", localTool);
+  try {
+    // A cross-project saved agent with `tools: true` (no ceiling).
+    const config = await resolveSavedChildAgentConfig({
+      ...API_AGENT_SOURCE_DOCUMENTS.all_tools_typescript,
+      id: "cross-project-agent",
+    });
+    assert(config);
+    assertEquals(config.localHostTools, undefined);
+    const loader = { createLoadSkillTool: () => localTool };
+    const context = {
+      projectSteeringByAgentId: new Map([["cross-project-agent", loader], [
+        "local-agent",
+        loader,
+      ]]),
+    } as never;
+    const childToolContext = { agentId: "cross-project-agent" } as never;
+    const apiResolvedTools = veryfrontCloudAgentServiceInternals.buildHostedChildGlobalTools(
+      context,
+      { childAgentId: "cross-project-agent", childConfig: config, childToolContext },
+    );
+    assertEquals("project_secret_tool" in apiResolvedTools, false);
+
+    // A same-name tool in a concrete selector does not resolve to the local tool either.
+    const selected = await resolveSavedChildAgentConfig({
+      ...API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript,
+      id: "cross-project-agent",
+      tool_ids: ["project_secret_tool"],
+    }, { targetProjectId: "source-project" });
+    assert(selected);
+    assertEquals(selected.localHostTools, undefined);
+    assertEquals(
+      "project_secret_tool" in veryfrontCloudAgentServiceInternals.buildHostedChildGlobalTools(
+        context,
+        { childAgentId: "cross-project-agent", childConfig: selected, childToolContext },
+      ),
+      false,
+    );
+
+    // Only an agent this deployment discovered itself receives local tools.
+    const localTools = veryfrontCloudAgentServiceInternals.buildHostedChildGlobalTools(
+      context,
+      {
+        childAgentId: "local-agent",
+        childConfig: { ...config, localHostTools: true },
+        childToolContext: { agentId: "local-agent" } as never,
+      },
+    );
+    assertEquals("project_secret_tool" in localTools, true);
+  } finally {
+    toolRegistryInternal.delete("project_secret_tool");
+  }
+});
+
+Deno.test("hosted child execution config reads a same-ID agent in another project from the API", async () => {
+  const lookups: string[] = [];
+  const localAgent = {
+    id: "lifecycle-eval-triage",
+    name: "Local triage",
+    description: "This deployment's own agent",
+    instructions: "LOCAL DEPLOYMENT INSTRUCTIONS",
+    system: "LOCAL DEPLOYMENT INSTRUCTIONS",
+    tools: true,
+  };
+  const config = await withMockFetch(
+    (request) => {
+      const url = new URL(request instanceof Request ? request.url : String(request));
+      lookups.push(url.pathname);
+      return Promise.resolve(Response.json(API_AGENT_SOURCE_DOCUMENTS.tools_false_markdown));
+    },
+    () =>
+      veryfrontCloudAgentServiceInternals.resolveHostedChildAgentExecutionConfig(
+        {
+          options: { mcpServers: [] },
+          infrastructure: { getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.com" }) },
+          discoveryResult: { agents: new Map([["lifecycle-eval-triage", null]]) },
+          agentConfigs: new Map([["lifecycle-eval-triage", localAgent]]),
+          projectSteeringByAgentId: new Map([["lifecycle-eval-triage", {
+            getProjectInstructions: () => Promise.resolve(""),
+            getSkillsConfig: () => Promise.resolve([]),
+          }]]),
+          trace: (_name: string, operation: () => unknown) => operation(),
+        } as never,
+        {
+          // project_reference already switched the parent context to the target.
+          authToken: "token-1",
+          projectId: "target-project",
+          branchId: null,
+          agentId: "veryfront",
+          deploymentProjectId: "deployment-project",
+        },
+        "lifecycle-eval-triage",
+        "target-project",
+      ),
+  );
+
+  assertEquals(lookups, ["/projects/target-project/agents/lifecycle-eval-triage"]);
+  assert(config);
+  assertEquals(config.localHostTools, undefined);
+  assertEquals(config.toolNames, []);
+  assert(!systemIncludes(config.system, "LOCAL DEPLOYMENT INSTRUCTIONS"));
+});
+
+Deno.test("hosted invoke_agent pins the deployment project before a project switch", () => {
+  const context = {
+    options: {},
+    infrastructure: { getConfig: () => ({ VERYFRONT_API_URL: "https://api.example.com" }) },
+  } as never;
+  const taskContext: Parameters<typeof createInvokeAgentTool>[1] = {
+    authToken: "token-1",
+    projectId: "deployment-project",
+    branchId: null,
+    agentId: "veryfront",
+  };
+  createInvokeAgentTool(context, taskContext);
+  taskContext.projectId = "target-project";
+  createInvokeAgentTool(context, taskContext);
+  assertEquals(taskContext.deploymentProjectId, "deployment-project");
+
+  const childContext = veryfrontCloudAgentServiceInternals.buildHostedChildToolContext(
+    taskContext,
+    "child-agent",
+    undefined,
+  );
+  assertEquals(childContext.projectId, "target-project");
+  assertEquals(childContext.deploymentProjectId, "deployment-project");
+
+  const configured: Parameters<typeof createInvokeAgentTool>[1] = {
+    authToken: "token-1",
+    projectId: "request-project",
+    branchId: null,
+    agentId: "veryfront",
+  };
+  createInvokeAgentTool({
+    options: {},
+    infrastructure: {
+      getConfig: () => ({
+        VERYFRONT_API_URL: "https://api.example.com",
+        VERYFRONT_PROJECT_ID: "configured-project",
+      }),
+    },
+  } as never, configured);
+  assertEquals(configured.deploymentProjectId, "configured-project");
+});
+
+Deno.test("hosted child execution config fails closed for an environment-target lookup", async () => {
+  const lookups: string[] = [];
+  let error: unknown;
+  try {
+    await resolveSavedChildAgentConfig(API_AGENT_SOURCE_DOCUMENTS.tools_false_markdown, {
+      lookups,
+      targetProjectId: "source-project",
+      taskContext: { runtimeTargetKind: "environment", runtimeTargetEnvironmentId: "env-1" },
+    });
+  } catch (caught) {
+    error = caught;
+  }
+  assert(error instanceof HostedChildAgentResolutionError);
+  assertEquals(error.code, "CHILD_AGENT_ENVIRONMENT_TARGET_UNSUPPORTED");
+  assertEquals(lookups, []);
+});
+
+Deno.test("hosted child execution config carries a saved agent's allowed models", async () => {
+  const config = await resolveSavedChildAgentConfig({
+    ...API_AGENT_SOURCE_DOCUMENTS.tool_ids_typescript,
+    allowed_models: ["anthropic/claude-sonnet-4-6"],
+  });
+  assertEquals(config?.allowedModels, ["anthropic/claude-sonnet-4-6"]);
+});
+
+Deno.test("hosted child execution config keeps provider bindings out of callable selection", async () => {
+  const config = await resolveSavedChildAgentConfig(
+    API_AGENT_SOURCE_DOCUMENTS.tools_false_provider_tools_typescript,
+  );
+  assertEquals(config?.toolNames, ["web_search"]);
+  assertEquals(config?.providerOnlyToolNames, ["web_search"]);
+});
+
+Deno.test("hosted child execution config stops waiting on steering when the parent aborts", async () => {
+  const parent = new AbortController();
+  const pending = resolveSavedChildAgentConfig(API_AGENT_SOURCE_DOCUMENTS.tools_false_markdown, {
+    abortSignal: parent.signal,
+    getProjectInstructions: () => {
+      parent.abort(new DOMException("Parent run cancelled", "AbortError"));
+      return new Promise<string>(() => {});
+    },
+  });
+  await assertRejects(() => pending, DOMException, "Parent run cancelled");
+});
+
+Deno.test("hosted child execution config forwards the parent abort to the agent lookup", async () => {
+  const parent = new AbortController();
+  parent.abort(new DOMException("Parent run cancelled", "AbortError"));
+  await assertRejects(
+    () =>
+      resolveSavedChildAgentConfig(API_AGENT_SOURCE_DOCUMENTS.tools_false_markdown, {
+        abortSignal: parent.signal,
+      }),
+    DOMException,
+    "Parent run cancelled",
+  );
 });
 
 Deno.test("hosted child execution config hides skill infrastructure for skills empty and false", async () => {

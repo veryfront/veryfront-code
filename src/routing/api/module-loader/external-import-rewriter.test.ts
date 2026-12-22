@@ -2,16 +2,18 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
   assertEquals,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import type { FileInfo } from "#veryfront/platform/adapters/base.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import {
   generateCompiledBinaryRequireShim,
   getNodeExternalPackagesToResolve,
-  NODE_BUILTINS,
+  linkCompiledWorkerVeryfrontImports,
   resolveEsmUserDependencies,
   resolveVeryfrontPackageExport,
   rewriteCompiledBinaryUserDependencyImports,
@@ -19,6 +21,7 @@ import {
   rewriteDenoNodeBuiltinImports,
   rewriteDenoNpmDependencyImports,
   rewriteDenoVeryfrontImports,
+  rewriteExternalImports,
   rewriteNodeExternalImports,
 } from "./external-import-rewriter.ts";
 
@@ -113,48 +116,81 @@ describe("external-import-rewriter", () => {
     });
   });
 
+  // `deno compile` binaries only: other runtimes never take the compiled branch.
+  (isDeno ? describe : describe.skip)("compiled-binary framework linkage", () => {
+    const routeSource = [
+      `import { agent } from "veryfront/agent";`,
+      `import * as root from "veryfront";`,
+      `const tool = import("veryfront/tool");`,
+      `export { agent, root, tool };`,
+    ].join("\n");
+    const noFiles = createFakeFileSystem({});
+
+    it("links host-realm source to the sidecars written beside its temp file", async () => {
+      const out = await rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+        compiled: true,
+      });
+
+      assertStringIncludes(out, `from "./_vf_agent.mjs"`);
+      assertStringIncludes(out, `from "./_vf_runtime.mjs"`);
+      assertStringIncludes(out, `import("./_vf_tool.mjs")`);
+    });
+
+    it("links worker source to embedded framework modules, never to sidecars", async () => {
+      const out = await rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+        compiled: true,
+        frameworkLinkage: "worker",
+      });
+
+      assert(!out.includes("_vf_"), out);
+      assertStringIncludes(out, `from "${import.meta.resolve("veryfront/agent")}"`);
+      assertStringIncludes(out, `from "${import.meta.resolve("veryfront")}"`);
+      assertStringIncludes(out, `import("${import.meta.resolve("veryfront/tool")}")`);
+    });
+
+    it("fails worker linkage when a framework import leaves the worker read scope", async () => {
+      await assertRejects(
+        () =>
+          rewriteExternalImports(routeSource, "/project", noFiles, new Map(), {
+            compiled: true,
+            frameworkLinkage: "worker",
+            workerFrameworkLinkage: {
+              resolve: () => "file:///elsewhere/index.ts",
+              readRoots: ["/framework/src"],
+            },
+          }),
+        TypeError,
+        "outside the project worker's framework read scope",
+      );
+    });
+
+    it("fails worker linkage for a framework export that does not exist", async () => {
+      await assertRejects(
+        () => linkCompiledWorkerVeryfrontImports(`import { x } from "veryfront/nope";`),
+        TypeError,
+      );
+    });
+
+    it("leaves source without framework imports unchanged", async () => {
+      const source = `import { z } from "zod";\nexport const s = z;`;
+      assertEquals(await linkCompiledWorkerVeryfrontImports(source), source);
+    });
+  });
+
   describe("rewriteCompiledBinaryUserDependencyImports", () => {
     const deps = new Map([["lodash", "^4"]]);
 
-    it("rewrites a default import to interop require", () => {
-      const out = rewriteCompiledBinaryUserDependencyImports(
+    it("leaves a CommonJS dependency's imports to the bundler's native-require module", () => {
+      // createNativeCommonJSPlugin bundles them before this rewrite runs; the
+      // rewrite never turns them into require() calls of its own.
+      const code = [
         `import _ from "lodash";`,
-        deps,
-      );
-      assertEquals(out, `const _ = __vf_interopDefault(require("lodash"));`);
-    });
-
-    it("rewrites a namespace import to require", () => {
-      const out = rewriteCompiledBinaryUserDependencyImports(
-        `import * as _ from "lodash";`,
-        deps,
-      );
-      assertEquals(out, `const _ = require("lodash");`);
-    });
-
-    it("rewrites a named import to a destructuring require", () => {
-      const out = rewriteCompiledBinaryUserDependencyImports(
+        `import * as ns from "lodash";`,
         `import { merge } from "lodash";`,
-        deps,
-      );
-      assertStringIncludes(out, `= require("lodash")`);
-      assertStringIncludes(out, "merge");
-    });
-
-    it("rewrites a dynamic import to a resolved require promise", () => {
-      const out = rewriteCompiledBinaryUserDependencyImports(
+        `import sub from "lodash/merge";`,
         `const m = import("lodash");`,
-        deps,
-      );
-      assertStringIncludes(out, `Promise.resolve(require("lodash"))`);
-    });
-
-    it("rewrites a subpath import including the subpath in require", () => {
-      const out = rewriteCompiledBinaryUserDependencyImports(
-        `import merge from "lodash/merge";`,
-        deps,
-      );
-      assertStringIncludes(out, `require("lodash/merge")`);
+      ].join("\n");
+      assertEquals(rewriteCompiledBinaryUserDependencyImports(code, deps), code);
     });
 
     it("leaves imports for packages not in userDeps untouched", () => {
@@ -384,17 +420,15 @@ describe("external-import-rewriter", () => {
   });
 
   describe("generateCompiledBinaryRequireShim", () => {
-    it("emits a self-contained CJS require shim referencing the project dir", () => {
+    it("binds the runtime's own require to the project", () => {
       const shim = generateCompiledBinaryRequireShim("/srv/app");
-      // Declares the require shim and embeds the project package.json path.
-      assertStringIncludes(shim, "__vf_createRequire");
-      assertStringIncludes(shim, "/srv/app/package.json");
-      // Embeds the node builtin set used for routing builtin requires.
-      assertStringIncludes(shim, JSON.stringify(NODE_BUILTINS));
-      // Defines a require function and an interop helper.
-      assertStringIncludes(shim, "var require = function(id)");
-      assertStringIncludes(shim, "__vf_interopDefault");
-      assert(shim.length > 0);
+      assertStringIncludes(
+        shim,
+        'import { createRequire as __vf_createRequire } from "node:module";',
+      );
+      assertStringIncludes(shim, '__vf_createRequire("/srv/app/package.json")');
+      assertStringIncludes(shim, "function __vf_native_require(id)");
+      assertStringIncludes(shim, "var require = function (id)");
     });
   });
 
@@ -463,6 +497,36 @@ describe("external-import-rewriter", () => {
       assertStringIncludes(out, "file:///opt/cli/node_modules/veryfront/esm/src/tool/index.js");
       assertStringIncludes(out, "/srv/app/node_modules/veryfront/esm/src/knowledge/index.js");
       assertEquals(out.includes(`"veryfront/knowledge"`), false);
+    });
+
+    it("still falls back when the running package throws an unprintable value", async () => {
+      // The warning converts what was thrown to text; a value that cannot be
+      // converted must not abort the fallback.
+      const runningPackage = {
+        packageUrl: new URL("file:///opt/cli/node_modules/veryfront/package.json"),
+        get exports(): Record<string, unknown> {
+          throw {
+            toString() {
+              throw new Error("unprintable");
+            },
+          };
+        },
+      };
+      const fs = createFakeFileSystem({
+        "/srv/app/node_modules/veryfront/package.json": JSON.stringify({
+          exports: { "./tool": { import: "./esm/src/tool/index.js" } },
+        }),
+      });
+
+      const out = await rewriteNodeExternalImports(
+        `import { toolRegistry } from "veryfront/tool";`,
+        "/srv/app",
+        fs,
+        new Map(),
+        { loadRunningPackage: () => Promise.resolve(runningPackage) },
+      );
+
+      assertStringIncludes(out, "/srv/app/node_modules/veryfront/esm/src/tool/index.js");
     });
 
     it("falls back to the project copy when no running package is discoverable", async () => {

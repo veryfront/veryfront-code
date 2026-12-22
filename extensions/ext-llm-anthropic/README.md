@@ -43,12 +43,13 @@ Automatic `max_tokens` defaults based on model family:
 
 | Model                        | Default max_tokens |
 | ---------------------------- | ------------------ |
+| Claude 5 (all models)        | 128,000            |
 | Claude Opus 4.8/4.7/4.6      | 128,000            |
 | Claude Sonnet 4.6            | 64,000             |
 | Claude Opus/Sonnet/Haiku 4.5 | 64,000             |
 | Claude Opus 4.1              | 32,000             |
 | Claude 3 Haiku               | 4,096              |
-| Unknown models               | 4,096              |
+| Unknown models               | 32,000 (no cap)    |
 
 Caller-provided `maxOutputTokens` is clamped at the model ceiling for known models.
 
@@ -115,6 +116,11 @@ Anthropic-native tools are supported via `type: "provider"` tool definitions:
 | `anthropic.web_fetch`                           | `web_fetch_20250910`      |
 
 Already-versioned IDs (e.g. `anthropic.code_execution_20250522`) pass through verbatim.
+
+`web_search` and `web_fetch` need your own `ANTHROPIC_API_KEY`.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](../../docs/guides/tools.md#web-search-and-web-fetch).
 
 ### MCP Servers
 

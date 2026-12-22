@@ -1,4 +1,4 @@
-import { decodeBrokerRunId } from "./broker-run-route.ts";
+import { resolveManagedAgentBrokerRoute } from "./managed-broker-route.ts";
 import {
   createVeryfrontServer,
   type NodeVeryfrontServiceServer,
@@ -34,6 +34,8 @@ export async function startNodeManagedAgentBroker(options: {
     agUi: ManagedNodeBrokerHandler;
     cancel: ManagedNodeBrokerHandler;
     resume: ManagedNodeBrokerHandler;
+    /** Trusted signed metadata verifier; omission refuses protocol probing. */
+    capabilities?: ManagedNodeBrokerHandler;
   };
 }): Promise<NodeVeryfrontServiceServer> {
   validateOptions(options);
@@ -47,14 +49,16 @@ export async function startNodeManagedAgentBroker(options: {
     void shutdown.catch(() => {});
     return shutdown;
   };
-  const handlers = Object.values(options.handlers);
+  const handlers = Object.values(options.handlers).filter(
+    (handler): handler is ManagedNodeBrokerHandler => handler !== undefined,
+  );
   const runtime = createVeryfrontServer({
     logger: options.logger,
     modules: [{
       name: "managed-agent-broker",
       async handle(request) {
         const url = new URL(request.url);
-        const route = resolveRoute(request.method, url.pathname);
+        const route = resolveManagedAgentBrokerRoute(request.method, url.pathname);
         if (route?.kind === "invalid") {
           return Response.json({ errorCode: "BROKER_INGRESS_TARGET_MISMATCH" }, { status: 400 });
         }
@@ -69,7 +73,11 @@ export async function startNodeManagedAgentBroker(options: {
         if (shuttingDown) {
           return Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
         }
-        return await options.handlers[route.kind].handle(request, {
+        const handler = options.handlers[route.kind];
+        if (!handler || (route.kind === "capabilities" && !await options.readiness())) {
+          return Response.json({ errorCode: "BROKER_UNAVAILABLE" }, { status: 503 });
+        }
+        return await handler.handle(request, {
           ...("runId" in route ? { runId: route.runId } : {}),
         });
       },
@@ -102,43 +110,10 @@ export async function startNodeManagedAgentBroker(options: {
   return server;
 }
 
-type RunRoute = { kind: "signedStream" | "cancel" | "resume"; runId: string };
-
-type Route =
-  | RunRoute
-  | { kind: "durableStart" | "agUi" | "liveness" | "ready" | "invalid" };
-
-function resolveRoute(method: string, pathname: string): Route | undefined {
-  if (method === "GET" && pathname === "/liveness") return { kind: "liveness" };
-  if (method === "GET" && pathname === "/readiness") return { kind: "ready" };
-  if (method === "POST" && pathname === "/api/runs") return { kind: "durableStart" };
-  if (method === "POST" && pathname === "/api/ag-ui") return { kind: "agUi" };
-  const signed = /^\/api\/control-plane\/runs\/([^/]+)\/stream$/u.exec(pathname);
-  if (method === "POST" && signed) return decodeRunRoute("signedStream", signed[1]!);
-  const resume = /^\/api\/runs\/([^/]+)\/resume$/u.exec(pathname);
-  if (method === "POST" && resume) return decodeRunRoute("resume", resume[1]!);
-  const controlResume = /^\/api\/control-plane\/runs\/([^/]+)\/resume$/u.exec(pathname);
-  if (method === "POST" && controlResume) {
-    return decodeRunRoute("resume", controlResume[1]!);
-  }
-  const cancel = /^\/api\/runs\/([^/]+)$/u.exec(pathname);
-  if (method === "DELETE" && cancel) return decodeRunRoute("cancel", cancel[1]!);
-  const controlCancel = /^\/api\/control-plane\/runs\/([^/]+)$/u.exec(pathname);
-  if (method === "DELETE" && controlCancel) {
-    return decodeRunRoute("cancel", controlCancel[1]!);
-  }
-  return undefined;
-}
-
-function decodeRunRoute(kind: RunRoute["kind"], value: string): Route {
-  const runId = decodeBrokerRunId(value);
-  return runId === null ? { kind: "invalid" } : { kind, runId };
-}
-
 function validateOptions(options: {
   broker: ManagedNodeBrokerPool;
   readiness: unknown;
-  handlers: Record<string, ManagedNodeBrokerHandler>;
+  handlers: Record<string, ManagedNodeBrokerHandler | undefined>;
 }): void {
   if (
     !options.broker || typeof options.broker.shutdown !== "function" ||
@@ -150,4 +125,8 @@ function validateOptions(options: {
       throw new TypeError("Managed broker route configuration is incomplete");
     }
   }
+  if (
+    options.handlers.capabilities !== undefined &&
+    typeof options.handlers.capabilities.handle !== "function"
+  ) throw new TypeError("Managed broker capability verifier is invalid");
 }

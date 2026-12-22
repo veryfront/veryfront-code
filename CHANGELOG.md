@@ -6,6 +6,270 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: an app can resolve its agent instead of naming an id
+
+`createAgUiHandler()` without an agent id now resolves the agent the project
+exposes: the only agent in `agents/`, the one the request names, or — for a
+project that grew a second agent — the first in `agents/` order. An id the app
+no longer defines falls back the same way, so a stored conversation started
+before a rename keeps answering. An id the app deliberately hides
+(`listed: false`) is refused with 404, on the host and through an isolated
+project worker alike.
+
+`<Chat>` without an `agentId` now shows the identity of the agent the app
+exposes — its name, avatar and prompt suggestions — where before it showed
+none. It resolves that identity only when the app exposes exactly one agent,
+and the configured chat route confirms that identity through a bodiless agent
+check. It sends no resolved id with its requests. A custom route bound to a
+different agent, or a legacy route with no identity response, leaves implicit
+metadata unset. A chat in a project that
+exposes no agent now says so instead of offering a composer whose every
+submission answers 404.
+
+The new `useAppAgent()` hook returns the same resolved agent for everything
+around the chat, such as the tab title. The `ai-agent` starter uses it: its
+page, AG-UI route and title no longer repeat `"assistant"`, so an agent built
+with another id keeps a working published chat. An explicit `agentId`, or
+`createAgUiHandler("assistant")`, behaves as before.
+
+AG-UI requests may now carry an `agentId`. It is validated as an agent id —
+bounded in length, any non-blank value — rather than as a run-id token, so an
+agent such as `support.v2` is no longer refused with 400.
+
+### Changed: a request too large for the model is `REQUEST_TOO_LARGE`, not `RATE_LIMITED`
+
+OpenAI and OpenAI-compatible providers refuse one request that alone is over
+their per-minute token limit with a 429, the same status as a rate limit. A
+large attachment is the usual cause, and waiting never clears it. Veryfront
+reported it as `RATE_LIMITED` and kept sending the attachment inline on every
+turn. It is now the non-retryable `REQUEST_TOO_LARGE` error (status 413), whose
+message names the attachment as the likely cause. Uploaded attachments (those
+with an upload id) in the refused request are then sent only as their
+`<uploaded_files>` reference on later requests. Inline `data:` and URL-only
+attachments are still sent inline. If you match on
+`RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
+separately.
+
+### Fixed: `up` and `deploy` name an environment URL they cannot route to
+
+Run from a sandbox, a container or a CI runner, `veryfront up` and
+`veryfront deploy` waited the full readiness timeout and then reported
+`network error: connection refused` or `host unreachable`, followed by advice
+to check the project in Studio. The usual cause is the opposite: the
+environment host resolves to a reserved address (RFC 1918, carrier-grade NAT,
+link-local or IPv6 unique-local) that the network running the CLI has no route
+to, and sandbox egress commonly blocks those ranges outright. When the probe's
+connect attempt reports such a peer address, the failure now names it. A code
+that reports no route (`EHOSTUNREACH`, `ENETUNREACH`, a connect timeout) says
+to run from a network that can reach that address instead of sending you to
+Studio; a refusal or a reset, which a host with nothing listening produces just
+as well, adds the range as a possibility after the usual advice. A public peer
+address, a loopback address and any host name are left out of the message.
+
+This reads the peer address off the connect error, which the Node runtime
+provides: an `npm`- or `npx`-installed CLI. The compiled binary runs on Deno,
+whose `fetch` exposes no peer address, and there the message is unchanged.
+
+### Fixed: a chat whose agent does not exist says so
+
+`<Chat agentId="…">` rendered an empty thread with a working composer when no
+agent could answer it, so a visitor could type into a chat that could not
+reply. When agent metadata and the chat route both answer `404` with
+`{ "error": "Agent not found" }`, the chat now shows "This chat isn't
+available right now." with a disabled composer, offers no attach, edit or
+regenerate, and names the agent id in a console warning.
+
+To ask the chat route, `<Chat>` sends it one `POST` with the `x-agent-check`
+header and no body. `createAgUiHandler` answers that request before it reads a
+body or runs anything: `204` when the route has an agent, `404` when it has
+none. A route built from an inline `agent()` therefore keeps working without
+metadata. If you wrap the handler, pass this request through.
+`useAgentMetadata` reports the runtime's `404` as the `agent-not-found` error
+instead of the generic `network-error`.
+
+### Fixed: remote MCP tools whose annotations carry a title
+
+A remote MCP server may send a `title` inside a tool's `annotations`, as the
+MCP specification allows. Veryfront rejected the server's whole tool list for
+it, so an agent run with `veryfront dev` or `veryfront workflow run` could not
+call any Veryfront integration tool. The title is now accepted and annotation
+keys Veryfront does not know are ignored. A tool whose hints have the wrong
+type is left out of the list, and the server's other tools stay available.
+
+### Fixed: isolated API routes serve agents by id
+
+With `WORKER_ISOLATION_API=1`, a route such as `createAgUiHandler("assistant")`
+answered `404` because the project worker has no agent registry. The worker now
+hands the request to the host, which runs the project's agent and streams the
+response. Before you enable API isolation, check routes that pass
+`beforeStream`, `onComplete` or `runtimeRestrictions`, accept injected tools
+with a `sessionManager`, or build a `context` that is not plain data. An
+isolated route answers `501` (or `500` for such a `context`) for those.
+
+### Changed: API route builds run in workers with a per-project budget
+
+Veryfront now validates an API route's modules in a worker, so a large route no
+longer pauses other requests on the same server. Each project runs at most two
+route builds at a time, and each build has a 60-second budget. A build that
+exceeds its budget, or arrives when 32 builds of the same project are already
+queued, gets a `503` with `Retry-After`. A route that loaded before still loads
+the same way.
+
+### Changed: agents that omit a model use openai/gpt-5.4-mini
+
+An agent that sets no `model` now runs `openai/gpt-5.4-mini`. `"auto"` does the
+same when you use your own OpenAI key. Before, that default was
+`openai/gpt-5-nano`. OpenAI shuts `gpt-5-nano` down on December 11, 2026. Cost,
+latency, and output can differ from `gpt-5-nano`.
+
+To keep a specific model, set `model` on the agent. `model: "gpt-5-nano"` and
+`model: "openai/gpt-5-nano"` still name `openai/gpt-5-nano`. After the shutdown,
+OpenAI rejects that id.
+
+### Changed: the agent service refuses the run cancellation bearer outside the cancel route
+
+`createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is
+`projectless_run_cancellation` in `verifyJwt` or `authenticateRequest`. Both
+answer `UNAUTHENTICATED`. The run cancellation route still admits it, and
+`verifyRunCancellationToken` decides for the exact run. Session tokens and
+service-account tokens are unaffected.
+
+If you build your own route set, pass the route's request to
+`authenticateRequest` unchanged. A wrapper that builds a new `Request`, or that
+calls `verifyJwt` on the extracted token, answers 401 to this bearer on
+`DELETE /api/runs/:runId`.
+
+### Breaking: prompt-reference starters resolve to the prompt
+
+An agent starter that names a project prompt, `{ type: "prompt", id }`, now
+shows in `<Chat>` and `GET /api/agents`. The runtime serves it as
+`{ type: "prompt", id, title, prompt }`: `title` is the prompt's `mcp.title`,
+else its `description`, else the id, and `prompt` is the prompt's
+`suggestion`. The runtime never renders the prompt for a starter. A reference
+to a missing prompt, to a prompt with a required argument, or to a prompt
+without a `suggestion` is left out with a warning that names the agent and the
+prompt id. Before, the runtime served the bare reference and `<Chat>` did not
+show it.
+
+One malformed suggestion entry no longer drops every suggestion the agent has.
+The runtime leaves out only that entry.
+
+A configured starter that sets both an `id` and inline `title` and `prompt`,
+`{ type: "prompt", id, title, prompt }`, is malformed and left out. That shape
+is only what the runtime serves for a resolved reference. Configure either the
+reference or the inline text. The warning for a left-out reference is logged
+once per agent, and again only if the reason changes.
+
+`getRuntimeAgentPublicMetadata` from `veryfront/channels/control-plane` now
+returns a `Promise`. Await it, and call it inside the request's project context
+after project discovery, so the reference resolves against that project's
+prompts.
+
+### Breaking: refused integration calls in workflow tool steps throw
+
+`runRemoteIntegrationTool` called with a workflow tool step's context now
+throws when the call does not return a result: the API refuses it, the
+integration answers with a tool error, the call fails after it was sent, or no
+Veryfront API token is available. The message names the integration, the tool,
+and a reason built only from the HTTP status or a validated error slug, for
+example `Salesforce refused list_cases for this workflow run: the API answered
+403`, so the step and the run fail. The slug comes from the API's own error
+response or a tool error's validated `_meta.condition`, never from the
+provider's tool error content. Provider and API error text is never put in
+the message, because it is stored in run state. When the integration is not connected, the message says to
+connect it in Veryfront Studio; the single-use connect URL is never put in the
+error. A refused call is never retried by the step retry policy, because the
+request was already sent and the tool may have run. The error's `status` is the
+API's HTTP status, or a tool error's validated `_meta.condition` status, when
+that status is not transient (408, 425, 429, 500, 502, 503, 504); otherwise it
+is 401 for a connect refusal and 422 for any other, and the message of a
+transient HTTP failure names the status. A call that fails after it was sent
+(for example a reset connection or a broken response, or the step timing out
+while it waits) gets status 422. A call
+that fails before it is sent (for example a DNS failure) throws its original
+error, so the step retry policy may retry it. When the token is missing, the
+message names the credential that owns the call: the run's project credential,
+the request that started the run, or `VERYFRONT_API_KEY` and `veryfront login`
+for a local run. To retry
+such a call, set the step's
+`retry.retryIf`. Before, the call returned
+an error object and the run completed with nothing done. Agent tool calls still
+return the error object. A local
+`veryfront workflow run` now authenticates these calls with
+`VERYFRONT_API_KEY` or the `veryfront login` token.
+
+### Added: attachment budgets with explicit omissions
+
+`planFileParts` from `veryfront/llm` applies per-file, total, and count byte
+budgets to local files in input order without throwing for file data. It returns
+the file parts to send, each omitted file with a reason (`invalid_metadata`,
+`invalid_content`, `over_file_limit`, `over_count_limit`, or
+`over_total_budget`), and `complete`. A PDF (by `application/pdf` MIME type or
+`.pdf` filename) without a `%PDF-` header is omitted as `invalid_content`. A path or padded filename
+is omitted as `invalid_metadata`, and omitted entries report only a base name. Budgets count raw bytes and do
+not infer page or context limits.
+
+### Breaking: unsupported file parts fail before inference
+
+File parts that a provider transport cannot send now throw a `TypeError` that
+names the file and MIME type, before any provider request. Before, they were
+dropped silently and the model answered without the file. This affects
+non-image files on Chat Completions transports, non-image and non-PDF files on
+Anthropic, remote non-image URLs on Google, document URLs that are not
+`http` or `https` on OpenAI Responses and Anthropic, and image URLs that are not
+`data:`, `http`, or `https` on every provider. Audio and video files on
+OpenAI Responses fail the same way. An inline `data:` part must be
+`data:<mime>[;<param>=<value>];base64,<payload>` with the part's MIME type, or
+it fails before inference on every provider. MIME types compare
+case-insensitively, and `image/jpg` matches `image/jpeg`. Errors show an invalid
+MIME type as `invalid media type`. Inline files on OpenAI Responses must be a
+PDF, text, code, JSON, XML, or office document, and inline files on Google must
+be an image, audio, video, PDF, text, code, JSON, or XML file. Other inline
+types, such as `application/zip`, fail before inference.
+
+OpenAI Responses requests carry only the base name of a file part's filename,
+so a stored or hand-built part with a local path does not send that path. A
+filename without an extension gets one from the MIME type.
+
+Chat and agent message preparation keeps inline `data:` file parts in user
+messages for the provider instead of rewriting unsupported types into
+`<uploaded_files>` text that carried the whole data URL. It normalizes their MIME
+type as before, for example a `.ts` file to `text/plain`, and rewrites a base64
+data URL to match. Inline files in other roles, which runtimes do not send, are
+annotated without their data URL. Uploaded `https` files are annotated as before.
+
+OpenAI and Veryfront Cloud OpenAI models on the default `auto` transport now
+send a request that carries a non-image file to the Responses API, as they
+already did for hosted tools, so those requests keep working. Mistral and
+custom OpenAI-compatible base URLs do not move a request to Responses for a
+file, so Chat Completions rejects it. This includes an `OpenAIProvider` model
+created directly with a `baseURL` that is not on `api.openai.com`, such as a
+proxy or gateway. Reasoning models and hosted tools still use Responses there.
+OpenAI Responses sends inline `data:` files as `file_data`, Anthropic sends PDFs as `document` blocks, and Google sends inline
+files as `inlineData`. Use `fileFromBytes` from `veryfront/llm` to build inline
+file parts from local bytes.
+
+The check applies to every message in the prompt, including stored chat
+history. A conversation that already holds a document attachment now fails on a
+transport that cannot read it, instead of continuing without the file. To
+recover, set `openAITransport: "responses"` for an OpenAI model pinned to Chat
+Completions or served by a compatible server that implements Responses, switch to a document-capable provider, or remove the file parts
+from the history before the next turn.
+
+### Changed: managed knowledge embeddings use the registered Gemini model
+
+Managed knowledge indexing defaults to `google/gemini-embedding-001` with 3072
+dimensions. Retrieval carries the query model identity so compatible API ranking
+keeps embeddings from different models separate. Deploy with the matching API
+model policy and query isolation changes.
+
+### Fixed: native push preserves referenced OKF assets
+
+`veryfront push` includes text assets explicitly referenced by OKF frontmatter,
+including SQL, Python, CSV, notebooks and extensionless executors. Push and pull
+share bundle-root reference rules. Ignore rules and path safety still apply;
+unreferenced files with unsupported extensions remain outside sync.
+
 ### Changed: PurgeCSS uses a verified in-memory distribution and patched parser
 
 The CSS purging extension now uses PurgeCSS 8's in-memory algorithm with exact
@@ -626,7 +890,7 @@ Operational error strings and approval request messages remain visible. Do not
 place secrets, tokens, customer payloads, or private model output in those
 developer-authored fields.
 
-See [Workflows: loops, blob storage, React hooks](./docs/guides/workflows-advanced.md#understand-run-summaries)
+See [Workflows: loops, blob storage, React hooks](./docs/guides/workflow-ui.md#understand-run-summaries)
 for the exact summary shape and authorization guidance.
 
 ### Breaking: `veryfront dev` enforces CSRF

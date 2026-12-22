@@ -66,6 +66,8 @@ const TEXT_FALLBACK_FILENAMES = new Set([
   "changelog",
 ]);
 
+export const KNOWLEDGE_OUTPUT_CLAIM_DIRECTORY = ".veryfront/knowledge-output-claims";
+
 const IGNORED_DIRECTORY_NAMES = new Set([
   ".git",
   ".hg",
@@ -110,6 +112,13 @@ function findIgnoredDirectory(segments: string[]): string | null {
   return null;
 }
 
+/** Existing authored companion formats must remain visible to ordinary pull. */
+export function isTextKnowledgeCompanionPath(path: string): boolean {
+  const extension = extname(path).toLowerCase();
+  return !extension || TEXT_FALLBACK_EXTENSIONS.has(extension) ||
+    [".csv", ".tsv", ".html", ".htm", ".txt", ".json", ".md", ".mdx", ".ipynb"].includes(extension);
+}
+
 function isSupportedKnowledgeFile(path: string): boolean {
   const extension = extname(path).toLowerCase();
   if (
@@ -127,6 +136,17 @@ function classifyCommonKnowledgePath(
   allowHidden = false,
 ): KnowledgeIngestSourceDecision | null {
   const segments = normalizePathSegments(path);
+  if (
+    segments.some((segment, index) =>
+      segment === ".veryfront" && segments[index + 1] === "knowledge-output-claims"
+    )
+  ) {
+    return {
+      kind: "skip",
+      reason: "ignored_directory",
+      message: `Ignored directory skipped: ${KNOWLEDGE_OUTPUT_CLAIM_DIRECTORY}`,
+    };
+  }
   const hiddenSegment = findHiddenSegment(segments);
   if (!allowHidden && hiddenSegment != null) {
     return {

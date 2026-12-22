@@ -1,3 +1,31 @@
+import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import type { BoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { projectToolChannelAdmission } from "./project-tool-channel-admission.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import {
+  createProjectToolApprovalReceiver,
+  handleProjectToolApproval,
+  hasProjectToolApprovalRequest,
+  PROJECT_TOOL_APPROVAL_DECISION,
+  PROJECT_TOOL_APPROVAL_REQUEST,
+  warmProjectToolApprovalSchemas,
+} from "./project-tool-approval.ts";
+import {
+  createProjectPersonActionReceiver,
+  handleProjectPersonAction,
+  hasProjectPersonActionRequest,
+  type HostedPersonAction,
+  markProjectPersonActionRequest,
+  parseProjectPersonActionDeclarations,
+  PROJECT_PERSON_ACTION_DECLARATIONS,
+  PROJECT_PERSON_ACTION_REQUEST,
+  PROJECT_PERSON_ACTION_RESULT,
+  warmProjectPersonActionSchemas,
+} from "./project-person-action.ts";
+import {
+  type ActsForPersonCapability,
+  snapshotActsForPerson,
+} from "#veryfront/tool/acts-for-person.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -5,6 +33,7 @@ import {
   filterPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
+  slicePrivateArray,
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
 import {
@@ -51,6 +80,9 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const hasOwn = Object.hasOwn;
 const nativeSetHas = Set.prototype.has;
 
+/** Captured before project code runs. */
+const objectHasOwn = Object.hasOwn;
+
 export interface ExecutorProjectToolSource extends RemoteToolSource {
   readonly aliases: readonly { readonly name: string; readonly shortName: string }[];
   /** Validated alias frame bytes reserved by each combined metadata boundary. */
@@ -63,6 +95,8 @@ export interface ExecutorProjectToolContext {
   projectId: string | null;
   userId?: string;
   projectSlug?: string;
+  /** Canonical branch scope captured from the trusted execution grant. */
+  branch?: string | null;
   execution: { kind: "canonical"; runId: string } | { kind: "ephemeral" };
 }
 
@@ -72,13 +106,16 @@ const getContextSchema = defineSchema((v) =>
     projectId: getExecutorToolIdSchema().nullable(),
     userId: getExecutorToolIdSchema().optional(),
     projectSlug: getExecutorToolIdSchema().optional(),
+    branch: getExecutorToolIdSchema().nullable().optional(),
     execution: v.discriminatedUnion("kind", [
       v.object({ kind: v.literal("canonical"), runId: getExecutorToolIdSchema() }).strict(),
       v.object({ kind: v.literal("ephemeral") }).strict(),
     ]),
   }).strict().refine(
-    (context) => context.projectId !== null || context.projectSlug === undefined,
-    "Projectless tool context cannot include a project slug",
+    (context) =>
+      context.projectId !== null ||
+      (context.projectSlug === undefined && context.branch == null),
+    "Projectless tool context cannot include project scope",
   )
 );
 
@@ -89,6 +126,7 @@ function captureContext(input: ExecutorProjectToolContext) {
     ...(context.projectId === null ? {} : { projectId: context.projectId }),
     ...(context.userId === undefined ? {} : { userId: context.userId }),
     ...(context.projectSlug === undefined ? {} : { projectSlug: context.projectSlug }),
+    ...(context.branch === undefined ? {} : { branch: context.branch }),
     runIdBindsToolAuthorization: context.execution.kind === "canonical",
     ...(context.execution.kind === "canonical" ? { runId: context.execution.runId } : {}),
   });
@@ -103,10 +141,26 @@ const getAliasesSchema = defineSchema((v) =>
   }).strict()
 );
 
+/** A tool's own validated declaration, or undefined when it declares none or an invalid one. */
+function readActsForPerson(
+  registered: Tool,
+  name: string,
+): readonly ActsForPersonCapability[] | undefined {
+  if (!objectHasOwn(registered, "actsForPerson")) return undefined;
+  try {
+    const declared = snapshotActsForPerson(registered.actsForPerson, name);
+    return declared && declared.length > 0 ? declared : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Materialize project-tool protocol schemas before project code can run. */
 export function warmExecutorProjectToolSchemas(): void {
   getContextSchema();
   getAliasesSchema();
+  warmProjectToolApprovalSchemas();
+  warmProjectPersonActionSchemas();
 }
 
 export interface ExecutorProjectToolOperationsOptions {
@@ -128,6 +182,8 @@ export interface ExecutorProjectToolSourceOptions {
   allowedToolNames: ReadonlySet<string>;
   assertActive(): void;
   limits?: Partial<ExecutorToolLimits>;
+  /** Host-only: runs a person action a tool declared. Present only for a bound publication run. */
+  personActions?: HostedPersonAction;
 }
 
 function captureNames(names: ReadonlySet<string>, limits: ExecutorToolLimits): Set<string> {
@@ -149,6 +205,51 @@ function callField<K extends keyof ToolExecutionContext>(
   if (!descriptor) return undefined;
   if (!hasOwn(descriptor, "value")) throw new TypeError("Invalid project tool call context");
   return descriptor.value;
+}
+
+/** A metadata operation the host may read once, on this invocation's own binding. */
+function describeOnce(
+  scope: {
+    binding: ExecutorBinding;
+    signal: AbortSignal;
+    assertActive(): void;
+  },
+  unavailable: string,
+  describe: () => BoundedJsonValue,
+): ExecutorOperation {
+  let described = false;
+  return {
+    mode: "unary",
+    handle(value, context) {
+      parseExecutorToolData(getExecutorToolEmptySchema(), value);
+      scope.assertActive();
+      scope.signal.throwIfAborted();
+      context.signal.throwIfAborted();
+      const { binding } = scope;
+      if (
+        described || context.deadline <= Date.now() ||
+        binding.allocationId !== context.binding.allocationId ||
+        binding.invocationId !== context.binding.invocationId ||
+        binding.generation !== context.binding.generation
+      ) {
+        throw new TypeError(unavailable);
+      }
+      described = true;
+      return describe();
+    },
+  };
+}
+
+/** The tool's `actsForPerson` declaration, recorded for the host when there is one. */
+function recordActsForPerson(
+  declarations: { name: string; capabilities: string[] }[],
+  registered: Tool,
+  name: string,
+): { actsForPerson?: readonly ActsForPersonCapability[] } {
+  const actsForPerson = readActsForPerson(registered, name);
+  if (!actsForPerson) return {};
+  pushPrivateArray(declarations, { name, capabilities: slicePrivateArray(actsForPerson) });
+  return { actsForPerson };
 }
 
 /** Install only project-tool operations. Construction receives no private host capabilities. */
@@ -173,6 +274,14 @@ export function createExecutorProjectToolOperations(
   }
   const fixed = captureContext(options.context);
   const limits = executorToolLimits(options.limits);
+  const approvalReceiver = createProjectToolApprovalReceiver(
+    options.scope,
+    limits.maxArgumentBytes,
+  );
+  const personActionReceiver = createProjectPersonActionReceiver(
+    options.scope,
+    limits.maxArgumentBytes,
+  );
   const allowed = captureNames(options.allowedToolNames, limits);
   const tools = copyPrivateMap(options.tools, limits.maxTotalTools);
   if (tools.size > limits.maxTotalTools) {
@@ -181,8 +290,10 @@ export function createExecutorProjectToolOperations(
   const catalog = createPrivateMap<string, {
     definition: ReturnType<typeof toolToProviderDefinition>;
     execute: Tool["execute"];
+    actsForPerson?: readonly ActsForPersonCapability[];
   }>();
   const aliases: { name: string; shortName: string }[] = [];
+  const declarations: { name: string; capabilities: string[] }[] = [];
   for (const [name, registered] of tools) {
     if (
       !allowed.has(name) || isSkillInfrastructureToolId(name) || isRuntimeLocalTool(registered) ||
@@ -232,11 +343,18 @@ export function createExecutorProjectToolOperations(
         release.resolve();
       }
     };
+    // The project runs the tool's own approval; the definition publishes it so the host knows the tool is gated.
+    const ownApproval = objectHasOwn(registered, "approval") ? registered.approval : undefined;
     const definition = executorToolDefinition({
       ...toolToProviderDefinition(registered),
       name,
+      ...(ownApproval ? { approval: describeToolApproval(ownApproval) } : {}),
     }, limits);
-    catalog.set(name, { definition, execute });
+    catalog.set(name, {
+      definition,
+      execute,
+      ...recordActsForPerson(declarations, registered, name),
+    });
     if (registered.ownerAgentId === fixed.agentId && registered.shortName !== undefined) {
       pushPrivateArray(aliases, {
         name,
@@ -258,14 +376,28 @@ export function createExecutorProjectToolOperations(
       if (!selected || !context?.toolCallId) {
         throw new TypeError("Project tool call is not allowed");
       }
-      return await selected.execute(args, {
-        ...fixed,
-        ...captureExecutorProjectCallContext(context),
-        toolCallId: context.toolCallId,
-        ...(context.progressToken === undefined ? {} : { progressToken: context.progressToken }),
-        abortSignal: context.abortSignal,
-        publishDataEvent: context.publishDataEvent,
-      });
+      const approval = hasProjectToolApprovalRequest(context)
+        ? approvalReceiver.forCall(name, context)
+        : undefined;
+      // Only a call the host opened person actions for, and only for a tool that declared them.
+      const person = hasProjectPersonActionRequest(context)
+        ? personActionReceiver.forCall(name, context, selected.actsForPerson)
+        : undefined;
+      try {
+        return await selected.execute(args, {
+          ...fixed,
+          ...captureExecutorProjectCallContext(context),
+          toolCallId: context.toolCallId,
+          ...(context.progressToken === undefined ? {} : { progressToken: context.progressToken }),
+          ...(approval ? { requestToolApproval: approval.gate } : {}),
+          ...(person ? { asPerson: person.client } : {}),
+          abortSignal: context.abortSignal,
+          publishDataEvent: context.publishDataEvent,
+        });
+      } finally {
+        approval?.close();
+        person?.close();
+      }
     },
   };
   const sources = createPrivateMap<string, ExecutorToolCapability>();
@@ -274,6 +406,8 @@ export function createExecutorProjectToolOperations(
     allowedToolNames: createPrivateSet(catalog.keys()),
     context: fixed,
     projectContext: "skill",
+    toolApproval: true,
+    personActions: true,
   });
   const operations = copyPrivateMap(createExecutorToolBroker({
     scope: options.scope,
@@ -286,27 +420,55 @@ export function createExecutorProjectToolOperations(
   const signal = options.scope.signal;
   const assertScope = options.scope.assertActive;
   const assertActive = () => apply(assertScope, options.scope, []);
-  let described = false;
-  operations.set(TOOL_ALIASES_OPERATION, {
-    mode: "unary",
-    handle(value, context) {
-      parseExecutorToolData(getExecutorToolEmptySchema(), value);
-      assertActive();
-      signal.throwIfAborted();
-      context.signal.throwIfAborted();
-      if (
-        described || context.deadline <= Date.now() ||
-        binding.allocationId !== context.binding.allocationId ||
-        binding.invocationId !== context.binding.invocationId ||
-        binding.generation !== context.binding.generation
-      ) {
-        throw new TypeError("Project tool metadata is unavailable");
-      }
-      described = true;
-      return parseExecutorToolData(getAliasesSchema(), { agentId: fixed.agentId, aliases });
-    },
-  });
+  const scope = { binding, signal, assertActive };
+  operations.set(
+    TOOL_ALIASES_OPERATION,
+    describeOnce(
+      scope,
+      "Project tool metadata is unavailable",
+      () => parseExecutorToolData(getAliasesSchema(), { agentId: fixed.agentId, aliases }),
+    ),
+  );
+  // A separate operation, so a host or executor one version apart never sees an unknown field.
+  operations.set(
+    PROJECT_PERSON_ACTION_DECLARATIONS,
+    describeOnce(
+      scope,
+      "Project person action declarations are unavailable",
+      () => parseProjectPersonActionDeclarations({ tools: declarations }),
+    ),
+  );
+  operations.set(PROJECT_TOOL_APPROVAL_DECISION, approvalReceiver.operation);
+  operations.set(PROJECT_TOOL_APPROVAL_REQUEST, approvalReceiver.requestOperation);
+  operations.set(PROJECT_PERSON_ACTION_REQUEST, personActionReceiver.requestOperation);
+  operations.set(PROJECT_PERSON_ACTION_RESULT, personActionReceiver.resultOperation);
   return operations;
+}
+
+/** What each project tool declared in `actsForPerson`, keyed by tool, as the executor reports it. */
+async function readDeclarations(
+  channel: ExecutorChannel,
+  catalog: ReadonlyMap<string, unknown>,
+  signal: AbortSignal,
+): Promise<Map<string, Set<string>>> {
+  let reported: unknown;
+  try {
+    reported = await channel.request(PROJECT_PERSON_ACTION_DECLARATIONS, {}, { signal });
+  } catch {
+    // An executor without person actions has no such operation: its tools get no asPerson.
+    signal.throwIfAborted();
+    reported = { tools: [] };
+  }
+  const declared = createPrivateMap<string, Set<string>>();
+  const declarations = parseProjectPersonActionDeclarations(reported).tools;
+  for (let index = 0; index < declarations.length; index++) {
+    const entry = declarations[index]!;
+    if (declared.has(entry.name) || !catalog.has(entry.name)) {
+      throw new TypeError("Invalid project person action declarations");
+    }
+    declared.set(entry.name, createPrivateSet(entry.capabilities));
+  }
+  return declared;
 }
 
 /** Trusted peer adapter. Peer metadata never enlarges the invocation's tool grant. */
@@ -317,6 +479,8 @@ export async function createExecutorProjectToolSource(
   const limits = executorToolLimits(options.limits);
   const allowed = captureNames(options.allowedToolNames, limits);
   const { channel, signal, assertActive } = options;
+  const personActions = options.personActions;
+  const admission = projectToolChannelAdmission(channel);
   const check = () => {
     assertActive();
     signal.throwIfAborted();
@@ -332,6 +496,7 @@ export async function createExecutorProjectToolSource(
         "runIdBindsToolAuthorization",
         "userId",
         "projectSlug",
+        "branch",
       ] as const
     ) {
       const requested = callField(context, key);
@@ -406,6 +571,12 @@ export async function createExecutorProjectToolSource(
     }
     aliases.set(entry.shortName, entry.name);
   }
+  // What each tool declared, recorded before any call. The API checks the release's own record.
+  // Read only by a host that can act for the person, on a channel with room for the handshake.
+  const declared = options.personActions && admission.supportsPersonActions
+    ? await readDeclarations(channel, catalog, signal)
+    : createPrivateMap<string, Set<string>>();
+  check();
   return freeze({
     id: EXECUTOR_PROJECT_TOOL_SOURCE_ID,
     aliasMetadataBytes,
@@ -435,9 +606,63 @@ export async function createExecutorProjectToolSource(
         toolCallId: call.toolCallId,
         ...(call.progressToken === undefined ? {} : { progressToken: call.progressToken }),
       });
-      const result = await remote.executeTool(name, args, call);
-      check();
-      return result;
+      const gate = callField(context, "requestToolApproval");
+      if (gate && !admission.supportsApproval) {
+        throw new TypeError("Project channel cannot carry approval control");
+      }
+      const toolDeclared = declared.get(name);
+      const act = personActions && toolDeclared ? personActions : undefined;
+      const sentChanges = createPrivateSet<string>();
+      const callSignal = joinPrivateAbortSignals(
+        signal,
+        call.abortSignal
+          ? joinPrivateAbortSignals(call.abortSignal, channel.signal)
+          : channel.signal,
+      );
+      const release = await admission.acquire(callSignal);
+      try {
+        check();
+        callSignal.throwIfAborted();
+        const publisher = call.publishDataEvent;
+        const remoteContext: ToolExecutionContext = {
+          ...call,
+          abortSignal: callSignal,
+          ...(gate ? { requestToolApproval: gate } : {}),
+          publishDataEvent: async (event) => {
+            check();
+            if (
+              await handleProjectPersonAction(event, {
+                channel,
+                toolName: name,
+                toolCallId: call.toolCallId,
+                declared: toolDeclared,
+                act,
+                sentChanges,
+                signal: callSignal,
+              })
+            ) return;
+            if (
+              await handleProjectToolApproval(event, {
+                channel,
+                toolName: name,
+                toolCallId: call.toolCallId,
+                gate,
+                ...(publisher ? { publishDataEvent: publisher } : {}),
+                signal: callSignal,
+                maxArgumentBytes: limits.maxArgumentBytes,
+              })
+            ) return;
+            await publisher?.(event);
+            check();
+          },
+        };
+        if (act) markProjectPersonActionRequest(remoteContext);
+        const result = await remote.executeTool(name, args, remoteContext);
+        check();
+        return result;
+      } finally {
+        release();
+      }
     },
   });
 }

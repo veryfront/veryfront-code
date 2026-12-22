@@ -23,8 +23,10 @@ import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl, relative } from "veryfront/platform/path";
 import { createApiClient } from "../config.ts";
-import { writeProjectLink } from "../project-link.ts";
+import { readProjectLink, writeProjectLink } from "../project-link.ts";
+import { unlinkedProjectMessage } from "../project-resolution.ts";
 import {
+  clearPushReceipt,
   computeSourceDigest,
   resolveGitSource,
   writePushReceipt,
@@ -40,6 +42,7 @@ import {
 import {
   assertProjectOwnership,
   createDeployProject,
+  DEFAULT_RELEASE_ASSET_MANIFEST_TIMEOUT_MS,
   type DeployEvent,
   type DeployProjectRequest,
   type DeployStepName,
@@ -52,6 +55,7 @@ import {
   waitForReleaseAssetManifest,
 } from "./deploy-project.ts";
 import {
+  APP_ROUTE_CONTENT,
   commitProject,
   CONTROL_PLANE,
   createPushedProject,
@@ -289,6 +293,112 @@ describe("DeployProject", () => {
     });
   });
 
+  describe("in a folder with no linked project", () => {
+    /** A folder whose only project reference is its own name, with no push receipt. */
+    async function withUnlinkedFolder(run: (projectDir: string) => Promise<void>) {
+      await withDeployEnv(() =>
+        withTempDir(async (projectDir) => {
+          await Deno.mkdir(`${projectDir}/app`, { recursive: true });
+          await Deno.writeTextFile(
+            `${projectDir}/veryfront.json`,
+            JSON.stringify({ apiUrl: CONTROL_PLANE }) + "\n",
+          );
+          await Deno.writeTextFile(`${projectDir}/app/page.tsx`, APP_ROUTE_CONTENT);
+          await run(projectDir);
+        })
+      );
+    }
+
+    it("refuses the folder name when no one settled it", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        const error = await expectDeployError(() => executeApply(projectDir, controlPlane));
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "invalid-argument");
+        assertEquals(error.detail, unlinkedProjectMessage("deploy"));
+        assertEquals((error.context as { declined?: boolean }).declined, false);
+        assertEquals(controlPlane.projectLookups, []);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("reports a declined folder name as declined", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        controlPlane.getProjectError = Object.assign(new Error("API request failed: 404"), {
+          status: 404,
+        });
+        const error = await expectDeployError(() =>
+          executeApply(projectDir, controlPlane, undefined, {
+            inferredProject: () => Promise.resolve(false),
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "invalid-argument");
+        assertEquals((error.context as { declined?: boolean }).declined, true);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("classifies a confirmed folder name another project holds as project-slug-taken", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        controlPlane.getProjectError = Object.assign(new Error("API request failed: 404"), {
+          status: 404,
+        });
+        const reservations: string[] = [];
+        const error = await expectDeployError(() =>
+          withFetchStub((input, init) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            if (request.method === "POST") {
+              reservations.push(new URL(request.url).pathname);
+              return Response.json({ error: "slug taken" }, { status: 409 });
+            }
+            return new Response("ready");
+          }, () =>
+            createDeployment(controlPlane).execute({
+              projectDir,
+              environment: "production",
+              mode: "apply",
+              source: { kind: "already-pushed" },
+              inferredProject: () => Promise.resolve(true),
+            }))
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-slug-taken");
+        assertStringIncludes(error.detail ?? "", "is already in use.");
+        assertStringIncludes(error.detail ?? "", "then run veryfront deploy again.");
+        assertEquals(reservations.length, 1);
+        assertEquals(controlPlane.createdReleases, []);
+      });
+    });
+
+    it("plans the project a caller settled on a dry run, and pushes with it", async () => {
+      await withUnlinkedFolder(async (projectDir) => {
+        const controlPlane = new InMemoryDeployControlPlane();
+        const outcome = await createDeployProject({
+          controlPlaneFactory: () => controlPlane,
+        }).execute({
+          projectDir,
+          environment: "production",
+          mode: "dry-run",
+          source: { kind: "ensure-pushed" },
+          inferredProject: "create",
+        });
+
+        assertEquals(outcome.kind, "dry-run");
+        assertEquals(controlPlane.createdReleases, []);
+        assertEquals(controlPlane.createdDeployments, []);
+        const linkExists = await Deno.stat(`${projectDir}/.veryfront/project.json`)
+          .then(() => true, () => false);
+        assertEquals(linkExists, false);
+      });
+    });
+  });
+
   it("returns a dry-run plan without release or deployment mutation", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createPushedProject();
@@ -451,7 +561,7 @@ describe("DeployProject", () => {
 
   describe("managed Preview environment", () => {
     // Preview renders the latest push to main and the API refuses deployments
-    // to it (veryfront/veryfront-issue-inbox#1442).
+    // to it.
     it("refuses a Preview deployment before pushing, releasing, or deploying", async () => {
       await withDeployEnv(async () => {
         const { projectDir } = await createPushedProject();
@@ -753,6 +863,81 @@ describe("DeployProject", () => {
     });
   });
 
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // up and push write veryfront.json's projectSlug together with the link.
+    // The lookup still uses the link's id, so its 404 is the stale link's.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: "11111111-2222-4333-8444-555555555555",
+        projectSlug: "other-account-project",
+      });
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.json`,
+        JSON.stringify({ apiUrl: CONTROL_PLANE, projectSlug: "other-account-project" }),
+      );
+      const controlPlane = new InMemoryDeployControlPlane();
+      const notFound = new Error("API request failed: 404 Not Found") as Error & {
+        status: number;
+      };
+      notFound.status = 404;
+      controlPlane.getProjectError = notFound;
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "dry-run",
+            source: { kind: "already-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
+  it("refuses the first push to a project the directory was relinked to", async () => {
+    // With no receipt the first push writes the branch outright. A link that
+    // veryfront link marked requiresPush names a project with source of its
+    // own, so that push must go through veryfront push instead.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createUnlinkedPushedProject();
+      await clearPushReceipt(projectDir);
+      await writeProjectLink(projectDir, {
+        controlPlane: CONTROL_PLANE,
+        projectId: PROJECT_ID,
+        projectSlug: PROJECT_SLUG,
+        requiresPush: true,
+      });
+      const controlPlane = new InMemoryDeployControlPlane();
+      try {
+        const error = await expectDeployError(() =>
+          createDeployment(controlPlane).execute({
+            projectDir,
+            environment: "production",
+            mode: "apply",
+            source: { kind: "ensure-pushed" },
+          })
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, DEPLOYMENT_ERROR.slug);
+        assertStringIncludes(error.detail ?? "", "veryfront push");
+        assertEquals(error.context, { projectId: PROJECT_ID, projectSlug: PROJECT_SLUG });
+        // Resolving the project rewrote the link and kept the mark.
+        assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  });
+
   it("does not blame the local link for a --project reference that 404s", async () => {
     // `--project <typo>` 404s against a directory whose link is correct.
     // project-link-stale's suggestion is to delete that link and let the next
@@ -793,7 +978,7 @@ describe("DeployProject", () => {
         // rest of this test passes against a fully classified error.
         assertStringIncludes(
           (error as Error).message,
-          "Check the project reference or remove it to let deploy create a project",
+          "Check the project reference, or remove it and run veryfront up to create a project",
         );
         assertEquals(
           (error as Error).message.includes(".veryfront/project.json"),
@@ -1363,6 +1548,50 @@ describe("DeployProject", () => {
     });
   });
 
+  it("passes --adopt-new-deps to the refresh push only when the caller opted in", async () => {
+    // The refresh push runs quiet, so it can never ask. Without the opt-in it
+    // must keep refusing a dependency the resolver added or moved; with it,
+    // the push is the one place that decides, so the flag has to arrive there.
+    for (const adoptNewDeps of [true, false]) {
+      await withDeployEnv(async () => {
+        const { projectDir } = await createPushedProject();
+        await Deno.writeTextFile(
+          `${projectDir}/app/page.tsx`,
+          "export default function Page() { return <main>Changed</main>; }\n",
+        );
+        const pushes: Array<Record<string, unknown>> = [];
+        try {
+          const error = await expectDeployError(() =>
+            createDeployProject({
+              controlPlaneFactory: () => new InMemoryDeployControlPlane(),
+              pushSource: (options = {}) => {
+                pushes.push({ ...options });
+                return Promise.reject(new Error("sentinel push stop"));
+              },
+            }).execute({
+              projectDir,
+              environment: "production",
+              mode: "apply",
+              source: {
+                kind: "ensure-pushed",
+                refreshStaleSource: true,
+                ...(adoptNewDeps ? { adoptNewDeps: true } : {}),
+              },
+            })
+          );
+
+          assertStringIncludes((error as Error).message, "sentinel push stop");
+          assertEquals(pushes.length, 1);
+          assertEquals(pushes[0]?.quiet, true);
+          assertEquals(pushes[0]?.force, false);
+          assertEquals(pushes[0]?.adoptNewDeps, adoptNewDeps);
+        } finally {
+          await Deno.remove(projectDir, { recursive: true });
+        }
+      });
+    }
+  });
+
   it("surfaces readiness failures for the discovered page route", async () => {
     await withDeployEnv(async () => {
       const { projectDir } = await createPushedProject();
@@ -1796,8 +2025,7 @@ describe("resolveBootstrapPush", () => {
     await withGitProject(async (projectDir) => {
       // The receipt targets this deploy but predates the commit on disk. A
       // caller that publishes what is on disk pushes that work instead of
-      // sending the operator to a separate veryfront push
-      // (veryfront/veryfront-issue-inbox#1470).
+      // sending the operator to a separate veryfront push.
       assertEquals(
         resolveBootstrapPush(
           { ...receipt, commitSha: "1".repeat(40), clean: true, localPaths: ["app.ts"] },
@@ -2664,6 +2892,294 @@ describe("environment URL readiness", () => {
     );
   });
 
+  it("keeps the cause of a probe whose fetch throws when readiness times out", async () => {
+    const probeFailure = (failure: () => unknown) =>
+      withMockFetch(
+        () => Promise.reject(failure()),
+        () =>
+          expectErrorMessage(
+            () =>
+              waitForEnvironmentReady({ ...hostedTarget, retry: "up" }, {
+                pollIntervalMs: 1,
+                timeoutMs: 2,
+              }),
+          ),
+      );
+    const withCode = (code: string, syscall?: string) =>
+      Object.assign(new Error(`${syscall ?? "connect"} ${code}`), { code, syscall });
+
+    // Node reports the transport failure on `cause` of a bare "fetch failed".
+    const dns = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("ENOTFOUND", "getaddrinfo") })
+    );
+    assertEquals(
+      dns,
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s (last response: network error: DNS lookup failed (TypeError ENOTFOUND)). Check the project in Studio and run veryfront up again.",
+    );
+
+    // Node wraps a dual-stack connect failure in an AggregateError.
+    const refused = await probeFailure(() =>
+      new TypeError("fetch failed", {
+        cause: new AggregateError([withCode("ECONNREFUSED"), withCode("ENETUNREACH")]),
+      })
+    );
+    assertStringIncludes(
+      refused ?? "",
+      "(last response: network error: connection refused (TypeError ECONNREFUSED))",
+    );
+
+    const tls = await probeFailure(() =>
+      new TypeError("fetch failed", { cause: withCode("UNABLE_TO_VERIFY_LEAF_SIGNATURE") })
+    );
+    assertStringIncludes(
+      tls ?? "",
+      "(last response: network error: TLS failure (TypeError UNABLE_TO_VERIFY_LEAF_SIGNATURE))",
+    );
+
+    // Deno reports the phase only in the message, and that message repeats the URL.
+    const denoDns = await probeFailure(() =>
+      new TypeError(
+        "error sending request for url (https://my-project.production.veryfront.com/): client error (Connect): dns error: failed to lookup address information",
+      )
+    );
+    assertStringIncludes(
+      denoDns ?? "",
+      "(last response: network error: DNS lookup failed (TypeError))",
+    );
+
+    const blocked = await probeFailure(() =>
+      Object.assign(new Error("Outbound network egress blocked for host: secret.internal"), {
+        name: "OutboundRequestBlockedError",
+      })
+    );
+    assertStringIncludes(
+      blocked ?? "",
+      "(last response: network error (OutboundRequestBlockedError))",
+    );
+    assertEquals((blocked ?? "").includes("secret.internal"), false, blocked);
+
+    const unknown = await probeFailure(() => "boom");
+    assertStringIncludes(unknown ?? "", "(last response: network error)");
+  });
+
+  it("keeps an earlier probe cause when the final attempt is cut off by the deadline", async () => {
+    using time = new FakeTime();
+    let attempts = 0;
+    const dnsFailure = () =>
+      new TypeError("fetch failed", {
+        cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
+      });
+    const pending = withMockFetch(
+      () => {
+        attempts++;
+        if (attempts === 1) return Promise.reject(dnsFailure());
+        time.tick(25);
+        return Promise.reject(new DOMException("The probe deadline expired", "TimeoutError"));
+      },
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 15, timeoutMs: 40 }),
+        ),
+    );
+
+    await time.tickAsync(0);
+    await time.tickAsync(15);
+    const error = await pending;
+    assertEquals(attempts, 2);
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: DNS lookup failed (TypeError ENOTFOUND))",
+    );
+  });
+
+  it("does not classify a probe failure by the slug in a Deno message URL", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError(
+            "error sending request for url (https://tls-handshake-demo.preview.veryfront.org/): client error (SendRequest): connection closed before message completed",
+          ),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: network error (TypeError))");
+  });
+
+  const connectFailure = (address: string, code: string) =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error(`connect ${code} ${address}:443`), {
+        code,
+        address,
+        port: 443,
+      }),
+    });
+  const probeConnectFailure = (
+    address: string,
+    code: string,
+    retry: "up" | "deploy" = "deploy",
+  ) =>
+    withMockFetch(
+      () => Promise.reject(connectFailure(address, code)),
+      () =>
+        expectErrorMessage(
+          () =>
+            waitForEnvironmentReady({ ...hostedTarget, retry }, {
+              pollIntervalMs: 1,
+              timeoutMs: 2,
+            }),
+        ),
+    );
+
+  it("names the reserved peer address and the network remedy when a probe found no route", async () => {
+    assertEquals(
+      await probeConnectFailure("10.0.0.5", "EHOSTUNREACH", "up"),
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s " +
+        "(last response: network error: host unreachable (TypeError EHOSTUNREACH)). " +
+        "The host resolves to a private address (10.0.0.5), which this network has no route to; " +
+        "sandboxes, containers and CI runners commonly block those ranges. Run veryfront up from " +
+        "a network that can reach that address.",
+    );
+
+    for (
+      const [address, kind] of [
+        ["172.16.9.9", "private"],
+        ["192.168.1.10", "private"],
+        ["100.100.0.1", "private"],
+        ["169.254.10.1", "link-local"],
+        ["fe80::1", "link-local"],
+        ["fe80::1%eth0", "link-local"],
+        ["fd00::5", "private"],
+        ["::ffff:10.0.0.4", "private"],
+      ] as const
+    ) {
+      assertStringIncludes(
+        await probeConnectFailure(address, "ENETUNREACH") ?? "",
+        `The host resolves to a ${kind} address (${address}), which this network has no route to`,
+      );
+    }
+  });
+
+  it("mentions a reserved address after the advice when the connection was refused", async () => {
+    // A refusal came back from somewhere: a host with nothing listening yet
+    // refuses the same way, so the range cannot overrule the usual advice.
+    assertEquals(
+      await probeConnectFailure("10.0.0.5", "ECONNREFUSED", "up"),
+      "Environment URL https://my-project.production.veryfront.com did not become ready within 1s " +
+        "(last response: network error: connection refused (TypeError ECONNREFUSED)). " +
+        "Check the project in Studio and run veryfront up again. The host also resolves to a " +
+        "private address (10.0.0.5): if this network blocks those ranges, as a sandbox, container " +
+        "or CI runner commonly does, run veryfront up from a network that can reach that address " +
+        "instead.",
+    );
+  });
+
+  it("says nothing about routing when the refused address is loopback", async () => {
+    for (const address of ["127.0.0.1", "::1"]) {
+      const error = await probeConnectFailure(address, "ECONNREFUSED");
+      assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+      assertEquals((error ?? "").includes(address), false, error);
+    }
+  });
+
+  it("keeps the deployment advice when the probe reached a public address", async () => {
+    for (const address of ["203.0.113.7", "2001:db8::1", "fd5::1"]) {
+      const error = await probeConnectFailure(address, "ECONNREFUSED");
+      assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+      assertEquals((error ?? "").includes(address), false, error);
+    }
+  });
+
+  it("reports the attempt whose address is reserved, with that attempt's code", async () => {
+    // Node lists one connect attempt per address family; only the reserved one
+    // can explain a blocked range, whichever came first.
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: new AggregateError([
+              connectFailure("2001:db8::1", "ECONNREFUSED"),
+              connectFailure("192.168.1.10", "EHOSTUNREACH"),
+            ]),
+          }),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "The host resolves to a private address (192.168.1.10), which this network has no route to",
+    );
+    assertEquals((error ?? "").includes("2001:db8::1"), false, error);
+  });
+
+  it("does not read a host name in the address field as an address", async () => {
+    const error = await withMockFetch(
+      () =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("connect EHOSTUNREACH"), {
+              code: "EHOSTUNREACH",
+              address: "fd-internal-host.example:9000",
+            }),
+          }),
+        ),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 2 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+    assertEquals((error ?? "").includes("fd-internal-host.example"), false, error);
+  });
+
+  it("drops the routing advice once the host answers", async () => {
+    let requests = 0;
+    const error = await withMockFetch(
+      () => {
+        if (requests++ === 0) {
+          return Promise.reject(connectFailure("10.0.0.5", "EHOSTUNREACH"));
+        }
+        return Promise.resolve(new Response("not ready", { status: 404 }));
+      },
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 30 }),
+        ),
+    );
+
+    assertStringIncludes(error ?? "", "(last response: HTTP 404)");
+    assertStringIncludes(error ?? "", "Check the deployment and run deploy again.");
+    assertEquals((error ?? "").includes("10.0.0.5"), false, error);
+  });
+
+  it("reports a probe that hangs until the deadline as a timeout", async () => {
+    const error = await withMockFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      () =>
+        expectErrorMessage(
+          () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 1, timeoutMs: 20 }),
+        ),
+    );
+
+    assertStringIncludes(
+      error ?? "",
+      "(last response: network error: no response before the deadline (TimeoutError))",
+    );
+  });
+
   it("tells an up caller to rerun up, not deploy, when readiness fails", async () => {
     const timeout = await withMockFetch(
       () => Promise.resolve(new Response("not ready", { status: 404 })),
@@ -3135,6 +3651,84 @@ describe("release asset manifest", () => {
     await time.tickAsync(50);
 
     await rejection;
+    assertEquals(reads, 3);
+  });
+
+  it("waits by default for a hosted build that takes longer than two minutes", async () => {
+    // A two-minute default reported a slow but successful build as timed out.
+    using time = new FakeTime();
+    const readyAtMs = 130_000;
+    const controlPlane = helperControlPlane({
+      getReleaseAssetManifest: () =>
+        Promise.resolve(time.now >= readyAtMs ? readyManifest() : { state: "building" }),
+    });
+
+    const pending = waitForReleaseAssetManifest(controlPlane, PROJECT_SLUG, "release-1", {
+      expectedRoutes: ["/"],
+      pollIntervalMs: 10_000,
+    });
+    for (let elapsed = 0; elapsed <= readyAtMs; elapsed += 10_000) {
+      await time.tickAsync(10_000);
+    }
+
+    const result = await pending;
+    assertEquals(result.state, "ready");
+    assertEquals(DEFAULT_RELEASE_ASSET_MANIFEST_TIMEOUT_MS >= 300_000, true);
+  });
+
+  it("distinguishes the polling deadline from a build failure", async () => {
+    using time = new FakeTime();
+    const controlPlane = helperControlPlane({
+      getReleaseAssetManifest: () => Promise.resolve({ state: "building" }),
+    });
+
+    const rejection = assertRejects(
+      () =>
+        waitForReleaseAssetManifest(controlPlane, PROJECT_SLUG, "release-1", {
+          ...polling,
+          timeoutMs: 250,
+        }),
+      Error,
+      "This timeout does not mean the build failed",
+    );
+    await time.tickAsync(0);
+    await time.tickAsync(100);
+    await time.tickAsync(100);
+    await time.tickAsync(50);
+
+    await rejection;
+  });
+
+  it("keeps the build outcome uncertain after manifest reads fail", async () => {
+    using time = new FakeTime();
+    let reads = 0;
+    const unavailable = Object.assign(new Error("service unavailable"), { status: 503 });
+    const controlPlane = helperControlPlane({
+      getReleaseAssetManifest: () => {
+        reads++;
+        return reads === 1 ? Promise.resolve({ state: "building" }) : Promise.reject(unavailable);
+      },
+    });
+
+    const rejection = assertRejects(
+      () =>
+        waitForReleaseAssetManifest(controlPlane, PROJECT_SLUG, "release-1", {
+          ...polling,
+          timeoutMs: 250,
+        }),
+      Error,
+      "This timeout does not mean the build failed",
+    );
+    await time.tickAsync(0);
+    await time.tickAsync(100);
+    await time.tickAsync(100);
+    await time.tickAsync(50);
+
+    const error = await rejection;
+    assertInstanceOf(error, Error);
+    assertEquals(error.message.includes("last state: building"), true);
+    assertEquals(error.message.includes("last control-plane failure: HTTP 503"), true);
+    assertEquals(error.message.includes("The build has not failed"), false);
     assertEquals(reads, 3);
   });
 

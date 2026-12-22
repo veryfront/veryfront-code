@@ -78,7 +78,10 @@ cookie unreadable to the already-open HTTP app. The default header is
 Cookie/header names and token lifetimes are
 bounded both in configuration and at the public helper boundary.
 State-changing requests are checked unless an exact, schema-validated exclusion
-applies.
+applies, or the request is a cookieless bearer request: it sends
+`Authorization: Bearer`, no `Cookie` header, and no `Sec-Fetch-Site` or
+`Origin` that marks it as cross-site or cross-origin. That request carries no
+ambient credential, so the route's own auth decides it.
 
 Use `csrfMutationHeaders` for a browser mutation that does not use a Veryfront
 client hook. The helper adds the default CSRF header for same-origin requests
@@ -355,6 +358,16 @@ transport configured for the same origin. Redirects remain rejected, and all
 other internal destinations remain blocked. Project environment overlays
 cannot add origins to this host-owned list.
 
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS` is the broader, host-wide exception.
+Its value is a comma-separated list of exact DNS hostnames. A listed hostname
+may resolve to a private address for every guarded host fetch, not only an
+origin-bound one, and for project-worker fetches and raw socket connections on
+any port. IP literals and `localhost` names are ignored. Subdomains, parent
+domains, and the trailing-dot form are not covered. Prefer the origin list above
+when one origin is enough. When the guard blocks a hostname because its DNS
+answer is private, the error names the variable to set: the origin list for an
+origin-bound transport, and this host list for any other fetch.
+
 The API transport permits exact operator-configured origins. CLI commands seal
 `VERYFRONT_API_URL` and `VERYFRONT_API_BASE_URL` before loading project config,
 excluding values copied from project `.env` files. Hosted runtimes and
@@ -367,7 +380,9 @@ existing policies.
 `VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS=1` is an operator-owned compatibility
 override. It disables the private-network destination check for these host
 fetches and must remain unset in a shared runtime. Project environment overlays
-cannot enable it. URL scheme, URL-credential, redirect, and caller allowlist
+cannot enable it, and a value copied from a project `.env` file is ignored; set
+it in the host process environment. Bootstrap validation of run-scoped
+inference base URLs reads the same gate. URL scheme, URL-credential, redirect, and caller allowlist
 checks remain active when the override is enabled.
 
 Cloud credentials are bound to their endpoint provenance: a request-scoped
@@ -427,6 +442,19 @@ genuinely external or dedicated isolated project runtime. Raw-path server-data
 modules are local-only; remote data and renderer-backed module endpoints return
 503 before resolving project modules.
 
+With `WORKER_ISOLATION_DATA=1`, page and layout data modules never load in the
+host realm. The host builds each module without evaluating it, using the
+builder and import policy of isolated API routes, with one difference: React
+resolves to an inert stub, because the worker calls data functions and never
+renders a component. The project worker imports the module and picks
+`getServerData` or `getStaticData` exactly as the host would. One
+`DATA_FETCH_TIMEOUT_MS` deadline covers every data module of a request; when it
+passes, the worker running the fetch is terminated rather than left to the
+pool's longer request timeout. A module the worker cannot build or run fails
+the request; there is no host fallback. The data circuit breaker is keyed by
+the host-owned project scope, so one project's failing data functions cannot
+open it for another project.
+
 Shared-runtime CORS preflights never
 import route modules to discover methods, and component-snippet requests fail
 before source reads or compilation. Shared markdown previews likewise stop
@@ -441,9 +469,14 @@ have their own flags. Agent streams are gated by `allowHostProjectCodeExecution`
 alone.
 
 A runtime that cannot honour a configured isolation flag never fakes it. A
-compiled binary cannot prepare isolated API route source
-(`security/sandbox/isolation-capability.ts`), so `WORKER_ISOLATION_API=1` in a
-compiled deployment keeps the requested isolation posture and API ownership
+compiled binary prepares isolated API route source with its `veryfront` imports
+linked to the embedded framework modules
+(`security/sandbox/worker-framework-linkage.ts`), not to the `./_vf_*.mjs`
+sidecars its host realm uses, which a worker `data:` URL cannot resolve. Each
+link must stay inside the worker's compiled framework read scope. A compiled
+binary whose framework imports do not resolve there cannot prepare isolated API
+route source (`security/sandbox/isolation-capability.ts`), so
+`WORKER_ISOLATION_API=1` keeps the requested isolation posture and API ownership
 returns the typed `project-execution-unavailable` 503 naming it. The broad
 `VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION` grant does not override the
 API-specific isolation flag.
@@ -484,14 +517,59 @@ Operators who need a genuine tenant boundary must leave the override unset and
 route execution to an external or dedicated isolated project runtime. Unsetting
 it re-arms every surface above with no code change.
 
-`WORKER_ISOLATION_SSR=1` additionally requires explicit registration of an
-`IsolatedSsrRendererProvider`. The provider supplies a local, offline renderer
-bundle through the isolated-SSR contract. Core does not import React, and there
-is no host-rendering or remote-import fallback. The current HTTP renderer does
-not yet produce a generation-owned isolated page and layout graph, so remote
-SSR and server-executing RSC endpoints return `503 Service Unavailable` before
-resolving a renderer. API and data workers do not resolve or receive the
-renderer contract.
+### Tenant-pinned runtimes
+
+`VERYFRONT_HOST_DEDICATED_PROJECT_ID=<project uuid>` declares that a
+multi-project runtime serves one tenant project. Together with the execution
+override, it lets that runtime report account-agent publication protocol
+version 2 for that project and claim each published-agent dispatch's
+single-use admission before running it. Both decisions use the project the
+control-plane request was authenticated for. For a shared account agent that is
+the publishing project, whose environment the API probes and dispatches to; the
+run itself belongs to the consuming project. The multi-project filesystem can
+load the agent's pinned release. Other projects keep version 1. The setting is read from the host environment once at startup
+and logged; absent and malformed values fail closed. It does not restrict which
+projects the runtime accepts requests for; the deployment's routing must send
+it only the pinned project's traffic.
+
+`VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
+runtime that holds the execution override report version 2 for every project
+it serves and claim each published-agent dispatch the same way. It is off by
+default, read from the host environment once at startup and logged as a
+warning; values copied from a project env file are ignored. A runtime with any
+tenant pin setting, even a malformed one, or without the execution override
+ignores it and logs why, as does a single-project runtime, so it never widens a tenant-pinned runtime. It adds no
+isolation:
+published agents run in the shared process, as project agents already do there
+under the execution override.
+
+`WORKER_ISOLATION_SSR=1` renders pages in the project's own worker
+(`rendering/orchestrator/isolated-page-render.ts`). The host keeps routing,
+page and layout resolution, the hydration bundle (a source transform), document
+assembly and caching; it never imports the page or layout module. The host
+prepares each page and layout as a content-addressed worker module whose
+`react` and `react/jsx-runtime` imports resolve to the worker renderer's React
+and whose `veryfront/head`, `veryfront/router` and `veryfront/context` imports
+are bundled from framework source. The worker composes the tree with the
+router, page and server-render context providers, renders it with the
+extension's offline renderer and returns the HTML with the head payloads the
+page registered. The host validates those payloads (token format, uniqueness,
+count and size) before committing any of them. Page data still runs in the
+project worker as with `WORKER_ISOLATION_DATA=1`. Renders are admitted and
+time-limited by the same worker pool budget; a render that overruns
+`SSR_RENDER_TIMEOUT_MS`, or whose request is aborted, terminates its worker.
+
+Features the worker cannot render yet (MDX and Markdown pages, frontmatter
+layouts, the App Router, a custom App component, client page islands,
+dependency pinning, other `react-dom` or `veryfront` imports) fail closed with
+the typed `project-execution-unavailable` 503 naming the feature. Custom 404
+and error pages are not rendered: the framework's own pages are served. No path
+falls back to rendering on the host. The renderer comes from an
+`IsolatedSsrRendererProvider`, which supplies a local, offline renderer bundle
+through the isolated-SSR contract; when none is registered the first-party
+React provider is registered on first use. Core does not import React, and
+there is no remote-import fallback. API and data workers do not resolve or
+receive the renderer contract.
 
 Deno Workers share the host process. Worker retirement is lifecycle hygiene,
 not a hard per-worker memory or CPU boundary. They are therefore limited to
@@ -565,6 +643,7 @@ already admitted.
 | `cli/commands/task/command.ts`                         | `veryfront task` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/webhook/handler.ts`                      | `veryfront webhook` on a local project                                  | Trusted local execution             | 2      |
 | `cli/commands/webhooks/handler.ts`                     | `veryfront webhooks` on a local project                                 | Trusted local execution             | 1      |
+| `cli/commands/workflow/command.ts`                     | `veryfront workflow run` on a local project                             | Trusted local execution             | 1      |
 
 ## Internal-only files
 

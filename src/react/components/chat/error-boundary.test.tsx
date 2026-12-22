@@ -124,6 +124,23 @@ describe("ChatErrorBoundary", () => {
   });
 });
 
+describe("ChatErrorBoundary retry fill", () => {
+  it("fills Try Again with --destructive-solid so its white label stays legible in dark mode", async () => {
+    await mounted(
+      <ChatErrorBoundary>
+        <Boom />
+      </ChatErrorBoundary>,
+      ({ host }) => {
+        const button = [...host.querySelectorAll("button")].find((b) =>
+          b.textContent === "Try Again"
+        );
+        assert(button, "the retry button renders");
+        assertStringIncludes(button.className, "bg-[var(--destructive-solid,var(--destructive))]");
+      },
+    );
+  });
+});
+
 describe("useChatErrorHandler", () => {
   it("starts with no error and hasError false", () => {
     function Probe() {

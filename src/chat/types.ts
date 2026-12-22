@@ -102,6 +102,10 @@ export type ChatSourceDocumentUiPart = {
   title: string;
   mediaType?: string;
   filename?: string;
+  /** Page of the cited passage, for a paged document. */
+  page?: number;
+  /** The cited passage, trimmed to whole sentences. */
+  passage?: string;
 };
 
 /** Public API contract for chat file UI part. */
@@ -293,6 +297,8 @@ export type ProviderModelMessage =
 export interface DurableRootRunDescriptor {
   runId: string;
   messageId: string;
+  /** The run's own project, used only to verify its writer credentials when the request has no current project. */
+  projectId?: string;
   latestEventId?: number;
   latestExternalEventSequence?: number;
   parentConversationId?: string;
@@ -512,6 +518,8 @@ const getChatSourceDocumentUiPartSchema = defineSchema((v) =>
     title: nonEmptyString(v),
     mediaType: nonEmptyString(v).optional(),
     filename: nonEmptyString(v).optional(),
+    page: v.number().int().min(1).optional(),
+    passage: nonEmptyString(v).max(2_000).optional(),
   }).strip()
 );
 

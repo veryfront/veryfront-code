@@ -421,4 +421,47 @@ describe("release assets: scaffolded project build", () => {
       ["components/Card.tsx", "pages/index.mdx"],
     );
   });
+
+  for (const rsc of [true, false]) {
+    it(`names the page and the import it could not resolve (rsc: ${rsc})`, async () => {
+      const sources = [
+        {
+          path: "app/page.tsx",
+          content: 'import Hero from "./components/Hero";\n\nexport default function Page() {\n' +
+            "  return <Hero />;\n}\n",
+        },
+        {
+          path: "package.json",
+          content: JSON.stringify({ dependencies: { react: "19.2.4", "react-dom": "19.2.4" } }),
+        },
+      ];
+      const rec: Recorded = { uploads: [], manifest: null, states: [] };
+
+      const result = await runReleaseAssetBuild({
+        projectReference: "missing-import-project",
+        projectId: "proj-uuid",
+        releaseId: "rel-uuid",
+        releaseVersion: 1,
+        releaseVersionRef: "rel-uuid",
+        adapter: fsAdapter,
+        dependencyMode: "source",
+        loadConfig: () => Promise.resolve({ experimental: { rsc } } as VeryfrontConfig),
+        client: makeClient(sources, rec, "missing-import-project"),
+        transform: (source, sourceFile, projectDir, adapter, options) =>
+          transformToESM(source, sourceFile, projectDir, adapter, {
+            projectId: options.projectId,
+            dev: options.dev,
+            ssr: options.ssr,
+            reactVersion: options.reactVersion,
+          }),
+      }, await tmp());
+
+      assertEquals(result.success, false);
+      assertEquals(
+        result.error,
+        "Release asset coverage is incomplete: app/page.tsx: cannot find './components/Hero'",
+      );
+      assertEquals(rec.states.at(-1)?.error, result.error);
+    });
+  }
 });

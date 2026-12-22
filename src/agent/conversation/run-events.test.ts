@@ -26,6 +26,18 @@ function requireStepId(value: unknown): string {
 }
 
 describe("agent/conversation-run-events", () => {
+  it("keeps a transport-only manual pause out of durable events", () => {
+    const encoder = new ConversationRunEventEncoder();
+    encoder.encode({ type: "start", messageId: "msg-1" });
+    assertEquals(encoder.encode({ type: "data-veryfront.manual_pause", data: {} }), []);
+    assertEquals(encoder.encode({ type: "text-start", id: "text-1" }), [{
+      type: "TEXT_MESSAGE_START",
+      messageId: "msg-1",
+      contentId: "text-1",
+      role: "assistant",
+    }]);
+  });
+
   it("stores a textual rendering for tool output JSON cannot encode", () => {
     // `JSON.stringify` returns `undefined` rather than throwing for a top-level
     // function or symbol, so an unguarded encode would store no content at all.
@@ -369,26 +381,57 @@ describe("agent/conversation-run-events", () => {
     }]);
   });
 
-  it("encodes reasoning segment ids as content ids under the active assistant message", () => {
+  it("encodes reasoning segments as ordinal content ids under the active assistant message", () => {
     const encoder = new ConversationRunEventEncoder();
     assertEquals(encoder.encode({ type: "start", messageId: "assistant-1" }), []);
     assertEquals(encoder.encode({ type: "reasoning-start", id: "reasoning-1" }), [{
       type: conversationRunEventTypes.reasoningMessageStart,
       messageId: "assistant-1",
-      contentId: "reasoning-1",
+      contentId: "assistant-1:reasoning:0",
       role: "assistant",
     }]);
     assertEquals(encoder.encode({ type: "reasoning-delta", id: "reasoning-1", delta: "think" }), [{
       type: conversationRunEventTypes.reasoningMessageContent,
       messageId: "assistant-1",
-      contentId: "reasoning-1",
+      contentId: "assistant-1:reasoning:0",
       delta: "think",
     }]);
     assertEquals(encoder.encode({ type: "reasoning-end", id: "reasoning-1" }), [{
       type: conversationRunEventTypes.reasoningMessageEnd,
       messageId: "assistant-1",
-      contentId: "reasoning-1",
+      contentId: "assistant-1:reasoning:0",
     }]);
+  });
+
+  // Providers restart their block ids (`thinking-0`) every step, so the provider id
+  // alone collides across a multi-step run. The ordinal is the span id veryfront-api
+  // derives (`message:<id>:reasoning:<n>`) and the live AG-UI encoder emits.
+  it("drops an orphan reasoning end without consuming an ordinal", () => {
+    const encoder = new ConversationRunEventEncoder();
+    encoder.encode({ type: "start", messageId: "assistant-1" });
+    assertEquals(encoder.encode({ type: "reasoning-end", id: "thinking-0" }), []);
+    assertEquals(
+      encoder.encode({ type: "reasoning-start", id: "thinking-0" })[0]?.contentId,
+      "assistant-1:reasoning:0",
+    );
+  });
+
+  it("numbers reasoning segments across steps even when the provider id repeats", () => {
+    const encoder = new ConversationRunEventEncoder();
+    encoder.encode({ type: "start", messageId: "assistant-1" });
+    const contentIds = [0, 1].flatMap(() => [
+      ...encoder.encode({ type: "reasoning-start", id: "thinking-0" }),
+      ...encoder.encode({ type: "reasoning-delta", id: "thinking-0", delta: "x" }),
+      ...encoder.encode({ type: "reasoning-end", id: "thinking-0" }),
+    ]).map((event) => event.contentId);
+    assertEquals(contentIds, [
+      "assistant-1:reasoning:0",
+      "assistant-1:reasoning:0",
+      "assistant-1:reasoning:0",
+      "assistant-1:reasoning:1",
+      "assistant-1:reasoning:1",
+      "assistant-1:reasoning:1",
+    ]);
   });
 
   it("encodes tool input availability with args when not previously streamed", () => {

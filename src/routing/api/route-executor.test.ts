@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import {
   assertEquals,
   assertRejects,
@@ -9,6 +10,7 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   __serializeRequestForTests,
+  createAPIRouteErrorResponse,
   executeAppRoute as executeAppRouteRaw,
   executePagesRoute as executePagesRouteRaw,
   executePreparedAppRoute,
@@ -21,7 +23,10 @@ import type { APIContext } from "./context-builder.ts";
 import type { AppRouteContext } from "./module-loader/types.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  __resetPoolForTests,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -304,6 +309,25 @@ describe("routing/api/route-executor", () => {
       );
 
       assertEquals(response.status, 500);
+    });
+
+    it("answers 499 when the HTTP client disconnected", async () => {
+      const handler = {
+        GET: () => {
+          throw createClientDisconnectedError();
+        },
+      };
+
+      const request = new Request("http://localhost/api/test", { method: "GET" });
+      const response = await executeAppRoute(
+        handler,
+        request,
+        makeMatch(),
+        "/api/test",
+        makeAdapter(),
+      );
+
+      assertEquals(response.status, 499);
     });
 
     it("should return error response when handler returns non-Response", async () => {
@@ -1712,6 +1736,82 @@ describe("routing/api/route-executor", () => {
         Error,
         "Prepared API route module has no callable route export",
       );
+    });
+  });
+
+  describe("worker pool limit responses", () => {
+    const ERRORS_GUIDE = "https://veryfront.com/docs/code/guides/errors";
+
+    it("returns 504 without a retry delay to the request that overran its wall-time budget", async () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          "Request exceeded its 30000ms wall-time budget; the worker was replaced",
+          "overran",
+        ),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 504);
+      assertEquals(response.headers.get("retry-after"), null);
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#project-execution-limit-exceeded`);
+      assertEquals(problem.title, "Project code exceeded its execution limit");
+      assertEquals(problem.status, 504);
+    });
+
+    it("returns a retryable 503 to a request whose worker was replaced under it", async () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          "Another request of this project exceeded its 30000ms wall-time budget; the worker was replaced",
+        ),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 503);
+      assertEquals(response.headers.get("retry-after"), "5");
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#project-worker-restarted`);
+      assertEquals(
+        problem.title,
+        "Project worker restarted after project code exceeded its execution limit",
+      );
+    });
+
+    for (const reason of ["cpu_budget", "memory_budget"] as const) {
+      it(`returns the worker-restarted 503 for a ${reason} breach`, async () => {
+        const response = createAPIRouteErrorResponse(
+          new WorkerPoolLimitError(reason, "Worker exceeded its budget; the worker was replaced"),
+          "/api/example",
+          false,
+        );
+        assertEquals(response.status, 503);
+        assertEquals(response.headers.get("retry-after"), "5");
+        const problem = await response.json();
+        assertEquals(problem.type, `${ERRORS_GUIDE}#project-worker-restarted`);
+      });
+    }
+
+    it("keeps Service overloaded for an admission refusal", async () => {
+      const response = createAPIRouteErrorResponse(
+        new WorkerPoolLimitError("project_queue_full", "project queue is full"),
+        "/api/example",
+        false,
+      );
+      assertEquals(response.status, 503);
+      assertEquals(response.headers.get("retry-after"), "1");
+      assertEquals(response.headers.get("cache-control"), "no-store");
+      const problem = await response.json();
+      assertEquals(problem.type, `${ERRORS_GUIDE}#service-overloaded`);
+      assertEquals(problem.title, "Service overloaded");
+    });
+
+    it("does not add a retry delay to other errors", () => {
+      const response = createAPIRouteErrorResponse(new Error("boom"), "/api/example", false);
+      assertEquals(response.headers.get("retry-after"), null);
     });
   });
 });

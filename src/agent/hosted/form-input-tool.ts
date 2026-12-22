@@ -1,3 +1,4 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import {
@@ -20,6 +21,7 @@ import {
 } from "../input/request-protocol.ts";
 import { executeDurableHumanInputFlow, type HumanInputResult } from "../input/human-input.ts";
 import { CANONICAL_FORM_INPUT_TOOL_ID, FORM_INPUT_TOOL_ID } from "../platform-tool-names.ts";
+import { waitForControlPlaneReplay } from "./control-plane-replay.ts";
 
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 
@@ -85,24 +87,11 @@ export function createHostedFormInputTool(
         });
       }
       pendingControlPlaneForm = true;
-      return waitForControlPlaneFormReplay(execOptions?.abortSignal);
+      return waitForControlPlaneReplay(
+        execOptions?.abortSignal,
+        "Durable form suspension requires execution cancellation",
+      );
     },
-  });
-}
-
-function waitForControlPlaneFormReplay(signal: AbortSignal | undefined): Promise<never> {
-  if (!signal) {
-    throw INVALID_ARGUMENT.create({
-      detail: "Durable form suspension requires execution cancellation",
-    });
-  }
-  // The owning API parks from the persisted tool call and cancels this turn.
-  // Its next dispatch contains the private tool result in replay messages.
-  return new Promise((_resolve, reject) => {
-    const abort = () =>
-      reject(signal.reason ?? new DOMException("Execution suspended", "AbortError"));
-    if (signal.aborted) abort();
-    else signal.addEventListener("abort", abort, { once: true });
   });
 }
 
@@ -127,8 +116,7 @@ async function executeDurableFormInputFlow(
       values: context.submittedFormInputResult.values,
       inputRequestId: context.submittedFormInputResult.inputRequestId,
       reused: true,
-      reason:
-        "A submitted form_input result already exists for this run. Use these values as final input, do not call form_input again, and continue to the requested output.",
+      reason: "A submitted form already exists for this run. These are its final values.",
     };
   }
 
@@ -137,11 +125,21 @@ async function executeDurableFormInputFlow(
       ? execContext.toolCallId
       : `form_input-${crypto.randomUUID()}`;
 
+  let lastSnapshot: InputRequestOutput | undefined;
+  let finalSnapshot: InputRequestOutput | undefined;
+  let pollFailed = false;
+  // The stream carries request state only; submitted values stay in the tool result.
+  const publishUpdated = (inputRequest: InputRequestOutput) =>
+    execContext?.publishDataEvent?.(buildInputRequestLifecycleDataEvent({
+      action: "updated",
+      inputRequest: { ...inputRequest, latestResponse: null },
+    }));
+
   // Explicitly type the executeDurableHumanInputFlow generics so
   // `created`/`createdRequest`/`current` are correctly typed downstream.
   // (The contract DSL erases callback parameter types through .transform, so
   // we annotate at the boundary to keep inference flowing.)
-  const { result, createdRequest } = await executeDurableHumanInputFlow<
+  const flow = executeDurableHumanInputFlow<
     InputRequestOutput,
     InputRequestOutput
   >({
@@ -169,17 +167,57 @@ async function executeDurableFormInputFlow(
         action: "created",
         inputRequest: created,
       }));
+      lastSnapshot = created;
       return created;
     },
-    getSnapshot: (created) =>
-      getInputRequest({
-        authToken: context.authToken,
-        apiUrl,
-        conversationId,
-        inputRequestId: created.id,
-      }),
-    resolveSnapshot: (current) => resolveDurableInputRequestResult(context, current),
+    getSnapshot: async (created) => {
+      try {
+        const current = await getInputRequest({
+          authToken: context.authToken,
+          apiUrl,
+          conversationId,
+          inputRequestId: created.id,
+        });
+        lastSnapshot = current;
+        return current;
+      } catch (error) {
+        pollFailed = true;
+        throw error;
+      }
+    },
+    resolveSnapshot: (current) => {
+      let resolved: HumanInputResult | undefined;
+      try {
+        resolved = resolveDurableInputRequestResult(context, current);
+      } catch (error) {
+        pollFailed = true;
+        throw error;
+      }
+      if (resolved) finalSnapshot = current;
+      return resolved;
+    },
   });
+
+  let flowResult: Awaited<typeof flow>;
+  try {
+    flowResult = await flow;
+  } catch (error) {
+    // The wait gave up (session TTL or poll deadline) before the server
+    // reported a terminal state: tell the chat the request is no longer open.
+    if (!pollFailed && lastSnapshot) {
+      await publishUpdated(
+        lastSnapshot.status === "open"
+          ? { ...lastSnapshot, status: "expired", expiredAt: new Date().toISOString() }
+          : lastSnapshot,
+      );
+    }
+    throw error;
+  }
+  const { result, createdRequest } = flowResult;
+
+  if (finalSnapshot) {
+    await publishUpdated(finalSnapshot);
+  }
 
   return {
     ...result,
@@ -325,7 +363,9 @@ export function findSubmittedFormInputResult(
   const trustedIds = createPrivateMap<string, true>();
   const ids = options.trustedHostedHistoryMessageIds ?? [];
   forEachPrivateArray(ids, (id) => {
-    if (typeof id === "string") trustedIds.set(id, true);
+    if (typeof id === "string" && !isActiveSkillContextId(id)) {
+      trustedIds.set(id, true);
+    }
   });
   const sourceCounts = createPrivateMap<string, number>();
   forEachPrivateArray(messages, (message) => {

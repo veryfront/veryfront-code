@@ -7,6 +7,8 @@
  * @module cli/test-utils/deploy-test-support
  */
 
+import { pushedBranchDigest } from "../shared/deployment/branch-source.ts";
+import type { DependencyPreimage } from "../commands/push/dependency-pins.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -267,6 +269,12 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     | DeployDeployment["routingConvergence"]
     | undefined = { status: "converged", acknowledged: 1, recipients: 1 };
   deploymentReadCount = 0;
+  /** The branch fingerprint `getBranchSourceSnapshot` answers; `undefined` means none. */
+  branchSourceSnapshot: string | undefined;
+  readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
+  /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
+  branchSourceSnapshotHangs = false;
+  dependencyPreimages: DependencyPreimage[] = [];
 
   private release: DeployRelease | null = null;
   private deployment: DeployDeployment | null = null;
@@ -275,6 +283,33 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     this.projectLookups.push(reference);
     if (this.getProjectError) throw this.getProjectError;
     return { id: PROJECT_ID, slug: PROJECT_SLUG };
+  }
+
+  async getBranchSourceSnapshot(
+    project: DeployProjectRecord,
+    branch: string,
+    signal?: AbortSignal,
+    uploadedPackageJson?: string,
+  ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
+    this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
+    if (this.branchSourceSnapshotHangs) {
+      // A control plane that never answers: only the caller's signal ends the read.
+      await new Promise((_, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => reject(new Error("Branch source read aborted", { cause: signal.reason })),
+          { once: true },
+        );
+      });
+    }
+    return {
+      snapshot: this.branchSourceSnapshot,
+      sourceDigest: await pushedBranchDigest(
+        this.releaseFiles,
+        uploadedPackageJson,
+        this.dependencyPreimages,
+      ),
+    };
   }
 
   async getEnvironment(_reference: string, name: string): Promise<DeployEnvironment | null> {

@@ -102,7 +102,7 @@ describe("Chat — controlled via chat={useChat()}", () => {
     assert(html.length > 0, "renders an empty controlled chat");
   });
 
-  it("marks the exact assistant message identified by the streaming session", () => {
+  it("gives the streaming session's turn no per-message Continuing row", () => {
     const html = renderToString(
       <Chat
         chat={fakeSession([
@@ -116,12 +116,11 @@ describe("Chat — controlled via chat={useChat()}", () => {
       />,
     );
 
-    const streamingAnswer = html.indexOf("Streaming answer");
-    const continuing = html.indexOf("Continuing...");
-    const laterAnswer = html.indexOf("Later answer");
+    assertStringIncludes(html, "Streaming answer");
+    assertStringIncludes(html, "Later answer");
     assert(
-      streamingAnswer < continuing && continuing < laterAnswer,
-      "the continuing marker must follow the streaming id instead of the last-message index",
+      !html.includes("Continuing..."),
+      "the list's working status is the turn's one status row",
     );
   });
 

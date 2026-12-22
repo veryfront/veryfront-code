@@ -30,7 +30,8 @@ async function waitForElement(
   selector: string,
   message: string,
 ): Promise<HTMLElement> {
-  const deadline = Date.now() + 250;
+  // Bounds a failure only: a present element returns at once. 2 s survives the unit suite's parallel load.
+  const deadline = Date.now() + 2_000;
   let element = container.querySelector<HTMLElement>(selector);
   while (!element && Date.now() < deadline) {
     await tick();

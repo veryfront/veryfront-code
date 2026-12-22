@@ -1,5 +1,5 @@
 /**
- * One shared chat context (issue veryfront-issue-inbox#69): `ChatInput.Root`
+ * One shared chat context: `ChatInput.Root`
  * (via `useComposerValue`) falls back to the surrounding `ChatContext` when its
  * explicit props are omitted, so `<Chat.Root chat={useChat()}>` wires the
  * composer without re-threading the session. Explicit props always win, and a

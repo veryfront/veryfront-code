@@ -1,5 +1,14 @@
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { devApprovalGateFor } from "#veryfront/tool/approval-dev-gate.ts";
+import {
+  ConnectedLocalAdmissionError,
+  type ConnectedLocalRun,
+  getConnectedLocalRuntime,
+} from "./connected-local-runtime.ts";
+import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
+import { resolveRuntimeToolLoading } from "../runtime/runtime-tool-config.ts";
 import { isResponseLike } from "../service/response-like.ts";
 import { getAgent } from "../composition/index.ts";
 import {
@@ -7,12 +16,13 @@ import {
   createEphemeralAgentWithRuntimeOptions,
 } from "#veryfront/agent/factory.ts";
 import {
-  getPrivateApplicationInferenceRuntimeOptions,
+  admitApplicationInferenceRuntime,
+  mayRequireApplicationInferenceRuntime,
   type PrivateApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
-  shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
+import { readStructuredAgentOutput } from "../output-schema.ts";
 import { fromError } from "#veryfront/errors";
 import {
   AgentRuntime,
@@ -24,9 +34,16 @@ import {
   createStreamTransformState,
   finalizeRunEvents,
   formatAgUiEvent,
-  mapRuntimeEventToAgUi,
 } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
+import { createMirroredStepChunk, getStepIdentity } from "../streaming/step-identity.ts";
+import {
+  type AgUiChatUiChunkEncoder,
+  createAgUiChatUiChunkEncoder,
+} from "./chat-ui-chunk-encoder.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
+import { type AgUiRunEventRecording, createAgUiRunEventRecording } from "./run-event-recording.ts";
 import {
   createToolExecutionDataEventBridgeStream,
   type ToolExecutionDataEventPublisher,
@@ -43,7 +60,12 @@ import {
   normalizeAgUiMessages,
   parseAgUiRequestOrError,
 } from "./host-support.ts";
-import { extractRequest } from "./request-shared.ts";
+import {
+  createAgUiSchemaValidationErrorResponse,
+  extractRequest,
+  parseAgUiJsonBody,
+} from "./request-shared.ts";
+import { resolveAppAgent } from "./app-agent.ts";
 import { type AgUiResumeValue, buildMergedAgUiTools } from "./tool-shared.ts";
 import {
   type AgUiRuntimeRestrictions,
@@ -51,6 +73,8 @@ import {
   hasAgUiRuntimeRestrictions,
 } from "./runtime-restrictions.ts";
 import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
+import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
+import { AGENT_CHECK_ID_HEADER, isAgentCheckRequest } from "./agent-check.ts";
 
 export {
   type AgUiRuntimeRestrictions,
@@ -125,7 +149,6 @@ function isModelCredentialError(error: ReturnType<typeof fromError>): boolean {
   );
 }
 
-type AgUiRuntimePart = Record<string, unknown> & { type: string };
 type PreparedAgUiStreamInput = {
   effectiveRunId: string;
   messages: Message[];
@@ -209,19 +232,21 @@ function prepareAgUiStreamInput(options: {
   baseContext: Record<string, unknown>;
   runId: string;
   privateRuntime?: PrivateApplicationInferenceRuntime;
+  localRun?: ConnectedLocalRun;
 }): PreparedAgUiStreamInput {
-  const effectiveRunId = options.privateRuntime?.runId ?? options.runId;
-  const runIdBindsToolAuthorization = options.privateRuntime &&
+  const effectiveRunId = options.privateRuntime?.runId ?? options.localRun?.runId ?? options.runId;
+  const runIdBindsToolAuthorization = (options.privateRuntime || options.localRun) &&
       typeof options.baseContext.runIdBindsToolAuthorization !== "boolean"
     ? true
     : options.context.runIdBindsToolAuthorization;
 
   return {
     effectiveRunId,
-    messages: applyBeforeStreamResult(options.messages, options.beforeStreamResult),
+    messages: options.messages,
     context: {
       // beforeStream may return a fresh context, dropping the generated-run marker.
       ...(options.beforeStreamResult?.context ?? options.context),
+      ...options.localRun?.context,
       runId: effectiveRunId,
       runIdBindsToolAuthorization,
     },
@@ -254,7 +279,242 @@ function hasFinalizedAssistantOutput(response: AgentResponse | null): boolean {
   if (response.text.length > 0) return true;
   if (response.messages.length > 0) return true;
   if (response.toolCalls.length > 0) return true;
-  return response.object !== undefined;
+  return readStructuredAgentOutput(response) !== undefined;
+}
+
+function createAgUiRequestErrorResponse(error: unknown): Response {
+  if (error instanceof ConnectedLocalAdmissionError) {
+    return Response.json({ error: error.message }, { status: error.status });
+  }
+  const validationError = createAgUiSchemaValidationErrorResponse(error, "Invalid AG-UI request");
+  if (validationError) return validationError;
+
+  const vfError = fromError(error);
+  if (isModelCredentialError(vfError)) {
+    return Response.json(
+      {
+        code: vfError?.type === "no_ai_available" ? "NO_AI_AVAILABLE" : "NO_MODEL_CREDENTIALS",
+        error:
+          "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
+      },
+      { status: 503 },
+    );
+  }
+
+  return Response.json(
+    { error: "Internal server error" },
+    { status: 500 },
+  );
+}
+
+/**
+ * Streams the agent's data stream through the hosted chat stream and its
+ * AG-UI encoder, the same pair Studio and account chat use. A deployed page
+ * therefore gets every feature built on that stream (knowledge citations,
+ * tool-call materialization, reasoning de-duplication) without a second copy.
+ */
+async function pumpAgUiChatStreamEvents(
+  upstreamBody: ReadableStream<Uint8Array>,
+  responseMessageId: string,
+  encoder: AgUiChatUiChunkEncoder,
+  recording: AgUiRunEventRecording,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  recordRunError: (event: string) => void,
+  prepareToolResultIfNeeded: (event: string, payload: Record<string, unknown>) => void,
+): Promise<boolean> {
+  // The chat stream keeps a finish's reason and usage but not the rest of an
+  // upstream `message-finish` (a custom stream's structured result). Read it
+  // beside the chat stream so `RunFinished` still reports it.
+  const [chatBody, finishBody] = upstreamBody.tee();
+  // The source is cancelled only once both branches are. Stopping early aborts
+  // both pipes, so the agent's stream stops when the page goes away.
+  const stopReading = new AbortController();
+  const abortable = (branch: ReadableStream<Uint8Array>) =>
+    branch.pipeThrough(new TransformStream<Uint8Array, Uint8Array>(), {
+      signal: stopReading.signal,
+    });
+  let upstreamFinish: Record<string, unknown> | undefined;
+  const finishRead = (async () => {
+    for await (const event of streamDataStreamEvents(abortable(finishBody))) {
+      if (event.type === "message-finish" || event.type === "finish") {
+        upstreamFinish = event as Record<string, unknown>;
+      }
+    }
+  })().catch(() => undefined);
+  const chunks = createChatUiMessageStreamFromDataStream({ stream: abortable(chatBody) }, {
+    generateMessageId: () => responseMessageId,
+  });
+  try {
+    for await (const rawChunk of chunks) {
+      let chunk = rawChunk as ChatUiMessageChunk<ChatMessageMetadata>;
+      // One step identity for the live frames and the recorded events, as hosted chat binds it.
+      if (chunk.type === "start-step" && getStepIdentity(chunk) === undefined) {
+        chunk = createMirroredStepChunk(chunk);
+      }
+      recording.record(chunk);
+      let encoded = chunk;
+      if (chunk.type === "finish") {
+        // The chat stream ends after reading all of the upstream, so its finish is known.
+        await finishRead;
+        if (upstreamFinish) encoded = { ...upstreamFinish, ...chunk } as typeof chunk;
+      }
+      for (const mapped of encoder.encode(encoded)) {
+        recordRunError(mapped.event);
+        prepareToolResultIfNeeded(mapped.event, mapped.payload);
+        if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
+          return false;
+        }
+      }
+    }
+  } finally {
+    stopReading.abort();
+    await finishRead;
+  }
+
+  return true;
+}
+
+function enqueueAgUiFinalEvents(
+  finalEvents: readonly { event: string; payload: Record<string, unknown> }[],
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  recordRunError: (event: string) => void,
+): boolean {
+  for (const event of finalEvents) {
+    recordRunError(event.event);
+    if (!enqueueEvent(controller, event.event, event.payload)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function enqueueAgUiInitialEvents(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  run: Record<string, unknown>,
+  request: AgUiRequest,
+): boolean {
+  if (!enqueueEvent(controller, "RunStarted", run)) return false;
+  if (!enqueueEvent(controller, "StateSnapshot", { snapshot: {} })) return false;
+  return enqueueEvent(controller, "MessagesSnapshot", { messages: request.messages });
+}
+
+function finalizeAgUiEmptyUpstream(
+  state: ReturnType<typeof createStreamTransformState>,
+  completedResponse: AgentResponse | null,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  recordRunError: (event: string) => void,
+  finishRun: () => void,
+): void {
+  if (hasFinalizedAssistantOutput(completedResponse)) state.sawVisibleOutput = true;
+  if (
+    !enqueueAgUiFinalEvents(
+      finalizeRunEvents(state, completedResponse),
+      controller,
+      recordRunError,
+    )
+  ) return;
+  finishRun();
+}
+
+async function completeAgUiStream(
+  onComplete: (response: AgentResponse) => void | Promise<void>,
+  response: AgentResponse,
+): Promise<void> {
+  try {
+    await onComplete(response);
+  } catch (error) {
+    console.error("[AgUi] onComplete callback threw:", error);
+  }
+}
+
+function startAgUiInjectedSession(
+  sessionManager: RunResumeSessionManager<AgUiResumeValue>,
+  effectiveRunId: string,
+  threadId: string,
+  privateRuntime: PrivateApplicationInferenceRuntime | undefined,
+  onStarted: () => void,
+): Response | undefined {
+  try {
+    sessionManager.startRun({ runId: effectiveRunId, threadId });
+    onStarted();
+    if (privateRuntime) {
+      const cancelSession = () => sessionManager.cancelRun(effectiveRunId);
+      if (privateRuntime.signal.aborted) cancelSession();
+      else privateRuntime.signal.addEventListener("abort", cancelSession, { once: true });
+    }
+  } catch (error) {
+    privateRuntime?.onAbandon();
+    if (error instanceof RunAlreadyExistsError) {
+      return Response.json({ error: "Run already active" }, { status: 409 });
+    }
+    throw error;
+  }
+
+  return undefined;
+}
+
+function createAgUiInjectedStreamDispatch(
+  agent: Agent,
+  runtimeConfig: ConstructorParameters<typeof AgentRuntime>[1],
+  inferenceAgent: Agent | undefined,
+  restrictions: AgUiRuntimeRestrictions | undefined,
+): (...args: Parameters<AgentRuntime["stream"]>) => Promise<ReadableStream<Uint8Array>> {
+  return inferenceAgent
+    ? async (messages, context, callbacks, model, maxOutputTokens, abortSignal) => {
+      const result = await inferenceAgent.stream({
+        messages,
+        context,
+        onFinish: callbacks?.onFinish,
+        model,
+        maxOutputTokens,
+        abortSignal,
+      });
+      const body = result.toDataStreamResponse().body;
+      if (!body) throw new Error("Agent stream is unavailable");
+      return body;
+    }
+    : (() => {
+      const runtime = new AgentRuntime(agent.id, runtimeConfig);
+      return hasAgUiRuntimeRestrictions(restrictions)
+        ? (...args: Parameters<AgentRuntime["stream"]>) =>
+          streamWithAgentRuntimeDispatch(runtime, ...args)
+        : (...args: Parameters<AgentRuntime["stream"]>) => runtime.stream(...args);
+    })();
+}
+
+function checkInjectedAgUiRequest(
+  options: AgUiHandlerOptions | undefined,
+): Response | undefined {
+  if (getConnectedLocalRuntime()) {
+    return Response.json({
+      error: "Client-injected tools are not supported by connected local development.",
+    }, { status: 501 });
+  }
+  if (options?.runtimeRestrictions?.allowedTools !== undefined) {
+    // The injected-tools path merges client tool definitions into the
+    // agent runtime, so those tools would run outside a tool allowlist.
+    // Refuse the run rather than execute it outside the ceiling. A
+    // step-only ceiling has no allowlist to bypass, so it still runs and
+    // the bound is applied to the merged runtime below.
+    return Response.json(
+      {
+        error: "Injected AG-UI tools are not available on a restricted AG-UI run.",
+      },
+      { status: 400 },
+    );
+  }
+
+  if (!options?.sessionManager) {
+    return Response.json(
+      {
+        error:
+          "Injected AG-UI tools require a public RunResumeSessionManager on createAgUiHandler().",
+      },
+      { status: 501 },
+    );
+  }
+
+  return undefined;
 }
 
 async function createAgUiStreamResponse(
@@ -269,6 +529,10 @@ async function createAgUiStreamResponse(
     upstreamStatus: number;
     upstreamStatusText?: string;
     getCompletedResponse?: () => AgentResponse | null;
+    /** The model the run streams with, reported on `RunFinished` as hosted chat does. */
+    modelId?: string;
+    /** Mirrors the stream to the run's events; absent when the run has no event token. */
+    createRunChunkMirror?: PrivateApplicationInferenceRuntime["createRunChunkMirror"];
     onFinish?: () => void;
     onError?: (error: unknown) => void;
     onCancel?: () => void;
@@ -291,13 +555,21 @@ async function createAgUiStreamResponse(
     upstreamStatus,
     upstreamStatusText,
     getCompletedResponse,
+    modelId: agentModelId,
+    createRunChunkMirror,
     onFinish,
     onError,
     onToolCallSeen,
     onCancel,
     onComplete,
   } = options;
+  // Readers of run events may not read the agent's project; see agent-avatar-url.ts.
+  const deliveredAvatarUrl = await resolveAgentAvatarUrlForRunEvent(agentAvatarUrl);
 
+  // A run that records its events is finalized only once they reached it:
+  // the API refuses events for a run that already ended. A cancelled page
+  // waits for the same settlement.
+  let recording: AgUiRunEventRecording | undefined;
   const stream = new ReadableStream<Uint8Array>({
     start: async (controller) => {
       const state = createStreamTransformState();
@@ -316,22 +588,14 @@ async function createAgUiStreamResponse(
       };
 
       if (
-        !enqueueEvent(controller, "RunStarted", {
+        !enqueueAgUiInitialEvents(controller, {
           runId,
           threadId,
           agentId,
           ...(agentName ? { agentName } : {}),
-          ...(agentAvatarUrl ? { agent_avatar_url: agentAvatarUrl } : {}),
-        })
-      ) {
-        return;
-      }
-      if (!enqueueEvent(controller, "StateSnapshot", { snapshot: {} })) {
-        return;
-      }
-      if (!enqueueEvent(controller, "MessagesSnapshot", { messages: request.messages })) {
-        return;
-      }
+          ...(deliveredAvatarUrl ? { agent_avatar_url: deliveredAvatarUrl } : {}),
+        }, request)
+      ) return;
 
       // Fires the completion callback exactly once, after the stream is closed,
       // so persistence never delays or corrupts the response. Only set on the
@@ -339,78 +603,89 @@ async function createAgUiStreamResponse(
       // flipped, and the error path leaves it false.
       let succeeded = false;
       let failed = false;
+      let pendingTerminal: (() => void) | undefined;
+      const settleTerminal = (terminal: () => void) => {
+        if (createRunChunkMirror) pendingTerminal ??= terminal;
+        else terminal();
+      };
       const recordRunError = (event: string) => {
         if (event !== "RunError" || failed) return;
         failed = true;
-        onError?.(new Error("Agent run failed"));
+        settleTerminal(() => onError?.(new Error("Agent run failed")));
+      };
+      const finishRun = () => {
+        if (!failed) {
+          settleTerminal(() => onFinish?.());
+          succeeded = true;
+        }
+      };
+      const recordFailure = (error: unknown) => {
+        if (!failed) {
+          failed = true;
+          settleTerminal(() => onError?.(error));
+        }
       };
       try {
         if (!upstreamBody) {
-          const completedResponse = getCompletedResponse?.() ?? null;
-          if (hasFinalizedAssistantOutput(completedResponse)) {
-            state.sawVisibleOutput = true;
-          }
-          for (const event of finalizeRunEvents(state, completedResponse)) {
-            recordRunError(event.event);
-            if (!enqueueEvent(controller, event.event, event.payload)) {
-              return;
-            }
-          }
-          if (!failed) {
-            onFinish?.();
-            succeeded = true;
-          }
+          finalizeAgUiEmptyUpstream(
+            state,
+            getCompletedResponse?.() ?? null,
+            controller,
+            recordRunError,
+            finishRun,
+          );
           return;
         }
 
-        for await (
-          const event of streamDataStreamEvents(upstreamBody) as AsyncIterable<AgUiRuntimePart>
-        ) {
-          for (const mapped of mapRuntimeEventToAgUi(state, event)) {
-            recordRunError(mapped.event);
-            prepareToolResultIfNeeded(mapped.event, mapped.payload);
-            if (!enqueueEvent(controller, mapped.event, mapped.payload)) {
-              return;
-            }
-          }
-        }
+        const encoder = createAgUiChatUiChunkEncoder({ modelId: agentModelId });
+        recording = createAgUiRunEventRecording(runId, createRunChunkMirror);
+        if (
+          !(await pumpAgUiChatStreamEvents(
+            upstreamBody,
+            // The assistant message id hosted chat gives a run's answer.
+            `${runId}:assistant`,
+            encoder,
+            recording,
+            controller,
+            recordRunError,
+            prepareToolResultIfNeeded,
+          ))
+        ) return;
 
-        for (const event of finalizeRunEvents(state, getCompletedResponse?.() ?? null)) {
-          recordRunError(event.event);
-          if (!enqueueEvent(controller, event.event, event.payload)) {
-            return;
-          }
-        }
-        if (!failed) {
-          onFinish?.();
-          succeeded = true;
-        }
+        if (
+          !enqueueAgUiFinalEvents(
+            encoder.finalize(getCompletedResponse?.() ?? null),
+            controller,
+            recordRunError,
+          )
+        ) return;
+        finishRun();
       } catch (error) {
-        if (!failed) {
-          failed = true;
-          onError?.(error);
-        }
+        recordFailure(error);
         enqueueEvent(controller, "RunError", {
           message: error instanceof Error ? error.message : "Agent run failed",
         });
       } finally {
         closeController(controller);
+        await recording?.settle();
+        pendingTerminal?.();
         // Persist AFTER the stream is closed: a finalized response is required,
         // and a throwing callback is contained (logged, never rethrown).
         if (succeeded && onComplete) {
           const response = getCompletedResponse?.() ?? null;
           if (response) {
-            try {
-              await onComplete(response);
-            } catch (error) {
-              console.error("[AgUi] onComplete callback threw:", error);
-            }
+            await completeAgUiStream(onComplete, response);
           }
         }
       }
     },
     cancel() {
-      onCancel?.();
+      const pending = recording;
+      if (!pending) {
+        onCancel?.();
+        return;
+      }
+      void pending.settle().finally(() => onCancel?.());
     },
   });
 
@@ -459,6 +734,7 @@ async function createDirectAgentUpstream(options: {
   onFinish: (response: AgentResponse) => void;
   privateRuntime?: PrivateApplicationInferenceRuntime;
   preserveRestrictedToolCatalog?: boolean;
+  localRun?: ConnectedLocalRun;
 }): Promise<DirectAgentUpstream> {
   const privateRuntime = options.privateRuntime;
   if (privateRuntime) {
@@ -493,19 +769,26 @@ async function createDirectAgentUpstream(options: {
     };
   }
 
-  const result = await options.streamAgent.stream({
-    messages: options.messages,
-    context: options.context,
-    ...(options.request.model ? { model: options.request.model } : {}),
-    ...(options.request.maxOutputTokens
-      ? { maxOutputTokens: options.request.maxOutputTokens }
-      : {}),
-    onFinish: options.onFinish,
-  });
+  const connectedAgent = options.localRun
+    ? await options.localRun.prepareAgent(options.streamAgent)
+    : options.streamAgent;
+  const startStream = () =>
+    connectedAgent.stream({
+      messages: options.messages,
+      context: options.context,
+      ...(options.request.model ? { model: options.request.model } : {}),
+      ...(options.request.maxOutputTokens
+        ? { maxOutputTokens: options.request.maxOutputTokens }
+        : {}),
+      onFinish: options.onFinish,
+      ...(options.localRun ? { abortSignal: options.localRun.signal } : {}),
+    });
+  const result = await (options.localRun ? options.localRun.execute(startStream) : startStream());
 
   const upstream = result.toDataStreamResponse();
+  const body = upstream.body ? options.toolDataEvents.wrapStream(upstream.body) : upstream.body;
   return {
-    body: upstream.body ? options.toolDataEvents.wrapStream(upstream.body) : upstream.body,
+    body: body && options.localRun ? options.localRun.wrapStream(body) : body,
     status: upstream.status,
     statusText: upstream.statusText,
   };
@@ -520,10 +803,10 @@ async function getRequiredPrivateApplicationInferenceRuntime(
     throw signal.reason ??
       new DOMException("Application inference admission was cancelled", "AbortError");
   }
-  if (!shouldUseApplicationInferenceRuntime(model)) return undefined;
-
-  const privateRuntime = await getPrivateApplicationInferenceRuntimeOptions(agentId, signal);
-  if (privateRuntime) return privateRuntime;
+  if (!mayRequireApplicationInferenceRuntime(model)) return undefined;
+  const admission = await admitApplicationInferenceRuntime(agentId, model, signal);
+  if (!admission.required) return undefined;
+  if (admission.runtime) return admission.runtime;
 
   if (signal.aborted) {
     throw signal.reason ??
@@ -531,6 +814,24 @@ async function getRequiredPrivateApplicationInferenceRuntime(
   }
 
   throw new Error("Application inference admission was cancelled");
+}
+
+/**
+ * Under `veryfront dev`, a chat request straight from the developer's machine may approve its own
+ * gated calls in the chat. A host that brings its own approval channel keeps it.
+ */
+function devApprovalContext(
+  context: Record<string, unknown>,
+  request: Request,
+  effectiveRunId: unknown,
+  threadId: string,
+): { requestToolApproval?: ToolApprovalGate } {
+  if (typeof context.requestToolApproval === "function") return {};
+  const gate = devApprovalGateFor(request, {
+    runId: String(context.runId ?? effectiveRunId),
+    threadId,
+  });
+  return gate ? { requestToolApproval: gate } : {};
 }
 
 async function createAgUiDirectStreamResponse(
@@ -556,8 +857,17 @@ async function createAgUiDirectStreamResponse(
     lastUserText: extractLastUserText(messages),
   });
   if (isResponseLike(beforeStreamResult)) return beforeStreamResult;
+  messages = applyBeforeStreamResult(messages, beforeStreamResult ?? undefined);
 
-  const privateRuntime = await getRequiredPrivateApplicationInferenceRuntime(
+  const connectedRuntime = getConnectedLocalRuntime();
+  const localRun = await connectedRuntime?.admit({
+    agentId: agent.id,
+    agentName: agent.config.name ?? agent.id,
+    threadId,
+    messages,
+    signal: rawRequest.signal,
+  });
+  const privateRuntime = localRun ? undefined : await getRequiredPrivateApplicationInferenceRuntime(
     agent.id,
     request.model ?? getAgentExecutionConfig(agent.config).model,
     rawRequest.signal,
@@ -570,6 +880,7 @@ async function createAgUiDirectStreamResponse(
       baseContext,
       runId,
       privateRuntime,
+      localRun,
     });
     messages = prepared.messages;
 
@@ -578,6 +889,7 @@ async function createAgUiDirectStreamResponse(
     const streamContext = {
       ...prepared.context,
       publishDataEvent: toolDataEvents.publishDataEvent,
+      ...devApprovalContext(prepared.context, rawRequest, prepared.effectiveRunId, threadId),
     };
     const onFinish = (response: AgentResponse) => {
       completedResponse = response;
@@ -598,7 +910,7 @@ async function createAgUiDirectStreamResponse(
     // A restricted run uses a fresh ephemeral agent, so it has no prior memory
     // to clear. Do not call mutable methods on the source agent before the
     // capability ceiling is in place.
-    if (streamAgent === agent) await agent.clearMemory();
+    if (streamAgent === agent && !localRun) await agent.clearMemory();
 
     let upstream: DirectAgentUpstream;
     try {
@@ -612,6 +924,7 @@ async function createAgUiDirectStreamResponse(
         onFinish,
         privateRuntime,
         preserveRestrictedToolCatalog,
+        localRun,
       });
     } catch (error) {
       privateRuntime?.onAbandon();
@@ -629,6 +942,8 @@ async function createAgUiDirectStreamResponse(
       upstreamStatus: upstream.status,
       upstreamStatusText: upstream.statusText,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
+      createRunChunkMirror: privateRuntime?.createRunChunkMirror,
       onFinish: () => {
         privateRuntime?.finish("completed");
       },
@@ -637,6 +952,7 @@ async function createAgUiDirectStreamResponse(
       },
       onCancel: () => {
         privateRuntime?.finish("cancelled");
+        void localRun?.finish("cancelled").catch(() => {});
       },
       onComplete: onComplete
         ? (response) =>
@@ -652,6 +968,7 @@ async function createAgUiDirectStreamResponse(
     });
   } catch (error) {
     privateRuntime?.onAbandon();
+    await localRun?.finish("failed");
     throw error;
   }
 }
@@ -662,10 +979,9 @@ async function createAgUiInjectedToolsStreamResponse(
   rawRequest: Request,
   baseContext: Record<string, unknown>,
   sessionManager: RunResumeSessionManager<AgUiResumeValue>,
-  beforeStream?: AgUiBeforeStream,
-  onComplete?: AgUiOnComplete,
-  restrictions?: AgUiRuntimeRestrictions,
+  options?: Pick<AgUiHandlerOptions, "beforeStream" | "onComplete" | "runtimeRestrictions">,
 ): Promise<Response> {
+  const { beforeStream, onComplete, runtimeRestrictions: restrictions } = options ?? {};
   const threadId = request.threadId ?? crypto.randomUUID();
   const runId = request.runId ?? generateRunId();
   const context = buildStreamContext(request, baseContext, threadId, runId);
@@ -680,6 +996,7 @@ async function createAgUiInjectedToolsStreamResponse(
     lastUserText: extractLastUserText(messages),
   });
   if (isResponseLike(beforeStreamResult)) return beforeStreamResult;
+  messages = applyBeforeStreamResult(messages, beforeStreamResult ?? undefined);
 
   const privateRuntime = await getRequiredPrivateApplicationInferenceRuntime(
     agent.id,
@@ -699,21 +1016,16 @@ async function createAgUiInjectedToolsStreamResponse(
     const effectiveRunId = prepared.effectiveRunId;
     messages = prepared.messages;
 
-    try {
-      sessionManager.startRun({ runId: effectiveRunId, threadId });
-      sessionStarted = true;
-      if (privateRuntime) {
-        const cancelSession = () => sessionManager.cancelRun(effectiveRunId);
-        if (privateRuntime.signal.aborted) cancelSession();
-        else privateRuntime.signal.addEventListener("abort", cancelSession, { once: true });
-      }
-    } catch (error) {
-      privateRuntime?.onAbandon();
-      if (error instanceof RunAlreadyExistsError) {
-        return Response.json({ error: "Run already active" }, { status: 409 });
-      }
-      throw error;
-    }
+    const conflict = startAgUiInjectedSession(
+      sessionManager,
+      effectiveRunId,
+      threadId,
+      privateRuntime,
+      () => {
+        sessionStarted = true;
+      },
+    );
+    if (conflict) return conflict;
 
     // Only a step-only ceiling reaches here: a tool allowlist refuses the
     // injected-tools path outright, so this narrows the step budget without
@@ -729,6 +1041,7 @@ async function createAgUiInjectedToolsStreamResponse(
     const runtimeConfig = {
       ...restrictedConfig,
       tools: buildMergedAgUiTools(agent, effectiveRunId, request.tools, sessionManager),
+      toolLoading: resolveRuntimeToolLoading(restrictedConfig).mode,
     };
     const inferenceAgent = privateRuntime
       ? await privateRuntime.prepareAgent(() => {
@@ -745,29 +1058,12 @@ async function createAgUiInjectedToolsStreamResponse(
     // run outside the narrowed configuration, so the restricted run dispatches
     // through the framework-owned private capability instead. An unrestricted
     // run keeps the public method, which stays available as an extension seam.
-    const streamRun: (
-      ...args: Parameters<AgentRuntime["stream"]>
-    ) => Promise<ReadableStream<Uint8Array>> = inferenceAgent
-      ? async (messages, context, callbacks, model, maxOutputTokens, abortSignal) => {
-        const result = await inferenceAgent.stream({
-          messages,
-          context,
-          onFinish: callbacks?.onFinish,
-          model,
-          maxOutputTokens,
-          abortSignal,
-        });
-        const body = result.toDataStreamResponse().body;
-        if (!body) throw new Error("Agent stream is unavailable");
-        return body;
-      }
-      : (() => {
-        const runtime = new AgentRuntime(agent.id, runtimeConfig);
-        return hasAgUiRuntimeRestrictions(restrictions)
-          ? (...args: Parameters<AgentRuntime["stream"]>) =>
-            streamWithAgentRuntimeDispatch(runtime, ...args)
-          : (...args: Parameters<AgentRuntime["stream"]>) => runtime.stream(...args);
-      })();
+    const streamRun = createAgUiInjectedStreamDispatch(
+      agent,
+      runtimeConfig,
+      inferenceAgent,
+      restrictions,
+    );
 
     let upstreamBody: ReadableStream<Uint8Array>;
     let completedResponse: AgentResponse | null = null;
@@ -776,6 +1072,7 @@ async function createAgUiInjectedToolsStreamResponse(
       const streamContext = {
         ...prepared.context,
         publishDataEvent: toolDataEvents.publishDataEvent,
+        ...devApprovalContext(prepared.context, rawRequest, effectiveRunId, threadId),
       };
       const dispatch = () =>
         streamRun(
@@ -810,6 +1107,8 @@ async function createAgUiInjectedToolsStreamResponse(
       upstreamBody,
       upstreamStatus: 200,
       getCompletedResponse: () => completedResponse,
+      modelId: request.model ?? getAgentExecutionConfig(agent.config).model,
+      createRunChunkMirror: privateRuntime?.createRunChunkMirror,
       onFinish: () => {
         sessionManager.completeRun(effectiveRunId);
         privateRuntime?.finish("completed");
@@ -879,6 +1178,116 @@ function mergeConfig(
   return { ...options, ...config };
 }
 
+/**
+ * Resolve, inside a project API worker, what the host cannot: the route's
+ * handler context. The host owns the agent and runs it for this request.
+ *
+ * The worker parses the request first so a malformed body fails here exactly
+ * as it does on the host, and calls a `context` function with the same
+ * consumed request the host passes it. Options that run route code during or
+ * after the stream cannot cross to the host, so a request that needs them is
+ * refused instead of running without them.
+ */
+async function handOffAgUiRequestToHost(
+  agentId: string | undefined,
+  request: Request,
+  options: AgUiHandlerOptions | undefined,
+): Promise<Response> {
+  // An agent check runs nothing here: only the host knows whether the agent exists.
+  if (isAgentCheckRequest(request)) return createHostAgentHandoffResponse({ agentId, request });
+
+  if (options?.beforeStream || options?.onComplete || options?.runtimeRestrictions) {
+    return Response.json(
+      { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
+      { status: 501 },
+    );
+  }
+
+  try {
+    const parseRequest = request.clone();
+    const parsed = await parseAgUiRequestOrError(parseRequest);
+    if (isResponseLike(parsed)) return parsed;
+
+    if (parsed.tools.length > 0) {
+      if (options?.sessionManager) {
+        return Response.json(
+          { error: HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS },
+          { status: 501 },
+        );
+      }
+      // The host refuses injected tools without a session manager before it
+      // resolves any context, so none is resolved here either.
+      return createHostAgentHandoffResponse({ agentId, request });
+    }
+
+    const context = typeof options?.context === "function"
+      ? await options.context(parseRequest)
+      : options?.context;
+    if (context !== undefined) {
+      try {
+        structuredClone(context);
+      } catch {
+        return Response.json(
+          {
+            error:
+              "AG-UI handler context must be plain data to run an agent from an isolated API route",
+          },
+          { status: 500 },
+        );
+      }
+    }
+    return createHostAgentHandoffResponse({ agentId, request, context });
+  } catch (error) {
+    return createAgUiRequestErrorResponse(error);
+  }
+}
+
+const HOST_AGENT_HANDOFF_UNSUPPORTED_OPTIONS =
+  "beforeStream, onComplete, runtimeRestrictions and injected tools are not supported " +
+  "for an agent referenced by id from an isolated API route";
+
+/**
+ * Read the agent id an AG-UI request names, from a clone so the handler still
+ * parses the body itself. A body this cannot read is left to the schema parse,
+ * which answers with the request's own validation error.
+ */
+async function readRequestedAgentId(request: Request): Promise<string | undefined> {
+  let body: unknown;
+  try {
+    body = await parseAgUiJsonBody(request);
+  } catch {
+    return undefined;
+  }
+  if (typeof body !== "object" || body === null) return undefined;
+  const agentId = (body as Record<string, unknown>).agentId;
+  return typeof agentId === "string" && agentId.length > 0 ? agentId : undefined;
+}
+
+/**
+ * Resolve the agent for a route that named none: the app's own agent, or the
+ * one the request names as long as the app offers it.
+ */
+async function resolveAppAgentForRequest(
+  applicationRequest: Request,
+  options: AgUiHandlerOptions | undefined,
+): Promise<{ agent: Agent } | { response: Response }> {
+  const requestedAgentId = await readRequestedAgentId(applicationRequest.clone());
+  const resolution = resolveAppAgent(requestedAgentId);
+
+  if (resolution.kind === "agent") return { agent: resolution.agent };
+
+  if (resolution.kind === "unresolved" && isHostAgentHandoffEnabled()) {
+    // A project API worker holds no agent registry. The handoff names no
+    // agent, so the host resolves the app's agent for this request from its
+    // own registry and refuses an id the app does not offer.
+    return { response: await handOffAgUiRequestToHost(undefined, applicationRequest, options) };
+  }
+
+  // A refused id answers as an unknown one: an agent the app does not offer is
+  // not a public agent, so the response does not say that it exists.
+  return { response: Response.json({ error: "Agent not found" }, { status: 404 }) };
+}
+
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
   agentId: string,
@@ -891,9 +1300,23 @@ export function createAgUiHandler(
 ): (requestOrCtx: unknown) => Promise<Response>;
 /** Handler for create AG-UI. */
 export function createAgUiHandler(
-  agentIdOrConfig: string | AgUiHandlerConfigWithAgent,
+  options?: AgUiHandlerOptions,
+): (requestOrCtx: unknown) => Promise<Response>;
+/** Handler for create AG-UI. */
+export function createAgUiHandler(
+  agentIdOrConfig?: string | AgUiHandlerConfigWithAgent | AgUiHandlerOptions,
   options?: AgUiHandlerOptions,
 ) {
+  // `createAgUiHandler(options)`: an object without an `agent` names no agent,
+  // so it is the options, and the route resolves its agent per request.
+  if (
+    typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
+    !("agent" in agentIdOrConfig)
+  ) {
+    options = { ...agentIdOrConfig, ...options };
+    agentIdOrConfig = undefined;
+  }
+
   return async function POST(requestOrCtx: unknown): Promise<Response> {
     const request = extractRequest(requestOrCtx);
     const applicationRequest = createApplicationRequest(request);
@@ -905,20 +1328,34 @@ export function createAgUiHandler(
       agentIdOrConfig !== null &&
       "agent" in agentIdOrConfig
     ) {
-      const config = mergeConfig(agentIdOrConfig, options);
+      const config = mergeConfig(agentIdOrConfig as AgUiHandlerConfigWithAgent, options);
       agent = config.agent;
       options = config;
-    } else {
-      const agentId = agentIdOrConfig as string;
+    } else if (typeof agentIdOrConfig === "string") {
+      const agentId = agentIdOrConfig;
       try {
         agent = getAgent(agentId);
       } catch {
         return Response.json({ error: "Agent not found" }, { status: 404 });
       }
+      if (!agent && isHostAgentHandoffEnabled()) {
+        return await handOffAgUiRequestToHost(agentId, applicationRequest, options);
+      }
+    } else {
+      // The route names no agent: resolve the app's agent for this request.
+      const resolved = await resolveAppAgentForRequest(applicationRequest, options);
+      if ("response" in resolved) return resolved.response;
+      agent = resolved.agent;
     }
 
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
+    }
+    if (isAgentCheckRequest(applicationRequest)) {
+      return new Response(null, {
+        status: 204,
+        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+      });
     }
 
     try {
@@ -928,29 +1365,8 @@ export function createAgUiHandler(
       }
 
       if (parsed.tools.length > 0) {
-        if (options?.runtimeRestrictions?.allowedTools !== undefined) {
-          // The injected-tools path merges client tool definitions into the
-          // agent runtime, so those tools would run outside a tool allowlist.
-          // Refuse the run rather than execute it outside the ceiling. A
-          // step-only ceiling has no allowlist to bypass, so it still runs and
-          // the bound is applied to the merged runtime below.
-          return Response.json(
-            {
-              error: "Injected AG-UI tools are not available on a restricted AG-UI run.",
-            },
-            { status: 400 },
-          );
-        }
-
-        if (!options?.sessionManager) {
-          return Response.json(
-            {
-              error:
-                "Injected AG-UI tools require a public RunResumeSessionManager on createAgUiHandler().",
-            },
-            { status: 501 },
-          );
-        }
+        const rejection = checkInjectedAgUiRequest(options);
+        if (rejection) return rejection;
 
         const context = typeof options?.context === "function"
           ? await options.context(applicationRequest)
@@ -961,10 +1377,12 @@ export function createAgUiHandler(
           parsed,
           applicationRequest,
           context,
-          options.sessionManager,
-          options?.beforeStream,
-          options?.onComplete,
-          options?.runtimeRestrictions,
+          options!.sessionManager!,
+          {
+            beforeStream: options?.beforeStream,
+            onComplete: options?.onComplete,
+            runtimeRestrictions: options?.runtimeRestrictions,
+          },
         );
       }
 
@@ -982,40 +1400,7 @@ export function createAgUiHandler(
         options?.runtimeRestrictions,
       );
     } catch (error) {
-      if (
-        error instanceof Error &&
-        "issues" in error &&
-        Array.isArray((error as Record<string, unknown>).issues)
-      ) {
-        const issues = (error as { issues: Array<{ path: unknown[]; message: string }> }).issues;
-        return Response.json(
-          {
-            error: "Invalid AG-UI request",
-            details: issues.map((issue) => ({
-              path: issue.path,
-              message: issue.message,
-            })),
-          },
-          { status: 400 },
-        );
-      }
-
-      const vfError = fromError(error);
-      if (isModelCredentialError(vfError)) {
-        return Response.json(
-          {
-            code: vfError?.type === "no_ai_available" ? "NO_AI_AVAILABLE" : "NO_MODEL_CREDENTIALS",
-            error:
-              "No model credentials configured. Run veryfront login or set VERYFRONT_API_TOKEN, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
-          },
-          { status: 503 },
-        );
-      }
-
-      return Response.json(
-        { error: "Internal server error" },
-        { status: 500 },
-      );
+      return createAgUiRequestErrorResponse(error);
     }
   };
 }

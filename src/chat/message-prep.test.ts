@@ -6,11 +6,18 @@ import {
   assertStrictEquals,
   assertStringIncludes,
   assertThrows,
-} from "#std/assert";
+} from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatToolResultPart, ChatUiMessage, ProviderModelMessage } from "./types.ts";
-import { withProviderModelMessageSourceId } from "./conversation.ts";
+import {
+  getProviderModelMessageSourceId,
+  withProviderModelMessageSourceId,
+} from "./conversation.ts";
 import { repairToolPairsForPreparation } from "./provider-message-tool-pair-repair.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "./message-prep.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "./message-prep.ts";
 import {
   compactForStep,
   compactHistoricalUiMessageToolInputs,
@@ -334,6 +341,31 @@ Deno.test("dedupeToolHistory scopes reused checkpoint call ids to transcript seg
   ];
 
   assertEquals(dedupeToolHistory(messages), messages);
+});
+
+Deno.test("dedupeToolHistory preserves completed reuse only with distinct trusted source identities", () => {
+  const call = { type: "tool-call" as const, toolCallId: "reused", toolName: "lookup", input: {} };
+  const result = {
+    type: "tool-result" as const,
+    toolCallId: "reused",
+    toolName: "lookup",
+    output: { type: "json" as const, value: [] },
+  };
+  const messages = [
+    withProviderModelMessageSourceId({ role: "assistant", content: [call] }, "call-1"),
+    withProviderModelMessageSourceId({ role: "tool", content: [result] }, "result-1"),
+    withProviderModelMessageSourceId({ role: "assistant", content: [call] }, "call-2"),
+    withProviderModelMessageSourceId({ role: "tool", content: [result] }, "result-2"),
+  ];
+  assertEquals(dedupeToolHistory(messages, ["call-1", "result-1", "call-2", "result-2"]), messages);
+  assertEquals(dedupeToolHistory(messages).length, 2);
+  assertEquals(dedupeToolHistory(messages, ["call-1", "call-2", "result-2"]).length, 2);
+  const sameSource = [
+    ...messages.slice(0, 2),
+    withProviderModelMessageSourceId({ role: "assistant", content: [call] }, "call-1"),
+    messages[3]!,
+  ];
+  assertEquals(dedupeToolHistory(sameSource, ["call-1", "result-1", "result-2"]).length, 2);
 });
 
 Deno.test("repairToolPairs leaves a provider-executed call whose result is already inline", () => {
@@ -910,6 +942,175 @@ Deno.test("enforceTokenBudget can compress a large preceding-turn file read afte
   const compacted = enforceTokenBudget(masked, 100);
   assertEquals(JSON.stringify(compacted).includes(fileMarker), false);
   assertStringIncludes(JSON.stringify(compacted), "[Compressed:");
+});
+
+Deno.test("maskOldToolOutputs retains recent bounded collection identities for follow-up reads", () => {
+  const result = {
+    data: [{ id: "event-real-id", summary: "Test event", description: "details ".repeat(100) }],
+    nextPageToken: "page-two",
+  };
+  const messages = [
+    { role: "user", content: "list my events" },
+    {
+      role: "assistant",
+      content: [{
+        type: "tool-call",
+        toolCallId: "list",
+        toolName: "fixture__list_resources",
+        input: {},
+      }],
+    },
+    {
+      role: "tool",
+      content: [{
+        type: "tool-result",
+        toolCallId: "list",
+        toolName: "fixture__list_resources",
+        output: { type: "json", value: result },
+      }],
+    },
+    { role: "user", content: "open the test event" },
+  ] satisfies ProviderModelMessage[];
+  assertEquals(maskOldToolOutputs(messages)[2], messages[2]);
+  const replayed: ProviderModelMessage[] = structuredClone(messages);
+  const replayedTool = replayed[2];
+  if (replayedTool?.role !== "tool") throw new Error("expected replayed tool result");
+  replayedTool.content[0]!.output = { type: "json", value: { type: "json", value: result } };
+  assertEquals(maskOldToolOutputs(replayed)[2], replayed[2]);
+  replayedTool.content[0]!.output = { type: "text", value: JSON.stringify(result) };
+  assertEquals(maskOldToolOutputs(replayed)[2], replayed[2]);
+  const bounded = {
+    data: Array.from({ length: 55 }, (_, index) => ({
+      id: `resource-${index.toString().padStart(3, "0")}`,
+      name: 'A "quoted" resource',
+      kind: "file",
+    })),
+    nextPageToken: "next-page",
+  };
+  assert(JSON.stringify(bounded).length < 4096);
+  assert(JSON.stringify(JSON.stringify(bounded)).length > 4096);
+  const oversized = { data: [{ id: "resource", description: "x".repeat(4096) }] };
+  for (const page of [bounded, oversized]) {
+    for (
+      const output of [
+        { type: "json", value: page },
+        { type: "text", value: JSON.stringify(page) },
+        { type: "json", value: { type: "json", value: page } },
+        { type: "json", value: { type: "text", value: JSON.stringify(page) } },
+        { type: "text", value: JSON.stringify({ type: "json", value: page }) },
+      ] as const
+    ) {
+      replayedTool.content[0]!.output = output;
+      const compacted = maskOldToolOutputs(replayed)[2];
+      if (
+        page === bounded &&
+        (typeof output.value === "string"
+            ? output.value.length
+            : JSON.stringify(output.value).length) <= 4096
+      ) assertEquals(compacted, replayed[2]);
+      else assertStringIncludes(JSON.stringify(compacted), "output omitted");
+    }
+  }
+  // Exercise the inclusive limit with each supported provider transport.
+  for (const length of [4096, 4097]) {
+    const page = { data: [{ id: "resource", description: "" }] };
+    page.data[0]!.description = "x".repeat(length - JSON.stringify(page).length);
+    assertEquals(JSON.stringify(page).length, length);
+    for (
+      const output of [
+        { type: "json", value: page },
+        { type: "text", value: JSON.stringify(page) },
+        { type: "json", value: { type: "json", value: page } },
+        { type: "json", value: { type: "text", value: JSON.stringify(page) } },
+        { type: "text", value: JSON.stringify({ type: "json", value: page }) },
+      ] as const
+    ) {
+      replayedTool.content[0]!.output = output;
+      const compacted = maskOldToolOutputs(replayed)[2];
+      if (
+        length === 4096 &&
+        (typeof output.value === "string"
+            ? output.value.length
+            : JSON.stringify(output.value).length) <= 4096
+      ) assertEquals(compacted, replayed[2]);
+      else assertStringIncludes(JSON.stringify(compacted), "output omitted");
+    }
+  }
+  // An unrelated object or primitive must not receive collection retention.
+  for (const value of [{ description: "x".repeat(1000) }, "x".repeat(1000)]) {
+    replayedTool.content[0]!.output = { type: "json", value };
+    assertStringIncludes(JSON.stringify(maskOldToolOutputs(replayed)[2]), "output omitted");
+  }
+  const older = maskOldToolOutputs([...messages, { role: "assistant", content: "done" }, {
+    role: "user",
+    content: "another request",
+  }]);
+  assertStringIncludes(JSON.stringify(older[2]), "output omitted");
+  const large: ProviderModelMessage[] = structuredClone(messages);
+  const tool = large[2];
+  if (tool?.role !== "tool") throw new Error("expected tool result");
+  tool.content[0]!.output = {
+    type: "json",
+    value: { data: [{ id: "event-real-id", description: "x".repeat(5000) }] },
+  };
+  assertStringIncludes(JSON.stringify(maskOldToolOutputs(large)[2]), "output omitted");
+});
+
+Deno.test("maskOldToolOutputs applies email summary policy to recent collection transports", () => {
+  for (const key of ["data", "messages"]) {
+    const page = {
+      [key]: [{
+        id: "message-real-id",
+        threadId: "thread-real-id",
+        subject: "Follow-up message",
+        body: "BODY_MUST_BE_OMITTED".repeat(50),
+        providerPrivate: "PROVIDER_FIELD_MUST_BE_OMITTED",
+      }],
+      nextPageToken: "page-two",
+      debug: "DEBUG_MUST_BE_OMITTED",
+    };
+    assert(JSON.stringify(page).length > 500);
+    assert(JSON.stringify(page).length < 4096);
+    for (
+      const output of [
+        { type: "json", value: page },
+        { type: "text", value: JSON.stringify(page) },
+        { type: "json", value: { type: "json", value: page } },
+        { type: "json", value: { type: "text", value: JSON.stringify(page) } },
+        { type: "text", value: JSON.stringify({ type: "json", value: page }) },
+      ] as const
+    ) {
+      const messages = [
+        { role: "user", content: "List mail." },
+        {
+          role: "assistant",
+          content: [{
+            type: "tool-call",
+            toolCallId: "email-list",
+            toolName: "gmail__list_emails",
+            input: {},
+          }],
+        },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "email-list",
+            toolName: "gmail__list_emails",
+            output,
+          }],
+        },
+        { role: "user", content: "Open the first message." },
+      ] satisfies ProviderModelMessage[];
+      const serialized = JSON.stringify(maskOldToolOutputs(messages)[2]);
+      assertStringIncludes(serialized, "message-real-id");
+      assertStringIncludes(serialized, "thread-real-id");
+      assertStringIncludes(serialized, "page-two");
+      assertEquals(serialized.includes("BODY_MUST_BE_OMITTED"), false);
+      assertEquals(serialized.includes("PROVIDER_FIELD_MUST_BE_OMITTED"), false);
+      assertEquals(serialized.includes("DEBUG_MUST_BE_OMITTED"), false);
+    }
+  }
 });
 
 Deno.test("maskOldToolOutputs keeps compact email metadata for historical email list results", () => {
@@ -2791,4 +2992,566 @@ Deno.test("prepareProviderModelMessagesFromUiMessages omits provider-owned tool 
       content: [{ type: "text", text: "Cite the official source." }],
     },
   ]);
+});
+
+Deno.test("rewriteUnsupportedFilePartsAsAnnotations keeps inline data files for the provider to send or reject", () => {
+  const inline = {
+    type: "file" as const,
+    mediaType: "audio/mpeg",
+    filename: "memo.mp3",
+    url: "data:audio/mpeg;base64,SUQz",
+  };
+  const mixedCasePdf = {
+    type: "file" as const,
+    mediaType: "Application/PDF",
+    filename: "report.pdf",
+    url: "https://files.example.com/report.pdf",
+  };
+  const messages = [{ id: "user-1", role: "user" as const, parts: [inline, mixedCasePdf] }];
+
+  assertEquals(
+    rewriteUnsupportedFilePartsAsAnnotations(messages)[0]!.parts,
+    [inline, mixedCasePdf],
+    "inline data has no upload a tool could read, so it must not become base64 prompt text",
+  );
+});
+
+Deno.test("prepareProviderModelMessagesFromUiMessages keeps an inline file's data URL matching its normalized MIME type", () => {
+  const url = "data:application/json;base64,e30=";
+  const prepared = prepareProviderModelMessagesFromUiMessages([{
+    id: "user-1",
+    role: "user",
+    parts: [{ type: "file", mediaType: "application/json", filename: "data.json", url }],
+  }]);
+
+  const content = prepared[0]!.content;
+  assertEquals(
+    Array.isArray(content) ? content.find((part) => part.type === "file") : undefined,
+    {
+      type: "file",
+      mediaType: "text/plain",
+      filename: "data.json",
+      data: "data:text/plain;base64,e30=",
+      url: "data:text/plain;base64,e30=",
+    },
+  );
+});
+
+describe("recent tool resource results", () => {
+  it("retains a created resource for follow-up mutation", () => {
+    const identities: Record<string, string | number>[] = [
+      { id: "created-event-id" },
+      { id: 123 },
+      { issueId: 456 },
+      { id: 0 },
+      { ID: "upper-id" },
+      { sandboxID: "sandbox-id" },
+      { InvoiceID: "invoice-id" },
+      { inputRequestId: "input-request-resource" },
+      { documentId: "created-document-id" },
+      { spreadsheetId: "created-sheet-id" },
+    ];
+    for (const identity of identities) {
+      const resource = { ...identity, description: "resource detail ".repeat(75) };
+      const messages: ProviderModelMessage[] = [
+        { role: "user", content: "Create a disposable resource" },
+        {
+          role: "assistant",
+          content: [{
+            type: "tool-call",
+            toolCallId: "create",
+            toolName: "integration__create",
+            input: {},
+          }],
+        },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "create",
+            toolName: "integration__create",
+            output: { type: "json", value: resource },
+          }],
+        },
+        { role: "user", content: "Update that resource" },
+      ];
+      assertEquals(maskOldToolOutputs(messages)[2], messages[2]);
+      assertStringIncludes(
+        JSON.stringify(
+          maskOldToolOutputs([...messages, { role: "assistant", content: "done" }, {
+            role: "user",
+            content: "Unrelated",
+          }])[2],
+        ),
+        "output omitted",
+      );
+      const oversized = structuredClone(messages);
+      const tool = oversized[2];
+      if (tool?.role !== "tool") throw new Error("expected result");
+      tool.content[0]!.output = {
+        type: "json",
+        value: { ...identity, description: "x".repeat(5000) },
+      };
+      assertStringIncludes(JSON.stringify(maskOldToolOutputs(oversized)[2]), "output omitted");
+    }
+  });
+
+  it("retains direct resource arrays and masks oversized original text", () => {
+    const resource = { id: "folder-1", description: "x".repeat(1000) };
+    const cases: [ChatToolResultPart["output"], boolean][] = [
+      [{ type: "json", value: [resource] }, true],
+      [{ type: "text", value: JSON.stringify([resource]) }, true],
+      [{ type: "text", value: " ".repeat(5000) + JSON.stringify(resource) }, false],
+      [{ type: "text", value: JSON.stringify(resource).replace(/x/g, "\\u0078") }, false],
+      [{ type: "json", value: [{ toolCallId: "call", detail: "x".repeat(1000) }] }, false],
+    ];
+    for (const [output, retained] of cases) {
+      const messages: ProviderModelMessage[] = [
+        { role: "user", content: "List resources" },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "list",
+            toolName: "integration__list",
+            output,
+          }],
+        },
+        { role: "user", content: "Open that resource" },
+      ];
+      const actual = maskOldToolOutputs(messages)[1];
+      if (retained) assertEquals(actual, messages[1]);
+      else assertStringIncludes(JSON.stringify(actual), "output omitted");
+    }
+  });
+
+  it("inspects resource results without invoking getters or proxy reads", () => {
+    let getterCalls = 0;
+    const valid = { id: "created-resource", description: "x".repeat(1000) };
+    Object.defineProperty(valid, "detail", {
+      enumerable: true,
+      get() {
+        getterCalls++;
+        throw new Error("getter invoked");
+      },
+    });
+    const accessorId = { description: "x".repeat(1000) };
+    Object.defineProperty(accessorId, "id", {
+      enumerable: true,
+      get() {
+        getterCalls++;
+        throw new Error("ID getter invoked");
+      },
+    });
+    const proxy = new Proxy({ id: "proxy-resource", description: "x".repeat(1000) }, {
+      get(target, key, receiver) {
+        if (key === "id") throw new Error("proxy ID read");
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const hiddenId = { description: "x".repeat(1000) };
+    Object.defineProperty(hiddenId, "id", { value: "hidden-resource" });
+    const unreadable = new Proxy({ id: "unreadable", description: "x".repeat(1000) }, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "id") throw new Error("unreadable descriptor");
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    for (
+      const [resource, retained] of [[valid, true], [accessorId, false], [hiddenId, false], [
+        proxy,
+        true,
+      ], [
+        unreadable,
+        false,
+      ]] as const
+    ) {
+      const messages: ProviderModelMessage[] = [
+        { role: "user", content: "Create" },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "create",
+            toolName: "integration__create",
+            output: { type: "json", value: resource as Record<string, string> },
+          }],
+        },
+        { role: "user", content: "Continue" },
+      ];
+      const result = maskOldToolOutputs(messages);
+      if (retained) assertEquals(result[1], messages[1]);
+      else assertStringIncludes(JSON.stringify(result[1]), "output omitted");
+    }
+    assertEquals(getterCalls, 0);
+  });
+
+  it("compacts correlation-only results instead of treating them as resources", () => {
+    for (
+      const key of [
+        "requestId",
+        "request_id",
+        "toolCallId",
+        "tool_call_id",
+        "toolCallID",
+        "publicToolCallId",
+        "public_tool_call_id",
+        "waitingToolCallId",
+        "waiting_tool_call_id",
+        "providerRequestId",
+        "provider_request_id",
+        "providerRequestID",
+        "messageSpanId",
+        "message_span_id",
+        "runtimeMessageSpanId",
+        "reasoningSpanId",
+        "traceId",
+        "trace_id",
+        "spanId",
+        "span_id",
+        "parentSpanId",
+        "parent_span_id",
+        "correlationId",
+        "correlation_id",
+      ]
+    ) {
+      const messages: ProviderModelMessage[] = [
+        { role: "user", content: "Run an operation" },
+        {
+          role: "tool",
+          content: [{
+            type: "tool-result",
+            toolCallId: "diagnostic",
+            toolName: "integration__status",
+            output: { type: "json", value: { [key]: "diagnostic-id", detail: "x".repeat(1000) } },
+          }],
+        },
+        { role: "user", content: "Continue" },
+      ];
+      assertStringIncludes(JSON.stringify(maskOldToolOutputs(messages)[1]), "output omitted");
+    }
+  });
+});
+
+function toolTurn(
+  toolCallId: string,
+  toolName: string,
+  value: ChatToolResultPart["output"],
+  input: Record<string, unknown> = {},
+): ProviderModelMessage[] {
+  return [
+    { role: "user", content: `request ${toolCallId}` },
+    { role: "assistant", content: [{ type: "tool-call", toolCallId, toolName, input }] },
+    { role: "tool", content: [{ type: "tool-result", toolCallId, toolName, output: value }] },
+  ];
+}
+
+function skillOutput(marker: string, length = 5_000): ChatToolResultPart["output"] {
+  return {
+    type: "json",
+    value: {
+      skillId: "plan",
+      instructions: `${marker}:${"x".repeat(length)}`,
+      references: [],
+      scripts: [],
+    },
+  };
+}
+
+const followUp: ProviderModelMessage = { role: "user", content: "Continue." };
+
+describe("active skill retention", () => {
+  for (const toolName of ["load_skill", "veryfront__load_skill"]) {
+    it(`keeps only the latest successful ${toolName} activation`, () => {
+      const messages: ProviderModelMessage[] = [
+        ...toolTurn("old", toolName, skillOutput("OLD_SKILL")),
+        ...toolTurn("active", toolName, skillOutput("ACTIVE_SKILL")),
+        ...toolTurn("reference", toolName, {
+          type: "json",
+          value: { skillId: "plan", file: "references/a.md", content: "REFERENCE ".repeat(500) },
+        }),
+        ...toolTurn("failed", toolName, {
+          type: "json",
+          value: {
+            skillId: "plan",
+            instructions: "FAILED ".repeat(800),
+            error: "skill unavailable",
+          },
+        }),
+        followUp,
+      ];
+      const diagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+      const masked = maskOldToolOutputs(messages, { outputDiagnostics: diagnostics });
+      const serialized = JSON.stringify(masked);
+
+      assertEquals(masked[5], messages[5]);
+      for (const marker of ["OLD_SKILL", "REFERENCE REFERENCE", "FAILED FAILED"]) {
+        assertEquals(serialized.includes(marker), false);
+      }
+      assertEquals(diagnostics.map((entry) => entry.toolCallId), ["old", "reference", "failed"]);
+      for (const entry of diagnostics) {
+        assertEquals(entry.source, "provider");
+        assertEquals(entry.toolName, toolName);
+        assertEquals(entry.reason, "historical_tool_output");
+        assert(entry.originalOutputChars > entry.retainedOutputChars);
+      }
+    });
+  }
+
+  it("treats both spellings as one active skill and reads text outputs", () => {
+    const messages: ProviderModelMessage[] = [
+      ...toolTurn("old", "load_skill", skillOutput("OLD_SKILL")),
+      ...toolTurn("active", "veryfront__load_skill", {
+        type: "text",
+        value: JSON.stringify({ skillId: "plan", instructions: "ACTIVE ".repeat(800) }),
+      }),
+      followUp,
+    ];
+    const masked = maskOldToolOutputs(messages);
+    assertEquals(JSON.stringify(masked).includes("OLD_SKILL"), false);
+    assertEquals(masked[5], messages[5]);
+  });
+
+  it("masks a historical skill superseded in the current turn", () => {
+    const messages = [
+      ...toolTurn("old", "load_skill", skillOutput("OLD_SKILL")),
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL")),
+    ];
+    const serialized = JSON.stringify(maskOldToolOutputs(messages));
+    assertEquals(serialized.includes("OLD_SKILL"), false);
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+  });
+
+  const repeatedSkillHistories: { name: string; loads: [string, string][] }[] = [
+    { name: "the same skill twice", loads: [["plan", "body"], ["plan", "repeat"]] },
+    {
+      name: "the same skill three times",
+      loads: [["plan", "body"], ["plan", "repeat"], ["plan", "repeat"]],
+    },
+    {
+      name: "a skill again after another skill",
+      loads: [["plan", "body"], ["review", "body"], ["plan", "repeat"]],
+    },
+  ];
+  // Build the history that the load_skill tool leaves when it answers a repeated load.
+  function repeatedSkillHistory(loads: [string, string][], length?: number) {
+    return loads.flatMap(([skillId, kind], index) =>
+      toolTurn(`load-${index}`, "load_skill", {
+        type: "json",
+        value: {
+          skillId,
+          instructions: kind === "repeat"
+            ? `Skill "${skillId}" is already loaded in this turn.`
+            : `BODY_${skillId}:${"x".repeat(length ?? 5_000)}`,
+          references: [],
+          scripts: [],
+        },
+      })
+    );
+  }
+
+  for (const { name, loads } of repeatedSkillHistories) {
+    it(`keeps the full instructions after loading ${name}`, () => {
+      const messages = [...repeatedSkillHistory(loads), followUp];
+      const masked = maskOldToolOutputs(messages);
+      assertEquals(masked[2], messages[2]);
+      assertEquals(JSON.stringify(masked).includes("BODY_review"), false);
+    });
+
+    it(`compactForStep keeps the full instructions after loading ${name}`, () => {
+      const compacted = compactForStep([
+        ...repeatedSkillHistory(loads, 9_000),
+        { role: "assistant", content: "LONG_ANSWER ".repeat(60_000) },
+        followUp,
+      ]);
+      assertStringIncludes(JSON.stringify(compacted), `BODY_plan:${"x".repeat(9_000)}`);
+    });
+  }
+
+  it("does not keep an older skill when the latest skill has no full instructions", () => {
+    const messages = [
+      ...repeatedSkillHistory([["review", "body"], ["plan", "repeat"]]),
+      followUp,
+    ];
+    assertEquals(JSON.stringify(maskOldToolOutputs(messages)).includes("BODY_review"), false);
+  });
+
+  it("does not keep an activation-shaped result from another tool", () => {
+    const messages = [
+      ...toolTurn("other", "load_skill_reference", skillOutput("OTHER_TOOL")),
+      followUp,
+    ];
+    assertEquals(JSON.stringify(maskOldToolOutputs(messages)).includes("OTHER_TOOL"), false);
+  });
+
+  it("keeps preserved sources intact beside the active skill", () => {
+    const messages = [
+      ...toolTurn("preserved", "load_skill", skillOutput("PRESERVED_SKILL")).map((message) =>
+        withProviderModelMessageSourceId(message, "trusted")
+      ),
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL")),
+      followUp,
+    ];
+    const masked = maskOldToolOutputs(messages, { preserveSourceMessageIds: ["trusted"] });
+    assertEquals(masked[2], messages[2]);
+    assertEquals(masked[5], messages[5]);
+  });
+
+  for (const toolName of ["tool_search", "veryfront__tool_search"]) {
+    it(`tells the model to search again when it masks ${toolName}`, () => {
+      const messages = [
+        ...toolTurn("search", toolName, {
+          type: "json",
+          value: { matches: [{ name: "get_release", description: "SEARCH_BODY ".repeat(90) }] },
+        }),
+        followUp,
+      ];
+      const serialized = JSON.stringify(maskOldToolOutputs(messages));
+      assertEquals(serialized.includes("SEARCH_BODY"), false);
+      assertStringIncludes(serialized, `[${toolName} output omitted (`);
+      assertStringIncludes(serialized, "Search again");
+    });
+  }
+
+  it("compactForStep keeps the active skill when older turns are compressed", () => {
+    const compacted = compactForStep([
+      ...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL", 9_000)),
+      { role: "assistant", content: "LONG_ANSWER ".repeat(60_000) },
+      followUp,
+    ]);
+    const serialized = JSON.stringify(compacted);
+    assertEquals(serialized.includes("LONG_ANSWER LONG_ANSWER".repeat(20)), false);
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+    assertEquals(compacted.at(-1), followUp);
+    assert(
+      compacted.some((message) =>
+        message.role === "assistant" && Array.isArray(message.content) &&
+        message.content.some((part) => part.type === "tool-call" && part.toolCallId === "active")
+      ),
+    );
+  });
+
+  it("keeps the skill pair but not large parallel calls beside it", () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const [request, , result] = toolTurn(
+      "active",
+      "load_skill",
+      skillOutput("ACTIVE_SKILL", 9_000),
+    );
+    assert(result?.role === "tool");
+    const compacted = compactForStep(
+      [
+        request!,
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "PARALLEL_TEXT ".repeat(60_000) },
+            { type: "tool-call", toolCallId: "other", toolName: "other_tool", input: {} },
+            { type: "tool-call", toolCallId: "active", toolName: "load_skill", input: {} },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "other",
+              toolName: "other_tool",
+              output: { type: "text", value: "done" },
+            },
+            ...result.content,
+          ],
+        },
+        followUp,
+      ],
+      0,
+      { historicalToolInputRetention: { outputDiagnostics }, requireBudgetFit: true },
+    );
+    const parts = compacted.flatMap((message) =>
+      Array.isArray(message.content) ? message.content.map((part) => ({ ...part })) : []
+    );
+    assertEquals(
+      parts.flatMap((part) => "toolCallId" in part ? [`${part.type}:${part.toolCallId}`] : []),
+      ["tool-call:active", "tool-result:active"],
+    );
+    assertStringIncludes(JSON.stringify(compacted), `ACTIVE_SKILL:${"x".repeat(9_000)}`);
+    assertEquals(
+      JSON.stringify(compacted).includes("PARALLEL_TEXT PARALLEL_TEXT ".repeat(20)),
+      false,
+    );
+    assertEquals(outputDiagnostics.map((entry) => entry.reason), []);
+  });
+
+  it("does not leave a partial replay anchor when it keeps only the skill pair", () => {
+    const messages = [
+      userReplayMessage("Load the plan.", "user-1"),
+      assistantReplayMessage([
+        { type: "text", text: "PARALLEL_TEXT ".repeat(60_000) },
+        dynamicToolReplayPart("active", "load_skill", { skillId: "plan" }, "output-available", {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL:${"x".repeat(9_000)}`,
+        }),
+      ]),
+      userReplayMessage("Continue.", "user-2"),
+    ] as unknown as ChatUiMessage[];
+    const anchorId = messages[1]!.id;
+    const prepared = prepareProviderModelMessagesFromUiMessages(messages, {
+      preserveProviderOwnedToolSourceMessageIds: [anchorId],
+    });
+    assertStringIncludes(JSON.stringify(prepared), "ACTIVE_SKILL");
+    assertEquals(
+      JSON.stringify(prepared).includes("PARALLEL_TEXT PARALLEL_TEXT ".repeat(20)),
+      false,
+    );
+    assertEquals(
+      prepared.some((message) => getProviderModelMessageSourceId(message) === anchorId),
+      false,
+    );
+  });
+
+  it("keeps a real skill whose text equals the repeated-load notice", () => {
+    const messages = [
+      ...toolTurn("active", "load_skill", {
+        type: "json",
+        value: {
+          skillId: "plan",
+          instructions: 'Skill "plan" is already loaded in this turn.',
+          references: Array.from({ length: 200 }, (_, index) => `references/guide-${index}.md`),
+        },
+      }),
+      followUp,
+    ];
+    assertEquals(maskOldToolOutputs(messages)[2], messages[2]);
+  });
+
+  it("drops a skill that cannot fit the token budget and reports it", () => {
+    const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+    const compacted = compactForStep(
+      [...toolTurn("active", "load_skill", skillOutput("ACTIVE_SKILL", 800_000)), followUp],
+      0,
+      { historicalToolInputRetention: { outputDiagnostics }, requireBudgetFit: true },
+    );
+    assertEquals(JSON.stringify(compacted).includes("ACTIVE_SKILL"), false);
+    assertEquals(outputDiagnostics.map(({ toolCallId, reason }) => ({ toolCallId, reason })), [{
+      toolCallId: "active",
+      reason: "active_skill_over_token_budget",
+    }]);
+  });
+
+  it("prepareProviderModelMessagesFromUiMessages keeps the active skill on long histories", () => {
+    const messages = [
+      userReplayMessage("Load the plan.", "user-1"),
+      assistantReplayMessage([
+        dynamicToolReplayPart("active", "load_skill", { skillId: "plan" }, "output-available", {
+          skillId: "plan",
+          instructions: `ACTIVE_SKILL:${"x".repeat(9_000)}`,
+        }),
+      ]),
+      userReplayMessage("LONG_REQUEST ".repeat(60_000), "user-2"),
+      userReplayMessage("Continue.", "user-3"),
+    ] as unknown as ChatUiMessage[];
+    const serialized = JSON.stringify(prepareProviderModelMessagesFromUiMessages(messages));
+    assertStringIncludes(serialized, "ACTIVE_SKILL");
+    assertEquals(serialized.includes("LONG_REQUEST ".repeat(50)), false);
+  });
 });

@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import { AGENT_CONTEXT_WINDOW_EXCEEDED } from "#veryfront/errors";
 import {
   assert,
   assertEquals,
@@ -44,6 +46,10 @@ import {
   ManualMonotonicClock,
   StreamLifecycleFailure,
 } from "#veryfront/agent/streaming/lifecycle/index.ts";
+import {
+  summarizeErrorCausesForLog,
+  telemetryErrorCauseType,
+} from "#veryfront/observability/telemetry-error.ts";
 import { shouldContinueAfterStreamStep } from "./tool-result-continuation.ts";
 import { createChatUiMessageStreamFromDataStream } from "#veryfront/agent/streaming/chat-ui-message-stream.ts";
 import { createConversationRunChunkMirror } from "#veryfront/agent/conversation/run-chunk-mirror.ts";
@@ -1134,6 +1140,161 @@ describe("chat-stream-handler", () => {
 
       assertEquals(state.finishReason, null);
       assertEquals(events, []);
+      const expected = {
+        message: "Provider did not produce semantic progress",
+        code: "FIRST_PROGRESS_TIMEOUT",
+      };
+      assertEquals(resolveRelayableExecutionFailure(error), expected);
+      assertEquals(resolveRuntimeExecutionErrorEvent(error), {
+        type: "error",
+        error: expected.message,
+        code: expected.code,
+      });
+    });
+
+    it("applies host-owned lifecycle budgets to the legacy idle watchdog", async () => {
+      const { controller, encoder } = createSSECollector();
+      const firstProgressState = createStreamState();
+      await assertRejects(
+        () =>
+          processStream(
+            { fullStream: pendingAsyncIterable(), textStream: emptyAsyncIterable() },
+            firstProgressState,
+            controller,
+            encoder,
+            "t",
+            { streamLifecyclePolicy: { firstProgressTimeoutMs: 10 } },
+          ),
+        Error,
+        "Provider stream failed",
+      );
+
+      const semanticIdleState = createStreamState();
+      await processStream(
+        {
+          fullStream: {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "text-delta", text: "Ready." };
+              await new Promise(() => {});
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        semanticIdleState,
+        controller,
+        encoder,
+        "t",
+        { streamLifecyclePolicy: { semanticIdleTimeoutMs: 10 } },
+      );
+      assertEquals(semanticIdleState.accumulatedText, "Ready.");
+      assertEquals(semanticIdleState.finishReason, "stop");
+    });
+
+    for (const phase of ["input", "commit"] as const) {
+      it(`keeps the legacy local-tool ${phase} deadline across metadata`, async () => {
+        const { controller, encoder } = createSSECollector();
+        const state = createStreamState();
+        let now = 0;
+        let metadataRead = 0;
+        await processStream(
+          {
+            fullStream: {
+              async *[Symbol.asyncIterator]() {
+                yield { type: "tool-input-start", id: "local", toolName: "lookup" };
+                if (phase === "commit") yield { type: "tool-input-end", id: "local" };
+                for (let i = 0; i < 3; i++) {
+                  now += 6;
+                  metadataRead++;
+                  yield { type: "data-heartbeat", data: i };
+                }
+                yield { type: "finish", finishReason: "stop", totalUsage: null };
+              },
+            },
+            textStream: emptyAsyncIterable(),
+          },
+          state,
+          controller,
+          encoder,
+          "t",
+          {
+            streamLifecycleMode: "legacy",
+            localToolInputIdleTimeoutMs: 10,
+            localToolCommitGraceMs: 10,
+            streamLifecyclePolicy: {
+              clock: { nowMs: () => now, waitUntil: () => Promise.resolve("deadline") },
+            },
+          },
+        );
+        assertEquals(metadataRead, 2, "metadata must not renew the local-tool deadline");
+        assertEquals(state.finishReason, "tool-calls");
+        assertEquals(state.toolCalls.get("local")?.inputAvailable, phase === "commit");
+      });
+    }
+
+    it("renews the legacy local-tool input deadline for changed arguments", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let now = 0;
+      await processStream(
+        {
+          fullStream: {
+            async *[Symbol.asyncIterator]() {
+              yield { type: "tool-input-start", id: "local", toolName: "lookup" };
+              now = 6;
+              yield { type: "tool-input-delta", id: "local", delta: '{"query":"ok"}' };
+              now = 12;
+              yield { type: "data-heartbeat", data: 1 };
+              yield { type: "tool-input-end", id: "local" };
+              yield { type: "finish", finishReason: "tool-calls", totalUsage: null };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          streamLifecycleMode: "legacy",
+          localToolInputIdleTimeoutMs: 10,
+          localToolCommitGraceMs: 10,
+          streamLifecyclePolicy: {
+            clock: { nowMs: () => now, waitUntil: () => Promise.resolve("deadline") },
+          },
+        },
+      );
+      assertEquals(state.toolCalls.get("local")?.inputAvailable, true);
+      assertEquals(state.toolCalls.get("local")?.arguments, '{"query":"ok"}');
+      assertEquals(state.finishReason, "tool-calls");
+    });
+
+    it("applies the semantic-idle budget after reasoning-only progress", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        processStream(
+          {
+            fullStream: {
+              async *[Symbol.asyncIterator]() {
+                yield { type: "reasoning-delta", id: "r1", delta: "Thinking." };
+                await new Promise(() => {});
+              },
+            },
+            textStream: emptyAsyncIterable(),
+          },
+          state,
+          controller,
+          encoder,
+          "t",
+          { streamLifecyclePolicy: { firstProgressTimeoutMs: 5_000, semanticIdleTimeoutMs: 10 } },
+        ).then(() => "completed"),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve("waited for the first-progress budget"), 1_000);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      assertEquals(outcome, "completed");
+      assertEquals(state.finishReason, "stop");
     });
 
     for (const kind of ["reasoning", "tool", "signature", "redactedData"] as const) {
@@ -1190,6 +1351,346 @@ describe("chat-stream-handler", () => {
       });
     }
 
+    for (
+      const outputParts of [
+        [],
+        [{ type: "text-delta", text: "Ready." }],
+        [{ type: "tool-input-start", id: "local-1", toolName: "lookup" }],
+        [
+          { type: "tool-input-start", id: "local-1", toolName: "lookup" },
+          { type: "tool-input-delta", id: "local-1", delta: "{}" },
+          { type: "tool-input-end", id: "local-1" },
+        ],
+      ]
+    ) {
+      it(`waits through heuristic idle until required provider finish (${outputParts.length} parts)`, async () => {
+        const { controller, encoder } = createSSECollector();
+        const state = createStreamState();
+        let markPendingRead!: () => void;
+        const pendingRead = new Promise<void>((resolve) => markPendingRead = resolve);
+        let finish!: (value: IteratorResult<unknown>) => void;
+        const terminalPart = new Promise<IteratorResult<unknown>>((resolve) => finish = resolve);
+        let nextIndex = 0;
+        let returns = 0;
+        const deadlines: number[] = [];
+        const processing = processStream(
+          {
+            fullStream: {
+              [Symbol.asyncIterator]() {
+                return {
+                  next() {
+                    const part = outputParts[nextIndex++];
+                    if (part) return Promise.resolve({ done: false, value: part });
+                    if (nextIndex === outputParts.length + 1) {
+                      markPendingRead();
+                      return terminalPart;
+                    }
+                    return Promise.resolve({ done: true, value: undefined });
+                  },
+                  return() {
+                    returns++;
+                    return Promise.resolve({ done: true, value: undefined });
+                  },
+                };
+              },
+            },
+            textStream: emptyAsyncIterable(),
+          },
+          state,
+          controller,
+          encoder,
+          "t",
+          {
+            streamRequiresFinish: true,
+            setTimeoutFn: ((_callback: () => void, timeout: number) => {
+              deadlines.push(timeout);
+              return 1;
+            }) as typeof setTimeout,
+            clearTimeoutFn: (() => {}) as typeof clearTimeout,
+          },
+        );
+        await pendingRead;
+        try {
+          assertEquals(deadlines.length > 0, true);
+          assertEquals(deadlines.every((delay) => delay > 60_000 && delay <= 300_000), true);
+          assertEquals(returns, 0);
+          assertEquals(state.finishReason, null);
+        } finally {
+          finish({
+            done: false,
+            value: { type: "finish", finishReason: "stop", totalUsage: { totalTokens: 5 } },
+          });
+          await processing;
+        }
+        assertEquals(state.finishReason, "stop");
+        assertEquals(state.usage?.totalTokens, 5);
+      });
+
+      it(`rejects EOF without required provider finish (${outputParts.length} parts)`, async () => {
+        const { controller, encoder } = createSSECollector();
+        const state = createStreamState();
+        const error = await assertRejects(() =>
+          processStream(createMockResult(outputParts), state, controller, encoder, "t", {
+            streamRequiresFinish: true,
+          })
+        ) as Error;
+        assertEquals(error.name, "RuntimeProviderStreamFailure");
+        assertEquals(state.finishReason, null);
+      });
+    }
+
+    it("bounds a stalled required-finish read without a caller abort signal", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const pending = Promise.withResolvers<IteratorResult<unknown>>();
+      let fireDeadline: (() => void) | undefined;
+      let cleared = 0;
+      const processing = processStream(
+        {
+          fullStream: {
+            [Symbol.asyncIterator]() {
+              let first = true;
+              return {
+                next: () => {
+                  if (first) {
+                    first = false;
+                    return pending.promise;
+                  }
+                  return Promise.resolve({ done: true, value: undefined });
+                },
+                return: () => Promise.resolve({ done: true, value: undefined }),
+              };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          streamRequiresFinish: true,
+          streamLifecyclePolicy: { attemptTimeoutMs: 1_000 },
+          setTimeoutFn: ((callback: () => void) => {
+            fireDeadline = callback;
+            return 1;
+          }) as typeof setTimeout,
+          clearTimeoutFn: (() => {
+            cleared++;
+          }) as typeof clearTimeout,
+        },
+      );
+      processing.catch(() => {});
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        assertEquals(
+          typeof fireDeadline,
+          "function",
+          "required finish must retain an attempt deadline",
+        );
+        fireDeadline!();
+        const error = await assertRejects(() => processing) as Error;
+        assertEquals(error.name, "RuntimeProviderStreamFailure");
+        assertEquals(state.finishReason, null);
+        assertEquals(cleared, 1);
+      } finally {
+        pending.resolve({ done: false, value: { type: "finish", finishReason: "stop" } });
+        await processing.catch(() => {});
+      }
+    });
+
+    it("uses the lifecycle clock to expire the required finish deadline", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      let reads = 0;
+      let clockReads = 0;
+      const result = {
+        fullStream: {
+          async *[Symbol.asyncIterator]() {
+            reads++;
+            yield { type: "finish", finishReason: "stop", totalUsage: null };
+          },
+        },
+        textStream: emptyAsyncIterable(),
+      };
+      const error = await assertRejects(() =>
+        processStream(
+          result,
+          state,
+          controller,
+          encoder,
+          "t",
+          {
+            streamRequiresFinish: true,
+            streamLifecyclePolicy: {
+              attemptTimeoutMs: 1_000,
+              clock: {
+                nowMs: () => clockReads++ === 0 ? 100 : 1_100,
+                waitUntil: () => Promise.resolve("deadline"),
+              },
+            },
+          },
+        )
+      ) as Error;
+      assertEquals(error.name, "RuntimeProviderStreamFailure");
+      assertEquals(reads, 0);
+      assertEquals(state.finishReason, null);
+    });
+
+    it("accepts a required provider stream finish and preserves its usage", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      await processStream(
+        createMockResult([
+          { type: "text-delta", text: "Ready." },
+          {
+            type: "finish",
+            finishReason: "stop",
+            totalUsage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 },
+          },
+        ]),
+        state,
+        controller,
+        encoder,
+        "t",
+        { streamRequiresFinish: true },
+      );
+      assertEquals(state.finishReason, "stop");
+      assertEquals(state.usage?.totalTokens, 5);
+    });
+
+    it("propagates required provider errors without reporting successful completion", async () => {
+      for (const committedTool of [false, true]) {
+        const { events, controller, encoder } = createSSECollector();
+        const state = createStreamState();
+        const providerError = new Error("Provider request failed with status 402");
+        Object.defineProperty(providerError, "responseBody", {
+          value: JSON.stringify({ slug: "insufficient-credits" }),
+        });
+        const error = await assertRejects(() =>
+          processStream(
+            createMockResult([
+              ...(committedTool
+                ? [{ type: "tool-call", toolCallId: "local-1", toolName: "test", input: {} }]
+                : []),
+              { type: "error", error: providerError },
+            ]),
+            state,
+            controller,
+            encoder,
+            "t",
+            { streamRequiresFinish: true, requireProviderFinish: true },
+          )
+        );
+        const provenance = readRuntimeProviderStreamFailureCause(error);
+        assertEquals(provenance.found, true);
+        if (!provenance.found) throw new Error("Expected private provider cause");
+        assertStrictEquals(provenance.cause, providerError);
+        assertEquals(resolveRuntimeStreamErrorEvent(provenance.cause).code, "INSUFFICIENT_CREDITS");
+        assertEquals(events.filter((event) => event.type === "error").length, 0);
+        assertEquals(state.finishReason, null);
+      }
+    });
+
+    it("does not synthesize success after an explicit provider error idles", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const result = {
+        fullStream: {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "error", error: new Error("Provider unavailable") };
+            await new Promise(() => {});
+          },
+        },
+        textStream: emptyAsyncIterable(),
+      };
+      const error = await assertRejects(() =>
+        processStream(result, state, controller, encoder, "t", {
+          streamRequiresFinish: true,
+          streamIdleTimeoutMs: 10,
+        })
+      );
+      assertEquals(readRuntimeProviderStreamFailureCause(error).found, true);
+      assertEquals(events.length, 0);
+      assertEquals(state.finishReason, null);
+    });
+
+    it("aborts a required finish wait even when the provider iterator ignores cancellation", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const abortController = new AbortController();
+      const abortReason = new Error("Cancelled by caller");
+      let markPending!: () => void;
+      const pendingRead = new Promise<void>((resolve) => markPending = resolve);
+      let release!: (part: IteratorResult<unknown>) => void;
+      const pendingPart = new Promise<IteratorResult<unknown>>((resolve) => release = resolve);
+      const processing = processStream(
+        {
+          fullStream: {
+            [Symbol.asyncIterator]() {
+              return {
+                next() {
+                  markPending();
+                  return pendingPart;
+                },
+                return() {
+                  return Promise.resolve({ done: true, value: undefined });
+                },
+              };
+            },
+          },
+          textStream: emptyAsyncIterable(),
+        },
+        state,
+        controller,
+        encoder,
+        "t",
+        { streamRequiresFinish: true },
+        abortController.signal,
+      );
+      await pendingRead;
+      abortController.abort(abortReason);
+      try {
+        const result = await Promise.race([
+          processing.then(() => undefined, (error) => error),
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 20)),
+        ]);
+        assertStrictEquals(result, abortReason);
+      } finally {
+        release({ done: true, value: undefined });
+        await processing.catch(() => {});
+      }
+    });
+
+    it("preserves abort precedence over a missing required stream finish", async () => {
+      const { controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const abortController = new AbortController();
+      const abortReason = new Error("Cancelled by caller");
+      const result = {
+        fullStream: {
+          async *[Symbol.asyncIterator]() {
+            yield { type: "text-delta", text: "Ready." };
+            abortController.abort(abortReason);
+          },
+        },
+        textStream: emptyAsyncIterable(),
+      };
+      const error = await assertRejects(() =>
+        processStream(
+          result,
+          state,
+          controller,
+          encoder,
+          "t",
+          { streamRequiresFinish: true },
+          abortController.signal,
+        )
+      );
+      assertStrictEquals(error, abortReason);
+      assertEquals(state.finishReason, null);
+    });
+
     for (const startAnotherInput of [false, true]) {
       it(`rejects a committed local tool at idle before required finish (second input: ${startAnotherInput})`, async () => {
         const { controller, encoder } = createSSECollector();
@@ -1239,6 +1740,7 @@ describe("chat-stream-handler", () => {
           requireProviderFinish: true,
           streamIdleTimeoutMs: 25,
           localToolInputIdleTimeoutMs: 25,
+          streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
           setTimeoutFn: ((callback: () => void, timeoutMs?: number) => {
             const id = nextTimerId++;
             pendingTimers.set(id, { callback, timeoutMs: timeoutMs ?? 0 });
@@ -1310,6 +1812,7 @@ describe("chat-stream-handler", () => {
         requireProviderFinish: true,
         localToolCommitGraceMs: 7,
         streamIdleTimeoutMs: 25,
+        streamLifecyclePolicy: { clock: new ManualMonotonicClock() },
         setTimeoutFn: ((callback: () => void, timeoutMs?: number) => {
           if (state.providerMetadata === providerMetadata) {
             deadlinesAfterFinish.push(timeoutMs ?? 0);
@@ -2438,6 +2941,98 @@ describe("chat-stream-handler", () => {
       }
     });
 
+    it("keeps fixed codes for active lifecycle progress deadlines", () => {
+      for (
+        const [code, publicMessage] of [
+          ["FIRST_PROGRESS_TIMEOUT", "Provider did not produce semantic progress"],
+          ["SEMANTIC_IDLE_TIMEOUT", "Provider stopped producing semantic progress"],
+        ] as const
+      ) {
+        const event = resolveRuntimeStreamErrorEvent(
+          new StreamLifecycleFailure({
+            code,
+            phase: "streaming",
+            source: "provider",
+            retryable: true,
+            publicMessage,
+          }),
+        );
+        assertEquals(event, { type: "error", error: publicMessage, code });
+      }
+    });
+
+    it("sends the gateway credit limit kind with the curated credit error", async () => {
+      for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+        const providerError = await buildProviderError(
+          "openai",
+          new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+            status: 402,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        const expected = {
+          type: "error",
+          error: "Insufficient AI credits",
+          code: "INSUFFICIENT_CREDITS",
+          limit: { kind },
+        } as const;
+
+        assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+        assertEquals(
+          resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+          expected,
+        );
+        assertEquals(
+          resolveRuntimeStreamErrorEvent(
+            new StreamLifecycleFailure({
+              code: "PROVIDER_TERMINAL_ERROR",
+              providerCode: "INSUFFICIENT_CREDITS",
+              providerLimit: { kind },
+              phase: "streaming",
+              source: "provider",
+              retryable: false,
+              publicMessage: "Insufficient AI credits",
+            }),
+          ),
+          expected,
+        );
+      }
+    });
+
+    it("sends no limit field when the credit error names no limit", async () => {
+      const providerError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const expected = {
+        type: "error",
+        error: "Insufficient AI credits",
+        code: "INSUFFICIENT_CREDITS",
+      } as const;
+
+      assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+      assertEquals(
+        resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+        expected,
+      );
+      assertEquals(
+        resolveRuntimeStreamErrorEvent(
+          new StreamLifecycleFailure({
+            code: "PROVIDER_TERMINAL_ERROR",
+            providerCode: "INSUFFICIENT_CREDITS",
+            phase: "streaming",
+            source: "provider",
+            retryable: false,
+            publicMessage: "Insufficient AI credits",
+          }),
+        ),
+        expected,
+      );
+    });
+
     it("keeps the unknown active lifecycle fallback code-free", () => {
       const event = resolveRuntimeStreamErrorEvent(
         new StreamLifecycleFailure({
@@ -2680,6 +3275,92 @@ describe("stream lifecycle shadow mode", () => {
     assertEquals(report, { count: 0, categories: [] });
   });
 
+  it("flags configured dynamic tools on provider result and error events", async () => {
+    const { events, controller, encoder } = createSSECollector();
+    const state = createStreamState();
+
+    await processStream(
+      createMockResult([
+        {
+          type: "tool-result",
+          toolCallId: "remote-ok",
+          toolName: "outlook__list_emails",
+          input: {},
+          output: { ok: true },
+          providerExecuted: true,
+        },
+        {
+          type: "tool-error",
+          toolCallId: "remote-err",
+          toolName: "outlook__list_emails",
+          input: {},
+          error: "boom",
+          providerExecuted: true,
+        },
+        { type: "finish", finishReason: "stop", totalUsage: null },
+      ]),
+      state,
+      controller,
+      encoder,
+      "text-1",
+      {
+        streamLifecycleMode: "legacy",
+        dynamicToolNames: ["outlook__list_emails"],
+      },
+      undefined,
+    );
+
+    const toolEvents = events.filter((event) =>
+      typeof event.type === "string" && event.type.startsWith("tool-")
+    );
+    assertEquals(
+      toolEvents.map((event) => [event.type, event.dynamic]),
+      toolEvents.map((event) => [event.type, true]),
+    );
+    assertEquals(
+      toolEvents.some((event) => event.type === "tool-output-available"),
+      true,
+    );
+    assertEquals(toolEvents.some((event) => event.type === "tool-output-error"), true);
+    assertEquals(state.toolResults.map((result) => result.dynamic), [true, true]);
+  });
+
+  it("honors an explicit dynamic false on a configured dynamic tool call", async () => {
+    const { events, controller, encoder } = createSSECollector();
+    const state = createStreamState();
+
+    await processStream(
+      createMockResult([
+        {
+          type: "tool-call",
+          toolCallId: "remote-call",
+          toolName: "outlook__list_emails",
+          input: {},
+          dynamic: false,
+        },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]),
+      state,
+      controller,
+      encoder,
+      "text-1",
+      {
+        streamLifecycleMode: "legacy",
+        dynamicToolNames: ["outlook__list_emails"],
+      },
+      undefined,
+    );
+
+    const toolEvents = events.filter((event) =>
+      typeof event.type === "string" && event.type.startsWith("tool-")
+    );
+    assertEquals(
+      toolEvents.some((event) => event.type === "tool-input-available"),
+      true,
+    );
+    assertEquals(toolEvents.some((event) => event.dynamic === true), false);
+  });
+
   it("does not build a shadow or report in legacy mode", async () => {
     const legacy = await runTextFixture({ mode: "legacy" });
     assertEquals(legacy.report, undefined);
@@ -2706,6 +3387,78 @@ describe("processStream active mode", () => {
       TypeError,
       "Active stream lifecycle mode requires a RuntimeStreamSource",
     );
+  });
+
+  /** Run a provider stream whose first read rejects, and return what processStream throws. */
+  async function runFailingRead(mode: "legacy" | "active", thrown: unknown) {
+    const { controller, encoder } = createSSECollector();
+    const state = createStreamState();
+    const result = {
+      fullStream: {
+        [Symbol.asyncIterator]() {
+          return {
+            next: () => Promise.reject(thrown),
+            return: () =>
+              Promise.resolve({ done: true, value: undefined } as IteratorResult<unknown>),
+          };
+        },
+      } as AsyncIterable<unknown>,
+      textStream: (async function* (): AsyncGenerator<string> {})(),
+    };
+    const error = await processStream(
+      mode === "active" ? createRuntimeStreamSource(() => result) : result,
+      state,
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: mode },
+      undefined,
+    ).then(() => undefined, (caught: unknown) => caught);
+    return { error, state };
+  }
+
+  it("keeps the provider error as a diagnostic cause of a failed attempt", async () => {
+    const causeMessage = "Anthropic partial_json exceeded 4096 deltas";
+    const providerFailure = () => createRuntimeProviderStreamFailure(new RangeError(causeMessage));
+    const expectedCauses = [{ name: "RangeError", message: causeMessage }];
+
+    const legacy = await runFailingRead("legacy", providerFailure());
+    assertEquals(summarizeErrorCausesForLog(legacy.error), expectedCauses);
+    assertEquals(telemetryErrorCauseType(legacy.error), "RangeError");
+
+    const active = await runFailingRead("active", providerFailure());
+    assert(active.error instanceof StreamLifecycleFailure);
+    // The same diagnostics as legacy mode.
+    assertEquals(summarizeErrorCausesForLog(active.error), expectedCauses);
+    assertEquals(telemetryErrorCauseType(active.error), "RangeError");
+    // Nothing else about the failure changes.
+    assertEquals(active.error.message, "Provider stream failed");
+    assertEquals(Object.hasOwn(active.error, "cause"), false);
+    assertEquals(readRuntimeProviderStreamFailureCause(active.error), { found: false });
+    assertEquals(resolveRuntimeExecutionErrorEvent(active.error), {
+      type: "error",
+      error: "Provider stream failed",
+    });
+    assertEquals(active.state.streamOutcome?.status, "failed");
+    assertEquals(JSON.stringify(active.state.streamOutcome).includes(causeMessage), false);
+  });
+
+  it("records no diagnostic cause for a failure that no thrown error decided", async () => {
+    const { controller, encoder } = createSSECollector();
+    const error = await processStream(
+      // The provider stream ends without a finish part.
+      createRuntimeStreamSource(() => createMockResult([{ type: "text-delta", text: "partial" }])),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active" },
+      undefined,
+    ).then(() => undefined, (caught: unknown) => caught);
+
+    assert(error instanceof StreamLifecycleFailure);
+    assertEquals(summarizeErrorCausesForLog(error), undefined);
+    assertEquals(telemetryErrorCauseType(error), undefined);
   });
 
   async function runMode(mode: "legacy" | "active", parts: Record<string, unknown>[]) {
@@ -3371,7 +4124,7 @@ describe("chat-stream-handler provider-executed tool finalization", () => {
   function createDelayedResult(
     steps: Array<{ chunk: Record<string, unknown>; delayMs?: number }>,
   ) {
-    const pendingTimers = new Set<number>();
+    const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
     const fullStream = {
       async *[Symbol.asyncIterator]() {
         for (const step of steps) {
@@ -4040,13 +4793,14 @@ describe("chat-stream-handler provider-executed tool finalization", () => {
     assertEquals(state.finishReason, "tool-calls");
   });
 
-  it("still classifies a held-open timeout as tool-calls so committed local tools run", async () => {
+  it("keeps timeout classification but blocks local side effects with an unresolved provider call", async () => {
     const { events, controller, encoder } = createSSECollector();
     const state = createStreamState();
 
     // The reported shape: a provider web_fetch that never resolves plus a
-    // committed local tool. Holding the stream open must not turn the eventual
-    // timeout into "stop", which strands the local tool unexecuted.
+    // committed local tool. Keep the timeout classification, but do not execute
+    // local side effects while the provider sibling has no final result.
+    // The UI error below terminalizes display only; it is not a provider result.
     const result = createDelayedResult([
       {
         chunk: {
@@ -4072,7 +4826,7 @@ describe("chat-stream-handler provider-executed tool finalization", () => {
     result.cleanup();
 
     assertEquals(state.finishReason, "tool-calls");
-    assertEquals(shouldContinueAfterStreamStep(state), true);
+    assertEquals(shouldContinueAfterStreamStep(state), false);
     assertEquals(
       events.filter((event) => event.type === "tool-output-error").map((event) => event.toolCallId),
       ["srvtoolu_07"],
@@ -4301,6 +5055,32 @@ describe("chat-stream-handler provider-executed tool finalization", () => {
 // error can contain a database URL or an internal path, which AGENTS.md forbids
 // in user-facing output.
 describe("resolveRelayableExecutionFailure", () => {
+  it("preserves only the registered final-request budget failure across public boundaries", () => {
+    const budget = AGENT_CONTEXT_WINDOW_EXCEEDED.create({
+      detail: "Private request details must not cross the public stream boundary",
+    });
+    const expected = {
+      type: "error" as const,
+      error: AGENT_CONTEXT_WINDOW_EXCEEDED.title,
+      code: "AGENT_CONTEXT_WINDOW_EXCEEDED",
+    };
+    assertEquals(resolveRuntimeExecutionErrorEvent(budget), expected);
+    assertEquals(resolveRuntimeStreamErrorEvent(budget), expected);
+    assertEquals(resolveRelayableExecutionFailure(budget), {
+      message: expected.error,
+      code: expected.code,
+    });
+    assertStrictEquals(resolveRelayableExecutionFailure(new Error(budget.message)), undefined);
+    assertStrictEquals(
+      resolveRelayableExecutionFailure({
+        slug: AGENT_CONTEXT_WINDOW_EXCEEDED.slug,
+        code: expected.code,
+        message: budget.message,
+      }),
+      undefined,
+    );
+  });
+
   it("withholds a non-provider failure's message from the relay", () => {
     const persistenceFailure = new Error(
       "finalize failed: postgres://user:pw@db.internal:5432/veryfront timed out",
@@ -4363,6 +5143,43 @@ describe("resolveRelayableExecutionFailure", () => {
       { type: "error", error: "Provider stream failed" },
     );
   });
+
+  it("names the status of a rejected model request instead of a bare stream failure", async () => {
+    // A delegated child agent reports this event back to its parent as the tool
+    // result, so a provider 400 must not reach the parent as "Provider stream failed".
+    const rejected = await buildProviderError(
+      "anthropic",
+      new Response(
+        JSON.stringify({
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: "Private provider wording <REDACTED> <PROMPT>",
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const failure = createRuntimeProviderStreamFailure(rejected);
+    const event = resolveRuntimeExecutionErrorEvent(failure);
+
+    assertEquals(event, {
+      type: "error",
+      error: "The model provider rejected the request with HTTP 400 (invalid_request_error).",
+      code: "PROVIDER_REQUEST_REJECTED",
+    }, "the delegated tool result names the status and the safe cause");
+    assertEquals(
+      JSON.stringify(event).includes("<REDACTED>"),
+      false,
+      "provider wording stays private",
+    );
+    assertEquals(JSON.stringify(event).includes("<PROMPT>"), false, "the prompt stays private");
+    assertEquals(
+      resolveRelayableExecutionFailure(failure)?.code,
+      "PROVIDER_REQUEST_REJECTED",
+      "the run error relays the classified cause",
+    );
+  });
 });
 
 describe("native provider authentication failures", () => {
@@ -4387,5 +5204,237 @@ describe("native provider authentication failures", () => {
       assertEquals(Object.keys(error).includes("cause"), false);
       assertEquals(cause.retryable, false);
     }
+  });
+});
+
+describe("stream first-token timing", () => {
+  function createRecordingSpan(): { span: Span; attributes: Record<string, unknown> } {
+    const attributes: Record<string, unknown> = {};
+    const span: Span = {
+      setAttribute(key, value) {
+        attributes[key] = value;
+        return span;
+      },
+      setAttributes(values) {
+        Object.assign(attributes, values);
+        return span;
+      },
+      setStatus() {
+        return span;
+      },
+      recordException() {},
+      addEvent() {
+        return span;
+      },
+      end() {},
+      spanContext(): SpanContext {
+        return {
+          traceId: "00000000000000000000000000000003",
+          spanId: "0000000000000003",
+          traceFlags: 1,
+        };
+      },
+      updateName() {},
+    };
+    setGlobalTracerProvider({
+      getTracer() {
+        return {
+          startSpan() {
+            return span;
+          },
+          startActiveSpan<T>(
+            _name: string,
+            optionsOrFn:
+              | { kind?: number; attributes?: Record<string, AttributeValue> }
+              | ((span: Span) => T),
+            contextOrFn?: unknown,
+            fn?: (span: Span) => T,
+          ): T {
+            if (typeof optionsOrFn === "function") return optionsOrFn(span);
+            if (typeof contextOrFn === "function") return (contextOrFn as (span: Span) => T)(span);
+            return fn!(span);
+          },
+        };
+      },
+    });
+    return { span, attributes };
+  }
+
+  function assertFirstTokenTiming(attributes: Record<string, unknown>, mode: string): void {
+    const timeToFirstToken = attributes["gen_ai.server.time_to_first_token"];
+    assertEquals(
+      typeof timeToFirstToken,
+      "number",
+      `${mode} mode records the seconds to the first generated token`,
+    );
+    assert(
+      (timeToFirstToken as number) >= 0,
+      `${mode} mode records a non-negative time to first token`,
+    );
+    const timeToFirstChunk = attributes["stream.time_to_first_chunk_ms"];
+    assertEquals(
+      typeof timeToFirstChunk,
+      "number",
+      `${mode} mode records the milliseconds to the first stream chunk`,
+    );
+    assert(
+      (timeToFirstChunk as number) >= 0,
+      `${mode} mode records a non-negative time to first chunk`,
+    );
+  }
+
+  it("records the time to the first token on the legacy model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy");
+  });
+
+  it("records the time to the first token on the active model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "active");
+  });
+
+  it("records a reasoning delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "reasoning-start", id: "r1" },
+          { type: "reasoning-delta", id: "r1", delta: "thinking" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy reasoning");
+  });
+
+  it("records the first chunk but no first token when the model emits none", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("records the first chunk of an active stream that yields no frame", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    // A provider error settles the outcome without yielding a lifecycle frame,
+    // so the measurement has to come from the raw provider part.
+    await assertRejects(() =>
+      processStream(
+        createRuntimeStreamSource(() =>
+          createMockResult([
+            { type: "error", error: new Error("provider refused the stream") },
+          ])
+        ),
+        createStreamState(),
+        controller,
+        encoder,
+        "text-1",
+        { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+      )
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty active-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty legacy-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "reasoning-delta", id: "r1", delta: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
   });
 });

@@ -11,6 +11,7 @@ import {
 } from "veryfront/eval";
 import type { EvalMockToolsResolver } from "veryfront/eval";
 import type { ToolSet } from "veryfront/tool";
+import { tool } from "veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 
 describe("eval/factory", () => {
@@ -66,14 +67,34 @@ describe("eval/factory", () => {
     assertThrows(
       () =>
         evalAgent({
-          id: "eval:blank-description",
+          id: "eval:numeric-description",
           target: "agent:researcher",
           dataset: datasets.inline([{ id: "q1", input: "hello" }]),
-          description: "   ",
+          description: 42 as never,
         }),
       Error,
-      "Eval description must be a non-empty string",
+      "Eval description must be a string",
     );
+  });
+
+  it("treats an empty description as no description", () => {
+    // The Veryfront API writes `description: ""` for an eval made in Studio with
+    // the Description field left empty.
+    for (const description of ["", "   "]) {
+      for (const define of [evalAgent, evalTool]) {
+        const definition = define({
+          id: "eval:empty-description",
+          target: define === evalAgent ? "agent:researcher" : "tool:lookup_order",
+          dataset: datasets.inline([{ id: "q1", input: "hello" }]),
+          description,
+        });
+        assertEquals(
+          Object.hasOwn(definition, "description"),
+          false,
+          `description ${JSON.stringify(description)} is dropped`,
+        );
+      }
+    }
   });
 
   it("creates a first-class tool eval definition", async () => {
@@ -121,7 +142,19 @@ describe("eval/factory", () => {
   });
 
   it("preserves static and resolver mock tools on agent eval definitions", () => {
-    const staticTools = { search_docs: {} } as unknown as ToolSet;
+    const searchDocs = tool({
+      id: "tool:search_docs",
+      description: "Search documents",
+      inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
+      execute: ({ query }) => [{ title: query }],
+    });
+    const lookupCase = tool({
+      id: "tool:lookup_case",
+      description: "Look up a case",
+      inputSchema: defineSchema((v) => v.object({ caseId: v.number() }))(),
+      execute: ({ caseId }) => ({ id: caseId }),
+    });
+    const staticTools = { search_docs: searchDocs, lookup_case: lookupCase } satisfies ToolSet;
     const resolver: EvalMockToolsResolver = () => staticTools;
 
     const staticDefinition = evalAgent({
@@ -141,6 +174,79 @@ describe("eval/factory", () => {
     assertEquals(resolverDefinition.mockTools, resolver);
     assertEquals(isEvalDefinition(staticDefinition), true);
     assertEquals(isEvalDefinition(resolverDefinition), true);
+  });
+
+  it("retains concrete tool input and output types in a tool map", async () => {
+    const tools = {
+      search_docs: tool({
+        id: "tool:search_docs",
+        description: "Search documents",
+        inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
+        execute: ({ query }) => [{ title: query }],
+      }),
+    } satisfies ToolSet;
+
+    const results: { title: string }[] = await tools.search_docs.execute({ query: "billing" });
+    assertEquals(results, [{ title: "billing" }]);
+    const checkInvalidInput = () => {
+      // @ts-expect-error Concrete tool inputs must remain checked.
+      tools.search_docs.execute({ query: 123 });
+    };
+    assertEquals(typeof checkInvalidInput, "function");
+  });
+
+  it("keeps the environment context of an agent eval and of each example", async () => {
+    const definition = evalAgent({
+      id: "eval:studio-context",
+      target: "agent:researcher",
+      environmentContext: "<studio_tabs>\nactive: app/page.tsx\n</studio_tabs>",
+      dataset: datasets.inline([
+        { id: "eval-context", input: "hi" },
+        { id: "example-context", input: "hi", environmentContext: "selected node: Header" },
+      ]),
+    });
+
+    assertEquals(
+      definition.environmentContext,
+      "<studio_tabs>\nactive: app/page.tsx\n</studio_tabs>",
+    );
+    assertEquals(isEvalDefinition(definition), true);
+    assertEquals(
+      (await definition.dataset.load({ baseDir: "." })).map((example) => [
+        example.id,
+        example.environmentContext,
+      ]),
+      [["eval-context", undefined], ["example-context", "selected node: Header"]],
+    );
+    assertEquals(
+      isEvalDefinition({ ...definition, environmentContext: 3 }),
+      false,
+    );
+  });
+
+  it("rejects an environment context that is not a non-empty string", () => {
+    for (const environmentContext of ["", "   ", 3]) {
+      assertThrows(
+        () =>
+          evalAgent({
+            target: "agent:researcher",
+            dataset: [{ id: "q1", input: "hi" }],
+            environmentContext: environmentContext as string,
+          }),
+        Error,
+        "Eval environmentContext must be a non-empty string",
+      );
+      assertThrows(
+        () =>
+          datasets.inline([{
+            id: "q1",
+            input: "hi",
+            environmentContext: environmentContext as string,
+          }]),
+        Error,
+        "inline dataset[0] environmentContext must be a non-empty string",
+      );
+    }
   });
 
   it("creates a target-free dataset eval definition", () => {

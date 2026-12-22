@@ -7,6 +7,7 @@ import {
 } from "#veryfront/provider/runtime-usage.ts";
 import {
   getToolResultError,
+  hasToolExecutionErrorMarker,
   isIntegrationAuthenticationActionResult,
   isProviderToolResultError,
 } from "#veryfront/tool/result.ts";
@@ -36,6 +37,8 @@ function isRetryableProviderError(error: unknown): boolean {
 export interface RuntimeStreamProviderOptions {
   availableToolNames: ReadonlySet<string> | null;
   providerExecutedToolNames: ReadonlySet<string>;
+  /** Configured tools to flag as dynamic beyond the project registry. */
+  dynamicToolNames?: ReadonlySet<string>;
 }
 
 export function decodeRuntimeStreamPart(
@@ -176,6 +179,7 @@ export function classifyRuntimeProviderError(
       publicMessage: known.message,
       retryable: isRetryableProviderError(error),
       terminal: true,
+      ...(known.limit ? { limit: known.limit } : {}),
     };
   }
   return {
@@ -218,9 +222,10 @@ function resolveProviderExecuted(
 function resolveDynamic(
   explicit: boolean | undefined,
   toolName: string,
+  options: RuntimeStreamProviderOptions,
 ): boolean | undefined {
   if (explicit !== undefined) return explicit;
-  return isDynamicTool(toolName) ? true : undefined;
+  return options.dynamicToolNames?.has(toolName) || isDynamicTool(toolName) ? true : undefined;
 }
 
 function toolStartSignal(
@@ -243,7 +248,7 @@ function toolStartSignal(
     typed.toolName,
     options,
   );
-  const dynamic = resolveDynamic(typed.dynamic, typed.toolName);
+  const dynamic = resolveDynamic(typed.dynamic, typed.toolName, options);
   return {
     kind: "protocol",
     event: {
@@ -348,7 +353,7 @@ function toolReadySignals(
     typed.toolName,
     options,
   );
-  const dynamic = resolveDynamic(typed.dynamic, typed.toolName);
+  const dynamic = resolveDynamic(typed.dynamic, typed.toolName, options);
   if (!parsed.ok) {
     return [{
       kind: "protocol",
@@ -390,7 +395,7 @@ function providerToolTerminalSignals(
   ) {
     return [];
   }
-  const dynamic = resolveDynamic(typed.dynamic, typed.toolName);
+  const dynamic = resolveDynamic(typed.dynamic, typed.toolName, options);
   const rawOutput = typed.type === "tool-error"
     ? typed.error
     : (typed.isError ?? typed.error !== undefined)
@@ -398,8 +403,13 @@ function providerToolTerminalSignals(
     : "output" in typed && typed.output !== undefined
     ? typed.output
     : typed.result;
-  const inferredToolError = typed.type === "tool-error" ? undefined : getToolResultError(rawOutput);
-  // A preliminary provider error payload is progress, as on the legacy path.
+  // A preliminary provider error payload is progress, as on the legacy path,
+  // so its error code must not be inferred as a terminal tool error either.
+  const isPreliminaryProviderError = typed.preliminary === true &&
+    isProviderToolResultError(rawOutput) && !hasToolExecutionErrorMarker(rawOutput);
+  const inferredToolError = typed.type === "tool-error" || isPreliminaryProviderError
+    ? undefined
+    : getToolResultError(rawOutput);
   const isExplicitError = (typed.type === "tool-error" || typed.isError === true ||
     (typed.preliminary !== true && isProviderToolResultError(rawOutput))) &&
     !isIntegrationAuthenticationActionResult(rawOutput);

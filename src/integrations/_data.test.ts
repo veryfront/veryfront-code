@@ -9,7 +9,11 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { airtableConfig } from "../oauth/providers/common.ts";
 import { connectors, icons } from "./_data.ts";
 import { historicalToolSummaries } from "./_tool_summaries.ts";
-import { filterVisibleIntegrations } from "./feature-flags.ts";
+import {
+  filterVisibleIntegrations,
+  isDeclaredIntegration,
+  isSupportedIntegration,
+} from "./feature-flags.ts";
 import { readTextFile } from "#veryfront/platform/compat/fs.ts";
 import { fromFileUrl } from "#veryfront/platform/compat/path/index.ts";
 
@@ -42,6 +46,28 @@ function getLocalToolIds(connectorName: string, tools: { id?: string }[]): (stri
 }
 
 describe("integration endpoint specs", () => {
+  it("keeps Gmail inbox management without permanent message deletion", () => {
+    const gmail = getConnector("gmail");
+    assertEquals(gmail.auth?.scopes, ["https://www.googleapis.com/auth/gmail.modify"]);
+    const tools = getLocalToolIds("gmail", gmail.tools);
+    for (const id of ["delete_email", "batch_delete_emails", "delete_thread"]) {
+      assertEquals(tools.includes(id), false, `${id} requires withdrawn full-mail access`);
+    }
+    for (
+      const id of [
+        "trash_email",
+        "untrash_email",
+        "trash_thread",
+        "untrash_thread",
+        "send_email",
+        "create_draft",
+        "create_label",
+      ]
+    ) {
+      assert(tools.includes(id), `${id} remains available with gmail.modify`);
+    }
+  });
+
   it("keeps every generated tool summary between two and six words", () => {
     for (const connector of connectors) {
       for (const tool of connector.tools) {
@@ -115,7 +141,6 @@ describe("integration endpoint specs", () => {
       ["hetzner", "create_server", "Create billable server"],
       ["fal", "run_model", "Run model (billed per run)"],
       ["fal", "queue_submit", "Submit queue request (billed per run)"],
-      ["stability-ai", "text_to_image", "Generate image (consumes credits)"],
       ["north-data", "get_person", "Get person (billed lookup)"],
       ["north-data", "suggest", "Suggest companies and people (unbilled)"],
       ["google-bigquery", "preview_table_data", "Preview table data without query charges"],
@@ -134,10 +159,7 @@ describe("integration endpoint specs", () => {
       ["unzer", "authorize_payment", "Authorize payment (approximately seven-day hold)"],
       ["power-bi", "execute_dax_query", "Run read-only DAX query"],
       ["salesforce", "run_soql_query", "Run read-only SOQL query"],
-      ["google-bigquery", "run_query", "Run SQL query (SELECT by default)"],
-      ["gmail", "delete_email", "Permanently delete email"],
-      ["gmail", "batch_delete_emails", "Permanently delete multiple emails"],
-      ["gmail", "delete_thread", "Permanently delete thread"],
+      ["google-bigquery", "run_query", "Run SQL (SELECT, DML, DDL)"],
       ["gmail", "delete_draft", "Permanently delete draft"],
       ["drive", "delete_file", "Permanently delete file"],
       ["gcp", "start_compute_instance", "Request compute instance start"],
@@ -895,6 +917,7 @@ describe("integration endpoint specs", () => {
       "ionos",
       "jira",
       "jotform",
+      "keito",
       "klarna",
       "klaviyo",
       "langfuse",
@@ -1013,6 +1036,57 @@ describe("integration endpoint specs", () => {
         true,
         `Expected every ${connector.name} tool to be endpoint-backed`,
       );
+    }
+  });
+
+  it("registers Keito as an experimental API-key connector with the account header", () => {
+    const keito = getConnector("keito");
+
+    assertEquals(isDeclaredIntegration("keito"), true);
+    assertEquals(isSupportedIntegration("keito"), false);
+    assertStringIncludes(icons.keito ?? "", "<svg");
+
+    assertEquals(keito.auth.type, "api-key");
+    assertEquals(keito.auth.keyName, "KEITO_API_KEY");
+    assertEquals(keito.auth.headerName ?? "Authorization", "Authorization");
+    assertEquals(keito.auth.headerPrefix, "Bearer");
+    assertEquals(keito.auth.additionalHeaders, { "Keito-Account-Id": "KEITO_ACCOUNT_ID" });
+    assertEquals(
+      keito.envVars?.map((envVar) => [envVar.name, envVar.required, envVar.sensitive]),
+      [["KEITO_API_KEY", true, true], ["KEITO_ACCOUNT_ID", true, false]],
+    );
+
+    const tools = Object.fromEntries(
+      keito.tools.map((tool) => [
+        getConnectorLocalToolId("keito", tool.id ?? ""),
+        [tool.endpoint?.method, tool.endpoint?.url, tool.requiresWrite],
+      ]),
+    );
+    const base = "https://app.keito.ai/api/v2";
+    assertEquals(tools, {
+      get_current_user: ["GET", `${base}/users/me`, false],
+      list_clients: ["GET", `${base}/clients`, false],
+      list_projects: ["GET", `${base}/projects`, false],
+      list_tasks: ["GET", `${base}/tasks`, false],
+      list_time_entries: ["GET", `${base}/time_entries`, false],
+      get_time_entry: ["GET", `${base}/time_entries/{timeEntryId}`, false],
+      create_time_entry: ["POST", `${base}/time_entries`, true],
+      update_time_entry: ["PATCH", `${base}/time_entries/{timeEntryId}`, true],
+      list_expenses: ["GET", `${base}/expenses`, false],
+      time_report_by_project: ["GET", `${base}/reports/time/projects`, false],
+      time_report_by_client: ["GET", `${base}/reports/time/clients`, false],
+      time_report_by_task: ["GET", `${base}/reports/time/tasks`, false],
+      time_report_by_team: ["GET", `${base}/reports/time/team`, false],
+      list_invoices: ["GET", `${base}/invoices`, false],
+      get_invoice: ["GET", `${base}/invoices/{invoiceId}`, false],
+    });
+
+    // Account scope comes from the connection's Keito-Account-Id header, never
+    // from a model-supplied argument.
+    for (const tool of keito.tools) {
+      for (const param of Object.values(tool.endpoint?.params ?? {})) {
+        assert(param.in !== "header", `${tool.id} must not take a header from tool input`);
+      }
     }
   });
 
@@ -1307,13 +1381,13 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 73);
+    assertEquals(totalEndpointTools, 70);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["airtable", 11],
-      ["figma", 4],
+      ["figma", 6],
       ["notion", 10],
     ]);
 
@@ -1476,10 +1550,59 @@ describe("integration endpoint specs", () => {
     assertEquals(getFile.description, "Get file");
   });
 
+  it("renders Figma file nodes as images with the file content scope", () => {
+    const figma = getConnector("figma");
+    const tool = getTool("figma", "get_images");
+
+    assertEquals(tool.requiresWrite, false);
+    assertEquals(tool.endpoint?.method, "GET");
+    assertEquals(tool.endpoint?.url, "https://api.figma.com/v1/images/{fileKey}");
+    // Figma returns temporary image URLs keyed by node ID, not image bytes.
+    assertEquals(tool.description, "Get temporary node image URLs");
+    assertEquals(tool.endpoint?.params?.fileKey?.in, "path");
+    assertEquals(tool.endpoint?.params?.fileKey?.required, true);
+    assertEquals(tool.endpoint?.params?.ids?.in, "query");
+    assertEquals(tool.endpoint?.params?.ids?.required, true);
+    assertEquals(tool.endpoint?.params?.format?.in, "query");
+    assertEquals(tool.endpoint?.params?.scale?.type, "number");
+    assertEquals(tool.endpoint?.params?.version?.in, "query");
+    assertEquals(figma.auth.scopes?.includes("file_content:read"), true);
+  });
+
+  it("replies in a Figma comment thread through the post_comment write tool", () => {
+    const tool = getTool("figma", "post_comment");
+    const body = tool.endpoint?.body as Record<string, { type: string; required?: boolean }>;
+
+    assertEquals(tool.requiresWrite, true);
+    assertEquals(tool.endpoint?.method, "POST");
+    assertEquals(body.message?.required, true);
+    assertEquals(body.comment_id?.type, "string");
+    assertEquals(body.comment_id?.required ?? false, false);
+    assertEquals(body.client_meta?.type, "object");
+  });
+
+  it("deletes a Figma comment through a write tool with the existing comment write scope", () => {
+    const figma = getConnector("figma");
+    const tool = getTool("figma", "delete_comment");
+
+    assertEquals(tool.requiresWrite, true);
+    assertEquals(tool.endpoint?.method, "DELETE");
+    assertEquals(
+      tool.endpoint?.url,
+      "https://api.figma.com/v1/files/{fileKey}/comments/{commentId}",
+    );
+    assertEquals(tool.endpoint?.params?.fileKey?.in, "path");
+    assertEquals(tool.endpoint?.params?.fileKey?.required, true);
+    assertEquals(tool.endpoint?.params?.commentId?.in, "path");
+    assertEquals(tool.endpoint?.params?.commentId?.required, true);
+    assertEquals(tool.endpoint?.body, undefined);
+    assertEquals(figma.auth.scopes?.includes("file_comments:write"), true);
+  });
+
   it("adds static endpoint specs for the next configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["drive", 9],
-      ["docs-google", 5],
+      ["docs-google", 6],
       ["sheets", 16],
       ["onedrive", 7],
       ["sharepoint", 7],
@@ -1505,7 +1628,7 @@ describe("integration endpoint specs", () => {
       ["gitlab", 10],
       ["jira", 12],
       ["confluence", 7],
-      ["outlook", 60],
+      ["outlook", 67],
       ["teams", 7],
     ]);
 
@@ -1910,6 +2033,115 @@ describe("integration endpoint specs", () => {
       confluence.auth.scopes?.includes("write:page:confluence"),
       true,
     );
+    assertEquals(
+      confluence.auth.scopes?.includes("write:comment:confluence"),
+      true,
+    );
+  });
+
+  it("adds Confluence comments through the v2 footer-comments endpoint", () => {
+    const addComment = getTool("confluence", "add_comment");
+    assertEquals(
+      addComment.endpoint?.url,
+      "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
+    );
+    assertEquals(addComment.endpoint?.body?.pageId?.required, true);
+    assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("calls only Stability AI endpoints that were not retired on 10 Dec 2026", () => {
+    // Stability retired the v1 engines list, v1 SDXL/SD 1.6 generation and
+    // every /v2beta/stable-image endpoint; v1 account and balance remain.
+    const stability = getConnector("stability-ai");
+    assert(stability.tools.length > 0);
+    for (const tool of stability.tools) {
+      const url = tool.endpoint?.url ?? "";
+      assert(
+        !/\/v1\/engines\/|\/v1\/generation\/|\/v2beta\/stable-image\//.test(url),
+        `${tool.id} calls retired endpoint ${url}`,
+      );
+    }
+    assertEquals(
+      getTool("stability-ai", "get_balance").endpoint?.url,
+      "https://api.stability.ai/v1/user/balance",
+    );
+    assertEquals(
+      getTool("stability-ai", "get_account").endpoint?.url,
+      "https://api.stability.ai/v1/user/account",
+    );
+  });
+
+  it("reads Langfuse traces and observations through the v2 observations endpoint", () => {
+    const observations = "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations";
+    const listTraces = getTool("langfuse", "list_traces");
+    assertEquals(listTraces.endpoint?.url, `${observations}?isRootObservation=true`);
+    const getTrace = getTool("langfuse", "get_trace");
+    assertEquals(getTrace.endpoint?.url, observations);
+    assertEquals(getTrace.endpoint?.params?.traceId?.in, "query");
+    assertEquals(getTrace.endpoint?.params?.traceId?.required, true);
+    assertEquals(getTool("langfuse", "list_observations").endpoint?.url, observations);
+    for (const tool of [listTraces, getTrace, getTool("langfuse", "list_observations")]) {
+      assertEquals(tool.endpoint?.method, "GET");
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query");
+      assertEquals(tool.endpoint?.params?.page, undefined);
+    }
+  });
+
+  it("calls Greenhouse Harvest v3 with client-credentials Bearer tokens", () => {
+    const greenhouse = getConnector("greenhouse");
+    assertEquals(greenhouse.auth.type, "oauth2");
+    assertEquals(greenhouse.auth.grantType, "client_credentials");
+    assertEquals(greenhouse.auth.tokenUrl, "https://auth.greenhouse.io/token");
+    assertEquals(greenhouse.auth.tokenAuthMethod, "basic");
+    assertEquals(
+      greenhouse.envVars?.map(({ name }) => name),
+      ["GREENHOUSE_CLIENT_ID", "GREENHOUSE_CLIENT_SECRET"],
+    );
+    for (const tool of greenhouse.tools) {
+      assert(
+        tool.endpoint?.url.startsWith("https://harvest.greenhouse.io/v3/"),
+        `${tool.id} must call Harvest v3`,
+      );
+      for (const [name, param] of Object.entries(tool.endpoint?.params ?? {})) {
+        assert(name !== "page" && param.in !== "header", `${tool.id} keeps v1 input ${name}`);
+      }
+    }
+    assertEquals(
+      getTool("greenhouse", "get_candidate").endpoint?.params?.candidateId?.queryName,
+      "ids",
+    );
+    assertEquals(
+      getTool("greenhouse", "list_job_stages").endpoint?.url,
+      "https://harvest.greenhouse.io/v3/job_interview_stages",
+    );
+    for (const tool of greenhouse.tools.filter((t) => t.id?.startsWith("greenhouse__list_"))) {
+      assertEquals(tool.endpoint?.response?.linkCursor, "cursor");
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query");
+    }
+    assertEquals(
+      getTool("greenhouse", "list_job_stages").endpoint?.params?.jobId?.required,
+      undefined,
+    );
+    const note = getTool("greenhouse", "add_candidate_note").endpoint;
+    assertEquals(note?.url, "https://harvest.greenhouse.io/v3/notes");
+    assertEquals(note?.body?.candidate_id?.required, true);
+    assertEquals(note?.body?.note_type?.default, "NOTE");
+  });
+
+  it("declares the Twilio send tools' inputs as form fields of the Messages API", () => {
+    for (const id of ["send_sms", "send_whatsapp"]) {
+      const tool = getTool("twilio", id);
+      assertEquals(tool.endpoint?.method, "POST");
+      assertEquals(
+        tool.endpoint?.url,
+        "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+      );
+      assertEquals(tool.endpoint?.contentType, "application/x-www-form-urlencoded");
+      assertEquals(tool.endpoint?.body?.To?.required, true);
+      assertEquals(tool.endpoint?.body?.From?.required, true);
+      assertEquals(tool.endpoint?.body?.Body?.required, true);
+    }
+    assertEquals(getTool("twilio", "send_whatsapp").endpoint?.body?.MediaUrl?.type, "string");
   });
 
   it("keeps newly added static endpoints executor-compatible", () => {
@@ -1928,11 +2160,12 @@ describe("integration endpoint specs", () => {
     assertEquals(googleDocs.auth.scopes, [
       "https://www.googleapis.com/auth/documents",
       "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
     ]);
     assertEquals(googleDocs.setupGuide?.title, "Google Docs setup");
     assertEquals(
       googleDocs.setupGuide?.notes?.[0]?.startsWith(
-        "The connection requests https://www.googleapis.com/auth/documents and https://www.googleapis.com/auth/drive.readonly.",
+        "The connection requests https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file.",
       ),
       true,
     );
@@ -1941,6 +2174,16 @@ describe("integration endpoint specs", () => {
       "https://docs.googleapis.com/v1/documents",
     );
     assertEquals(docsCreateDocument.endpoint?.body?.title?.required, true);
+
+    const docsTrashDocument = getTool("docs-google", "trash_document");
+    assertEquals(docsTrashDocument.requiresWrite, true);
+    assertEquals(docsTrashDocument.endpoint?.method, "PATCH");
+    assertEquals(
+      docsTrashDocument.endpoint?.url,
+      "https://www.googleapis.com/drive/v3/files/{documentId}",
+    );
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.default, true);
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.fixed, true);
 
     const sheetsReadRange = getTool("sheets", "read_range");
     assertEquals(sheetsReadRange.endpoint?.params?.spreadsheetId?.in, "path");
@@ -2435,6 +2678,16 @@ describe("integration endpoint specs", () => {
       return getConnectorLocalToolId("gmail", tool.id).replaceAll("_", "-");
     }).sort();
     assertEquals(toolFiles.sort(), expectedFiles);
+    const clientSource = await Deno.readTextFile(
+      new URL("../../templates/integrations/gmail/files/lib/gmail-client.ts", import.meta.url),
+    );
+    for (const method of ["deleteMessage", "batchDeleteMessages", "deleteThread"]) {
+      assertEquals(
+        clientSource.includes(method),
+        false,
+        `${method} needs withdrawn full-mail access`,
+      );
+    }
   });
 
   it("ships scaffolded Outlook tool handlers required by the request-desk demo", async () => {
@@ -2740,6 +2993,7 @@ describe("integration endpoint specs", () => {
       "Mail.Send",
       "Mail.ReadWrite",
       "Mail.Read.Shared",
+      "Mail.ReadWrite.Shared",
       "Calendars.Read",
       "Calendars.ReadWrite",
       "offline_access",
@@ -2787,6 +3041,13 @@ describe("integration endpoint specs", () => {
       "get_thread",
       "list_shared_mailbox_emails",
       "search_shared_mailbox_emails",
+      "get_shared_mailbox_email",
+      "list_shared_mailbox_folders",
+      "list_shared_mailbox_child_folders",
+      "list_shared_mailbox_attachments",
+      "get_shared_mailbox_attachment",
+      "move_shared_mailbox_email",
+      "get_shared_mailbox_email_mime",
       "list_calendars",
       "get_calendar",
       "create_calendar",
@@ -2874,6 +3135,63 @@ describe("integration endpoint specs", () => {
         ?.queryValueFormat,
       "microsoft-graph-search",
     );
+    const sharedMailboxRoutes = {
+      list_shared_mailbox_emails: ["GET", "/users/{mailbox}/mailFolders/{folderId}/messages"],
+      search_shared_mailbox_emails: ["GET", "/users/{mailbox}/messages"],
+      get_shared_mailbox_email: ["GET", "/users/{mailbox}/messages/{messageId}"],
+      list_shared_mailbox_folders: ["GET", "/users/{mailbox}/mailFolders"],
+      list_shared_mailbox_child_folders: [
+        "GET",
+        "/users/{mailbox}/mailFolders/{folderId}/childFolders",
+      ],
+      list_shared_mailbox_attachments: [
+        "GET",
+        "/users/{mailbox}/messages/{messageId}/attachments",
+      ],
+      get_shared_mailbox_attachment: [
+        "GET",
+        "/users/{mailbox}/messages/{messageId}/attachments/{attachmentId}",
+      ],
+      move_shared_mailbox_email: ["POST", "/users/{mailbox}/messages/{messageId}/move"],
+      get_shared_mailbox_email_mime: ["GET", "/users/{mailbox}/messages/{messageId}/$value"],
+    } as const;
+    for (const [toolId, [method, path]] of Object.entries(sharedMailboxRoutes)) {
+      const sharedEndpoint = getTool("outlook", toolId).endpoint;
+      assertEquals(sharedEndpoint?.method, method, toolId);
+      assertEquals(sharedEndpoint?.url, `https://graph.microsoft.com/v1.0${path}`, toolId);
+      assertEquals(sharedEndpoint?.params?.mailbox?.in, "path", toolId);
+      assertEquals(sharedEndpoint?.params?.mailbox?.required, true, toolId);
+      assertEquals(sharedEndpoint?.params?.mailbox?.default, undefined, toolId);
+      // Graph immutable IDs cover messages and attachments, not mail folders.
+      assertEquals(
+        sharedEndpoint?.params?.prefer,
+        toolId.endsWith("folders") ? undefined : {
+          type: "string",
+          in: "header",
+          headerName: "Prefer",
+          pattern: '^IdType="ImmutableId"$',
+          description:
+            'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+        },
+        toolId,
+      );
+      assertEquals(
+        getTool("outlook", toolId).requiresWrite,
+        toolId === "move_shared_mailbox_email",
+        toolId,
+      );
+    }
+    assertEquals(getTool("outlook", "get_shared_mailbox_email_mime").endpoint?.response, {
+      encoding: "base64",
+    });
+    assertEquals(getTool("outlook", "move_shared_mailbox_email").endpoint?.body, {
+      destinationId: {
+        type: "string",
+        description:
+          "Destination folder ID or well-known folder name in the same mailbox. The folder must already exist.",
+        required: true,
+      },
+    });
     assertEquals(
       connectors.find((connector) => connector.name === "outlook")?.tools.some(
         (tool) => tool.id === "outlook__find_group_by_mail",
@@ -2966,6 +3284,35 @@ describe("integration endpoint specs", () => {
       "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
     );
     assertEquals(getTool("servicenow", "create_request_item").requiresWrite, true);
+  });
+
+  it("marks every tool that executes caller-supplied SQL as a write tool", () => {
+    // These tools pass the caller's SQL through unchanged, so INSERT, DELETE and
+    // DROP run too. A read-only scope only blocks them at runtime, if at all.
+    const sqlExecutionTools = [
+      ["google-bigquery", "run_query"],
+      ["snowflake", "run_query"],
+      ["neon", "query_database"],
+      ["databricks", "execute_sql_statement"],
+      ["supabase", "run_sql"],
+    ] as const;
+    for (const [connectorName, toolId] of sqlExecutionTools) {
+      assertEquals(
+        getTool(connectorName, toolId).requiresWrite,
+        true,
+        `${connectorName}:${toolId} executes arbitrary SQL`,
+      );
+    }
+
+    // A new tool that says it runs SQL must not ship as read either.
+    const runsSql = /\b(run|execute)\b.*\bsql\b/i;
+    const readLabelledSqlTools = connectors.flatMap((connector) =>
+      connector.tools
+        .filter((tool) => runsSql.test(`${tool.name} ${tool.description}`))
+        .filter((tool) => tool.requiresWrite !== true)
+        .map((tool) => tool.id)
+    );
+    assertEquals(readLabelledSqlTools, []);
   });
 
   it("publishes provider-declared historical summary contracts for email list/search tools", () => {

@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#std/assert";
+import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   parseGatewayProblemBody,
@@ -74,6 +74,93 @@ describe("chat/provider-errors", () => {
       parseProviderError(createExecutorModelFailure("ai_provider_spend_check_unavailable")),
       expected,
     );
+  });
+
+  it("reads a gateway spend-check refusal from the OpenAI, Anthropic and Gemini envelopes", async () => {
+    const refusalMessage = "AI provider spend check is temporarily unavailable";
+    const envelopes = [
+      {
+        provider: "openai",
+        body: {
+          error: {
+            message: refusalMessage,
+            type: "api_error",
+            param: null,
+            code: "ai_provider_spend_check_unavailable",
+          },
+        },
+      },
+      {
+        provider: "anthropic",
+        body: {
+          type: "error",
+          error: {
+            type: "api_error",
+            message: refusalMessage,
+            code: "ai_provider_spend_check_unavailable",
+          },
+        },
+      },
+      {
+        provider: "google",
+        body: {
+          error: {
+            code: 503,
+            message: refusalMessage,
+            status: "UNAVAILABLE",
+            details: [{
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason: "ai_provider_spend_check_unavailable",
+              domain: "veryfront.com",
+            }],
+          },
+        },
+      },
+    ] as const;
+
+    for (const { provider, body } of envelopes) {
+      const failure = await buildProviderError(
+        provider,
+        markVeryfrontGatewayResponse(
+          new Response(JSON.stringify(body), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+      assertEquals(parseProviderError(failure), {
+        code: "ai_provider_spend_check_unavailable",
+        message: "Veryfront cannot verify provider spend. Contact your administrator.",
+        status: 503,
+      }, provider);
+    }
+  });
+
+  it("keeps a Gemini overload whose ErrorInfo reason is not from Veryfront", async () => {
+    const failure = await buildProviderError(
+      "google",
+      markVeryfrontGatewayResponse(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 503,
+              message: "upstream",
+              status: "UNAVAILABLE",
+              details: [{
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                reason: "ai_provider_spend_check_unavailable",
+                domain: "upstream.veryfront.com",
+              }],
+            },
+          }),
+          { status: 503 },
+        ),
+      ),
+    );
+    assertEquals(parseProviderError(failure), {
+      code: "OVERLOADED_ERROR",
+      message: "The LLM provider is currently overloaded",
+    });
   });
 
   it("keeps unmarked provider spend-check text as a provider overload", async () => {
@@ -178,7 +265,7 @@ describe("chat/provider-errors", () => {
       );
     }
     for (
-      const [status, retryable] of [[400, false], [429, true], [500, true], [503, true]] as const
+      const [status, retryable] of [[429, true], [500, true], [503, true]] as const
     ) {
       const cause = new ProviderRequestError({
         provider: "anthropic",
@@ -192,6 +279,91 @@ describe("chat/provider-errors", () => {
       );
       assertEquals(cause.status, status);
       assertEquals(cause.retryable, retryable);
+    }
+  });
+
+  it("names the HTTP status and safe protocol fields of an unrecognised provider rejection", async () => {
+    const response = new Response(
+      JSON.stringify({
+        error: {
+          type: "invalid_request_error",
+          code: "invalid_value",
+          param: "max_tokens",
+          message: "Private provider wording <REDACTED> <PROMPT>",
+        },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+    const failure = await buildProviderError("openai", response);
+    const parsed = parseProviderError(createRuntimeProviderStreamFailure(failure));
+
+    assertEquals(
+      parsed,
+      {
+        code: "PROVIDER_REQUEST_REJECTED",
+        message:
+          "The model provider rejected the request with HTTP 400 (invalid_request_error, invalid_value, parameter max_tokens).",
+        status: 400,
+      },
+      "the status and the allowlisted fields name the rejection",
+    );
+    assertEquals(parsed.message.includes("<REDACTED>"), false, "provider wording stays private");
+    assertEquals(parsed.message.includes("<PROMPT>"), false, "the prompt stays private");
+  });
+
+  it("names the HTTP status of a rejection whose body carries no safe fields", () => {
+    for (const status of [400, 404, 422]) {
+      const cause = new ProviderRequestError({
+        provider: "anthropic",
+        status,
+        retryable: false,
+        message: "Private provider diagnostic <TOKEN>",
+      });
+      assertEquals(
+        parseProviderError(new Error("Provider stream failed", { cause })),
+        {
+          code: "PROVIDER_REQUEST_REJECTED",
+          message: `The model provider rejected the request with HTTP ${status}.`,
+          status,
+        },
+        `HTTP ${status}`,
+      );
+    }
+  });
+
+  it("keeps transient 4xx statuses out of the terminal rejection code", () => {
+    // 408 and 425 describe timing, not a wrong request: the same request can succeed later.
+    for (const status of [408, 425]) {
+      const cause = new ProviderRequestError({
+        provider: "openai",
+        status,
+        retryable: false,
+        message: "Private provider diagnostic <TOKEN>",
+      });
+      assertEquals(
+        parseProviderError(new Error("Provider stream failed", { cause })),
+        { code: "EXTERNAL_SERVICE_ERROR", message: "LLM provider service error" },
+        `HTTP ${status} stays a generic service error`,
+      );
+    }
+  });
+
+  it("keeps authentication, billing and rate-limit statuses out of the rejection code", () => {
+    for (const status of [401, 402, 403, 429]) {
+      const cause = new ProviderRequestError({
+        provider: "openai",
+        status,
+        retryable: status === 429,
+        message: "Private provider diagnostic <TOKEN>",
+      });
+      // Gateway provenance skips the native authentication mapping, so this
+      // also proves 401 and 403 do not fall through to the rejection code.
+      Object.defineProperty(cause, "viaVeryfrontGateway", { value: true });
+      assertEquals(
+        parseProviderError(cause).code === "PROVIDER_REQUEST_REJECTED",
+        false,
+        `HTTP ${status} keeps its own classification`,
+      );
     }
   });
 
@@ -216,10 +388,34 @@ describe("chat/provider-errors", () => {
       parseProviderError({ code: "gateway_project_required", error: "echoed secret text" }),
       {
         code: "GATEWAY_PROJECT_REQUIRED",
-        message: "A project is required to use Veryfront-managed AI inference",
+        message:
+          "Veryfront-managed AI inference refused the project: the request named none, or one that does not exist or that this credential cannot use",
         status: 400,
       },
     );
+  });
+
+  it("preserves the refusing account, project or key without echoing provider text", async () => {
+    for (
+      const [gatewayCode, expected] of [
+        ["account-model-denied", "ACCOUNT_MODEL_DENIED"],
+        ["policy-model-denied", "MODEL_NOT_PERMITTED"],
+        ["key-model-denied", "KEY_MODEL_DENIED"],
+      ]
+    ) {
+      const body = { code: gatewayCode, error: "secret request body", model: "model" };
+      assertEquals(parseKnownProblemBody(body), null);
+      const error = await buildProviderError(
+        "openai",
+        markVeryfrontGatewayResponse(
+          new Response(JSON.stringify(body), { status: 403 }),
+        ),
+      );
+      const parsed = parseProviderError(error);
+      assertEquals(parsed.code, expected);
+      assertEquals(parsed.status, 403);
+      assertEquals(parsed.message.includes("secret"), false);
+    }
   });
 
   it("maps a gateway EU inference policy refusal to MODEL_NOT_PERMITTED naming the model", async () => {
@@ -257,8 +453,7 @@ describe("chat/provider-errors", () => {
   it("ignores an unmarked EU inference policy refusal without a usable model id", () => {
     const expected = {
       code: "MODEL_NOT_PERMITTED",
-      message:
-        "The selected model is not available under this project's inference policy (EU-only inference).",
+      message: "The selected model is not available under this project's inference policy.",
       status: 403,
     };
     for (const model of ["", 42, "a\nb", "<script>", "x".repeat(300)]) {
@@ -588,6 +783,12 @@ describe("chat/provider-errors", () => {
       code: "CONTEXT_LENGTH_EXCEEDED",
       message: "Conversation is too long",
     });
+    for (const message of ["Context size has been exceeded.", "context length exceeded"]) {
+      assertEquals(parseProviderError(message), {
+        code: "CONTEXT_LENGTH_EXCEEDED",
+        message: "Conversation is too long",
+      });
+    }
     assertEquals(
       parseProviderError(new Error("429 Too Many Requests")),
       {
@@ -679,9 +880,11 @@ describe("chat/provider-errors", () => {
           { status: 400 },
         ),
       );
+      // Not a workspace or usage limit: only the status and the allowlisted type.
       assertEquals(parseProviderError(error), {
-        code: "EXTERNAL_SERVICE_ERROR",
-        message: "LLM provider service error",
+        code: "PROVIDER_REQUEST_REJECTED",
+        message: "The model provider rejected the request with HTTP 400 (invalid_request_error).",
+        status: 400,
       });
     }
   });
@@ -1117,9 +1320,11 @@ describe("chat/provider-errors", () => {
 
         assertEquals(error.responseBody, undefined);
         assertEquals(JSON.stringify(error).includes("<TOKEN>"), false);
+        // Only the status reaches the message: "UNKNOWN" is not an allowlisted field.
         assertEquals(parseProviderError(error), {
-          code: "EXTERNAL_SERVICE_ERROR",
-          message: "LLM provider service error",
+          code: "PROVIDER_REQUEST_REJECTED",
+          message: "The model provider rejected the request with HTTP 400.",
+          status: 400,
         });
       });
 
@@ -1152,6 +1357,80 @@ describe("chat/provider-errors", () => {
         })),
         { code: "EXTERNAL_SERVICE_ERROR", message: "LLM provider service error" },
       );
+    });
+  });
+  describe("credit limit kind", () => {
+    const creditProblem = {
+      slug: "insufficient-credits",
+      error: "AI credit limit exceeded",
+      suggestion: "Purchase additional credits or upgrade your subscription plan.",
+      balance: 12,
+      required: 20,
+    };
+    const creditError = {
+      code: "INSUFFICIENT_CREDITS",
+      message:
+        "AI credit limit exceeded: 20 credits required, 12 available. Purchase additional credits or upgrade your subscription plan.",
+      status: 402,
+    };
+
+    function gatewayCreditError(body: unknown) {
+      return buildProviderError(
+        "anthropic",
+        markVeryfrontGatewayResponse(
+          new Response(JSON.stringify(body), {
+            status: 402,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+    }
+
+    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+      it(`keeps limit.kind ${kind} from a gateway 402 next to the curated message`, async () => {
+        const error = await gatewayCreditError({ ...creditProblem, limit: { kind } });
+
+        assertEquals(parseProviderError(error), { ...creditError, limit: { kind } });
+        assertEquals(
+          parseProviderError(createRuntimeProviderStreamFailure(error)),
+          { ...creditError, limit: { kind } },
+        );
+      });
+    }
+
+    it("leaves a 402 without limit exactly as before", async () => {
+      const parsed = parseProviderError(await gatewayCreditError(creditProblem));
+
+      assertEquals(parsed, creditError);
+      assertEquals(Object.hasOwn(parsed, "limit"), false);
+    });
+
+    it("drops an unknown or malformed limit instead of forwarding it", async () => {
+      for (
+        const limit of [
+          { kind: "private_kind" },
+          { kind: 3 },
+          "agent_run",
+          ["agent_run"],
+          null,
+          {},
+        ]
+      ) {
+        const parsed = parseProviderError(await gatewayCreditError({ ...creditProblem, limit }));
+        assertEquals(parsed, creditError);
+        assertEquals(Object.hasOwn(parsed, "limit"), false);
+      }
+    });
+
+    it("copies only the kind, not other fields of the gateway limit", async () => {
+      const parsed = parseProviderError(
+        await gatewayCreditError({
+          ...creditProblem,
+          limit: { kind: "agent_run", runId: "private-run-id" },
+        }),
+      );
+
+      assertEquals(parsed.limit, { kind: "agent_run" });
     });
   });
 });

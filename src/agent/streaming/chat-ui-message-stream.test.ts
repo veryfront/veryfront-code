@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "../../chat/knowledge-source-document.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatUiMessageChunk } from "../../chat/types.ts";
@@ -8,6 +9,10 @@ import {
   createChatUiMessageStreamFromDataStream,
 } from "./chat-ui-message-stream.ts";
 import { getRuntimeObservation } from "#veryfront/runtime/runtime-observation-carrier.ts";
+import {
+  getToolResultSequence,
+  isSyntheticToolResultRecovery,
+} from "#veryfront/runtime/tool-result-sequence.ts";
 
 const encoder = new TextEncoder();
 
@@ -33,6 +38,74 @@ async function collectChunks(
 }
 
 describe("createChatUiMessageStreamFromDataStream", () => {
+  it("keeps a denied terminal tool result in the finished response", async () => {
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({
+        stream: createSseStream([
+          { type: "message-start", messageId: "denial-message" },
+          {
+            type: "tool-input-available",
+            toolCallId: "denied",
+            toolName: "reader",
+            input: { query: "docs" },
+          },
+          { type: "tool-output-denied", toolCallId: "denied" },
+          { type: "message-finish" },
+        ]),
+      }, {
+        onFinish(value) {
+          finish = value;
+        },
+      }),
+    );
+    assertEquals(chunks.some((chunk) => chunk.type === "tool-output-denied"), true);
+    assertEquals(finish?.responseMessage.parts, [{
+      type: "dynamic-tool",
+      toolCallId: "denied",
+      toolName: "reader",
+      input: { query: "docs" },
+      state: "output-denied",
+    }]);
+  });
+  it("preserves trusted terminal positions while keeping preliminary output provisional", async () => {
+    const sessionId = crypto.randomUUID();
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({
+        stream: createSseStream([
+          { type: "message-start", messageId: "framework-message" },
+          { type: "tool-input-start", toolCallId: "invalid", toolName: "reader" },
+          {
+            type: "tool-input-error",
+            toolCallId: "invalid",
+            errorText: "Invalid arguments",
+            privateToolResultSequence: { sessionId, ordinal: 1 },
+          },
+          {
+            type: "tool-output-available",
+            toolCallId: "progress",
+            output: { progress: 1 },
+            preliminary: true,
+          },
+          {
+            type: "tool-output-denied",
+            toolCallId: "denied",
+            privateToolResultSequence: { sessionId, ordinal: 2 },
+          },
+          { type: "message-finish" },
+        ]),
+      }, { privateToolResultSequences: true }),
+    );
+    const invalid = chunks.find((chunk) => chunk.type === "tool-input-error");
+    const progress = chunks.find((chunk) => chunk.type === "tool-output-available");
+    const denied = chunks.find((chunk) => chunk.type === "tool-output-denied");
+    assertEquals(getToolResultSequence(invalid!), { sessionId, ordinal: 1 });
+    assertEquals(progress && "preliminary" in progress ? progress.preliminary : undefined, true);
+    assertEquals(getToolResultSequence(progress!), undefined);
+    assertEquals(getToolResultSequence(denied!), { sessionId, ordinal: 2 });
+    assertEquals(JSON.stringify(chunks).includes("privateToolResultSequence"), false);
+  });
+
   it("strips and rebinds trusted runtime observations to exact public chunks", async () => {
     const stepId = "11111111-1111-4111-8111-111111111111";
     const messageSpanId = "22222222-2222-4222-8222-222222222222";
@@ -418,10 +491,9 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     );
     const expectedSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Exact source",
     };
 
     assertEquals(
@@ -434,18 +506,372 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     );
   });
 
+  it("cites the search passage an answer quotes and persists it with the message", async () => {
+    const bookPath = "knowledge/source-01JF8Q2M7Z4K9X3V5N6B8C0D1E.md";
+    const uploadId = "01JF8Q2M7Z4K9X3V5N6B8C0D1E";
+    // Recorded veryfront__search_knowledge result for "How does Father Mapple get up into his pulpit?"
+    const searchResult = {
+      data: [{
+        path: bookPath,
+        matched_fields: ["content"],
+        frontmatter: [
+          { key: "title", value: "Moby-Dick" },
+          { key: "source_upload_id", value: uploadId },
+        ],
+        passages: [{
+          text: "he floor, seriously contract the already small area of the chapel, the " +
+            "architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+            "pulpit without a stairs, substituting a perpendicular side ladder, like those used " +
+            "in mounting a ship from a boat at sea. The wife of a whaling capt",
+          page: 52,
+        }],
+      }],
+    };
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const stream = createSseStream([
+      { type: "message-start", messageId: "framework-message" },
+      {
+        type: "tool-input-available",
+        toolCallId: "search-1",
+        toolName: "veryfront__search_knowledge",
+        input: { query: "Father Mapple pulpit ladder" },
+      },
+      { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "Father Mapple climbs a perpendicular side ladder, like those used in ",
+      },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "mounting a ship from a boat at sea. He then hauls it up after him.",
+      },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ]);
+
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream(
+        { stream },
+        {
+          generateMessageId: () => "assistant-message",
+          onFinish: (value) => {
+            finish = value;
+          },
+        },
+      ),
+    );
+
+    const sources = chunks.filter((chunk) => chunk.type === "source-document");
+    assertEquals(sources.length, 1);
+    const [source] = sources;
+    assertEquals(source && { ...source, sourceId: "<opaque>" }, {
+      type: "source-document",
+      sourceId: "<opaque>",
+      mediaType: "text/markdown",
+      title: "Moby-Dick",
+      page: 52,
+      passage: "…floor, seriously contract the already small area of the chapel, the " +
+        "architect, it seemed, had acted upon the hint of Father Mapple, and finished the " +
+        "pulpit without a stairs, substituting a perpendicular side ladder, like those used " +
+        "in mounting a ship from a boat at sea…",
+    });
+    const answer = "Father Mapple climbs a perpendicular side ladder, like those used in " +
+      "mounting a ship from a boat at sea.[1] He then hauls it up after him.";
+    assertEquals(
+      chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+      answer,
+    );
+    assertEquals(
+      finish?.responseMessage.parts.filter((part) =>
+        part.type === "text" || part.type === "source-document"
+      ),
+      [{ type: "text", text: answer }, source!],
+    );
+    const citationParts = JSON.stringify([
+      ...sources,
+      ...(finish?.responseMessage.parts.filter((part) => part.type === "source-document") ?? []),
+    ]);
+    assertEquals(citationParts.includes("knowledge/"), false);
+    assertEquals(citationParts.includes(uploadId), false);
+  });
+
+  it("finalizes passage citations when the stream finishes without text-end", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship.";
+    const runWithoutTextEnd = async (deltas: string[]) => {
+      let finish: ChatUiMessageStreamFinish | undefined;
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        ...deltas.map((delta) => ({ type: "text-delta", id: "text-1", delta })),
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          {
+            generateMessageId: () => "assistant-message",
+            onFinish: (value) => {
+              finish = value;
+            },
+          },
+        ),
+      );
+      return {
+        text: chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+        titles: chunks.filter((chunk) => chunk.type === "source-document").map((chunk) =>
+          chunk.title
+        ),
+        persisted: finish?.responseMessage.parts.filter((part) => part.type === "source-document")
+          .length,
+        lastChunk: chunks.at(-1)?.type,
+      };
+    };
+
+    assertEquals(await runWithoutTextEnd([quoted, " Next."]), {
+      text: quoted + "[1] Next.",
+      titles: ["Moby-Dick"],
+      persisted: 1,
+      lastChunk: "finish",
+    });
+    assertEquals(await runWithoutTextEnd([quoted]), {
+      text: quoted + "[1]",
+      titles: ["Moby-Dick"],
+      persisted: 1,
+      lastChunk: "finish",
+    });
+  });
+
+  it("numbers a quoted passage after a document the answer already lists", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const stream = createSseStream([
+      { type: "message-start", messageId: "framework-message" },
+      {
+        type: "tool-input-available",
+        toolCallId: "tool-1",
+        toolName: "get_file",
+        input: { path: "knowledge/limits.md" },
+      },
+      {
+        type: "tool-output-available",
+        toolCallId: "tool-1",
+        output: { path: "knowledge/limits.md", type: "file", content: "# Limits" },
+      },
+      {
+        type: "tool-input-available",
+        toolCallId: "search-1",
+        toolName: "veryfront__search_knowledge",
+        input: { query: "pulpit ladder" },
+      },
+      { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+      { type: "text-start", id: "text-1" },
+      {
+        type: "text-delta",
+        id: "text-1",
+        delta: "He used a perpendicular side ladder, like those used in mounting a ship.",
+      },
+      { type: "text-end", id: "text-1" },
+      { type: "message-finish" },
+    ]);
+
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream(
+        { stream },
+        { generateMessageId: () => "assistant-message" },
+      ),
+    );
+
+    assertEquals(
+      chunks.filter((chunk) => chunk.type === "source-document").map((chunk) => chunk.title),
+      ["Limits", "Moby-Dick"],
+    );
+    assertEquals(
+      chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+      "He used a perpendicular side ladder, like those used in mounting a ship.[2]",
+    );
+  });
+
+  it("marks quoted text without text-end before the reasoning or tool call that follows it", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const quoted = "He used a perpendicular side ladder, like those used in mounting a ship";
+    const runFollowedBy = async (next: Array<Record<string, unknown>>) => {
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        { type: "text-delta", id: "text-1", delta: quoted },
+        ...next,
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          { generateMessageId: () => "assistant-message" },
+        ),
+      );
+      return chunks.flatMap((chunk) => {
+        if (chunk.type === "text-delta") return [chunk.delta];
+        if (chunk.type === "reasoning-start") return [chunk.type];
+        if (chunk.type === "tool-input-available" && chunk.toolCallId === "tool-2") {
+          return [chunk.type];
+        }
+        return [];
+      });
+    };
+
+    assertEquals(
+      await runFollowedBy([
+        { type: "reasoning-start", id: "reasoning-1" },
+        { type: "reasoning-delta", id: "reasoning-1", delta: "Checking more." },
+        { type: "reasoning-end", id: "reasoning-1" },
+      ]),
+      [quoted, "[1]", "reasoning-start"],
+    );
+    assertEquals(
+      await runFollowedBy([{
+        type: "tool-input-available",
+        toolCallId: "tool-2",
+        toolName: "get_file",
+        input: { path: "knowledge/other.md" },
+      }]),
+      [quoted, "[1]", "tool-input-available"],
+    );
+  });
+
+  it("numbers a quoted passage after a data-source event the stream already sent", async () => {
+    const searchResult = {
+      data: [{
+        path: "knowledge/moby-dick.md",
+        frontmatter: [{ key: "title", value: "Moby-Dick" }],
+        passages: [{
+          text: "and finished the pulpit without a stairs, substituting a perpendicular side " +
+            "ladder, like those used in mounting a ship from a boat at sea.",
+        }],
+      }],
+    };
+    const runAfterSource = async (source: Record<string, unknown>) => {
+      const stream = createSseStream([
+        { type: "message-start", messageId: "framework-message" },
+        source,
+        {
+          type: "tool-input-available",
+          toolCallId: "search-1",
+          toolName: "veryfront__search_knowledge",
+          input: { query: "pulpit ladder" },
+        },
+        { type: "tool-output-available", toolCallId: "search-1", output: searchResult },
+        { type: "text-start", id: "text-1" },
+        {
+          type: "text-delta",
+          id: "text-1",
+          delta: "He used a perpendicular side ladder, like those used in mounting a ship.",
+        },
+        { type: "text-end", id: "text-1" },
+        { type: "message-finish" },
+      ]);
+      const chunks = await collectChunks(
+        createChatUiMessageStreamFromDataStream(
+          { stream },
+          { generateMessageId: () => "assistant-message" },
+        ),
+      );
+      return {
+        text: chunks.map((chunk) => chunk.type === "text-delta" ? chunk.delta : "").join(""),
+        // The sources the message lists, in order; a passage source is named by its page.
+        sources: chunks.flatMap((chunk) => {
+          if (chunk.type === "source-url") return [chunk.sourceId];
+          if (chunk.type === "source-document") {
+            return [chunk.sourceId.startsWith("kp_") ? "<passage>" : chunk.sourceId];
+          }
+          return chunk.type.startsWith("data-source-") ? [chunk.type] : [];
+        }),
+      };
+    };
+    const answer = "He used a perpendicular side ladder, like those used in mounting a ship.[2]";
+
+    const url = "https://example.com/first";
+    for (
+      const [source, sourceId] of [
+        [{ type: "data-source-url", data: { sourceId: "web-1", url } }, "web-1"],
+        [{ type: "data-source-url", data: { url } }, url],
+        [{
+          type: "data-source-document",
+          data: { sourceId: "doc-1", mediaType: "text/markdown", title: "First document" },
+        }, "doc-1"],
+        [
+          { type: "data-source-document", data: { mediaType: "text/markdown", title: "Doc" } },
+          "text/markdown",
+        ],
+      ] as const
+    ) {
+      // The message lists the data source as a source part, so `[2]` names the passage.
+      assertEquals(
+        await runAfterSource(source),
+        { text: answer, sources: [sourceId, "<passage>"] },
+        source.type,
+      );
+    }
+    // A data event without the field its source needs is no source the client lists.
+    assertEquals(
+      await runAfterSource({ type: "data-source-url", data: { sourceId: "web-1" } }),
+      { text: answer.replace("[2]", "[1]"), sources: ["data-source-url", "<passage>"] },
+    );
+  });
+
   it("replaces a derived source with richer upstream metadata", async () => {
     const path = "knowledge/product/limits.md";
     const fallbackSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Limits",
     };
     const upstreamSource = {
       type: "source-document" as const,
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/x-markdown",
       title: "Curated product limits",
       filename: "limits.md",
@@ -791,6 +1217,7 @@ describe("createChatUiMessageStreamFromDataStream", () => {
       },
       { type: "finish", finishReason: "stop" },
     ]);
+    assertEquals(isSyntheticToolResultRecovery(chunks[2]!), true);
   });
 
   it("includes data parts in the final response message", async () => {

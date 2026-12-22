@@ -183,8 +183,8 @@
     {
       "id": "neon__query_database",
       "name": "Query Database",
-      "description": "Query database",
-      "requiresWrite": false
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true
     },
     {
       "id": "neon__list_tables",

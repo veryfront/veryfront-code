@@ -1,3 +1,4 @@
+import { initializeServiceRuntimeIdentity } from "../service/runtime-identity.ts";
 /** Agent-config resolution, context creation, and project-steering accessor for the cloud agent service. */
 import { AGENT_NOT_FOUND, CONFIG_INVALID, INITIALIZATION_ERROR } from "#veryfront/errors";
 import { createNodeAgentServiceRuntimeInfrastructure } from "../service/node-runtime-infrastructure.ts";
@@ -21,11 +22,12 @@ import { nodeAdapter } from "../../platform/adapters/node.ts";
 import type { ResolvedNodeVeryfrontCloudAgentServiceOptions } from "./cloud-agent-provider-bootstrap.ts";
 import type { SkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-document-parser.ts";
 import { getDefaultSkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-defaults.ts";
+import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
-  createRemoteMCPToolSource,
-  type RemoteMCPToolSourceConfig,
-  type RemoteToolSource,
-} from "#veryfront/tool";
+  runDeploymentPlatformSourceFactory,
+  sealPlatformRemoteMCPToolSourceFactory,
+} from "#veryfront/tool/platform-source-claim.ts";
 import {
   resolveBaseDir,
   resolveDefaultProcessTarget,
@@ -36,6 +38,7 @@ import {
   isProviderReplayCheckpointEmissionEnabled,
   PROVIDER_REPLAY_CHECKPOINT_EMISSION_ENV,
 } from "./chat-preparation.ts";
+import { isProjectDefinitionBootstrapEnabled } from "./project-definition-bootstrap.ts";
 import {
   createRuntimeObservationCaptureOptIn,
   type RuntimeObservationCaptureOptIn,
@@ -49,11 +52,17 @@ export type NodeVeryfrontCloudAgentServiceContext = ReturnType<
   typeof createNodeVeryfrontCloudAgentServiceContext
 >;
 
-/** Resolve the deployment-owned remote source factory, preserving guarded egress by default. */
+/**
+ * Resolve the deployment-owned platform source factory, preserving guarded
+ * egress by default. The service only builds sources for its own configured
+ * servers here, so these are platform sources.
+ */
 export function getRemoteToolSourceFactory(
   context: Pick<NodeVeryfrontCloudAgentServiceContext, "options">,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
-  return context.options.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const create = context.options.createRemoteToolSource;
+  if (!create) return createPlatformRemoteMCPToolSource;
+  return (config) => runDeploymentPlatformSourceFactory(() => create(config));
 }
 
 /** Snapshot the deployment-owned replay gate before any request-scoped environment is installed. */
@@ -64,6 +73,14 @@ export function resolveProviderReplayCheckpointEmissionBootstrap(
   return isProviderReplayCheckpointEmissionEnabled(
     environment?.[PROVIDER_REPLAY_CHECKPOINT_EMISSION_ENV] ?? "",
   );
+}
+
+/** Snapshot the deployment-owned project definition bootstrap gate from the service environment. */
+export function resolveProjectDefinitionBootstrapEnabled(
+  input: Parameters<typeof resolveEnvironment>[0],
+): boolean {
+  const environment = resolveEnvironment(input);
+  return isProjectDefinitionBootstrapEnabled((name) => environment?.[name]);
 }
 
 /** Resolve the deployment-owned exact capture opt-in. */
@@ -77,10 +94,20 @@ export function resolveRuntimeObservationCaptureBootstrap(input: {
 export function createNodeVeryfrontCloudAgentServiceContext(
   options: ResolvedNodeVeryfrontCloudAgentServiceOptions,
 ) {
-  const processTarget = options.processTarget ?? resolveDefaultProcessTarget();
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
+  const defaultProcessTarget = resolveDefaultProcessTarget();
+  const processTarget = options.processTarget ?? defaultProcessTarget;
+  const environment = resolveEnvironment({ env: options.env, processTarget });
+  // The default target is the same process object, whose env may include project env files.
+  // Use the operator-only reader for it; explicit env and custom targets are caller-trusted.
+  initializeServiceRuntimeIdentity(
+    options.env ?? (processTarget !== defaultProcessTarget ? processTarget?.env : undefined),
+  );
   const infrastructure = createNodeAgentServiceRuntimeInfrastructure({
     serviceName: options.serviceName,
-    env: resolveEnvironment({ env: options.env, processTarget }),
+    nodeTracingAPI: options.nodeTracingAPI,
+    env: environment,
     processTarget,
   });
   function trace<TResult>(
@@ -101,6 +128,10 @@ export function createNodeVeryfrontCloudAgentServiceContext(
     projectDir: resolveProjectDir(options),
     infrastructure,
     providerReplayCheckpointEmissionEnabled: resolveProviderReplayCheckpointEmissionBootstrap({
+      env: options.env,
+      processTarget,
+    }),
+    projectDefinitionBootstrapEnabled: resolveProjectDefinitionBootstrapEnabled({
       env: options.env,
       processTarget,
     }),
@@ -187,6 +218,9 @@ async function discoverProjectPrimitives(
     projectDir: context.projectDir,
     adapter: nodeAdapter,
     allowHostProjectCodeExecution: true,
+    // The service never reads discovered evals; eval runs find them in src/eval/discovery.ts.
+    // Importing them was most of the service's startup work.
+    discoverEvals: false,
   });
 }
 

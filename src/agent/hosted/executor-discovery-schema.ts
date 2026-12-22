@@ -1,3 +1,4 @@
+import { parseSourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -5,7 +6,11 @@ import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { defineError, snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
-import { getRuntimeAgentMarkdownDefinitionSchema } from "#veryfront/agent/runtime/agent-definition.ts";
+import {
+  getRuntimeAgentMarkdownDefinitionSchema,
+  getRuntimeAgentMcpToolApprovalPolicySchema,
+  getRuntimeAgentMcpToolApprovalSchema,
+} from "#veryfront/agent/runtime/agent-definition.ts";
 import { executorAgentJson } from "./executor-agent-schema.ts";
 import { hasControlCharacters, isWellFormedUtf16 } from "#veryfront/skill/string-safety.ts";
 
@@ -93,7 +98,7 @@ export const getExecutorAgentDefinitionSchema = defineSchema((v) => {
   const ids = () => v.array(getExecutorDiscoveryIdSchema()).max(EXECUTOR_DISCOVERY_MAX_AGENTS);
   return getRuntimeAgentMarkdownDefinitionSchema().extend({
     id: getExecutorDiscoveryIdSchema(),
-    tools: v.union([v.literal(true), ids()]).optional(),
+    tools: v.union([v.boolean(), ids()]).optional(),
     deniedTools: ids().optional(),
     delegates: ids().optional(),
     providerTools: ids().optional(),
@@ -107,7 +112,8 @@ export const getExecutorAgentDefinitionSchema = defineSchema((v) => {
           toolPolicy: v.object({
             allow: ids().optional(),
             deny: ids().optional(),
-            approval: v.literal("never").optional(),
+            approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+            approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
           }).strict().optional(),
         }).strict(),
         v.object({
@@ -117,7 +123,8 @@ export const getExecutorAgentDefinitionSchema = defineSchema((v) => {
           toolPolicy: v.object({
             allow: ids().optional(),
             deny: ids().optional(),
-            approval: v.literal("never").optional(),
+            approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+            approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
           }).strict().optional(),
         }).strict(),
       ]),
@@ -175,6 +182,21 @@ export const getExecutorDiscoveryResultSchema = defineSchema((v) =>
 export const getExecutorAgentDescribeResultSchema = defineSchema((v) =>
   v.discriminatedUnion("ok", [
     v.object({ ok: v.literal(true), value: getExecutorAgentDescriptionSchema() }).strict(),
+    getExecutorDiscoveryFailureSchema(),
+  ])
+);
+
+/** Source-owned restrictions are read separately so existing agent.describe consumers remain compatible. */
+export const executorSourcePolicyOperation = "project.source-policy";
+export const getExecutorSourcePolicyResultSchema = defineSchema((v) =>
+  v.discriminatedUnion("ok", [
+    v.object({
+      ok: v.literal(true),
+      value: v.object({
+        source: getExecutorDiscoverySourceSchema(),
+        policy: v.unknown().transform(parseSourceIntegrationPolicyManifest),
+      }).strict(),
+    }).strict(),
     getExecutorDiscoveryFailureSchema(),
   ])
 );

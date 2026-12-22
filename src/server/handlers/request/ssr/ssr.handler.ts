@@ -32,6 +32,8 @@ import {
 import { ErrorPages } from "../../../utils/error-html.ts";
 import { isSSRBuildFailure } from "#veryfront/rendering/ssr-outcome.ts";
 import { buildSSRResponse } from "./ssr-response-builder.ts";
+import { readServedSourceSnapshot } from "./served-source-snapshot.ts";
+import { SOURCE_SNAPSHOT_HEADER } from "#veryfront/platform/adapters/fs/veryfront/source-snapshot-header.ts";
 import {
   type DependencyPinningSnapshot,
   type DependencyPinningSource,
@@ -54,6 +56,11 @@ import {
 } from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  isHostPageRenderingRefused,
+  projectExecutionUnavailableDetail,
+} from "#veryfront/rendering/ssr-isolation-gate.ts";
 import { appendDataResponseMetadata } from "#veryfront/data/response-metadata.ts";
 import {
   ensurePreviewDocumentSourceSnapshot,
@@ -61,7 +68,8 @@ import {
   type PreviewDocumentSnapshotReclassifier,
   reclassifyPreviewDocumentSourceSnapshotIfChanged,
 } from "../source-snapshot-freshness.ts";
-import { ssrOwnsDocumentPathname } from "./document-ownership.ts";
+import { isDocumentPathnameCandidate, ssrOwnsDocumentPathname } from "./document-ownership.ts";
+import { PageResolver } from "#veryfront/rendering/page-resolution/page-resolver.ts";
 
 const logger = serverLogger.component("ssr");
 const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
@@ -77,6 +85,29 @@ const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
  *
  * Business logic is delegated to SSRService.
  */
+
+/**
+ * A page refused by the shared worker pool's per-project limits, or stopped
+ * because its project's worker was replaced, is a 503 the client may retry.
+ * The pool creates the error on the host, so its retry delay is trusted. A
+ * page stopped for its own wall-time overrun is a 504 with no retry delay.
+ * None of these answers may be cached.
+ */
+function withWorkerPoolRetryHint(
+  result: HandlerResult,
+  rendered: SSRRenderResult,
+): HandlerResult {
+  const failure = rendered.failure;
+  if (failure?.kind !== "overloaded" || !(failure.error instanceof WorkerPoolLimitError)) {
+    return result;
+  }
+  if (!result.response) return result;
+  if (failure.error.retryAfterSeconds !== undefined) {
+    result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  }
+  result.response.headers.set("cache-control", "no-store");
+  return result;
+}
 
 export class SSRHandler extends BaseHandler {
   metadata: HandlerMetadata = {
@@ -96,10 +127,9 @@ export class SSRHandler extends BaseHandler {
     const url = new URL(req.url);
     const pathname = url.pathname;
 
-    // The chain's route pattern already excludes /_ paths; the shared
-    // predicate keeps direct calls and the API/page classifier's
-    // pressure-deferral decision aligned with what this handler renders.
-    if (!ssrOwnsDocumentPathname(pathname)) {
+    // The chain's route pattern excludes /_ infrastructure paths. Dotted
+    // candidates are resolved against page metadata inside request context.
+    if (!isDocumentPathnameCandidate(pathname)) {
       return Promise.resolve(this.continue());
     }
 
@@ -111,22 +141,16 @@ export class SSRHandler extends BaseHandler {
       return Promise.resolve(this.continue());
     }
 
+    // With WORKER_ISOLATION_SSR the page itself renders in the project worker
+    // (see rendering/orchestrator/isolated-page-render.ts); only host-realm
+    // fallbacks are refused, below.
     if (requiresIsolatedProjectRuntime(ctx)) {
-      const problem = createErrorResponseFromDefinition(
-        PROJECT_EXECUTION_UNAVAILABLE,
-        {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for server rendering",
-          instance: pathname,
-        },
-      );
-      const body = req.method === "HEAD" ? null : problem.body;
-      const response = this.createResponseBuilder(ctx, generateNonce())
-        .withSecurity(ctx.securityConfig ?? undefined, req)
-        .withCache("no-store")
-        .withHeaders(problem.headers)
-        .build(body, problem.status);
-      return Promise.resolve(this.respond(response));
+      return Promise.resolve(this.projectExecutionUnavailable(
+        req,
+        ctx,
+        pathname,
+        "Shared runtimes require a dedicated isolated project runtime for server rendering",
+      ));
     }
 
     this.logDebug("SSR attempt", { pathname, slug }, ctx);
@@ -263,6 +287,28 @@ export class SSRHandler extends BaseHandler {
     return withSpan(
       "ssr.handleWithContext",
       async () => {
+        if (!ssrOwnsDocumentPathname(url.pathname)) {
+          // StaticHandler has already served any existing file. Only a
+          // declared page can claim the remaining dotted path; deciding this
+          // reads metadata, never executes a page or starts its renderer.
+          const reclassified = await this.reclassifyPreviewDocumentUntilStable(
+            ctx,
+            requestId,
+            () => ensurePreviewDocumentSourceSnapshot(ctx),
+          );
+          if (reclassified) return reclassified;
+          const resolver = new PageResolver({
+            projectDir: ctx.projectDir,
+            projectId: ctx.projectId,
+            config: ctx.config ?? {},
+            adapter: ctx.adapter,
+          });
+          if (!await resolver.pageExists(slug, { signal: req.signal })) {
+            endRequest(requestId);
+            return this.continue();
+          }
+        }
+
         const memoryStatus = this.ssrService.checkMemoryPressure();
         const dependencySource = createHandlerDependencyPinningSource(ctx);
         if (memoryStatus.shouldReject) {
@@ -351,6 +397,7 @@ export class SSRHandler extends BaseHandler {
           useNoCache,
           dependencyPinningCacheKey: dependencySnapshot.cacheKey,
           dependencyPinningDependencies: dependencySnapshot.dependencies,
+          dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
           dependencyPinningSource: dependencySource,
           applicationIdentity: ctx.applicationIdentity ?? null,
         });
@@ -369,6 +416,12 @@ export class SSRHandler extends BaseHandler {
           rendered,
         );
 
+        // Read while the render's generation marker is still held: the check
+        // below then proves the snapshot this names is the one the page used.
+        const servedSourceSnapshot = failureResponse
+          ? undefined
+          : await readServedSourceSnapshot(ctx);
+
         // Custom not-found and error fallbacks read and render project files
         // too, so keep the pre-render generation marker until that work has
         // finished. Releasing it before fallback handling could combine a
@@ -381,9 +434,11 @@ export class SSRHandler extends BaseHandler {
 
         endRequest(requestId);
 
-        if (failureResponse) return failureResponse;
-
-        return this.buildResponse(req, ctx, rendered, nonce);
+        return withWorkerPoolRetryHint(
+          failureResponse ??
+            await this.buildResponse(req, ctx, rendered, nonce, servedSourceSnapshot),
+          rendered,
+        );
       },
       { "ssr.slug": slug, "ssr.projectSlug": ctx.projectSlug || "unknown" },
     );
@@ -527,6 +582,14 @@ export class SSRHandler extends BaseHandler {
     rendered: SSRRenderResult,
   ): Promise<HandlerResult | undefined> {
     const failure = rendered.failure;
+    // A page isolated rendering cannot serve yet: say which feature, never
+    // fall back to a host-rendered error page.
+    const unavailable = failure && "error" in failure
+      ? projectExecutionUnavailableDetail(failure.error)
+      : undefined;
+    if (unavailable !== undefined) {
+      return this.projectExecutionUnavailable(req, ctx, new URL(req.url).pathname, unavailable);
+    }
     switch (failure?.kind) {
       case "redirect":
         return this.handleRedirect(req, ctx, rendered, failure.location, nonce);
@@ -595,25 +658,29 @@ export class SSRHandler extends BaseHandler {
       dependencySnapshot.cacheKey,
     );
 
-    const notFoundResponse = await tryNotFoundFallback(
-      req,
-      slug,
-      ctx,
-      builder,
-      dependencySnapshot,
-    );
-    if (notFoundResponse) {
-      appendDataResponseMetadata(notFoundResponse.headers, result);
-      return this.respond(notFoundResponse);
-    }
+    // Custom 404 and error pages render project code on the host; under
+    // isolated rendering the framework's own 404 is served instead.
+    if (!isHostPageRenderingRefused()) {
+      const notFoundResponse = await tryNotFoundFallback(
+        req,
+        slug,
+        ctx,
+        builder,
+        dependencySnapshot,
+      );
+      if (notFoundResponse) {
+        appendDataResponseMetadata(notFoundResponse.headers, result);
+        return this.respond(notFoundResponse);
+      }
 
-    const customResponse = await tryErrorPageFallback(req, ctx, builder, {
-      statusCode: 404,
-      pathname: slug || "/",
-    }, dependencySnapshot);
-    if (customResponse) {
-      appendDataResponseMetadata(customResponse.headers, result);
-      return this.respond(customResponse);
+      const customResponse = await tryErrorPageFallback(req, ctx, builder, {
+        statusCode: 404,
+        pathname: slug || "/",
+      }, dependencySnapshot);
+      if (customResponse) {
+        appendDataResponseMetadata(customResponse.headers, result);
+        return this.respond(customResponse);
+      }
     }
 
     const fallbackResult: SSRRenderResult = {
@@ -641,6 +708,8 @@ export class SSRHandler extends BaseHandler {
     nonce: string,
     dependencySnapshot: DependencyPinningSnapshot,
   ): Promise<HandlerResult | null> {
+    // The project's error page would render on the host.
+    if (isHostPageRenderingRefused()) return null;
     const builder = this.createSnapshotResponseBuilder(
       ctx,
       nonce,
@@ -657,11 +726,31 @@ export class SSRHandler extends BaseHandler {
     return this.respond(customResponse);
   }
 
+  private projectExecutionUnavailable(
+    req: Request,
+    ctx: HandlerContext,
+    pathname: string,
+    detail: string,
+  ): HandlerResult {
+    const problem = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+      detail,
+      instance: pathname,
+    });
+    const body = req.method === "HEAD" ? null : problem.body;
+    const response = this.createResponseBuilder(ctx, generateNonce())
+      .withSecurity(ctx.securityConfig ?? undefined, req)
+      .withCache("no-store")
+      .withHeaders(problem.headers)
+      .build(body, problem.status);
+    return this.respond(response);
+  }
+
   private async buildResponse(
     req: Request,
     ctx: HandlerContext,
     result: SSRRenderResult,
     nonce: string,
+    servedSourceSnapshot?: string,
   ): Promise<HandlerResult> {
     const builder = this.createSnapshotResponseBuilder(
       ctx,
@@ -669,6 +758,7 @@ export class SSRHandler extends BaseHandler {
       result.dependencyPinningCacheKey,
     );
     const response = await buildSSRResponse(req, ctx, result, builder);
+    if (servedSourceSnapshot) response.headers.set(SOURCE_SNAPSHOT_HEADER, servedSourceSnapshot);
     return this.respond(response);
   }
 

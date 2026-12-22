@@ -12,6 +12,9 @@
  * ships in the binary, not just the top-level import map. Lock-only mode includes
  * only the selected lock graph; --manifest and --all-manifests additionally verify
  * and inventory source distributions in the selected workspace boundaries.
+ *
+ * --source-date-epoch <seconds> stamps the SBOM with that time instead of now.
+ * Release jobs pass the commit time, so a rerun reproduces the published bytes.
  */
 
 import { parseArgs } from "#std/flags";
@@ -103,9 +106,28 @@ function hashFromIntegrity(
   integrity: string | undefined,
 ): { alg: string; content: string } | undefined {
   if (!integrity) return undefined;
-  const m = integrity.match(/^sha(256|384|512)-(.+)$/);
+  const m = integrity.match(/^sha(256|384|512)-(.*)$/);
   if (!m) return undefined;
-  return { alg: `SHA-${m[1]}`, content: m[2] };
+  let bytes: string;
+  try {
+    bytes = atob(m[2]);
+  } catch {
+    throw new Error(`Invalid SHA-${m[1]} integrity checksum`);
+  }
+  const canonical = btoa(bytes);
+  if (
+    bytes.length !== Number(m[1]) / 8 ||
+    (m[2] !== canonical && m[2] !== canonical.replaceAll("=", ""))
+  ) {
+    throw new Error(`Invalid SHA-${m[1]} integrity checksum`);
+  }
+  return {
+    alg: `SHA-${m[1]}`,
+    content: Array.from(
+      bytes,
+      (byte) => byte.codePointAt(0)!.toString(16).padStart(2, "0"),
+    ).join(""),
+  };
 }
 
 export function componentsFromLock(lockText: string): CycloneDXComponent[] {
@@ -292,7 +314,10 @@ function sortComponents(
 }
 
 function normalizeWorkspaceMemberPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  return path.replaceAll("\\", "/").replace(/^\.\//, "").replace(
+    /(?<!\/)\/+$/,
+    "",
+  );
 }
 
 export function workspaceMembersFromDenoConfig(
@@ -327,7 +352,7 @@ function outputFileNameForManifest(manifestPath: string): string {
 }
 
 function joinOutputPath(outputDir: string, fileName: string): string {
-  return `${outputDir.replace(/\/+$/, "")}/${fileName}`;
+  return `${outputDir.replace(/(?<!\/)\/+$/, "")}/${fileName}`;
 }
 
 export function sbomOutputsForAllManifests(
@@ -580,18 +605,58 @@ export async function importsByWorkspaceManifest(
   return importsByManifest;
 }
 
-function buildSbom(
+/**
+ * Resolve the SBOM timestamp.
+ *
+ * A release pipeline passes the commit time as `--source-date-epoch`, so that
+ * building the same commit twice yields the same bytes. Without it the SBOM is
+ * stamped with the current time.
+ */
+export function sbomTimestamp(sourceDateEpoch: string | undefined): string {
+  if (sourceDateEpoch === undefined) return new Date().toISOString();
+  if (!/^(0|[1-9]\d{0,11})$/.test(sourceDateEpoch)) {
+    throw new Error(
+      "--source-date-epoch requires whole seconds since the Unix epoch",
+    );
+  }
+  return new Date(Number(sourceDateEpoch) * 1000).toISOString();
+}
+
+/** A UUID derived from the SHA-256 of `text` (RFC 9562 version 8). */
+async function contentUuid(text: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
+  const bytes = digest.slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    hex.slice(12, 16),
+    hex.slice(16, 20),
+    hex.slice(20),
+  ].join("-");
+}
+
+/**
+ * Build one CycloneDX document.
+ *
+ * The serial number is derived from the rest of the document, so equal inputs
+ * and an equal timestamp give byte-identical output. A rerun of a release job
+ * can then be compared with the release it already published.
+ */
+export async function buildSbom(
   denoConfig: { name?: string; version?: string },
   componentName: string,
   components: CycloneDXComponent[],
+  timestamp: string,
 ) {
-  return {
-    bomFormat: "CycloneDX",
-    specVersion: "1.5",
-    version: 1,
-    serialNumber: `urn:uuid:${crypto.randomUUID()}`,
+  const body = {
     metadata: {
-      timestamp: new Date().toISOString(),
+      timestamp,
       component: {
         "bom-ref": "veryfront",
         type: "application",
@@ -610,6 +675,13 @@ function buildSbom(
         dependsOn: components.map((c) => `${c.name}@${c.version}`),
       },
     ],
+  };
+  return {
+    bomFormat: "CycloneDX",
+    specVersion: "1.5",
+    version: 1,
+    serialNumber: `urn:uuid:${await contentUuid(JSON.stringify(body))}`,
+    ...body,
   };
 }
 
@@ -632,6 +704,7 @@ const GENERATE_SBOM_USAGE = [
   "Usage: deno run --allow-read --allow-write scripts/build/generate-sbom.ts [--lock path] [--output path]",
   "       deno run --allow-read --allow-write scripts/build/generate-sbom.ts --all-manifests --output-dir dist/sbom",
   "       deno run --allow-read --allow-write scripts/build/generate-sbom.ts --manifest extensions/ext-sandbox-shell-tools/deno.json --output dist/sbom-ext-sandbox-shell-tools.json",
+  "Options: --source-date-epoch <seconds>  stamp the SBOM with this time, for reproducible output",
 ].join("\n");
 
 function exitUsage(message: string): never {
@@ -650,7 +723,7 @@ function requireNonEmptyPath(value: unknown, flag: string): string {
 if (import.meta.main) {
   const args = parseArgs(Deno.args, {
     boolean: ["all-manifests"],
-    string: ["lock", "manifest", "output", "output-dir"],
+    string: ["lock", "manifest", "output", "output-dir", "source-date-epoch"],
     default: {
       lock: "deno.lock",
       output: "dist/sbom.json",
@@ -659,6 +732,12 @@ if (import.meta.main) {
   });
 
   const lockPath = requireNonEmptyPath(args.lock, "--lock");
+  let timestamp: string;
+  try {
+    timestamp = sbomTimestamp(args["source-date-epoch"]);
+  } catch (error) {
+    exitUsage(error instanceof Error ? error.message : String(error));
+  }
   const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
   const lockText = await Deno.readTextFile(lockPath);
 
@@ -701,7 +780,12 @@ if (import.meta.main) {
     for (const output of outputs) {
       await writeSbom(
         output.path,
-        buildSbom(denoConfig, output.componentName, output.components),
+        await buildSbom(
+          denoConfig,
+          output.componentName,
+          output.components,
+          timestamp,
+        ),
       );
       console.log(
         `✅ Generated SBOM: ${output.path}`,
@@ -738,7 +822,10 @@ if (import.meta.main) {
     ? `${denoConfig.name ?? "veryfront"}:${manifestPath}`
     : denoConfig.name ?? "veryfront";
   const outputPath = args.output;
-  await writeSbom(outputPath, buildSbom(denoConfig, componentName, components));
+  await writeSbom(
+    outputPath,
+    await buildSbom(denoConfig, componentName, components, timestamp),
+  );
 
   console.log(`✅ Generated SBOM: ${outputPath}`);
   console.log(`   ${components.length} components, CycloneDX 1.5 format`);

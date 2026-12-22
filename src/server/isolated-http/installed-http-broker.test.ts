@@ -1,9 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createHostedHttpFixture } from "../../../tests/fixtures/hosted-http-broker.ts";
 import type { HostedHttpRequestAuthority } from "./hosted-http-ingress.ts";
-import { createInstalledHttpBroker } from "./installed-http-broker.ts";
+import {
+  createInstalledHttpBroker,
+  type InstalledHttpBrokerOptions,
+} from "./installed-http-broker.ts";
 
 const identity = {
   projectId: "project-a",
@@ -65,26 +69,33 @@ describe("installed HTTP broker", () => {
   });
   it("uses the configured bounded lifetime for long requests and streams", async () => {
     const f = createHostedHttpFixture(() => new Response("A"));
+    let attachments = 0;
+    const observeAttachment = () => {
+      attachments++;
+    };
     const options = {
       installations: [{ image: f.input.session.expectedImage, configuration }],
       expectedBrokerInstanceId: "broker-a",
       allocator: f.input.session.allocator,
       connectTransport: f.input.session.connectTransport,
+      observeAttachment,
       maxActive: 1,
       authorize: async () => {},
       requestLifetimeMs: 180_000,
     };
     const b = createInstalledHttpBroker(options);
     try {
+      const startedAt = Date.now();
       const input = await b.hostedHttp.resolve(authority, new AbortController().signal);
-      assertEquals(
-        input.session.request.hardDeadlineAt - input.session.request.requestedAt,
-        180_000,
-      );
-      assertEquals(
-        input.session.request.prepareDeadlineAt - input.session.request.requestedAt,
-        30_000,
-      );
+      assertEquals(input.session.observeAttachment, observeAttachment);
+      assertEquals(attachments, 0);
+      const finishedAt = Date.now();
+      const { hardDeadlineAt, prepareDeadlineAt } = input.session.request;
+      // Lifetimes start after authorization, which can cross a clock tick.
+      assertEquals(hardDeadlineAt >= startedAt + 180_000, true);
+      assertEquals(hardDeadlineAt <= finishedAt + 180_000, true);
+      assertEquals(prepareDeadlineAt >= startedAt + 30_000, true);
+      assertEquals(prepareDeadlineAt <= finishedAt + 30_000, true);
     } finally {
       await b.shutdown();
     }
@@ -124,6 +135,49 @@ describe("installed HTTP broker", () => {
       await b.shutdown();
     }
   });
+  it("orders a request by when its authorization began, not when it finished", async () => {
+    using time = new FakeTime(1_000_000);
+    const authorized = Promise.withResolvers<void>();
+    const b = fixture(() => authorized.promise);
+    try {
+      const pending = b.hostedHttp.resolve(authority, new AbortController().signal);
+      time.tick(40);
+      authorized.resolve();
+      const { request } = (await pending).session;
+      assertEquals(request.requestedAt, 1_000_000);
+      assertEquals(request.hardDeadlineAt, 1_000_040 + 75_000);
+      assertEquals(request.prepareDeadlineAt, 1_000_040 + 30_000);
+    } finally {
+      await b.shutdown();
+    }
+  });
+
+  it("keeps the maximum lifetime within the session bound when authorization takes time", async () => {
+    using time = new FakeTime(1_000_000);
+    const authorized = Promise.withResolvers<void>();
+    const f = createHostedHttpFixture(() => new Response("A"));
+    const b = createInstalledHttpBroker({
+      installations: [{ image: f.input.session.expectedImage, configuration }],
+      expectedBrokerInstanceId: "broker-a",
+      allocator: f.input.session.allocator,
+      connectTransport: f.input.session.connectTransport,
+      maxActive: 2,
+      requestLifetimeMs: 86_400_000,
+      authorize: () => authorized.promise,
+    });
+    try {
+      const pending = b.hostedHttp.resolve(authority, new AbortController().signal);
+      time.tick(40);
+      authorized.resolve();
+      const { request } = (await pending).session;
+      assertEquals(request.requestedAt, 1_000_000);
+      assertEquals(request.hardDeadlineAt, 1_000_000 + 86_400_000);
+      assertEquals(request.prepareDeadlineAt, 1_000_040 + 30_000);
+    } finally {
+      await b.shutdown();
+    }
+  });
+
   it("captures configuration and authority before awaiting authorization", async () => {
     const wait = Promise.withResolvers<void>();
     const seen: unknown[] = [];
@@ -236,5 +290,103 @@ describe("installed HTTP broker", () => {
       await retirement;
     }
     assertEquals(settled, true);
+  });
+});
+
+describe("captured HTTP configuration profile", () => {
+  const base = {
+    projectId: "10000000-1000-4000-8000-100000000001",
+    projectSlug: "captured",
+    environmentId: "20000000-2000-4000-8000-200000000002",
+    environmentName: "production",
+    releaseId: "30000000-3000-4000-8000-300000000003",
+  };
+  const a = {
+    version: 1 as const,
+    projectId: base.projectId,
+    environmentId: base.environmentId,
+    releaseId: base.releaseId,
+    deploymentId: "40000000-4000-4000-8000-400000000004",
+    configurationId:
+      "configuration-977ea9cbd72ac8d4865b7816bab22733a0d47caa9d79e0bcedbbfff120af41e1",
+  };
+  const b = {
+    ...a,
+    deploymentId: "50000000-5000-4000-8000-500000000005",
+    configurationId:
+      "configuration-6c8979e0beaf75caa3d21174691b651598bf6e772a48c138302d7cb8c98312cb",
+  };
+  function create(select: InstalledHttpBrokerOptions["authorize"], legacy = false) {
+    const f = createHostedHttpFixture(() => new Response("unused"));
+    return createInstalledHttpBroker({
+      expectedBrokerInstanceId: "broker-a",
+      maxActive: 2,
+      allocator: f.input.session.allocator,
+      connectTransport: f.input.session.connectTransport,
+      installations: (legacy ? [a] : [a, b]).map((ref, index) => ({
+        image: f.input.session.expectedImage,
+        configuration: {
+          ...base,
+          configurationId: ref.configurationId,
+          variables: { SETTING: index ? "B" : "A" },
+        },
+      })),
+      ...(legacy ? {} : { configurationReferences: { version: 1 as const, references: [a, b] } }),
+      authorize: select,
+    });
+  }
+  it("selects authenticated new deployment B while captured A remains unchanged and restart-resolvable", async () => {
+    let selected = a;
+    const broker = create(async () => selected);
+    const authority = { ...base, sourceToken: "private-source-token" };
+    try {
+      const old = await broker.hostedHttp.resolve(authority, new AbortController().signal);
+      selected = b;
+      const next = await broker.hostedHttp.resolve(authority, new AbortController().signal);
+      assertEquals(old.configuration?.variables.SETTING, "A");
+      assertEquals(next.configuration?.variables.SETTING, "B");
+      assertEquals(next.installation.configurationId, b.configurationId);
+      const restarted = create(async () => JSON.parse(JSON.stringify(a)));
+      try {
+        assertEquals(
+          (await restarted.hostedHttp.resolve(authority, new AbortController().signal))
+            .configuration?.variables.SETTING,
+          "A",
+        );
+      } finally {
+        await restarted.shutdown();
+      }
+    } finally {
+      await broker.shutdown();
+    }
+  });
+  it("refuses missing/foreign host references, legacy reference use and browser selector overrides", async () => {
+    const authority = { ...base, sourceToken: "private-source-token" };
+    for (
+      const [reference, legacy] of [[undefined, false], [{
+        ...a,
+        deploymentId: "90000000-9000-4000-8000-900000000009",
+      }, false], [a, true]] as const
+    ) {
+      const broker = create(async () => reference, legacy);
+      try {
+        await assertRejects(() =>
+          broker.hostedHttp.resolve(authority, new AbortController().signal)
+        );
+      } finally {
+        await broker.shutdown();
+      }
+    }
+    const broker = create(async () => b);
+    try {
+      await assertRejects(() =>
+        broker.hostedHttp.resolve(
+          { ...authority, runtimeConfiguration: a } as never,
+          new AbortController().signal,
+        )
+      );
+    } finally {
+      await broker.shutdown();
+    }
   });
 });

@@ -1,15 +1,23 @@
 import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { stub } from "#std/testing/mock";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "veryfront/platform/path";
 import {
   clearProjectLink,
+  InvalidProjectLinkError,
   type ProjectLink,
+  projectLinkTargetsControlPlane,
   readProjectLink,
   readProjectLinkForControlPlane,
+  readSharedProjectSlug,
+  retargetSharedProjectAssociation,
+  saveSharedProjectAssociation,
   writeProjectLink,
 } from "./project-link.ts";
+
+import { setJsonMode } from "./json-output.ts";
 
 const LINK: Omit<ProjectLink, "version"> = {
   controlPlane: "https://api.veryfront.com/control-plane/",
@@ -61,7 +69,7 @@ describe("project link persistence", () => {
       await assertRejects(
         () => readProjectLink(projectDir),
         Error,
-        "remove it and relink",
+        "run veryfront unlink to remove it",
       );
     });
   });
@@ -83,7 +91,7 @@ describe("project link persistence", () => {
       await assertRejects(
         () => readProjectLink(projectDir),
         Error,
-        "remove it and relink",
+        "run veryfront unlink to remove it",
       );
     });
   });
@@ -105,7 +113,7 @@ describe("project link persistence", () => {
         await assertRejects(
           () => readProjectLink(projectDir),
           Error,
-          "remove it and relink",
+          "run veryfront unlink to remove it",
         );
       }
     });
@@ -231,6 +239,323 @@ describe("project link persistence", () => {
       await clearProjectLink(projectDir);
 
       assertEquals(await readProjectLink(projectDir), null);
+    });
+  });
+});
+
+Deno.test("shared association preserves restrictive existing file permissions", async () => {
+  if (Deno.build.os === "windows") return;
+  await withTempProject(async (dir) => {
+    const path = join(dir, "veryfront.json");
+    await Deno.writeTextFile(path, JSON.stringify({ apiToken: "private-token" }), { mode: 0o600 });
+    await saveSharedProjectAssociation(dir, "linked-project", "https://api.veryfront.com");
+    assertEquals((await Deno.stat(path)).mode! & 0o777, 0o600);
+    assertEquals(JSON.parse(await Deno.readTextFile(path)).apiToken, "private-token");
+  });
+});
+
+Deno.test("shared association warns about legacy credentials without exposing or removing them", async () => {
+  await withTempProject(async (dir) => {
+    const path = join(dir, "veryfront.json");
+    await Deno.writeTextFile(path, JSON.stringify({ apiToken: "private-token", port: 3551 }));
+    const warnings: string[] = [];
+    using _warning = stub(console, "warn", (...args: unknown[]) => warnings.push(args.join(" ")));
+    await saveSharedProjectAssociation(dir, "linked-project");
+    assertEquals(warnings.length, 1);
+    assertEquals(warnings[0]!.includes("veryfront login"), true);
+    assertEquals(warnings[0]!.includes("before committing"), true);
+    assertEquals(warnings[0]!.includes("private-token"), false);
+    assertEquals(JSON.parse(await Deno.readTextFile(path)), {
+      apiToken: "private-token",
+      port: 3551,
+      projectSlug: "linked-project",
+    });
+  });
+});
+
+Deno.test("unchanged shared association preserves the original file bytes", async () => {
+  await withTempProject(async (dir) => {
+    const path = join(dir, "veryfront.json");
+    const original =
+      '{"projectSlug":"linked-project", "apiUrl":"https://api.veryfront.com", "port":3551}\n';
+    await Deno.writeTextFile(path, original);
+    await saveSharedProjectAssociation(dir, "linked-project", "https://api.veryfront.com");
+    assertEquals(await Deno.readTextFile(path), original);
+  });
+});
+
+Deno.test("legacy association warnings preserve JSON command output", async () => {
+  await withTempProject(async (dir) => {
+    await Deno.writeTextFile(
+      join(dir, "veryfront.json"),
+      JSON.stringify({ apiToken: "private-token" }),
+    );
+    const warnings: unknown[] = [];
+    using _warning = stub(console, "warn", (...args: unknown[]) => warnings.push(args));
+    setJsonMode(true);
+    try {
+      await saveSharedProjectAssociation(dir, "linked-project");
+      assertEquals(warnings.length, 0);
+    } finally {
+      setJsonMode(false);
+    }
+  });
+});
+
+Deno.test("unchanged shared association preserves bytes without attempting a write", async () => {
+  await withTempProject(async (dir) => {
+    const path = join(dir, "veryfront.json");
+    const original =
+      '{ "projectSlug":"linked-project", "apiUrl":"https://api.veryfront.com", "port":3551 }';
+    await Deno.writeTextFile(path, original);
+    using _write = stub(Deno, "writeTextFile", () => Promise.reject(new Error("read-only source")));
+    await saveSharedProjectAssociation(dir, "linked-project", "https://api.veryfront.com");
+    assertEquals(await Deno.readTextFile(path), original);
+  });
+});
+
+describe("project link push guard", () => {
+  it("round-trips the requiresPush mark and rejects any other value", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, requiresPush: true });
+      assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
+
+      await writeRawProjectLink(projectDir, { version: 1, ...LINK, requiresPush: false });
+      await assertRejects(() => readProjectLink(projectDir), Error, "could not read");
+    });
+  });
+
+  it("keeps the mark when the same project's link is rewritten", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, requiresPush: true });
+      const renamed = await writeProjectLink(projectDir, {
+        ...LINK,
+        projectSlug: "renamed-agent",
+        previousProjectSlugs: [LINK.projectSlug],
+      });
+      assertEquals(renamed.requiresPush, true);
+      assertEquals((await readProjectLink(projectDir))?.requiresPush, true);
+    });
+  });
+
+  it("drops the mark when the link moves to another project", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, requiresPush: true });
+      await writeProjectLink(projectDir, { ...LINK, projectId: "other-project" });
+      assertEquals((await readProjectLink(projectDir))?.requiresPush, undefined);
+    });
+  });
+
+  it("compares control planes after normalization", () => {
+    const link: ProjectLink = { version: 1, ...LINK };
+    assertEquals(
+      projectLinkTargetsControlPlane(link, "https://api.veryfront.com/control-plane"),
+      true,
+    );
+    assertEquals(projectLinkTargetsControlPlane(link, "https://api.other.test"), false);
+    assertEquals(projectLinkTargetsControlPlane(link, "not a url"), false);
+  });
+});
+
+describe("project link account", () => {
+  it("records the account and keeps it when the same project's link is rewritten", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, accountId: "account-a" });
+      const rewritten = await writeProjectLink(projectDir, { ...LINK, projectSlug: "renamed" });
+      assertEquals(rewritten.accountId, "account-a");
+
+      const replaced = await writeProjectLink(projectDir, { ...LINK, accountId: "account-b" });
+      assertEquals(replaced.accountId, "account-b");
+    });
+  });
+
+  it("drops the account when the link moves to another project", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeProjectLink(projectDir, { ...LINK, accountId: "account-a" });
+      const moved = await writeProjectLink(projectDir, { ...LINK, projectId: "other-project" });
+      assertEquals(moved.accountId, undefined);
+    });
+  });
+
+  it("refuses a link whose account is not a non-empty string", async () => {
+    await withTempProject(async (projectDir) => {
+      await writeRawProjectLink(projectDir, { version: 1, ...LINK, accountId: " " });
+      await assertRejects(() => readProjectLink(projectDir), InvalidProjectLinkError);
+    });
+  });
+});
+
+describe("readSharedProjectSlug", () => {
+  it("returns null without a veryfront.json or a projectSlug in it", async () => {
+    await withTempProject(async (projectDir) => {
+      assertEquals(await readSharedProjectSlug(projectDir), null);
+      await Deno.writeTextFile(join(projectDir, "veryfront.json"), '{ "projectSlug": "  " }');
+      assertEquals(await readSharedProjectSlug(projectDir), null);
+    });
+  });
+
+  it("returns the projectSlug veryfront.json names", async () => {
+    await withTempProject(async (projectDir) => {
+      await Deno.writeTextFile(join(projectDir, "veryfront.json"), '{ "projectSlug": "my-app" }');
+      assertEquals(await readSharedProjectSlug(projectDir), "my-app");
+    });
+  });
+
+  it("refuses a veryfront.json it cannot read, since it may still name a project", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = join(projectDir, "veryfront.json");
+      await Deno.writeTextFile(path, "[]");
+      await assertRejects(() => readSharedProjectSlug(projectDir), Error, "JSON object");
+
+      await Deno.writeTextFile(path, "{ not json");
+      await assertRejects(() => readSharedProjectSlug(projectDir), SyntaxError);
+
+      await Deno.remove(path);
+      await Deno.mkdir(path);
+      await assertRejects(() => readSharedProjectSlug(projectDir), Error, "regular file");
+    });
+  });
+});
+
+describe("retargetSharedProjectAssociation", () => {
+  async function writeAssociation(projectDir: string, value: unknown): Promise<string> {
+    const path = join(projectDir, "veryfront.json");
+    await Deno.writeTextFile(path, typeof value === "string" ? value : JSON.stringify(value));
+    return path;
+  }
+
+  it("moves the slug it was written with and keeps every other key", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, {
+        projectSlug: "gone-app",
+        apiUrl: "https://api.veryfront.com",
+      });
+      await retargetSharedProjectAssociation(projectDir, "gone-app", "live-app");
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), {
+        projectSlug: "live-app",
+        apiUrl: "https://api.veryfront.com",
+      });
+    });
+  });
+
+  it("moves a recorded apiUrl to the new project's control plane", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, {
+        projectSlug: "gone-app",
+        apiUrl: "https://api.old.test",
+      });
+      await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), {
+        projectSlug: "live-app",
+        apiUrl: "https://api.new.test",
+      });
+    });
+  });
+
+  it("moves a slug the link held before a rename", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, { projectSlug: "older-app" });
+      await retargetSharedProjectAssociation(projectDir, ["gone-app", "older-app"], "live-app");
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), { projectSlug: "live-app" });
+    });
+  });
+
+  it("does not add an apiUrl the file never recorded", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, { projectSlug: "gone-app" });
+      await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), { projectSlug: "live-app" });
+    });
+  });
+
+  it("returns a restore that puts the original file back exactly", async () => {
+    await withTempProject(async (projectDir) => {
+      const original = '{\n  "projectSlug": "gone-app",\n  "apiUrl": "https://api.old.test"\n}\n';
+      const path = await writeAssociation(projectDir, original);
+      const restore = await retargetSharedProjectAssociation(
+        projectDir,
+        "gone-app",
+        "live-app",
+        "https://api.new.test",
+      );
+      await restore();
+      assertEquals(await Deno.readTextFile(path), original);
+    });
+  });
+
+  it("removes the slug when there is no new project", async () => {
+    await withTempProject(async (projectDir) => {
+      const path = await writeAssociation(projectDir, {
+        projectSlug: "gone-app",
+        apiUrl: "https://api.veryfront.com",
+      });
+      await retargetSharedProjectAssociation(projectDir, "gone-app", null);
+      assertEquals(JSON.parse(await Deno.readTextFile(path)), {
+        apiUrl: "https://api.veryfront.com",
+      });
+    });
+  });
+
+  it("leaves a slug that names another project, or the same one, untouched", async () => {
+    await withTempProject(async (projectDir) => {
+      const original = JSON.stringify({ projectSlug: "team-app" });
+      const path = await writeAssociation(projectDir, original);
+      await retargetSharedProjectAssociation(projectDir, "gone-app", null);
+      await retargetSharedProjectAssociation(projectDir, "team-app", "team-app");
+      assertEquals(await Deno.readTextFile(path), original);
+    });
+  });
+
+  it("does nothing without a veryfront.json", async () => {
+    await withTempProject(async (projectDir) => {
+      await retargetSharedProjectAssociation(projectDir, "gone-app", "live-app");
+      await assertRejects(
+        () => Deno.lstat(join(projectDir, "veryfront.json")),
+        Deno.errors.NotFound,
+      );
+    });
+  });
+
+  it("refuses a veryfront.json that is not a regular file or not a JSON object", async () => {
+    await withTempProject(async (projectDir) => {
+      await Deno.mkdir(join(projectDir, "veryfront.json"));
+      await assertRejects(
+        () => retargetSharedProjectAssociation(projectDir, "gone-app", null),
+        Error,
+        "must be a regular file",
+      );
+    });
+    await withTempProject(async (projectDir) => {
+      await writeAssociation(projectDir, "[]");
+      await assertRejects(
+        () => retargetSharedProjectAssociation(projectDir, "gone-app", null),
+        Error,
+        "must contain a JSON object",
+      );
+    });
+  });
+
+  it("keeps the original file when the replacement cannot be written", async () => {
+    await withTempProject(async (projectDir) => {
+      const original = JSON.stringify({ projectSlug: "gone-app" });
+      const path = await writeAssociation(projectDir, original);
+      using _write = stub(Deno, "writeTextFile", () => Promise.reject(new Error("read-only")));
+      await assertRejects(
+        () => retargetSharedProjectAssociation(projectDir, "gone-app", "live-app"),
+        Error,
+        "read-only",
+      );
+      assertEquals(await Deno.readTextFile(path), original);
     });
   });
 });

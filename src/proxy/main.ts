@@ -1,3 +1,7 @@
+import {
+  type HttpHandlerResponse,
+  isWebSocketUpgradeResponse,
+} from "#veryfront/platform/adapters/base.ts";
 /**
  * Veryfront Proxy Server (Split Mode)
  *
@@ -21,6 +25,12 @@
  * - VERYFRONT_API_INTERNAL_USER: Basic auth user for internal API
  * - VERYFRONT_API_INTERNAL_PASS: Basic auth pass for internal API
  * - SHUTDOWN_DRAIN_TIMEOUT_MS: Time to wait for active SSE responses during shutdown
+ *   (default 25000, max 600000)
+ * - SHUTDOWN_ADMISSION_GRACE_MS: After SIGTERM, keep serving new ordinary requests
+ *   (each closing its connection) for this long while the gateway moves off the
+ *   draining pod (default 10000, max 600000, 0 disables). It is spent inside
+ *   SHUTDOWN_DRAIN_TIMEOUT_MS and capped at it, so in-flight requests get the rest
+ *   of the drain budget. SIGINT, WebSocket upgrades and SSE streams get no grace.
  * - SHUTDOWN_CLEANUP_TIMEOUT_MS: Total time allowed for post-drain cleanup
  */
 
@@ -32,8 +42,10 @@ import {
 import { createCacheFromEnv } from "./cache/index.ts";
 import { acquireExtensionTokenCacheStoreFromEnv } from "./cache/extension-store.ts";
 import {
+  describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
+  isRefusedRunDispatch,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
 } from "./retry.ts";
@@ -92,8 +104,10 @@ import { type ProxyRequestLifecycle, runProxyRequestLifecycle } from "./request-
 import {
   createClientClosedRequestResponse,
   createUpstreamFailureResponse,
+  createUpstreamNotStartedResponse,
   createUpstreamTimeoutResponse,
   UPSTREAM_FAILURE_STATUS,
+  UPSTREAM_NOT_STARTED_STATUS,
   UPSTREAM_TIMEOUT_STATUS,
 } from "./upstream-error-response.ts";
 import {
@@ -102,11 +116,17 @@ import {
   profileProxyServerTimingPhase,
   withProxyServerTimingHeader,
 } from "./server-timing.ts";
-import { removeStickyCookieFromPublicCacheableResponse } from "./response-headers.ts";
+import {
+  removeStickyCookieFromPublicCacheableResponse,
+  withSourceSnapshotDisclosure,
+} from "./response-headers.ts";
 import {
   closeProxyServerWithin,
   createProxyDrainingResponse,
+  createProxyReadinessResponse,
   parseProxyDrainTimeoutMs,
+  PROXY_READY_PATH,
+  ProxyDrainAdmission,
   ProxyRequestDrainTracker,
 } from "./request-drain.ts";
 import {
@@ -122,6 +142,8 @@ import {
 import { initializeSentryFromEnv } from "#veryfront/observability/sentry.ts";
 import { getTraceContext } from "./tracing.ts";
 import { createSplitForwardRequestInit } from "./split-forward-request.ts";
+import { startProxyHttpIsolation } from "./isolated-http.ts";
+import { createHostedHttpUnavailableResponse } from "#veryfront/server/isolated-http/hosted-http-ingress.ts";
 
 await initializeSentryFromEnv("veryfront-proxy");
 
@@ -159,7 +181,7 @@ function resolveProxyBinding(): { hostname: string; port: number } {
     return { hostname: proxyUrl.hostname, port };
   }
 
-  const port = parseInt(getEnv("PORT") || "8080");
+  const port = Number.parseInt(getEnv("PORT") || "8080");
   const hostname = getEnv("HOST") || "0.0.0.0";
   return { hostname, port };
 }
@@ -190,6 +212,10 @@ const serverResolver = new ServerResolver(
   undefined,
   { requireAssignment: requireDedicatedRouting },
 );
+const proxyHttpIsolation = await startProxyHttpIsolation({
+  requireDedicatedRouting,
+  localProjects: config.localProjects ?? {},
+});
 
 const { hostname: HOST, port: PORT } = resolveProxyBinding();
 const WS_CONNECT_TIMEOUT_MS = 30_000;
@@ -197,21 +223,32 @@ const WS_CONNECT_TIMEOUT_MS = 30_000;
 const DEFAULT_SERVER_REQUEST_TIMEOUT_MS = 90_000;
 const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 25_000;
 const PROXY_SERVER_CLOSE_TIMEOUT_MS = 1_000;
-const VERYFRONT_SERVER_REQUEST_TIMEOUT_MS = parseInt(
+const VERYFRONT_SERVER_REQUEST_TIMEOUT_MS = Number.parseInt(
   getEnv("VERYFRONT_SERVER_REQUEST_TIMEOUT_MS") || String(DEFAULT_SERVER_REQUEST_TIMEOUT_MS),
 );
 // Retry configuration for transient connection errors
 const DEFAULT_SERVER_RETRY_COUNT = 1;
 const DEFAULT_SERVER_RETRY_DELAY_MS = 100;
-const VERYFRONT_SERVER_RETRY_COUNT = parseInt(
+const VERYFRONT_SERVER_RETRY_COUNT = Number.parseInt(
   getEnv("VERYFRONT_SERVER_RETRY_COUNT") || String(DEFAULT_SERVER_RETRY_COUNT),
 );
-const VERYFRONT_SERVER_RETRY_DELAY_MS = parseInt(
+const VERYFRONT_SERVER_RETRY_DELAY_MS = Number.parseInt(
   getEnv("VERYFRONT_SERVER_RETRY_DELAY_MS") || String(DEFAULT_SERVER_RETRY_DELAY_MS),
 );
 const SHUTDOWN_DRAIN_TIMEOUT_MS = parseProxyDrainTimeoutMs(
   getEnv("SHUTDOWN_DRAIN_TIMEOUT_MS"),
   DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS,
+);
+// New requests are still admitted for this long after SIGTERM (within the
+// drain budget) while the gateway moves its pooled connections off this pod.
+const DEFAULT_SHUTDOWN_ADMISSION_GRACE_MS = 10_000;
+const SHUTDOWN_ADMISSION_GRACE_MS = Math.min(
+  parseProxyDrainTimeoutMs(
+    getEnv("SHUTDOWN_ADMISSION_GRACE_MS"),
+    DEFAULT_SHUTDOWN_ADMISSION_GRACE_MS,
+    "SHUTDOWN_ADMISSION_GRACE_MS",
+  ),
+  SHUTDOWN_DRAIN_TIMEOUT_MS,
 );
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = parseProxyShutdownCleanupTimeoutMs(
   getEnv("SHUTDOWN_CLEANUP_TIMEOUT_MS"),
@@ -233,6 +270,7 @@ if (isProduction() && routingInvalidationSecretBytes < 32) {
 }
 const proxyRequestDrainTracker = new ProxyRequestDrainTracker();
 let shuttingDown = false;
+const drainAdmission = new ProxyDrainAdmission(SHUTDOWN_ADMISSION_GRACE_MS);
 
 const { createAuthProvider } = await importFirstPartyExtensionModule<AuthJwtExtensionModule>(
   "ext-auth-jwt",
@@ -267,7 +305,12 @@ const routingInvalidationBus = await startProxyRoutingInvalidationBus({
   expectedReplicas: hasValidExpectedReplicas ? expectedReplicas : undefined,
   integritySecret: routingInvalidationSecret,
   logger: routingInvalidationLogger,
-  onInvalidate: proxyHandler.invalidateAndConfirmRoutingLookup,
+  onInvalidate: (input) => {
+    // A deployment activation can follow a new dedicated server assignment;
+    // drop the cached server answer so the next request sees it.
+    serverResolver.invalidate(input.environmentId);
+    return proxyHandler.invalidateAndConfirmRoutingLookup(input);
+  },
 }).catch((error) => {
   if (isProduction()) {
     throw new Error("Proxy routing invalidation bus failed to start", { cause: error });
@@ -309,7 +352,7 @@ if (Object.keys(proxyHandler.localProjects).length > 0) {
  * Handle WebSocket upgrade requests.
  * Bridges browser WebSocket to server HMR WebSocket endpoint.
  */
-async function handleWebSocketUpgrade(req: Request, url: URL): Promise<Response> {
+async function handleWebSocketUpgrade(req: Request, url: URL): Promise<HttpHandlerResponse> {
   const authorization = await authorizeWebSocketRequest(
     req,
     url,
@@ -519,7 +562,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             const logLevel = getProxyFailureLogLevel(ctx.error.status, req.method, url.pathname);
             proxyLogger[logLevel](`${ctx.error.status} ${req.method} ${url.pathname}`, { ms });
             lifecycle.end(ctx.error.status);
-            return withProxyTiming(createProxyErrorResponse(ctx.error));
+            return withProxyTiming(createProxyErrorResponse(ctx.error, req));
           }
 
           const reqLogger = proxyLogger.child({
@@ -541,12 +584,35 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           ) {
             throw new DedicatedServerLookupUnavailable();
           }
+          let pinnedDedicatedUrl: string | null = null;
+          if (proxyHttpIsolation) {
+            const route = await proxyHttpIsolation.route(
+              req,
+              ctx,
+              (environmentId) =>
+                profileProxyServerTimingPhase(
+                  proxyTiming,
+                  "proxy.resolve_server",
+                  () => serverResolver.resolve(environmentId),
+                ),
+            );
+            if (route.kind === "response") {
+              return withProxyTiming(
+                withSourceSnapshotDisclosure(
+                  removeStickyCookieFromPublicCacheableResponse(route.response),
+                  ctx.discloseSourceSnapshot === true,
+                ),
+              );
+            }
+            if (route.kind === "assigned") pinnedDedicatedUrl = route.origin;
+          }
           const upstreamBodies = getReplayableRequestBodies(req, maxRetries);
           let lastError: Error | null = null;
+          // Every attempt's failure, so a not-started answer proves no attempt was delivered.
+          const attemptErrors: unknown[] = [];
           // Strict mode pins the first assigned endpoint for this request. A
           // connection failure may retry that same endpoint, never shared code.
           let skipDedicated = false;
-          let pinnedDedicatedUrl: string | null = null;
 
           for (let attempt = 0; attempt <= maxRetries; attempt++) {
             req.signal.throwIfAborted();
@@ -630,17 +696,21 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
               }
 
               return withProxyTiming(
-                removeStickyCookieFromPublicCacheableResponse(
-                  new Response(response.body, {
-                    status: response.status,
-                    statusText: response.statusText,
-                    headers: response.headers,
-                  }),
+                withSourceSnapshotDisclosure(
+                  removeStickyCookieFromPublicCacheableResponse(
+                    new Response(response.body, {
+                      status: response.status,
+                      statusText: response.statusText,
+                      headers: response.headers,
+                    }),
+                  ),
+                  ctx.discloseSourceSnapshot === true,
                 ),
               );
             } catch (error) {
               clearTimeout(timeoutId);
               lastError = error as Error;
+              attemptErrors.push(error);
               if (req.signal.aborted) throw error;
 
               if (error instanceof Error && error.name === "AbortError") {
@@ -675,6 +745,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                       pathname: url.pathname,
                       dedicatedServerUrl,
                       error: error instanceof Error ? error.message : String(error),
+                      ...describeUpstreamErrorCause(error),
                     },
                   );
                 } else {
@@ -683,6 +754,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                     {
                       pathname: url.pathname,
                       error: error instanceof Error ? error.message : String(error),
+                      ...describeUpstreamErrorCause(error),
                     },
                   );
                 }
@@ -696,6 +768,22 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
 
           // All retries exhausted or non-retryable error
           const ms = Math.round(performance.now() - startTime);
+          if (isRefusedRunDispatch(req, url.pathname, attemptErrors)) {
+            // The runtime refused every connection (for example while its pod is
+            // being replaced), so neither the run nor its resumed stream started:
+            // answer the not-started rejection the dispatcher redispatches
+            // instead of a terminal 502.
+            proxyLogger.warn(
+              `${UPSTREAM_NOT_STARTED_STATUS} ${req.method} ${url.pathname} (runtime refused connection)`,
+              {
+                ms,
+                error: lastError instanceof Error ? lastError.message : String(lastError),
+                ...describeUpstreamErrorCause(lastError),
+              },
+            );
+            lifecycle.end(UPSTREAM_NOT_STARTED_STATUS, lastError as Error);
+            return withProxyTiming(createUpstreamNotStartedResponse());
+          }
           const logLevel = getProxyFailureLogLevel(
             UPSTREAM_FAILURE_STATUS,
             req.method,
@@ -703,7 +791,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
           );
           proxyLogger[logLevel](
             `${UPSTREAM_FAILURE_STATUS} ${req.method} ${url.pathname}`,
-            { ms },
+            { ms, ...describeUpstreamErrorCause(lastError) },
             lastError as Error,
           );
           lifecycle.end(UPSTREAM_FAILURE_STATUS, lastError as Error);
@@ -764,7 +852,19 @@ async function handleStats(): Promise<Response> {
  * Routes: /_vf/api/* -> api.veryfront.com/*
  */
 async function handleApiProxy(req: Request, url: URL): Promise<Response> {
-  const token = await proxyHandler.getTokenForApi(req, { url });
+  const { token, serviceTokenUnavailable, denied } = await proxyHandler.resolveTokenForApi(req, {
+    url,
+  });
+  if (denied) {
+    const refused = jsonErrorResponse(denied.status, { error: denied.message });
+    if (denied.status === 503) refused.headers.set("retry-after", "1");
+    return refused;
+  }
+  if (serviceTokenUnavailable) {
+    const unavailable = jsonErrorResponse(503, { error: "Proxy service token unavailable; retry" });
+    unavailable.headers.set("retry-after", "1");
+    return unavailable;
+  }
   if (!token) return jsonErrorResponse(401, { error: "No authentication token" });
 
   const apiPath = url.pathname.replace(/^\/_vf\/api/, "");
@@ -827,7 +927,7 @@ function describeRejectedHostHeader(host: string | null): string {
 /**
  * Main router.
  */
-async function router(req: Request): Promise<Response> {
+async function router(req: Request): Promise<HttpHandlerResponse> {
   let url: URL;
   try {
     url = new URL(req.url);
@@ -851,15 +951,26 @@ async function router(req: Request): Promise<Response> {
   if (url.pathname === "/_proxy/health") {
     return Response.json({ service: "veryfront-proxy", status: "ok" });
   }
-  if (shuttingDown) return createProxyDrainingResponse();
+  if (url.pathname === PROXY_READY_PATH) return createProxyReadinessResponse(shuttingDown);
+  // Inside the admission grace window a draining replica still serves ordinary
+  // requests; a new WebSocket or SSE stream belongs on a replica that stays.
+  if (shuttingDown && !drainAdmission.admits(req, url.pathname)) {
+    return createProxyDrainingResponse();
+  }
 
+  const admittedDuringDrain = drainAdmission.isDraining();
   const requestId = crypto.randomUUID();
   proxyRequestDrainTracker.start(requestId, req.method, url.pathname);
 
   try {
-    let response: Response;
+    let response: HttpHandlerResponse;
     if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-      response = await handleWebSocketUpgrade(req, url);
+      response = proxyHttpIsolation
+        ? createHostedHttpUnavailableResponse(
+          req,
+          "WebSocket execution is not qualified under isolation",
+        )
+        : await handleWebSocketUpgrade(req, url);
     } else if (url.pathname === PROXY_ROUTING_INVALIDATION_PATH) {
       response = await handleProxyRoutingInvalidationRequest(req, {
         logger: proxyLogger,
@@ -879,21 +990,37 @@ async function router(req: Request): Promise<Response> {
       response = await forwardToServer(req, url);
     }
 
+    if (isWebSocketUpgradeResponse(response)) {
+      proxyRequestDrainTracker.complete(requestId);
+      return response;
+    }
+    // Read after the await: shutdown may have started while this request ran.
+    response = drainAdmission.closeIfDraining(req, response, admittedDuringDrain);
     return proxyRequestDrainTracker.completeOnResponseEnd(requestId, req, response);
   } catch (error) {
     proxyRequestDrainTracker.complete(requestId);
-    if (error instanceof ProxyRequestHostError) {
-      // An absolute-form request target with an empty Host header parses as a
-      // URL, but Host validation rejects it downstream ("" is not nullish, so
-      // the url.host fallback never fires). Map it to 400 here instead of
-      // letting it escape as Deno's generic 500.
-      proxyLogger.warn(`400 ${req.method} ${url.pathname}`, {
-        host: describeRejectedHostHeader(req.headers.get("host")),
-      });
-      return jsonErrorResponse(400, { error: "Bad Request" });
-    }
-    throw error;
+    // Error responses close their connection while draining too, so the
+    // gateway does not stay pinned to this pod.
+    return drainAdmission.closeIfDraining(req, handleRouterError(req, url, error));
   }
+}
+
+function handleRouterError(req: Request, url: URL, error: unknown): Response {
+  if (error instanceof ProxyRequestHostError) {
+    // An absolute-form request target with an empty Host header parses as a
+    // URL, but Host validation rejects it downstream ("" is not nullish, so
+    // the url.host fallback never fires). Map it to 400 here instead of
+    // letting it escape as Deno's generic 500.
+    proxyLogger.warn(`400 ${req.method} ${url.pathname}`, {
+      host: describeRejectedHostHeader(req.headers.get("host")),
+    });
+    return jsonErrorResponse(400, { error: "Bad Request" });
+  }
+  // Outside a drain the server's own error handling owns unexpected failures.
+  if (!drainAdmission.isDraining()) throw error;
+  captureApplicationError(error, { boundary: "proxy.request", method: req.method });
+  proxyLogger.error(`500 ${req.method} ${url.pathname}`, {}, error);
+  return jsonErrorResponse(500, { error: "Internal Server Error" });
 }
 
 // Create server before signal registration so early SIGTERM/SIGINT can close it safely.
@@ -903,10 +1030,12 @@ const server = createHttpServer();
 async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  drainAdmission.begin(signal);
 
   proxyLogger.info(`Received ${signal}, initiating graceful shutdown`, {
     inFlightRequests: proxyRequestDrainTracker.getInFlightCount(),
     drainTimeoutMs: SHUTDOWN_DRAIN_TIMEOUT_MS,
+    admissionGraceMs: drainAdmission.getGrantedMs(),
     cleanupTimeoutMs: SHUTDOWN_CLEANUP_TIMEOUT_MS,
   });
 
@@ -935,12 +1064,19 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
     }
   };
 
+  let shutdownFailed = false;
   try {
-    // New requests receive the draining response after shuttingDown is set.
-    // Keep this replica subscribed while already-started responses finish.
+    // New requests are admitted (closing their connections) until the grace
+    // window ends, then receive the draining response. Keep this replica
+    // subscribed while admitted and already-started responses finish.
+    // SIGINT gets no grace window. The wait uses a timer captured before
+    // extensions load, so a replaced setTimeout cannot skip cleanup.
+    await drainAdmission.waitForWindow();
     let drained = false;
     try {
-      drained = await proxyRequestDrainTracker.waitForDrain(SHUTDOWN_DRAIN_TIMEOUT_MS);
+      drained = await proxyRequestDrainTracker.waitForDrain(
+        drainAdmission.remainingDrainBudgetMs(SHUTDOWN_DRAIN_TIMEOUT_MS),
+      );
     } catch (error) {
       reportShutdownFailure({ step: "request_drain", error, timedOut: false });
     }
@@ -978,6 +1114,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
           }
         },
       },
+      { name: "isolated_http", run: () => proxyHttpIsolation?.shutdown() },
       { name: "renderer_router", run: () => rendererRouter?.close() },
       { name: "server_resolver", run: () => serverResolver.close() },
       { name: "proxy_handler", run: () => proxyHandler.close() },
@@ -1000,16 +1137,18 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
     if (cleanupFailures.length === 0) {
       proxyLogger.info("Closed connections");
     } else {
+      shutdownFailed = true;
       proxyLogger.warn("Proxy shutdown completed with cleanup failures", {
         failureCount: cleanupFailures.length,
       });
     }
   } catch (error) {
+    shutdownFailed = true;
     captureApplicationError(error, { boundary: "process.shutdown" });
     proxyLogger.error("Error while shutting down proxy", error);
     await flushApplicationErrors();
   } finally {
-    exit(0);
+    exit(shutdownFailed ? 1 : 0);
   }
 }
 
@@ -1037,4 +1176,12 @@ proxyLogger.debug("Starting proxy server (split mode)", {
 });
 
 // Start the HTTP server
-await server.serve(router, { port: PORT, hostname: HOST });
+const { WsNodeWebSocketServerProvider } = await importFirstPartyExtensionModule<{
+  WsNodeWebSocketServerProvider:
+    import("#veryfront/extensions/websocket").NodeWebSocketServerProvider;
+}>("ext-node-websocket-ws", "@veryfront/ext-node-websocket-ws");
+await server.serve(router, {
+  port: PORT,
+  hostname: HOST,
+  nodeWebSocketServerProvider: WsNodeWebSocketServerProvider,
+});

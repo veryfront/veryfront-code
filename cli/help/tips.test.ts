@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { stripAnsi } from "../ui/ansi.ts";
 import {
   getBuildTips,
   getCommandTips,
@@ -58,6 +59,12 @@ describe("cli/help/tips", () => {
       ) {
         assertEquals(templates.includes(template), true);
       }
+    });
+
+    it("names the catalog slug that selects docs-agent", () => {
+      const lines = stripAnsi(getInitTemplates()).split("\n");
+      const docsAgent = lines.findIndex((line) => line.includes("docs-agent"));
+      assertEquals(lines[docsAgent + 1]?.trim(), "also accepted as chat-with-your-docs");
     });
 
     it("aligns every template description in the same column", () => {

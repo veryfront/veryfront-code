@@ -8,6 +8,10 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  __resetOperatorVeryfrontApiOriginsForTests,
+  __runWithOutboundFetchTransportForTests,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { createIntegrationClient, IntegrationApiError } from "../../../src/integrations/client.ts";
 import type { IntegrationToolResult } from "../../../src/integrations/client-types.ts";
 
@@ -123,6 +127,19 @@ describe("explicit integration client", () => {
     assertEquals(executions, 1);
   });
 
+  it("sends one argument string over 1 MiB within the request bound", async () => {
+    const content = "A".repeat(2 * 1024 * 1024);
+    let sent: unknown;
+    await withClientFetch(async (url, init) => {
+      if (String(url).includes("/integration-tools/")) sent = JSON.parse(String(init?.body));
+      return projectOr(url, { content: [], structuredContent: { ok: true } });
+    }, async () => {
+      const client = await createIntegrationClient(context);
+      await client.runTool("github__create_issue", { body: content });
+    });
+    assertStrictEquals((sent as { arguments: { body: string } }).arguments.body, content);
+  });
+
   it("retains typed rate limit metadata and native retryAfter without replay", async () => {
     let calls = 0;
     const condition = {
@@ -157,7 +174,9 @@ describe("explicit integration client", () => {
       const url = new URL(String(input));
       if (!isToolRoute(url.pathname)) return Response.json(project);
       assertEquals(url.searchParams.get("name"), "get_");
-      assertEquals(url.searchParams.get("order"), "asc");
+      assertEquals(url.searchParams.get("sort_by"), "name");
+      assertEquals(url.searchParams.get("sort_order"), "asc");
+      assertEquals(url.searchParams.has("order"), false);
       seen.push(url.searchParams.get("cursor") ?? "first");
       return Response.json({
         tools: [{ ...tool, name: `github__get_${seen.length}` }],
@@ -195,20 +214,51 @@ describe("explicit integration client", () => {
   });
 
   it("does not infer readiness or TTL from raw connected status", async () => {
+    const generation = "22222222-2222-4222-8222-222222222222";
     const status = {
-      connected: true,
       integration: "github",
+      scope: "user",
+      connected: true,
       connection_id: project.id,
-      connection_generation_id: "22222222-2222-4222-8222-222222222222",
+      connection_generation_id: generation,
     };
+    let statusReads = 0;
     await withClientFetch(async (url) => {
-      if (String(url).includes("/oauth/status/")) {
+      if (String(url).includes("/connection-status")) {
+        statusReads++;
         assertEquals(new URL(String(url)).searchParams.get("scope"), "user");
       }
       return projectOr(url, status);
     }, async () => {
       const client = await createIntegrationClient(context);
-      assertEquals(await client.status("github", "user"), { ...status, scope: "user" });
+      assertEquals(await client.status("github", "user"), {
+        connected: true,
+        connectionId: project.id,
+        connectionGenerationId: generation,
+        connection_id: project.id,
+        connection_generation_id: generation,
+        integration: "github",
+        scope: "user",
+      });
+    });
+    assertEquals(statusReads, 1);
+  });
+
+  it("keeps the legacy disconnected status shape without connection IDs", async () => {
+    await withClientFetch(async (url) =>
+      projectOr(url, {
+        integration: "github",
+        scope: "project",
+        connected: false,
+        connection_id: null,
+        connection_generation_id: null,
+      }), async () => {
+      const client = await createIntegrationClient(context);
+      assertEquals(await client.status("github", "project"), {
+        connected: false,
+        integration: "github",
+        scope: "project",
+      });
     });
   });
 
@@ -251,6 +301,34 @@ describe("explicit integration client", () => {
       }
     });
     assertEquals(requests, 1);
+  });
+
+  it("reports an egress-blocked private API as its own kind, not a transport failure", async () => {
+    let requests = 0;
+    const transport = {
+      fetch: () => {
+        requests++;
+        return Promise.resolve(Response.json(project));
+      },
+      pinnedFetch: () => {
+        requests++;
+        return Promise.resolve(Response.json(project));
+      },
+      resolveHost: () => Promise.resolve(["10.255.128.3"]),
+    };
+    __resetOperatorVeryfrontApiOriginsForTests();
+    try {
+      const error = await __runWithOutboundFetchTransportForTests(
+        transport,
+        () => assertRejects(() => createIntegrationClient(context), IntegrationApiError),
+      );
+      assertInstanceOf(error, IntegrationApiError);
+      assertEquals(error.kind, "egress_blocked");
+      assertEquals(error.outcomeUnknown, false);
+    } finally {
+      __resetOperatorVeryfrontApiOriginsForTests();
+    }
+    assertEquals(requests, 0);
   });
 
   it("reports uncertain execution without replay when dispatch fails", async () => {
@@ -677,11 +755,10 @@ describe("explicit integration client", () => {
           credential_requirement: { mode: "oauth_connection" },
         });
       }
-      if (path.endsWith("/oauth/connect/session")) {
+      if (path.endsWith(`/projects/${project.id}/integrations/github/connect-sessions`)) {
         sessions++;
+        assertEquals(init?.method, "POST");
         assertEquals(JSON.parse(String(init?.body)), {
-          integration: "github",
-          project_reference: project.id,
           scope: "user",
           redirect_uri: "http://localhost:9876/callback?state=synthetic",
         });
@@ -769,7 +846,7 @@ describe("explicit integration client", () => {
             credential_requirement: { mode: "oauth_connection" },
           });
         }
-        return String(input).includes("/oauth/connect/session")
+        return String(input).includes("/integrations/github/connect-sessions")
           ? Response.json(payload)
           : Response.json(project);
       }, async () => {
@@ -850,7 +927,13 @@ describe("audited REST wire contract", () => {
       {
         method: "GET",
         path: "/integration-tools",
-        query: { integration: "github", name: "get_", order: "desc", limit: "100" },
+        query: {
+          integration: "github",
+          sort_by: "name",
+          sort_order: "desc",
+          name: "get_",
+          limit: "100",
+        },
         tool: true,
         response: { tools: [tool], page_info: { next: "tools/next" } },
       },
@@ -859,8 +942,9 @@ describe("audited REST wire contract", () => {
         path: "/integration-tools",
         query: {
           integration: "github",
+          sort_by: "name",
+          sort_order: "desc",
           name: "get_",
-          order: "desc",
           limit: "100",
           cursor: "tools/next",
         },
@@ -887,10 +971,11 @@ describe("audited REST wire contract", () => {
       },
       {
         method: "GET",
-        path: "/oauth/status/github",
-        query: { project_reference: project.id, scope: "user" },
+        path: `/projects/${project.id}/integrations/github/connection-status`,
+        query: { scope: "user" },
         response: {
           integration: "github",
+          scope: "user",
           connected: true,
           connection_id: connectionId,
           connection_generation_id: generationId,
@@ -909,10 +994,8 @@ describe("audited REST wire contract", () => {
       { method: "GET", path: "/integrations/github", response: details },
       {
         method: "POST",
-        path: "/oauth/connect/session",
+        path: `/projects/${project.id}/integrations/github/connect-sessions`,
         body: {
-          integration: "github",
-          project_reference: project.id,
           scope: "user",
           redirect_uri: "http://localhost:9876/callback",
         },
@@ -1152,7 +1235,8 @@ describe("canonical connection methods", () => {
     const requests: Array<{ method?: string; path: string; query: string }> = [];
     await withConnectionFetch((url, init) => {
       requests.push({ method: init?.method, path: url.pathname, query: url.search });
-      return Response.json({ id: connectionId, status: "deleted", provider_revoked: false });
+      // The acknowledgement carries ok and provider_revoked only.
+      return Response.json({ ok: true, provider_revoked: false });
     }, async () => {
       const client = await createIntegrationClient(context);
       assertEquals(await client.deleteConnection("github", connectionId, "project"), {
@@ -1194,6 +1278,14 @@ describe("canonical connection methods", () => {
       () => new Response("{", { headers: { "content-type": "application/json" } }),
     ],
     ["an unexpected success body", () => Response.json({ id: connectionId, status: "pending" })],
+    [
+      "an acknowledgement without provider revocation",
+      () => Response.json({ ok: true }),
+    ],
+    [
+      "a deletion without the acknowledgement",
+      () => Response.json({ id: connectionId, status: "deleted", provider_revoked: true }),
+    ],
     ["a 502 response", () => Response.json({ code: "bad_gateway" }, { status: 502 })],
     ["a 408 response", () => Response.json({ code: "timeout" }, { status: 408 })],
   ];

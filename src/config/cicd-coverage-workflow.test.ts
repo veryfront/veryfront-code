@@ -145,10 +145,10 @@ describe("cicd coverage workflow", () => {
     assertStringIncludes(workflow, "coverage:");
     assertStringIncludes(workflow, "name: coverage gate");
     assertStringIncludes(workflow, "needs: [coverage-shards, tested-run]");
-    // Main reuse skips the gate; only cancelled merge-group runs stop the heavy collector.
+    // Main reuse skips the gate; cancelled PR and merge-group runs stop the heavy collector.
     assertStringIncludes(
       workflow,
-      "if: ${{ always() && (github.event_name != 'merge_group' || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+      "if: ${{ always() && ((github.event_name != 'merge_group' && github.event_name != 'pull_request') || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
     );
     assertEquals(
       jobTimeoutMinutes(workflow, "coverage"),
@@ -159,12 +159,8 @@ describe("cicd coverage workflow", () => {
     assertStringIncludes(workflow, "actions/download-artifact");
     assertStringIncludes(workflow, "Download unit coverage lcov files");
     assertStringIncludes(workflow, "pattern: coverage-shard-*");
-    assertStringIncludes(workflow, "sonar:");
-    assertStringIncludes(workflow, "name: SonarQube Cloud scan");
-    assertStringIncludes(
-      await readRepoFile("sonar-project.properties"),
-      "sonar.javascript.node.maxspace=8192",
-    );
+    assertStringIncludes(workflow, "merged-coverage:");
+    assertStringIncludes(workflow, "name: merged coverage report");
     assertStringIncludes(
       workflow,
       "deno task coverage:ci:merge coverage-profiles/coverage-shard-*",
@@ -205,9 +201,61 @@ describe("cicd coverage workflow", () => {
     );
   });
 
+  it("retains service attribution intrinsic regressions in coverage collectors", async () => {
+    const consumer = jobBlock(await readWorkflow(), "merged-coverage");
+    assertStringIncludes(consumer, "source-coverage-context-ownership");
+    assertStringIncludes(consumer, "coverage-profiles/coverage-context-ownership");
+    assertStringIncludes(consumer, "Verify and select current-source coverage receipts");
+    const fixture =
+      "tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      fixture,
+    );
+    assertStringIncludes(jobBlock(await readPoolWorkflow(), "coverage-shards"), fixture);
+    const headerFixture =
+      "tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      headerFixture,
+    );
+    assertStringIncludes(jobBlock(await readPoolWorkflow(), "coverage-shards"), headerFixture);
+    const cleanupFixture =
+      "tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      cleanupFixture,
+    );
+    assertStringIncludes(jobBlock(await readPoolWorkflow(), "coverage-shards"), cleanupFixture);
+    const startupFixture =
+      "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      startupFixture,
+    );
+    assertStringIncludes(jobBlock(await readPoolWorkflow(), "coverage-shards"), startupFixture);
+    const processTargetStartupFixture =
+      "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      processTargetStartupFixture,
+    );
+    assertStringIncludes(
+      jobBlock(await readPoolWorkflow(), "coverage-shards"),
+      processTargetStartupFixture,
+    );
+    const envFileFixture =
+      "tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts";
+    assertStringIncludes(
+      jobBlock(await readWorkflow(), "source-coverage-context-ownership"),
+      envFileFixture,
+    );
+    assertStringIncludes(jobBlock(await readPoolWorkflow(), "coverage-shards"), envFileFixture);
+  });
+
   it("keeps every Deno unit coverage path loopback-only", async () => {
     const providerDenyNet =
-      "--deny-net=api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
+      "--deny-net=api.veryfront.com,api.veryfront.org,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
     const loopbackAllowNet = "--allow-net=127.0.0.1,localhost,0.0.0.0,[::1],[::]";
 
     // Integration lanes retain the provider deny-list. Unit coverage imports

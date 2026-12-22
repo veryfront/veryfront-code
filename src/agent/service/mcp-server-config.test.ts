@@ -169,3 +169,48 @@ it("createAgentServiceRemoteMcpConfig gates Studio MCP by client profile", async
     "x-project-id": "project-2",
   });
 });
+
+it("createAgentServiceRemoteMcpConfig marks Studio project references resolved only when asked", async () => {
+  const studioHeaders = async (studioProjectReferencesResolved?: boolean) => {
+    const config = createAgentServiceRemoteMcpConfig({
+      server: { kind: "veryfront-studio" },
+      authToken: "token-1",
+      apiMcpUrl: "https://api.example/mcp",
+      studioMcpUrl: "https://studio.example/mcp",
+      clientProfile: {
+        id: "veryfront-studio",
+        type: "web",
+        trusted: true,
+        capabilities: ["ui_panels"],
+      },
+      getProjectId: () => "project-1",
+      ...(studioProjectReferencesResolved === undefined ? {} : { studioProjectReferencesResolved }),
+    });
+    return typeof config?.headers === "function" ? await config.headers() : config?.headers;
+  };
+
+  assertEquals(await studioHeaders(true), {
+    Authorization: "Bearer token-1",
+    "x-project-id": "project-1",
+    "x-veryfront-project-references": "resolved",
+  });
+  for (const resolved of [undefined, false]) {
+    assertEquals(await studioHeaders(resolved), {
+      Authorization: "Bearer token-1",
+      "x-project-id": "project-1",
+    });
+  }
+
+  // The flag never reaches another MCP server.
+  const apiConfig = createAgentServiceRemoteMcpConfig({
+    server: { kind: "veryfront-api" },
+    authToken: "token-1",
+    apiMcpUrl: "https://api.example/mcp",
+    getProjectId: () => "project-1",
+    studioProjectReferencesResolved: true,
+  });
+  const apiHeaders = typeof apiConfig?.headers === "function"
+    ? await apiConfig.headers()
+    : apiConfig?.headers;
+  assertEquals(apiHeaders, { Authorization: "Bearer token-1" });
+});

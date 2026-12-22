@@ -1,3 +1,6 @@
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { normalizeConversationRunEvent } from "../agent/conversation/run-event-normalization.ts";
+import { buildAnthropicMessagesRequest } from "../../extensions/ext-llm-anthropic/src/anthropic-request-builder.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
@@ -26,6 +29,7 @@ import {
   requestStream,
 } from "#veryfront/provider/runtime-loader.ts";
 import { runWithMandatoryRunEventSink } from "./run-event-sink-context.ts";
+import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { generateText, streamText } from "./runtime-bridge.ts";
 import {
   bindRuntimeObservationWriterCapability,
@@ -865,6 +869,76 @@ describe("runtime-bridge", () => {
     assertEquals(JSON.stringify(events).includes(privateDetail), false);
   });
 
+  it("records the status and safe cause of a rejected model request for a workflow agent step", async () => {
+    // A workflow `step(..., { agent })` child and a delegated child both record
+    // this event in their run. A provider 400 must name its status and the
+    // allowlisted protocol fields instead of "Provider stream failed".
+    for (const mode of ["generate", "stream"] as const) {
+      const events: AgentRunEvent[] = [];
+      const rejection = await buildProviderError(
+        "anthropic",
+        new Response(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "invalid_request_error",
+              code: "invalid_value",
+              param: "max_tokens",
+              message: "Private provider wording <REDACTED>",
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const fail = async (): Promise<never> => {
+        throw rejection;
+      };
+      const messages = [{ role: "user" as const, content: "<PROMPT>" }];
+
+      const rejected = await assertRejects(
+        async () =>
+          await runWithMandatoryRunEventSink(
+            (event) => {
+              events.push(event);
+            },
+            () =>
+              mode === "generate"
+                ? generateText({
+                  model: createGenerateModel("test", "test/rejected-generate", fail),
+                  messages,
+                })
+                : collectAsync(
+                  streamText({
+                    model: createStreamModel("test", "test/rejected-stream", fail),
+                    messages,
+                  }).fullStream,
+                ),
+          ),
+        ProviderRequestError,
+      );
+
+      assertEquals((rejected as ProviderRequestError).status, 400, `${mode}: provider status`);
+      const recorded = events.filter((event) => event.type === "RUNTIME_EVENT_RECORDED");
+      assertEquals(recorded, [{
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "veryfront",
+        kind: "agent_error",
+        value: {
+          message:
+            "The model provider rejected the request with HTTP 400 (invalid_request_error, invalid_value, parameter max_tokens).",
+          code: "PROVIDER_REQUEST_REJECTED",
+        },
+      }], `${mode}: the run records the status and the safe cause`);
+      const serialized = JSON.stringify(recorded);
+      assertEquals(
+        serialized.includes("<REDACTED>"),
+        false,
+        `${mode}: provider wording stays private`,
+      );
+      assertEquals(serialized.includes("<PROMPT>"), false, `${mode}: the prompt stays private`);
+    }
+  });
+
   it("records a sanitized nonterminal stream dispatch failure after mandatory context persistence", async () => {
     const events: AgentRunEvent[] = [];
     const privateDetail = "private upstream stream dispatch detail";
@@ -1297,12 +1371,16 @@ describe("runtime-bridge", () => {
     assertEquals(recorded.request?.responseFormat, expectedResponseFormat);
   });
 
-  it("refuses exact capture when material provider controls are not represented", async () => {
+  it("persists every exact provider options bucket before dispatch", async () => {
     const projectId = "11111111-1111-4111-8111-111111111111";
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";
     let dispatches = 0;
     const sink: AgentRunEventSink = (event) => {
       assertModelCallContextEvent(event);
+      assertEquals(event.request?.providerOptions, {
+        "veryfront-cloud": { extra: true },
+        other: { nested: [null, 1] },
+      });
       return {
         eventId: "9007199254740993",
         projectId,
@@ -1327,21 +1405,13 @@ describe("runtime-bridge", () => {
       ),
     );
 
-    await assertRejects(
-      async () =>
-        await runWithMandatoryRunEventSink(
-          sink,
-          async () =>
-            await generateText({
-              model,
-              messages: [{ role: "user", content: "Hello" }],
-              providerOptions: { "veryfront-cloud": { extra: true } },
-            }),
-        ),
-      DurableRunEventPersistenceError,
-      "Exact model call capture does not support these provider controls: providerOptions",
-    );
-    assertEquals(dispatches, 0);
+    await runWithMandatoryRunEventSink(sink, async () =>
+      await generateText({
+        model,
+        messages: [{ role: "user", content: "Hello" }],
+        providerOptions: { "veryfront-cloud": { extra: true }, other: { nested: [null, 1] } },
+      }));
+    assertEquals(dispatches, 1);
   });
 
   it("captures supported system cache controls unchanged before provider dispatch", async () => {
@@ -1400,6 +1470,165 @@ describe("runtime-bridge", () => {
         }));
       assertEquals(dispatches, 1);
     }
+  });
+
+  it("records a named tool choice in exact capture and dispatches it", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const toolChoice = { type: "tool", toolName: "lookup" };
+    const recorded: unknown[] = [];
+    const dispatched: unknown[] = [];
+    let mutatingSink: (() => void) | undefined;
+    const sink: AgentRunEventSink = (event) => {
+      assertModelCallContextEvent(event);
+      recorded.push(event.request?.toolChoice);
+      mutatingSink?.();
+      return {
+        eventId: "9007199254740993",
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId ?? "33333333-3333-4333-8333-333333333333",
+      };
+    };
+    bindTestRuntimeObservationWriter({
+      sink,
+      runId: "33333333-3333-4333-8333-333333333333",
+      canonicalRunId,
+      projectId,
+    });
+    const model = registerVeryfrontCloudTestModel({
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(options.toolChoice);
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: () => Promise.reject(new Error("unused doStream")),
+    });
+    const call = (choice: unknown) =>
+      runWithMandatoryRunEventSink(sink, () =>
+        generateText({
+          model,
+          messages: [{ role: "user", content: "Hello" }],
+          tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+          toolChoice: choice,
+        }));
+
+    await call(toolChoice);
+    assertEquals(recorded, [toolChoice]);
+    assertEquals(dispatched, [toolChoice]);
+
+    // A caller that changes its choice while the capture persists does not
+    // change the request already recorded or the one dispatched.
+    const mutable = { type: "tool", toolName: "lookup" };
+    mutatingSink = () => {
+      mutable.toolName = "changed";
+    };
+    await call(mutable);
+    mutatingSink = undefined;
+    assertEquals(recorded, [toolChoice, toolChoice]);
+    assertEquals(dispatched, [toolChoice, toolChoice]);
+
+    await assertRejects(
+      async () => await call("required"),
+      DurableRunEventPersistenceError,
+      "Exact model call capture does not support these provider controls: toolChoice",
+    );
+    assertEquals(dispatched.length, 2);
+  });
+
+  it("records and sends a no-tool choice under exact capture", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const recorded: unknown[] = [];
+    const dispatched: unknown[] = [];
+    const sink: AgentRunEventSink = (event) => {
+      assertModelCallContextEvent(event);
+      recorded.push(event.request?.toolChoice);
+      return {
+        eventId: "9007199254740993",
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId ?? "33333333-3333-4333-8333-333333333333",
+      };
+    };
+    bindTestRuntimeObservationWriter({
+      sink,
+      runId: "33333333-3333-4333-8333-333333333333",
+      canonicalRunId,
+      projectId,
+    });
+    const model = registerVeryfrontCloudTestModel({
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent");
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent");
+        return Promise.resolve({
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "finish", finishReason: "stop", totalUsage: {} });
+              controller.close();
+            },
+          }),
+        });
+      },
+    });
+    const callOptions = (toolChoice: unknown) => ({
+      model,
+      messages: [{ role: "user" as const, content: "Hello" }],
+      tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+      toolChoice,
+    });
+    const call = (toolChoice: unknown) =>
+      runWithMandatoryRunEventSink(sink, () => generateText(callOptions(toolChoice)));
+
+    await call("none");
+    assertEquals(recorded, ["none"]);
+    assertEquals(dispatched, ["none"]);
+
+    await runWithMandatoryRunEventSink(
+      sink,
+      () => collectAsync(streamText(callOptions("none")).fullStream),
+    );
+    assertEquals(recorded, ["none", "none"]);
+    assertEquals(dispatched, ["none", "none"]);
+
+    // Capture records no other kind of tool choice.
+    await assertRejects(
+      async () => await call("required"),
+      DurableRunEventPersistenceError,
+      "Exact model call capture does not support these provider controls: toolChoice",
+    );
+    assertEquals(dispatched, ["none", "none"]);
+  });
+
+  it("sends a no-tool choice when the call is not captured", async () => {
+    const dispatched: unknown[] = [];
+    const model = {
+      provider: "openai",
+      modelId: "gpt-test",
+      specificationVersion: "v3",
+      doGenerate: (options: ModelRuntimeCallOptions) => {
+        dispatched.push(options.toolChoice);
+        return Promise.resolve({ content: [], finishReason: "stop", usage: {} });
+      },
+      doStream: () => Promise.reject(new Error("unused doStream")),
+    } as unknown as Parameters<typeof generateText>[0]["model"];
+
+    await generateText({
+      model,
+      messages: [{ role: "user", content: "Hello" }],
+      tools: { lookup: { inputSchema: { jsonSchema: { type: "object" } } } },
+      toolChoice: "none",
+    });
+
+    assertEquals(dispatched, ["none"]);
   });
 
   it("refuses exact capture when system provider options are not represented", async () => {
@@ -1507,14 +1736,16 @@ describe("runtime-bridge", () => {
     assertEquals(dispatches, 0);
   });
 
-  it("refuses exact capture when assistant provider metadata is not represented", async () => {
+  it("captures assistant provider replay metadata before a continuation dispatch", async () => {
     const projectId = "11111111-1111-4111-8111-111111111111";
     const canonicalRunId = "22222222-2222-4222-8222-222222222222";
     let sinkCalls = 0;
+    let capturedMessages: unknown;
     let dispatches = 0;
     const sink: AgentRunEventSink = (event) => {
       assertModelCallContextEvent(event);
       sinkCalls += 1;
+      capturedMessages = event.messages;
       return {
         eventId: "9007199254740993",
         projectId,
@@ -1539,25 +1770,182 @@ describe("runtime-bridge", () => {
       ),
     );
 
-    await assertRejects(
-      async () =>
-        await runWithMandatoryRunEventSink(
-          sink,
-          async () =>
-            await generateText({
-              model,
-              messages: [{
-                role: "assistant",
-                content: [{ type: "text", text: "Prior answer" }],
-                providerMetadata: {
-                  google: { rawAssistantParts: [{ thoughtSignature: "test-signature" }] },
+    let publicMessages: unknown;
+    await runWithRunEventSink((event) => {
+      assertModelCallContextEvent(event);
+      publicMessages = event.messages;
+    }, () =>
+      runWithMandatoryRunEventSink(
+        sink,
+        async () =>
+          await generateText({
+            model,
+            messages: [{
+              role: "assistant",
+              content: [{ type: "text", text: "Prior answer" }],
+              providerMetadata: {
+                google: { rawAssistantParts: [{ thoughtSignature: "test-signature" }] },
+              },
+            }, { role: "user", content: "Continue" }],
+          }),
+      ));
+    assertEquals(publicMessages, [
+      { role: "assistant", content: [{ type: "text", text: "Prior answer" }] },
+      { role: "user", content: [{ type: "text", text: "Continue" }] },
+    ]);
+    assertEquals(sinkCalls, 1);
+    assertEquals(dispatches, 1);
+    assertEquals((capturedMessages as Array<{ providerMetadata?: unknown }>)[0]?.providerMetadata, {
+      google: { rawAssistantParts: [{ thoughtSignature: "test-signature" }] },
+    });
+  });
+
+  it("retains Anthropic tool continuation metadata for exact streamed capture", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const providerMetadata = {
+      anthropic: {
+        rawAssistantMessages: [[
+          { type: "text", text: "Invoke child" },
+          {
+            type: "tool_use",
+            id: "child-call",
+            name: "invoke_agent",
+            input: { enabled: false, count: 0, value: null },
+          },
+        ]],
+      },
+    };
+    const contexts: AgentRunModelCallContextEvent[] = [];
+    const order: string[] = [];
+    const sink: AgentRunEventSink = (event) => {
+      assertModelCallContextEvent(event);
+      const normalized = normalizeConversationRunEvent(event);
+      assertEquals(normalized, [event]);
+      contexts.push(event);
+      order.push("persist");
+      return { eventId: "1", projectId, runId: canonicalRunId, modelCallId: event.modelCallId! };
+    };
+    bindTestRuntimeObservationWriter({ sink, runId: canonicalRunId, canonicalRunId, projectId });
+    let dispatchedPrompt: unknown;
+    const model = registerVeryfrontCloudTestModel(createStreamModel(
+      "veryfront-cloud",
+      "veryfront-cloud/anthropic/claude-haiku-4-5",
+      async (options) => {
+        order.push("dispatch");
+        dispatchedPrompt = options.prompt;
+        return {
+          stream: readableStreamFrom([
+            { type: "text-delta", delta: "Child completed" },
+            { type: "finish", finishReason: "stop", usage: {} },
+          ]),
+        };
+      },
+    ));
+    await runWithMandatoryRunEventSink(sink, () =>
+      collectAsync(
+        streamText({
+          model,
+          messages: [
+            {
+              role: "assistant",
+              content: [{
+                type: "tool-call",
+                toolCallId: "child-call",
+                toolName: "invoke_agent",
+                input: { enabled: false, count: 0, value: null },
+              }],
+              providerMetadata,
+            },
+            {
+              role: "tool",
+              content: [{
+                type: "tool-result",
+                toolCallId: "child-call",
+                toolName: "invoke_agent",
+                output: {
+                  type: "json",
+                  value: { ok: true, enabled: false, count: 0, value: null },
                 },
-              }, { role: "user", content: "Continue" }],
-            }),
-        ),
-      DurableRunEventPersistenceError,
-      "Exact model call capture does not support these provider controls: assistant.providerMetadata",
+              }],
+            },
+          ],
+        }).fullStream,
+      ));
+    assertEquals(order, ["persist", "dispatch"]);
+    assertEquals(contexts[0]!.messages, dispatchedPrompt);
+    assertEquals(
+      (contexts[0]!.messages[0] as { providerMetadata?: unknown }).providerMetadata,
+      providerMetadata,
     );
+    const replay = buildAnthropicMessagesRequest(
+      "claude-haiku-4-5",
+      "anthropic",
+      { prompt: contexts[0]!.messages, maxOutputTokens: 64 },
+      false,
+      {
+        push() {},
+        drain() {
+          return [];
+        },
+      },
+    );
+    assertEquals(replay.messages[0], {
+      role: "assistant",
+      content: providerMetadata.anthropic.rawAssistantMessages[0]!,
+    });
+    providerMetadata.anthropic.rawAssistantMessages[0]![0]!.text = "Mutated";
+    assertEquals(JSON.stringify(contexts[0]).includes("Mutated"), false);
+  });
+
+  it("rejects unsafe assistant replay metadata before capture or dispatch", async () => {
+    let sinkCalls = 0;
+    let dispatches = 0;
+    const sink: AgentRunEventSink = () => {
+      sinkCalls += 1;
+    };
+    bindTestRuntimeObservationWriter({
+      sink,
+      runId: "11111111-1111-4111-8111-111111111111",
+      canonicalRunId: "22222222-2222-4222-8222-222222222222",
+      projectId: "33333333-3333-4333-8333-333333333333",
+    });
+    const model = registerVeryfrontCloudTestModel(
+      createGenerateModel("veryfront-cloud", "veryfront-cloud/anthropic/claude-test", async () => {
+        dispatches += 1;
+        return { content: [], finishReason: "stop", usage: {} };
+      }),
+    );
+    for (
+      const providerMetadata of [
+        { anthropic: { value: NaN } },
+        {
+          anthropic: { value: () => "unsafe" },
+        },
+        { anthropic: { value: 1n } },
+        null,
+        [],
+        "invalid",
+        0,
+      ]
+    ) {
+      await assertRejects(
+        async () =>
+          await runWithMandatoryRunEventSink(sink, () =>
+            generateText({
+              model,
+              messages: [
+                {
+                  role: "assistant",
+                  content: [{ type: "text", text: "Prior" }],
+                  providerMetadata: providerMetadata as unknown as Record<string, unknown>,
+                },
+                { role: "user", content: "Continue" },
+              ],
+            })),
+        TypeError,
+      );
+    }
     assertEquals(sinkCalls, 0);
     assertEquals(dispatches, 0);
   });
@@ -2611,7 +2999,7 @@ describe("runtime-bridge", () => {
     // End-to-end over the real `requestStream` body deadline rather than a
     // hand-built error: a stalled HTTP body must abort the request and surface
     // through the buffering drain loop that `generate` runs, which has no
-    // watchdog of its own (veryfront-issue-inbox#1465). Nothing configures the
+    // watchdog of its own. Nothing configures the
     // deadline, so the shipped 120s default is the one under test.
     using time = new FakeTime();
     let requestSignal: AbortSignal | undefined;
@@ -3806,4 +4194,222 @@ it("exact managed capture retains parallel tool control before provider dispatch
     );
     assertEquals(dispatches, 1);
   }
+});
+
+it("preserves durable neutral serialization with and without exact native options", async () => {
+  for (const nativeOptions of [false, true]) {
+    for (const mode of ["generate", "stream"] as const) {
+      for (const scenario of ["optional-filename", "optional-output", "date-output"] as const) {
+        let writes = 0;
+        let dispatches = 0;
+        const sink: AgentRunEventSink = (event) => {
+          assert(event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED");
+          const serialized = privateJsonStringify(normalizeConversationRunEvent({ ...event }));
+          assertEquals(serialized.includes('"filename"'), false);
+          assertEquals(serialized.includes('"optional"'), false);
+          if (scenario === "date-output") assert(serialized.includes("2026-01-01T00:00:00.000Z"));
+          writes++;
+          return {
+            eventId: "1",
+            projectId: "11111111-1111-4111-8111-111111111111",
+            runId: "22222222-2222-4222-8222-222222222222",
+            modelCallId: event.modelCallId ?? "",
+          };
+        };
+        bindTestRuntimeObservationWriter({
+          sink,
+          projectId: "11111111-1111-4111-8111-111111111111",
+          runId: "22222222-2222-4222-8222-222222222222",
+          canonicalRunId: "22222222-2222-4222-8222-222222222222",
+        });
+        const model: ModelRuntime = {
+          provider: "veryfront-cloud",
+          modelProvider: "openai",
+          modelId: "gpt-4o",
+          doGenerate() {
+            dispatches++;
+            return Promise.resolve({ content: [] });
+          },
+          doStream() {
+            dispatches++;
+            return Promise.resolve({
+              stream: new ReadableStream({
+                start(controller) {
+                  controller.close();
+                },
+              }),
+            });
+          },
+        };
+        registerVeryfrontCloudModelFacts(
+          model,
+          () => ({
+            provider: "openai",
+            surface: "openai",
+            native: true,
+            transportPlan: { transport: "chat-completions", pinned: true },
+          }),
+        );
+        const messages:
+          import("#veryfront/agent/runtime/text-generation-runtime-message-types.ts").TextGenerationRuntimeMessage[] =
+            scenario === "optional-filename"
+              ? [{
+                role: "user",
+                content: [{
+                  type: "image",
+                  mediaType: "image/png",
+                  url: "https://example.test/image.png",
+                  filename: undefined,
+                }],
+              }]
+              : [{
+                role: "tool",
+                content: [{
+                  type: "tool-result",
+                  toolCallId: "tool-1",
+                  toolName: "lookup",
+                  output: {
+                    type: "json",
+                    value: scenario === "optional-output"
+                      ? { optional: undefined, found: true }
+                      : { date: new Date("2026-01-01T00:00:00Z") },
+                  },
+                }],
+              }];
+        await runWithMandatoryRunEventSink(sink, async () => {
+          const options = {
+            model,
+            messages,
+            ...(nativeOptions ? { providerOptions: { arbitrary: { value: true } } } : {}),
+          };
+          if (mode === "generate") await generateText(options);
+          else {for await (const _ of streamText(options).textStream) {
+              /* Drain the provider stream. */
+            }}
+        });
+        assertEquals(writes, 1);
+        assertEquals(dispatches, 1);
+      }
+    }
+  }
+});
+
+it("rejects exact direct contexts above the aggregate node budget before persistence", async () => {
+  let writes = 0;
+  let dispatches = 0;
+  const sink: AgentRunEventSink = () => {
+    writes++;
+  };
+  bindTestRuntimeObservationWriter({
+    sink,
+    projectId: "11111111-1111-4111-8111-111111111111",
+    runId: "22222222-2222-4222-8222-222222222222",
+    canonicalRunId: "22222222-2222-4222-8222-222222222222",
+  });
+  const model: ModelRuntime = {
+    provider: "veryfront-cloud",
+    modelProvider: "openai",
+    modelId: "gpt-4o",
+    openAITransport: "chat-completions",
+    doGenerate: () => {
+      dispatches++;
+      return Promise.resolve({ content: [] });
+    },
+    doStream: () => {
+      throw new Error("unused");
+    },
+  };
+  registerVeryfrontCloudModelFacts(
+    model,
+    () => ({
+      provider: "openai",
+      surface: "openai",
+      native: true,
+      transportPlan: { transport: "chat-completions", pinned: true },
+    }),
+  );
+  await assertRejects(async () =>
+    runWithMandatoryRunEventSink(sink, () =>
+      generateText({
+        model,
+        messages: [{ role: "user", content: "Synthetic" }],
+        providerOptions: {
+          openai: {
+            response_format: {
+              type: "json_schema",
+              json_schema: {
+                name: "result",
+                schema: {
+                  type: "number",
+                  examples: Array.from({ length: 52_000 }, (_, index) => index),
+                },
+              },
+            },
+          },
+        },
+      }))
+  );
+  assertEquals(writes, 0);
+  assertEquals(dispatches, 0);
+});
+
+it("rejects malformed exact provider JSON and persistence failures before provider dispatch", async () => {
+  const projectId = "11111111-1111-4111-8111-111111111111";
+  const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+  let dispatches = 0;
+  let writes = 0;
+  let getterReads = 0;
+  const getter = Object.defineProperty({}, "hidden", {
+    enumerable: true,
+    get() {
+      getterReads++;
+      return {};
+    },
+  });
+  const cycle: Record<string, unknown> = {};
+  cycle.self = cycle;
+  const sink: AgentRunEventSink = () => {
+    writes++;
+    throw new Error("persistence failed");
+  };
+  bindTestRuntimeObservationWriter({ sink, runId: canonicalRunId, canonicalRunId, projectId });
+  const model = registerVeryfrontCloudTestModel(
+    createGenerateModel("veryfront-cloud", "veryfront-cloud/openai/gpt-test", async () => {
+      dispatches++;
+      return { content: [], usage: {}, finishReason: "stop" };
+    }),
+  );
+  for (
+    const providerOptions of [
+      getter,
+      { unused: null },
+      { unused: [] },
+      { unused: { bad: undefined } },
+      { unused: { bad: Infinity } },
+      { unused: cycle },
+      { unused: { bad: () => 1 } },
+      { unused: { bad: "x".repeat(8 * 1024 * 1024) } },
+      { unused: { ["é".repeat(8192) + "x"]: true } },
+    ]
+  ) {
+    await assertRejects(async () =>
+      await runWithMandatoryRunEventSink(
+        sink,
+        () => generateText({ model, messages: [], providerOptions }),
+      )
+    );
+  }
+  assertEquals(writes, 0);
+  assertEquals(getterReads, 0);
+  await assertRejects(
+    async () =>
+      await runWithMandatoryRunEventSink(
+        sink,
+        () => generateText({ model, messages: [], providerOptions: { unused: { valid: true } } }),
+      ),
+    Error,
+    "persistence failed",
+  );
+  assertEquals(writes, 1);
+  assertEquals(dispatches, 0);
 });

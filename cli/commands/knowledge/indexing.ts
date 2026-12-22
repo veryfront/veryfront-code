@@ -1,7 +1,13 @@
 import { createFileSystem } from "veryfront/platform";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import { computeHash } from "veryfront/utils";
-import { chunkWithOffsets, type Embedding, embedding } from "veryfront/embedding";
+import {
+  chunkWithOffsets,
+  chunkWithPages,
+  type Embedding,
+  embedding,
+  type PagedTextChunk,
+} from "veryfront/embedding";
 import type { ApiClient } from "#cli/shared/config";
 import type { PublishedFileReceipt } from "../files/command.ts";
 
@@ -27,8 +33,32 @@ export interface IndexKnowledgeDocumentInput {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const MAX_CHUNKS = 500;
-const MAX_INDEX_BYTES = 10 * 1024 * 1024;
+/** Mirrors the API's chunk cap for one atomic canonical index request. */
+export const MAX_INDEX_CHUNKS = 750;
+// Mirrors the API's MAX_CANONICAL_INDEX_BYTES for one canonical index request.
+export const MAX_INDEX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The chunks one atomic index request covers for a canonical document body.
+ *
+ * Only documents parsed from a PDF carry generated page markers; extraction
+ * escapes marker-shaped text in the PDF. Other knowledge is authored text.
+ * Callers that decide how to split a source must use this exact plan, so that a
+ * part they produce indexes with the chunk count they counted.
+ */
+export async function planKnowledgeDocumentChunks(
+  body: string,
+  sourceType: unknown,
+): Promise<PagedTextChunk[]> {
+  const paged = typeof sourceType === "string" && sourceType.trim().toLowerCase() === "pdf"
+    ? await chunkWithPages(body)
+    : (await chunkWithOffsets(body)).map((part) => ({
+      ...part,
+      page: undefined,
+      pageText: part.content,
+    }));
+  return paged.filter((part) => part.content.trim().length > 0);
+}
 
 interface KnowledgeIndexStatusItem {
   path: string;
@@ -182,7 +212,7 @@ async function readEmptyCanonicalIndexReceipt(
   signal?.throwIfAborted();
   const current = result.data.find((item) => item.path === published.path);
   if (
-    !current || current.file_id !== published.file_id ||
+    current?.file_id !== published.file_id ||
     current.file_version_id !== published.version_id || !current.index_ready
   ) {
     throw new Error(
@@ -229,46 +259,53 @@ export async function indexKnowledgeDocument(
   }
   const inspected = inspectOkfDocument(canonicalVersion.path, source);
   const body = inspected.body;
-  const parts = (await chunkWithOffsets(body)).filter((part) => part.content.trim().length > 0);
+  const parts = await planKnowledgeDocumentChunks(body, inspected.metadata.source_type);
   const texts = parts.map((part) => part.content);
+  // Stored content must equal its source span, so a chunk that starts mid-page
+  // carries its page in the embedded text and in `metadata.page` instead.
+  const embeddedTexts = parts.map((part) => part.pageText);
   if (texts.length === 0) {
     return readEmptyCanonicalIndexReceipt(input, canonicalVersion, source);
   }
-  if (texts.length > MAX_CHUNKS) {
+  if (texts.length > MAX_INDEX_CHUNKS) {
     throw new Error(
-      `Knowledge document requires ${texts.length} chunks; the atomic index limit is ${MAX_CHUNKS}. Split the source into smaller documents and retry.`,
+      `Knowledge document requires ${texts.length} chunks; the atomic index limit is ${MAX_INDEX_CHUNKS}. Split the source into smaller documents and retry.`,
     );
   }
   signal?.throwIfAborted();
   const embedder = input.embedder ?? embedding({});
-  const vectors = await embedder.embedMany(texts, { signal });
+  const vectors = await embedder.embedMany(embeddedTexts, { signal });
   signal?.throwIfAborted();
   const dimension = vectors[0]?.length ?? 0;
-  if (
-    ![768, 1024, 1536, 3072, 4096].includes(dimension) ||
-    vectors.length !== texts.length ||
-    vectors.some((vector) =>
-      vector.length !== dimension || vector.some((value) => !Number.isFinite(value))
-    )
-  ) {
-    throw new Error(
-      "Embedding provider returned an invalid count, dimension, or non-finite vector.",
-    );
+  function validateEmbeddingModel() {
+    if (
+      ![768, 1024, 1536, 3072, 4096].includes(dimension) ||
+      vectors.length !== texts.length ||
+      vectors.some((vector) =>
+        vector.length !== dimension || vector.some((value) => !Number.isFinite(value))
+      )
+    ) {
+      throw new Error(
+        "Embedding provider returned an invalid count, dimension, or non-finite vector.",
+      );
+    }
+    const normalizedModel = embedder.model.startsWith("veryfront-cloud/")
+      ? embedder.model.slice("veryfront-cloud/".length)
+      : embedder.model;
+    const separator = normalizedModel.indexOf("/");
+    if (separator <= 0 || separator === normalizedModel.length - 1) {
+      throw new Error("Embedding model must identify its provider and model name.");
+    }
+    const model = {
+      provider: normalizedModel.slice(0, separator),
+      name: normalizedModel.slice(separator + 1),
+      dimension,
+    };
+    return model;
   }
-  const normalizedModel = embedder.model.startsWith("veryfront-cloud/")
-    ? embedder.model.slice("veryfront-cloud/".length)
-    : embedder.model;
-  const separator = normalizedModel.indexOf("/");
-  if (separator <= 0 || separator === normalizedModel.length - 1) {
-    throw new Error("Embedding model must identify its provider and model name.");
-  }
-  const model = {
-    provider: normalizedModel.slice(0, separator),
-    name: normalizedModel.slice(separator + 1),
-    dimension,
-  };
+  const model = validateEmbeddingModel();
   const bodyOffset = source.length - body.length;
-  const chunks = parts.map(({ content, startOffset: start, endOffset: end }, chunk_index) => {
+  const chunks = parts.map(({ content, startOffset: start, endOffset: end, page }, chunk_index) => {
     if (body.slice(start, end) !== content) {
       throw new Error("Knowledge chunk does not match its canonical source position.");
     }
@@ -284,6 +321,7 @@ export async function indexKnowledgeDocument(
         file_version_id: canonicalVersion.version_id,
         title: inspected.metadata.title ?? published.path,
         okf_metadata: inspected.metadata,
+        ...(page === undefined ? {} : { page }),
       },
       vector: vectors[chunk_index]!,
     };
@@ -291,7 +329,9 @@ export async function indexKnowledgeDocument(
   const payload = { expected_version_id: canonicalVersion.version_id, chunks, model };
   if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > MAX_INDEX_BYTES) {
     throw new Error(
-      "Knowledge index exceeds the 10 MiB atomic request limit. Split the source into smaller documents and retry.",
+      `Knowledge index exceeds the ${
+        MAX_INDEX_BYTES / 1024 / 1024
+      } MiB atomic request limit. Split the source into smaller documents and retry.`,
     );
   }
   signal?.throwIfAborted();
@@ -305,11 +345,14 @@ export async function indexKnowledgeDocument(
     signal ? { signal, retryPolicy: "none" } : undefined,
   );
   signal?.throwIfAborted();
-  const acknowledgedChecksum = typeof result.checksum === "string" && result.checksum
-    ? result.checksum
-    : input.checksumAcknowledgement === "legacy-null" && result.checksum === null
-    ? canonicalVersion.checksum
-    : undefined;
+  function acknowledgedSourceChecksum(): string | undefined {
+    if (typeof result.checksum === "string" && result.checksum) return result.checksum;
+    if (input.checksumAcknowledgement === "legacy-null" && result.checksum === null) {
+      return canonicalVersion.checksum;
+    }
+    return undefined;
+  }
+  const acknowledgedChecksum = acknowledgedSourceChecksum();
   if (
     result.file_id !== canonicalVersion.file_id ||
     result.version_id !== canonicalVersion.version_id ||

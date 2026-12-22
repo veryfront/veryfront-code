@@ -34,6 +34,8 @@ export interface AssembleRenderResultOptions {
   nonce?: string;
   headers?: Record<string, string>;
   cookies?: ResponseCookie[];
+  /** Page or layout data came from `getServerData`: never persist the render. */
+  serverData?: boolean;
 }
 
 export function assembleRenderResult(options: AssembleRenderResultOptions): RenderResult {
@@ -55,9 +57,13 @@ export function assembleRenderResult(options: AssembleRenderResultOptions): Rend
     ...(options.headers ? { headers: options.headers } : {}),
     ...(options.cookies ? { cookies: options.cookies } : {}),
     ...(pageModule ? { pageModule } : {}),
+    ...(options.serverData ? { serverData: true } : {}),
   };
 
-  if (options.shouldCache && !options.skipCachePersist && !options.cookies?.length) {
+  if (
+    options.shouldCache && !options.skipCachePersist && !options.cookies?.length &&
+    !options.serverData
+  ) {
     void options.cacheCoordinator?.persistResult(
       result,
       options.slug,

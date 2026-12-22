@@ -1,7 +1,7 @@
 ---
 title: "Manage Cloud deployments"
 description: "Control source, environments, access, and verification for Veryfront Cloud deployments."
-order: 44
+order: 500
 ---
 
 Use this guide after the first successful deployment when you need explicit
@@ -10,7 +10,7 @@ control over the source and environment that Veryfront Cloud serves.
 ## Prerequisites
 
 - A project that works with `veryfront dev`.
-- A Veryfront login or `VERYFRONT_API_TOKEN`.
+- A Veryfront login or `VERYFRONT_API_KEY`.
 - A page, API route, or agent request that you can verify after deployment.
 
 For a first deployment, use [Deploy with Veryfront Cloud](../getting-started/deploy-project.md).
@@ -65,8 +65,8 @@ against an aged release artifact set. The build contract test also verifies
 that every promoted artifact set contains exactly one discoverable versioned
 hydration runtime, so an incompatible pairing blocks promotion in CI.
 
-This policy follows [incident #264](https://github.com/veryfront/veryfront-issue-inbox/issues/264)
-and the immediate compatibility fix in
+This policy follows a legacy-router hydration incident and the immediate
+compatibility fix in
 [veryfront-code PR #3124](https://github.com/veryfront/veryfront-code/pull/3124).
 
 ## Push a preview
@@ -82,9 +82,12 @@ npx veryfront@latest push
 ```
 
 Push creates or links the Cloud project, uploads the current source, and prints
-the preview URL. It stores project identity in ignored
+the preview URL. It stores this machine's link in ignored
 `.veryfront/project.json` and the source digest in
-`.veryfront/push-receipt.json`. It does not write `veryfront.json`.
+`.veryfront/push-receipt.json`. It also writes `projectSlug` and `apiUrl` to
+`veryfront.json`. Commit `veryfront.json` so teammates reuse the project after
+cloning. Push keeps the file's other fields, including a legacy `apiToken`, and
+only warns about it: remove any `apiToken` before you commit.
 
 Push preserves remote-only files by default. Preview an exact mirror before
 removing them:
@@ -109,9 +112,10 @@ Deploy uses the last verified Push receipt, confirms the release source digest,
 and prints the environment URL. If the receipt is missing, Deploy first runs a
 quiet Push.
 
-Preview accepts no deployments. It renders the latest push to `main`, so
-`veryfront push` updates it, and `veryfront deploy --env preview` fails with
-`preview-deployment-not-allowed` before anything is uploaded or built.
+By default, Deploy waits up to ten minutes for the release's browser assets to
+be ready. A timeout does not establish build failure. Check the existing
+release's build state before you run Deploy again, because another Deploy
+creates a new release.
 
 For a named nonproduction environment:
 
@@ -120,18 +124,30 @@ npx veryfront@latest push --branch feature-x
 npx veryfront@latest deploy --branch feature-x --env staging
 ```
 
+## Pull a release
+
+A release is an immutable snapshot of a branch's saved files and its browser
+asset build. A deployment serves one release in one environment. To copy the
+files of a release into the local project, select the release by ID, by
+version, or with `latest`:
+
+```bash
+npx veryfront@latest pull --release latest
+npx veryfront@latest pull --release <RELEASE_VERSION>
+```
+
 ## Resolve project identity
 
 Project references use this precedence:
 
 1. `VERYFRONT_PROJECT_SLUG` or environment configuration.
 2. `veryfront.config.ts`.
-3. Legacy `veryfront.json`.
+3. `veryfront.json`.
 4. Tenant or project ID environment references.
 5. The ignored `.veryfront/project.json` link.
 
-Keep `.veryfront/project.json` ignored unless the project intentionally uses
-committed configuration.
+Commit `veryfront.json` once it holds no `apiToken`. Keep
+`.veryfront/project.json` ignored: it is this machine's link.
 
 ## Check environment access
 

@@ -29,6 +29,41 @@ describe("reserveProjectSlug", () => {
     });
   });
 
+  it("sends the supplied display name and derives one from the slug otherwise", async () => {
+    const bodies: unknown[] = [];
+    const record = async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      bodies.push(await request.json());
+      return Response.json({ id: "<PROJECT_ID>" });
+    };
+
+    await withMockFetch(
+      record,
+      () =>
+        reserveProjectSlug("acme-support", "<TOKEN>", undefined, "https://control.example.test", {
+          name: "ACME Support",
+        }),
+    );
+    await withMockFetch(
+      record,
+      () =>
+        reserveProjectSlug("acme-support", "<TOKEN>", undefined, "https://control.example.test", {
+          name: "   ",
+        }),
+    );
+    await withMockFetch(
+      record,
+      () =>
+        reserveProjectSlug("acme-support", "<TOKEN>", undefined, "https://control.example.test"),
+    );
+
+    assertEquals(bodies, [
+      { slug: "acme-support", name: "ACME Support" },
+      { slug: "acme-support", name: "Acme Support" },
+      { slug: "acme-support", name: "Acme Support" },
+    ], "a blank name falls back to the slug-derived name");
+  });
+
   it("does not create an alternative project for an explicit slug", async () => {
     let requests = 0;
     await assertRejects(
@@ -72,5 +107,24 @@ describe("reserveProjectSlug", () => {
       Error,
       "Project slug is reserved. Choose another project name.",
     );
+  });
+});
+
+Deno.test("project reservation keeps credentials on the supplied host transport", async () => {
+  await withMockFetch(() => {
+    throw new Error("project fetch must not receive credentials");
+  }, async () => {
+    const transport = ((_input: unknown, init?: RequestInit) => {
+      assertEquals(new Headers(init?.headers).get("Authorization"), "Bearer private-token");
+      return Promise.resolve(Response.json({ id: "project-id" }));
+    }) as typeof fetch;
+    const result = await reserveProjectSlug(
+      "demo",
+      "private-token",
+      undefined,
+      "https://api.veryfront.com",
+      { transport },
+    );
+    assertEquals(result.projectId, "project-id");
   });
 });

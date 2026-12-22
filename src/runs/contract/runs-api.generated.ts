@@ -386,7 +386,7 @@ export interface paths {
         put?: never;
         /**
          * Fail a run
-         * @description Fails a run.
+         * @description Fail a run.
          */
         post: operations["failRun"];
         delete?: never;
@@ -406,7 +406,7 @@ export interface paths {
         put?: never;
         /**
          * Finalize a run
-         * @description Finalizes a run with output or an error.
+         * @description Finalize a run.
          */
         post: operations["finalizeRun"];
         delete?: never;
@@ -550,7 +550,7 @@ export interface paths {
         put?: never;
         /**
          * Succeed a run
-         * @description Completes a run successfully.
+         * @description Succeed a run.
          */
         post: operations["succeedRun"];
         delete?: never;
@@ -603,6 +603,45 @@ export interface components {
             /** @enum {string} */
             type: "user" | "api_key" | "service_account" | "system";
         };
+        /** @description Agent admission for an agent target with `conversation_id`. The conversation's latest message must be a persisted user message. Before durable queue admission, the prepared active user message and its run/conversation/input identity wrapper must fit 2 MiB of serialized UTF-8 JSON. Larger prepared requests fail with INVALID_INPUT before quota charging or dispatch and are never truncated. See https://veryfront.com/docs/cloud/connect-agent-runtime. */
+        AgentAdmissionConfig: {
+            /** @description Deprecated. Send an `Idempotency-Key` header instead. */
+            client_run_id?: string;
+            /**
+             * Format: uuid
+             * @description User who composed the triggering message.
+             */
+            composing_user_id?: string;
+            /** @description Required for `worker`: the `implementation_kind` the agent worker registered with. */
+            implementation_kind?: string;
+            /**
+             * Format: uuid
+             * @description Persisted user message that starts the run; defaults to the latest conversation message.
+             */
+            input_message_id?: string;
+            /**
+             * @description Who executes the agent: `worker` hands the run to a registered agent worker that claims it, `project` runs the deployed project agent, `hosted` runs the Veryfront chat agent.
+             * @enum {string}
+             */
+            mode: "hosted" | "project" | "worker";
+            /**
+             * Format: uuid
+             * @description Preview branch UUID when `source_target_kind` is `preview_branch`.
+             */
+            source_target_branch_id?: string;
+            /**
+             * Format: uuid
+             * @description Environment UUID when `source_target_kind` is `environment`.
+             */
+            source_target_environment_id?: string;
+            /**
+             * @description Worker source selection: project, main_branch, environment, or preview_branch.
+             * @enum {string}
+             */
+            source_target_kind?: "project" | "main_branch" | "environment" | "preview_branch";
+            /** @description Pin the run to one registered worker by its `worker_key`; omit to let any matching worker claim it. */
+            worker_key?: string;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
         AgentRunAuthorizationSealedPayload: {
             /** @enum {string} */
             type: "AGENT_RUN_AUTHORIZATION_SEALED";
@@ -628,6 +667,8 @@ export interface components {
             /** Format: int64 */
             emittedAt?: number;
             firstKeptEntryId: string;
+            /** @description The source run’s exact active user input ID, or an empty array. Replay validates the source run binding. */
+            preservedMessageIds?: string[];
             /** @enum {string} */
             reason: "context_window" | "transport_body";
             /** Format: int64 */
@@ -800,13 +841,22 @@ export interface components {
                 id: string;
                 modelProvider?: string;
             };
+            /** Format: uuid */
+            modelCallId?: string;
             request?: {
                 /** Format: double */
                 frequencyPenalty?: number;
                 /** Format: double */
                 maxOutputTokens?: number;
+                parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -819,6 +869,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -916,13 +971,22 @@ export interface components {
                 id: string;
                 modelProvider?: string;
             };
+            /** Format: uuid */
+            modelCallId?: string;
             request?: {
                 /** Format: double */
                 frequencyPenalty?: number;
                 /** Format: double */
                 maxOutputTokens?: number;
+                parallelToolCalls?: boolean;
                 /** Format: double */
                 presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
                 reasoning?: {
                     /** Format: int64 */
                     budgetTokens?: number;
@@ -935,6 +999,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -957,6 +1026,249 @@ export interface components {
             })[];
             /** @enum {string} */
             type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+        };
+        AgentRunModelCallContextRecordedPayloadRead: {
+            /** Format: double */
+            elapsedMs?: number;
+            /** Format: int64 */
+            emittedAt?: number;
+            messages: ({
+                content: string;
+                providerOptions?: {
+                    [key: string]: {
+                        cacheControl: {
+                            /** @enum {string} */
+                            ttl?: "5m" | "1h";
+                            /** @enum {string} */
+                            type: "ephemeral";
+                        };
+                    };
+                };
+                /** @enum {string} */
+                role: "system";
+            } | {
+                content: ({
+                    text: string;
+                    /** @enum {string} */
+                    type: "text";
+                } | {
+                    filename?: string;
+                    mediaType: string;
+                    /** @enum {string} */
+                    type: "image" | "file";
+                    url: string;
+                })[];
+                /** @enum {string} */
+                role: "user";
+            } | {
+                content: ({
+                    text: string;
+                    /** @enum {string} */
+                    type: "text";
+                } | {
+                    input: unknown;
+                    providerExecuted?: boolean;
+                    toolCallId: string;
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool-call";
+                })[];
+                /** @enum {string} */
+                role: "assistant";
+            } | {
+                content: {
+                    output: {
+                        /** @enum {string} */
+                        type: "json";
+                        value: unknown;
+                    };
+                    toolCallId: string;
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool-result";
+                }[];
+                /** @enum {string} */
+                role: "tool";
+            })[];
+            model?: {
+                id: string;
+                modelProvider?: string;
+            };
+            request?: {
+                /** Format: double */
+                frequencyPenalty?: number;
+                /** Format: double */
+                maxOutputTokens?: number;
+                parallelToolCalls?: boolean;
+                /** Format: double */
+                presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
+                reasoning?: {
+                    /** Format: int64 */
+                    budgetTokens?: number;
+                    /** @enum {string} */
+                    effort?: "low" | "medium" | "high" | "max";
+                    enabled?: boolean;
+                };
+                /** Format: double */
+                seed?: number;
+                stopSequences?: string[];
+                /** Format: double */
+                temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
+                /** Format: double */
+                topK?: number;
+                /** Format: double */
+                topP?: number;
+            };
+            tools?: ({
+                description?: string;
+                inputSchema: unknown;
+                name: string;
+                /** @enum {string} */
+                type: "function";
+            } | {
+                args: {
+                    [key: string]: unknown;
+                };
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "provider";
+            })[];
+            /** @enum {string} */
+            type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" | "AGENT_RUN_MODEL_CALL_CONTEXT";
+        } | {
+            /** Format: double */
+            elapsedMs?: number;
+            /** Format: int64 */
+            emittedAt?: number;
+            messages: ({
+                content: string;
+                providerOptions?: {
+                    [key: string]: {
+                        cacheControl: {
+                            /** @enum {string} */
+                            ttl?: "5m" | "1h";
+                            /** @enum {string} */
+                            type: "ephemeral";
+                        };
+                    };
+                };
+                /** @enum {string} */
+                role: "system";
+            } | {
+                content: ({
+                    text: string;
+                    /** @enum {string} */
+                    type: "text";
+                } | {
+                    filename?: string;
+                    mediaType: string;
+                    /** @enum {string} */
+                    type: "image" | "file";
+                    url: string;
+                })[];
+                /** @enum {string} */
+                role: "user";
+            } | {
+                content: ({
+                    text: string;
+                    /** @enum {string} */
+                    type: "text";
+                } | {
+                    input: unknown;
+                    providerExecuted?: boolean;
+                    toolCallId: string;
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool-call";
+                })[];
+                /** @enum {string} */
+                role: "assistant";
+            } | {
+                content: {
+                    output: {
+                        /** @enum {string} */
+                        type: "json";
+                        value: unknown;
+                    };
+                    toolCallId: string;
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool-result";
+                }[];
+                /** @enum {string} */
+                role: "tool";
+            })[];
+            model?: {
+                id: string;
+                modelProvider?: string;
+            };
+            /** Format: uuid */
+            modelCallId: string;
+            request?: {
+                /** Format: double */
+                frequencyPenalty?: number;
+                /** Format: double */
+                maxOutputTokens?: number;
+                parallelToolCalls?: boolean;
+                /** Format: double */
+                presencePenalty?: number;
+                /** @description Full native provider options as data-only JSON objects keyed by provider or alias. Maximum depth 64, 65536 JSON nodes, 8388608 UTF-8 JSON bytes and 16384 UTF-8 bytes per key. */
+                providerOptions?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
+                reasoning?: {
+                    /** Format: int64 */
+                    budgetTokens?: number;
+                    /** @enum {string} */
+                    effort?: "low" | "medium" | "high" | "max";
+                    enabled?: boolean;
+                };
+                /** Format: double */
+                seed?: number;
+                stopSequences?: string[];
+                /** Format: double */
+                temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
+                /** Format: double */
+                topK?: number;
+                /** Format: double */
+                topP?: number;
+            };
+            tools?: ({
+                description?: string;
+                inputSchema: unknown;
+                name: string;
+                /** @enum {string} */
+                type: "function";
+            } | {
+                args: {
+                    [key: string]: unknown;
+                };
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "provider";
+            })[];
+            /** @enum {string} */
+            type: "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" | "AGENT_RUN_MODEL_CALL_CONTEXT";
         };
         AgentRunModelCallContextRecordedPayloadRedacted: {
             /** @enum {string} */
@@ -1070,6 +1382,22 @@ export interface components {
             /** @enum {string} */
             type: "AGENT_RUN_RUNTIME_OWNER_BOUND";
         };
+        AgentRunTaskInputAcceptedPayload: {
+            /** @enum {string} */
+            type: "AGENT_RUN_TASK_INPUT_ACCEPTED";
+        };
+        AgentRunTaskInputAcceptedPayloadRedacted: {
+            /** @enum {string} */
+            type: "AGENT_RUN_TASK_INPUT_ACCEPTED";
+        };
+        AgentRunTaskInputAdmittedPayload: {
+            /** @enum {string} */
+            type: "AGENT_RUN_TASK_INPUT_ADMITTED";
+        };
+        AgentRunTaskInputAdmittedPayloadRedacted: {
+            /** @enum {string} */
+            type: "AGENT_RUN_TASK_INPUT_ADMITTED";
+        };
         AgentRunToolExposureCheckpointedPayload: {
             /** @enum {string} */
             type: "AGENT_RUN_TOOL_EXPOSURE_CHECKPOINTED";
@@ -1115,11 +1443,49 @@ export interface components {
             type: "AGENT_RUN_TOOL_RESULT_SUBMITTED";
         };
         AppendRunEventsRequest: {
-            events: (components["schemas"]["TextMessageStartPayload"] | components["schemas"]["TextMessageContentPayload"] | components["schemas"]["TextMessageEndPayload"] | components["schemas"]["ToolCallStartPayload"] | components["schemas"]["ToolCallArgsPayload"] | components["schemas"]["ToolCallChunkPayload"] | components["schemas"]["ToolCallEndPayload"] | components["schemas"]["ToolCallResultPayload"] | components["schemas"]["MessagesSnapshotPayload"] | components["schemas"]["StateSnapshotPayload"] | components["schemas"]["StateDeltaPayload"] | components["schemas"]["RunStartedPayload"] | components["schemas"]["RunFinishedPayload"] | components["schemas"]["RunErrorPayload"] | components["schemas"]["StepStartedPayload"] | components["schemas"]["StepFinishedPayload"] | components["schemas"]["ReasoningStartPayload"] | components["schemas"]["ReasoningMessageStartPayload"] | components["schemas"]["ReasoningMessageContentPayload"] | components["schemas"]["ReasoningMessageEndPayload"] | components["schemas"]["ReasoningContentPayload"] | components["schemas"]["ReasoningEndPayload"] | components["schemas"]["ActivitySnapshotPayload"] | components["schemas"]["ActivityDeltaPayload"] | components["schemas"]["ToolCallStatusChangedPayload"] | components["schemas"]["InputRequestCreatedPayload"] | components["schemas"]["InputRequestUpdatedPayload"] | components["schemas"]["ChildRunStatusChangedPayload"] | components["schemas"]["ModelCallCompletedPayload"] | components["schemas"]["RunParkedPayload"] | components["schemas"]["RunLogCapturedPayload"] | components["schemas"]["StreamHeartbeatEmittedPayload"] | components["schemas"]["UrlCitedPayload"] | components["schemas"]["DocumentCitedPayload"] | components["schemas"]["FileAttachedPayload"] | components["schemas"]["FilesChangedPayload"] | components["schemas"]["RuntimeEventRecordedPayload"] | components["schemas"]["AgentRunContextCompactedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchAcceptedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchReceiptPayload"] | components["schemas"]["AgentRunToolExposureCheckpointedPayload"] | components["schemas"]["AgentRunToolExposureCheckpointPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointedPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextPayload"])[];
+            events: (components["schemas"]["TextMessageStartPayload"] | components["schemas"]["TextMessageContentPayload"] | components["schemas"]["TextMessageEndPayload"] | components["schemas"]["ToolCallStartPayload"] | components["schemas"]["ToolCallArgsPayload"] | components["schemas"]["ToolCallChunkPayload"] | components["schemas"]["ToolCallEndPayload"] | components["schemas"]["ToolCallResultPayload"] | components["schemas"]["MessagesSnapshotPayload"] | components["schemas"]["StateSnapshotPayload"] | components["schemas"]["StateDeltaPayload"] | components["schemas"]["StepStartedPayload"] | components["schemas"]["StepFinishedPayload"] | components["schemas"]["ReasoningStartPayload"] | components["schemas"]["ReasoningMessageStartPayload"] | components["schemas"]["ReasoningMessageContentPayload"] | components["schemas"]["ReasoningMessageEndPayload"] | components["schemas"]["ReasoningContentPayload"] | components["schemas"]["ReasoningEndPayload"] | components["schemas"]["ActivitySnapshotPayload"] | components["schemas"]["ActivityDeltaPayload"] | components["schemas"]["ToolCallStatusChangedPayload"] | components["schemas"]["InputRequestCreatedPayload"] | components["schemas"]["InputRequestUpdatedPayload"] | components["schemas"]["ChildRunStatusChangedPayload"] | components["schemas"]["RunLogCapturedPayload"] | components["schemas"]["UrlCitedPayload"] | components["schemas"]["DocumentCitedPayload"] | components["schemas"]["FileAttachedPayload"] | components["schemas"]["FilesChangedPayload"] | components["schemas"]["RuntimeEventRecordedPayload"] | components["schemas"]["AgentRunContextCompactedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchAcceptedPayload"] | components["schemas"]["AgentRunControlPlaneDispatchReceiptPayload"] | components["schemas"]["AgentRunToolExposureCheckpointedPayload"] | components["schemas"]["AgentRunToolExposureCheckpointPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointedPayload"] | components["schemas"]["AgentRunProviderReplayCheckpointPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextPayload"])[];
             expected_previous_event_id?: number | null;
             expected_previous_external_event_sequence?: number | null;
             /** @enum {string} */
             external_sequence_scope?: "agent" | "publish_only";
+            runtime_observations?: {
+                observations: ({
+                    /** Format: int64 */
+                    event_index: number;
+                    /** @enum {string} */
+                    kind: "execution_entry";
+                    /** Format: uuid */
+                    occurrence_id: string;
+                } | {
+                    /** Format: int64 */
+                    event_index: number;
+                    /** @enum {string} */
+                    kind: "step_started";
+                    /** Format: uuid */
+                    step_id: string;
+                } | {
+                    /** Format: int64 */
+                    event_index: number;
+                    /** @enum {string} */
+                    kind: "step_ended";
+                    /** Format: uuid */
+                    step_id: string;
+                } | {
+                    /** Format: int64 */
+                    event_index: number;
+                    /** @enum {string} */
+                    kind: "step_message";
+                    /** Format: uuid */
+                    message_span_id: string;
+                    /** Format: uuid */
+                    step_id: string;
+                })[];
+                /**
+                 * Format: double
+                 * @enum {number}
+                 */
+                version: 1;
+            };
         };
         AppendRunEventsResponse: {
             /** Format: int64 */
@@ -1128,6 +1494,15 @@ export interface components {
             latest_event_id: number;
             /** Format: int64 */
             latest_external_event_sequence?: number;
+            model_call_captures?: {
+                event_id: string;
+                /** Format: uuid */
+                model_call_id: string;
+                /** Format: uuid */
+                project_id: string;
+                /** Format: uuid */
+                run_id: string;
+            }[];
             /** Format: uuid */
             run_id: string;
         };
@@ -1174,6 +1549,22 @@ export interface components {
             total: string | null;
         } & unknown;
         /** @description A newly created run with resolved target and recorded trigger. */
+        CreateInputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
+            /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
+            exclude_run_starters?: boolean;
+            /**
+             * @description Project capability the responder must hold.
+             * @enum {string}
+             */
+            required_capability?: "project.approvals.decide";
+            /**
+             * Format: int64
+             * @description The responder must have signed in within this many seconds.
+             */
+            step_up_seconds?: number;
+        };
         CreatedRun: {
             /** @description Files produced by the run. */
             artifacts?: components["schemas"]["RunArtifact"][];
@@ -1256,6 +1647,25 @@ export interface components {
                  * @description Recorded failed tool invocations during this run.
                  */
                 tool_error_count?: number;
+                /** @description Agent worker that claimed and executed the run; present only on worker-executed runs. */
+                worker?: {
+                    /**
+                     * Format: date-time
+                     * @description When the worker claimed the run.
+                     */
+                    claimed_at: string;
+                    /**
+                     * Format: uuid
+                     * @description Agent worker ID.
+                     */
+                    id: string;
+                    /** @description Agent implementation the worker runs, such as codex; omitted when the worker is gone. */
+                    implementation_kind?: string;
+                    /** @description Worker display name, omitted when the worker registered without one. */
+                    name?: string;
+                    /** @description Key the worker registered under, unique per project and kind; omitted when the worker is gone. */
+                    worker_key?: string;
+                };
             };
             /**
              * Format: date-time
@@ -1348,10 +1758,22 @@ export interface components {
             usage?: components["schemas"]["Usage"];
         } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown);
         CreateInputRequestRequest: {
+            /**
+             * @description `tool_result` hands the answer to the waiting tool call. `none` leaves the runtime to read the request.
+             * @default tool_result
+             * @enum {string}
+             */
+            delivery: "tool_result" | "none";
             description?: string;
             /** Format: date-time */
             expires_at?: string;
             fields: components["schemas"]["InputRequestField"][];
+            /**
+             * @description How the request is presented. `form` collects `fields`.
+             * @default form
+             * @enum {string}
+             */
+            kind: "form";
             metadata?: {
                 [key: string]: unknown;
             };
@@ -1360,21 +1782,39 @@ export interface components {
              * @enum {string}
              */
             requested_responder_type: "human" | "agent" | "system";
+            /** @description Who may answer. Requires a human responder; the server resolves the run starters. */
+            responder_rules?: components["schemas"]["CreateInputRequestResponderRules"];
             title: string;
+            /** @description The tool call the request is about, shown to the responder. */
+            tool_call?: components["schemas"]["InputRequestToolCall"];
             /** @description Tool invocation to request input for. Defaults to the run’s current waiting invocation. */
             tool_call_id?: string;
         };
         CreateInputRequestRequestInput: {
+            /**
+             * @description `tool_result` hands the answer to the waiting tool call. `none` leaves the runtime to read the request.
+             * @enum {string}
+             */
+            delivery?: "tool_result" | "none";
             description?: string;
             /** Format: date-time */
             expires_at?: string;
             fields: components["schemas"]["InputRequestFieldInput"][];
+            /**
+             * @description How the request is presented. `form` collects `fields`.
+             * @enum {string}
+             */
+            kind?: "form";
             metadata?: {
                 [key: string]: unknown;
             };
             /** @enum {string} */
             requested_responder_type?: "human" | "agent" | "system";
+            /** @description Who may answer. Requires a human responder; the server resolves the run starters. */
+            responder_rules?: components["schemas"]["CreateInputRequestResponderRules"];
             title: string;
+            /** @description The tool call the request is about, shown to the responder. */
+            tool_call?: components["schemas"]["InputRequestToolCall"];
             /** @description Tool invocation to request input for. Defaults to the run’s current waiting invocation. */
             tool_call_id?: string;
         };
@@ -1399,7 +1839,7 @@ export interface components {
              * @description Batch UUID associated with the accepted run.
              */
             batch_id?: string;
-            /** @description Definition-specific configuration; business keys retain their spelling on every transport. */
+            /** @description Definition-specific configuration; business keys retain their spelling on every transport. Agent targets with `conversation_id` read `agent_admission` (AgentAdmissionConfig). */
             config?: {
                 [key: string]: unknown;
             };
@@ -1430,7 +1870,7 @@ export interface components {
             title?: string;
             /** @description Durable tool invocation on an agent parent; requires parent_run_id and excludes node_id. */
             tool_call_id?: string;
-        } & unknown;
+        } & (unknown & unknown & unknown);
         DocumentCitedPayload: {
             filename?: string;
             mediaType: string;
@@ -1671,8 +2111,10 @@ export interface components {
         };
         /** @description Finalizes a run with output or an error. */
         FinalizeRunRequest: {
-            /** @description Any JSON value. The HTTP boundary rejects non-JSON values. */
-            output: unknown;
+            /** @description Authoritative final text from the current run runtime, including an empty filtered answer. Not accepted for owner finalization. */
+            final_text?: string;
+            /** @description Any JSON value. A text-only agent runtime may omit this to use its durable final text. */
+            output?: unknown;
             /** @enum {string} */
             status: "completed";
         } | {
@@ -1691,6 +2133,8 @@ export interface components {
             type: "agent" | "task" | "workflow" | "eval";
         };
         InputRequest: {
+            /** @description On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for. */
+            approvers?: components["schemas"]["InputRequestNamedApprover"][];
             /**
              * Format: uuid
              * @description Conversation inherited from the run.
@@ -1701,6 +2145,11 @@ export interface components {
              * @description When the request was created.
              */
             created_at: string;
+            /**
+             * @description `tool_result` hands the answer to the waiting tool call. `none` leaves the runtime to read the request.
+             * @enum {string}
+             */
+            delivery: "tool_result" | "none";
             /** @description Additional instructions for the responder. */
             description?: string;
             /**
@@ -1715,6 +2164,11 @@ export interface components {
              * @description Unique input request ID.
              */
             input_request_id: string;
+            /**
+             * @description How the request is presented. `form` collects `fields`.
+             * @enum {string}
+             */
+            kind: "form";
             /** @description Additional resource metadata. */
             metadata?: {
                 [key: string]: unknown;
@@ -1734,6 +2188,8 @@ export interface components {
              * @description When the request was submitted, cancelled or expired.
              */
             resolved_at?: string;
+            /** @description Who may answer. Absent: the run’s own access rules. */
+            responder_rules?: components["schemas"]["InputRequestResponderRules"];
             /** @description Submitted response, or null before submission or after cancellation or expiry. */
             response: components["schemas"]["InputResponse"] | null;
             /**
@@ -1748,9 +2204,42 @@ export interface components {
             status: "open" | "submitted" | "cancelled" | "expired";
             /** @description Question or decision shown to the responder. */
             title: string;
+            /** @description The tool call the request is about. */
+            tool_call?: components["schemas"]["InputRequestToolCall"];
             /** @description Tool invocation waiting for the response. */
             tool_call_id?: string;
         } & (unknown & unknown);
+        InputRequestApprover: {
+            /**
+             * @description A person.
+             * @enum {string}
+             */
+            type: "user";
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        } | {
+            /**
+             * @description The account role.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "developer" | "member";
+            /**
+             * @description Everyone holding an account role in the run's account.
+             * @enum {string}
+             */
+            type: "role";
+        } | {
+            /** @description The list name, such as `finance`. */
+            name: string;
+            /**
+             * @description A named approver list (a group) of the account.
+             * @enum {string}
+             */
+            type: "list";
+        };
         InputRequestCreatedPayload: {
             inputRequest: {
                 id: string;
@@ -1863,6 +2352,46 @@ export interface components {
             /** @enum {string} */
             type: "select" | "radio";
         };
+        InputRequestNamedApprover: {
+            /** @description Their name, or null when they have none. */
+            name: string | null;
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        };
+        InputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
+            /**
+             * @description `code` when the request's approvers were named in code: only `approvers` decide it, never the project's approvers or the account's Owners and Admins, who may still read it.
+             * @enum {string}
+             */
+            approvers_from?: "code";
+            /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
+            exclude_run_starters?: boolean;
+            /** @description Users the server excluded from answering. */
+            excluded_user_ids: string[];
+            /**
+             * @description Project capability the responder must hold.
+             * @enum {string}
+             */
+            required_capability?: "project.approvals.decide";
+            /**
+             * Format: int64
+             * @description The responder must have signed in within this many seconds.
+             */
+            step_up_seconds?: number;
+        };
+        InputRequestToolCall: {
+            /** @description Arguments of that exact call. */
+            arguments: {
+                [key: string]: unknown;
+            };
+            /** @description Tool the agent wants to run. */
+            name: string;
+        };
         InputRequestUpdatedPayload: {
             inputRequest: {
                 id: string;
@@ -1913,7 +2442,6 @@ export interface components {
                 event_class: "fact" | "delta";
                 fields: string[];
                 group: string | null;
-                legacy_types?: string[];
                 name: string;
                 /** @enum {string} */
                 scope: "ag-ui" | "control-plane" | "extension";
@@ -1989,6 +2517,10 @@ export interface components {
             /** @enum {string} */
             usageCaptureStatus: "complete" | "partial" | "missing";
         };
+        OkResponse: {
+            /** @enum {boolean} */
+            ok: true;
+        };
         /** @description Opaque cursor for the next page; null means there are no more results. */
         PageInfo: {
             next: string | null;
@@ -1999,7 +2531,7 @@ export interface components {
              * @description Schedule admission refusal.
              * @enum {string}
              */
-            cause?: "schedule_concurrency_forbidden" | "schedule_fire_in_progress";
+            cause?: "schedule_concurrency_forbidden" | "schedule_fire_in_progress" | "schedule_run_limit_reached";
             code: string;
             detail?: string;
             errors?: {
@@ -2179,6 +2711,25 @@ export interface components {
                  * @description Recorded failed tool invocations during this run.
                  */
                 tool_error_count?: number;
+                /** @description Agent worker that claimed and executed the run; present only on worker-executed runs. */
+                worker?: {
+                    /**
+                     * Format: date-time
+                     * @description When the worker claimed the run.
+                     */
+                    claimed_at: string;
+                    /**
+                     * Format: uuid
+                     * @description Agent worker ID.
+                     */
+                    id: string;
+                    /** @description Agent implementation the worker runs, such as codex; omitted when the worker is gone. */
+                    implementation_kind?: string;
+                    /** @description Worker display name, omitted when the worker registered without one. */
+                    name?: string;
+                    /** @description Key the worker registered under, unique per project and kind; omitted when the worker is gone. */
+                    worker_key?: string;
+                };
             };
             /**
              * Format: date-time
@@ -3562,7 +4113,7 @@ export interface components {
             origin_event_type: string;
             /** @description The parent span id associated with this record. */
             parent_span_id: string | null;
-            payload: components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayloadRedacted"];
+            payload: components["schemas"]["AgentRunModelCallContextRecordedPayloadRead"] | components["schemas"]["AgentRunModelCallContextRecordedPayloadRedacted"];
             /**
              * Format: uuid
              * @description Run identifier associated with the record.
@@ -4223,6 +4774,66 @@ export interface components {
             /** @description The parent span id associated with this record. */
             parent_span_id: string | null;
             payload: components["schemas"]["AgentRunModelCallContextPayload"] | components["schemas"]["AgentRunModelCallContextPayloadRedacted"];
+            /**
+             * Format: uuid
+             * @description Run identifier associated with the record.
+             */
+            run_id: string;
+            /** @description The span id associated with this record. */
+            span_id: string;
+            /** @description The turn id associated with this record. */
+            turn_id: string | null;
+            /** @description List of unrecoverable fields associated with this record. */
+            unrecoverable_fields: string[];
+        } | {
+            created_at: string;
+            /**
+             * @description The event class associated with this record.
+             * @enum {string}
+             */
+            event_class: "fact" | "delta";
+            /** Format: int64 */
+            event_id: number;
+            /** @enum {string} */
+            event_type: "AGENT_RUN_TASK_INPUT_ACCEPTED";
+            is_error: boolean;
+            /** @description The origin custom name associated with this record. */
+            origin_custom_name: string | null;
+            /** @description The origin event type associated with this record. */
+            origin_event_type: string;
+            /** @description The parent span id associated with this record. */
+            parent_span_id: string | null;
+            payload: components["schemas"]["AgentRunTaskInputAcceptedPayload"] | components["schemas"]["AgentRunTaskInputAcceptedPayloadRedacted"];
+            /**
+             * Format: uuid
+             * @description Run identifier associated with the record.
+             */
+            run_id: string;
+            /** @description The span id associated with this record. */
+            span_id: string;
+            /** @description The turn id associated with this record. */
+            turn_id: string | null;
+            /** @description List of unrecoverable fields associated with this record. */
+            unrecoverable_fields: string[];
+        } | {
+            created_at: string;
+            /**
+             * @description The event class associated with this record.
+             * @enum {string}
+             */
+            event_class: "fact" | "delta";
+            /** Format: int64 */
+            event_id: number;
+            /** @enum {string} */
+            event_type: "AGENT_RUN_TASK_INPUT_ADMITTED";
+            is_error: boolean;
+            /** @description The origin custom name associated with this record. */
+            origin_custom_name: string | null;
+            /** @description The origin event type associated with this record. */
+            origin_event_type: string;
+            /** @description The parent span id associated with this record. */
+            parent_span_id: string | null;
+            payload: components["schemas"]["AgentRunTaskInputAdmittedPayload"] | components["schemas"]["AgentRunTaskInputAdmittedPayloadRedacted"];
             /**
              * Format: uuid
              * @description Run identifier associated with the record.
@@ -5572,7 +6183,7 @@ export interface components {
             origin_event_type: string;
             /** @description The parent span id associated with this record. */
             parent_span_id: string | null;
-            payload: components["schemas"]["AgentRunModelCallContextRecordedPayload"] | components["schemas"]["AgentRunModelCallContextRecordedPayloadRedacted"];
+            payload: components["schemas"]["AgentRunModelCallContextRecordedPayloadRead"] | components["schemas"]["AgentRunModelCallContextRecordedPayloadRedacted"];
             /**
              * Format: uuid
              * @description Run identifier associated with the record.
@@ -6253,6 +6864,66 @@ export interface components {
              */
             event_class: "fact" | "delta";
             event_id: number | null;
+            /** @enum {string} */
+            event_type: "AGENT_RUN_TASK_INPUT_ACCEPTED";
+            is_error: boolean;
+            /** @description The origin custom name associated with this record. */
+            origin_custom_name: string | null;
+            /** @description The origin event type associated with this record. */
+            origin_event_type: string;
+            /** @description The parent span id associated with this record. */
+            parent_span_id: string | null;
+            payload: components["schemas"]["AgentRunTaskInputAcceptedPayload"] | components["schemas"]["AgentRunTaskInputAcceptedPayloadRedacted"];
+            /**
+             * Format: uuid
+             * @description Run identifier associated with the record.
+             */
+            run_id: string;
+            /** @description The span id associated with this record. */
+            span_id: string;
+            /** @description The turn id associated with this record. */
+            turn_id: string | null;
+            /** @description List of unrecoverable fields associated with this record. */
+            unrecoverable_fields: string[];
+        } | {
+            /** Format: date-time */
+            created_at: string | null;
+            /**
+             * @description The event class associated with this record.
+             * @enum {string}
+             */
+            event_class: "fact" | "delta";
+            event_id: number | null;
+            /** @enum {string} */
+            event_type: "AGENT_RUN_TASK_INPUT_ADMITTED";
+            is_error: boolean;
+            /** @description The origin custom name associated with this record. */
+            origin_custom_name: string | null;
+            /** @description The origin event type associated with this record. */
+            origin_event_type: string;
+            /** @description The parent span id associated with this record. */
+            parent_span_id: string | null;
+            payload: components["schemas"]["AgentRunTaskInputAdmittedPayload"] | components["schemas"]["AgentRunTaskInputAdmittedPayloadRedacted"];
+            /**
+             * Format: uuid
+             * @description Run identifier associated with the record.
+             */
+            run_id: string;
+            /** @description The span id associated with this record. */
+            span_id: string;
+            /** @description The turn id associated with this record. */
+            turn_id: string | null;
+            /** @description List of unrecoverable fields associated with this record. */
+            unrecoverable_fields: string[];
+        } | {
+            /** Format: date-time */
+            created_at: string | null;
+            /**
+             * @description The event class associated with this record.
+             * @enum {string}
+             */
+            event_class: "fact" | "delta";
+            event_id: number | null;
             event_type: string;
             is_error: boolean;
             /** @description The origin custom name associated with this record. */
@@ -6330,6 +7001,8 @@ export interface components {
             type: "user";
         } | {
             id: string;
+            /** @description Display name of the API key, revoked keys included; omitted when unknown. */
+            name?: string;
             /** @enum {string} */
             type: "api_key";
         } | {
@@ -6704,7 +7377,6 @@ export interface components {
             isError: boolean | null;
             messageId?: string;
             parentMessageId?: string;
-            result?: unknown;
             /** @enum {string} */
             role?: "tool";
             toolCallId: string;
@@ -6871,6 +7543,25 @@ export interface components {
                  * @description Recorded failed tool invocations during this run.
                  */
                 tool_error_count?: number;
+                /** @description Agent worker that claimed and executed the run; present only on worker-executed runs. */
+                worker?: {
+                    /**
+                     * Format: date-time
+                     * @description When the worker claimed the run.
+                     */
+                    claimed_at: string;
+                    /**
+                     * Format: uuid
+                     * @description Agent worker ID.
+                     */
+                    id: string;
+                    /** @description Agent implementation the worker runs, such as codex; omitted when the worker is gone. */
+                    implementation_kind?: string;
+                    /** @description Worker display name, omitted when the worker registered without one. */
+                    name?: string;
+                    /** @description Key the worker registered under, unique per project and kind; omitted when the worker is gone. */
+                    worker_key?: string;
+                };
             };
             /**
              * Format: date-time
@@ -7524,7 +8215,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description Only an open input request can be cancelled; an already resolved request returns 409 unless this is an identical idempotent replay. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7630,7 +8321,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description The input request was already resolved differently (submission, cancellation and expiry compete atomically). A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -8300,11 +8991,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Run, its events, and owned input requests deleted; referenced artifact files are retained. */
-            204: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["OkResponse"];
+                };
             };
             /** @description Invalid request or cursor */
             400: {
@@ -9311,7 +10004,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description The run is already terminal (conflicting terminal actions return 409) or the execution generation is stale. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9431,7 +10124,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description The run is already terminal (conflicting terminal actions return 409) or the execution generation is stale. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9757,7 +10450,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description No waiting tool call is recorded and tool_call_id was not supplied, or a duplicate open run/tool-call request exists. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9871,7 +10564,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description A running agent without project-bound dispatch stop authority returns 409 RUN_NOT_PAUSABLE. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9989,7 +10682,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description The run is not waiting on the supplied signal: only a signal matching the current wait is accepted. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10280,7 +10973,7 @@ export interface operations {
                     };
                 };
             };
-            /** @description State conflict, stale execution generation, or idempotency mismatch */
+            /** @description The run is already terminal (conflicting terminal actions return 409) or the execution generation is stale. A changed payload with a reused Idempotency-Key also returns 409. */
             409: {
                 headers: {
                     [name: string]: unknown;

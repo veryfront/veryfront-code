@@ -1,3 +1,9 @@
+import {
+  createNativeRequest,
+  createNativeRequestInit,
+} from "#veryfront/platform/compat/http/native-request-init.ts";
+import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
+import { snapshotCapturedProjectConfiguration } from "../project-env/captured-configuration.ts";
 import { isAbsolute } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -7,7 +13,9 @@ import {
 import type { ExecutorHttpRuntime } from "#veryfront/agent/hosted/executor-runtime-entrypoint.ts";
 import {
   type ExecutorHttpInstall,
+  type ExecutorProjectRunInstall,
   getExecutorHttpInstallSchema,
+  getExecutorProjectRunInstallSchema,
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
@@ -55,6 +63,30 @@ export async function createExecutorHttpApplicationRuntime(
     options.configuration,
     installation,
   );
+  return createInstalledProjectApplicationRuntime({
+    installation,
+    configuration,
+    projectDir: options.projectDir,
+    signal: options.signal,
+  });
+}
+
+/** Shared fixed-source bootstrap; callers must already hold an authenticated artifact installation. */
+export async function createInstalledProjectApplicationRuntime(options: {
+  installation: ExecutorHttpInstall | ExecutorProjectRunInstall;
+  configuration: ExecutorHttpApplicationConfiguration;
+  projectDir: string;
+  signal: AbortSignal;
+}): Promise<ExecutorHttpRuntime> {
+  const installedRun = options.installation.mode === "project-runs"
+    ? parseExecutorInstallation(getExecutorProjectRunInstallSchema(), options.installation)
+    : undefined;
+  const configuration = installedRun
+    ? snapshotCapturedProjectConfiguration(options.configuration, installedRun.runtimeConfiguration)
+    : snapshotExecutorHttpApplicationConfiguration(
+      options.configuration,
+      parseExecutorInstallation(getExecutorHttpInstallSchema(), options.installation),
+    );
   const projectDir = options.projectDir;
   if (!isAbsolute(projectDir)) throw new TypeError("Invalid installed project root");
   if (getHostEnv("PROXY_MODE") === "1") {
@@ -101,6 +133,7 @@ export async function createExecutorHttpApplicationRuntime(
         projectDir,
         config: bootstrap.config,
         installedProject: binding,
+        ...(installedRun ? { installedProjectRun: installedRun } : {}),
         defaultEnvironment: "production",
         allowHostProjectCodeExecution: true,
       })
@@ -228,7 +261,13 @@ function bindApplicationRequest(
     ...(body ? { body, duplex: "half" as const } : {}),
   };
   try {
-    const bound = inheritRequestPeerProvenance(request, new Request(request, init));
+    const bound = inheritIngressCredentials(
+      request,
+      inheritRequestPeerProvenance(
+        request,
+        createNativeRequest(request, createNativeRequestInit(init)),
+      ),
+    );
     if (reader) {
       signal.addEventListener("abort", abort, { once: true });
       if (signal.aborted) abort();

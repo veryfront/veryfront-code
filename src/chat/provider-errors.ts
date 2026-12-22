@@ -6,10 +6,16 @@ import {
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
 } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import {
+  formatProviderRequestRejection,
+  PROVIDER_REQUEST_REJECTED_CODE,
+} from "#veryfront/provider/runtime-loader/provider-error-diagnostic.ts";
 import { readRuntimeCost } from "#veryfront/provider/runtime-usage.ts";
 import {
+  ACCOUNT_MODEL_DENIED_ERROR,
   AGENT_PROVIDER_AUTH_ERROR,
   AI_PROVIDER_BILLING_ERROR,
   AI_PROVIDER_SPEND_CHECK_UNAVAILABLE_ERROR,
@@ -17,6 +23,7 @@ import {
   AI_PROVIDER_WORKSPACE_LIMIT_ERROR,
   GATEWAY_PROJECT_REQUIRED_ERROR,
   INFERENCE_POLICY_DENIED_ERROR,
+  KEY_MODEL_DENIED_ERROR,
   MODEL_NOT_PERMITTED_ERROR,
   MODEL_UNSUPPORTED_ASSISTANT_PREFILL_ERROR,
   OUTPUT_SCHEMA_INVALID_ERROR,
@@ -25,6 +32,7 @@ import {
   PROVIDER_OUTPUT_TRUNCATED_ERROR,
   PROVIDER_STREAM_PROTOCOL_ERROR,
   registeredProviderFailure,
+  REQUEST_TOO_LARGE_ERROR,
 } from "./provider-error-registry.ts";
 export { safeJsonParse };
 export type { SafeJsonParseResult } from "#veryfront/utils/json.ts";
@@ -34,6 +42,34 @@ export interface ParsedProviderError {
   code: string;
   message: string;
   status?: number;
+  /** Which credit limit refused the request, when the gateway named one. */
+  limit?: CreditLimit;
+}
+
+/** The credit limits a gateway insufficient-credits problem can name. */
+export const CREDIT_LIMIT_KINDS = ["account_balance", "agent_run", "provider_spend"] as const;
+
+/** A credit limit kind named by the gateway's insufficient-credits problem. */
+export type CreditLimitKind = typeof CREDIT_LIMIT_KINDS[number];
+
+/** The credit limit carried, additively, on an INSUFFICIENT_CREDITS error. */
+export interface CreditLimit {
+  kind: CreditLimitKind;
+}
+
+function isCreditLimitKind(value: unknown): value is CreditLimitKind {
+  return typeof value === "string" && (CREDIT_LIMIT_KINDS as readonly string[]).includes(value);
+}
+
+/**
+ * Reads `limit.kind` from a gateway problem body. Only a known kind is kept,
+ * as a fresh object, so no other provider-controlled field crosses over.
+ */
+function readCreditLimit(body: Record<string, unknown>): CreditLimit | undefined {
+  const limit = getOwnDataProperty(body, "limit");
+  if (!isErrorRecord(limit)) return undefined;
+  const kind = getOwnDataProperty(limit, "kind");
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 const DEFAULT_EXTERNAL_SERVICE_ERROR = {
@@ -87,16 +123,20 @@ function findJsonObjectEnd(value: string, startIndex: number): number | null {
   let inString = false;
   let escaped = false;
 
+  const consumeStringCharacter = (character: string): void => {
+    if (escaped) {
+      escaped = false;
+    } else if (character === "\\") {
+      escaped = true;
+    } else if (character === '"') {
+      inString = false;
+    }
+  };
+
   for (let index = startIndex + 1; index < value.length; index++) {
     const character = value[index]!;
     if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (character === "\\") {
-        escaped = true;
-      } else if (character === '"') {
-        inString = false;
-      }
+      consumeStringCharacter(character);
       continue;
     }
 
@@ -206,10 +246,21 @@ function parseKnownProblemBodyInternal(
     return null;
   }
 
-  // The Veryfront Cloud gateway rejects a request that names no project with
-  // this structured code. Its wording is fixed locally, never copied.
+  // The Veryfront Cloud gateway refuses a request's project with this
+  // structured code. Its wording is fixed locally, never copied.
   if (getOwnDataProperty(body, "code") === "gateway_project_required") {
     return { ...GATEWAY_PROJECT_REQUIRED_ERROR };
+  }
+
+  if (allowInferencePolicy) {
+    switch (getOwnDataProperty(body, "code")) {
+      case "account-model-denied":
+        return { ...ACCOUNT_MODEL_DENIED_ERROR };
+      case "policy-model-denied":
+        return { ...MODEL_NOT_PERMITTED_ERROR };
+      case "key-model-denied":
+        return { ...KEY_MODEL_DENIED_ERROR };
+    }
   }
 
   // The gateway refuses a request its EU-only inference policy cannot serve,
@@ -239,6 +290,7 @@ function parseKnownProblemBodyInternal(
   }
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {
+    const limit = readCreditLimit(body);
     return {
       code: "INSUFFICIENT_CREDITS",
       message: formatCreditProblemMessage(
@@ -248,6 +300,7 @@ function parseKnownProblemBodyInternal(
         Boolean(suggestion),
       ),
       status: 402,
+      ...(limit ? { limit } : {}),
     };
   }
 
@@ -406,6 +459,24 @@ function classifyInvalidRequestMessage(message: string): ParsedProviderError | n
   return null;
 }
 
+function classifyInvalidRequestBody(
+  body: Record<string, unknown> & { message: string },
+): ParsedProviderError | null {
+  const classified = classifyInvalidRequestMessage(body.message);
+  if (classified) {
+    return classified;
+  }
+  // OpenAI uses invalid_json_schema for output formats, while invalid tool
+  // schemas use invalid_function_parameters. Keep the upstream text private.
+  if (body.code === "invalid_json_schema") {
+    return OUTPUT_SCHEMA_INVALID_ERROR;
+  }
+  return null;
+}
+
+/** The code the Veryfront Cloud gateway gives a request too large for the per-minute token limit. */
+const REQUEST_TOO_LARGE_TOKENS_CODE = "request_too_large_tokens";
+
 function parseKnownProviderBody(
   body: unknown,
   seen: WeakSet<object> = new WeakSet(),
@@ -444,6 +515,12 @@ function parseKnownProviderBody(
     };
   }
 
+  // Before the rate-limit type: the gateway keeps a refusal of one request too
+  // large for the per-minute token limit inside a rate-limit envelope.
+  if (body.code === REQUEST_TOO_LARGE_TOKENS_CODE) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
+  }
+
   if (body.type === "rate_limit_error") {
     return {
       code: "RATE_LIMITED",
@@ -457,15 +534,7 @@ function parseKnownProviderBody(
   }
 
   if (typeof body.message === "string" && isInvalidRequestEnvelope(body)) {
-    const classified = classifyInvalidRequestMessage(body.message);
-    if (classified) {
-      return classified;
-    }
-    // OpenAI uses invalid_json_schema for output formats, while invalid tool
-    // schemas use invalid_function_parameters. Keep the upstream text private.
-    if (body.code === "invalid_json_schema") {
-      return OUTPUT_SCHEMA_INVALID_ERROR;
-    }
+    return classifyInvalidRequestBody(body as Record<string, unknown> & { message: string });
   }
 
   return null;
@@ -510,18 +579,10 @@ export function parseProviderError(error: unknown): ParsedProviderError {
   }
 }
 
-function parseProviderErrorInner(
-  error: unknown,
-  seen: WeakSet<object>,
-  depth: number,
-): ParsedProviderError {
-  if (depth >= MAX_PROVIDER_ERROR_DEPTH) {
-    return DEFAULT_EXTERNAL_SERVICE_ERROR;
+function classifyTypedProviderFailure(error: unknown): ParsedProviderError | null {
+  if (error instanceof ProviderRequestTooLargeError) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
   }
-
-  const registered = registeredProviderFailure(error);
-  if (registered) return registered;
-
   if (error instanceof ProviderRateLimitError) {
     return {
       code: "RATE_LIMITED",
@@ -544,6 +605,192 @@ function parseProviderErrorInner(
       message: "The LLM provider is currently overloaded",
     };
   }
+
+  return null;
+}
+
+function classifyProviderMessage(message: string): ParsedProviderError | null {
+  const normalizedMessage = message.toLowerCase();
+  if (isAssistantPrefillUnsupportedMessage(message)) {
+    return MODEL_UNSUPPORTED_ASSISTANT_PREFILL_ERROR;
+  }
+  // Also matched here, not only on the structured-body path: the same
+  // rejection reaches this function as a bare `Error` whenever the body was
+  // never preserved -- an unparsed shape, a truncated read, or a provider
+  // whose envelope carries no `invalid_request_error` type at all.
+  if (isOpenObjectSchemaRejection(message)) {
+    return OUTPUT_SCHEMA_NOT_CLOSED_ERROR;
+  }
+  if (isProviderWorkspaceLimitMessage(normalizedMessage)) {
+    return AI_PROVIDER_WORKSPACE_LIMIT_ERROR;
+  }
+  if (isProviderBillingMessage(normalizedMessage)) {
+    return AI_PROVIDER_BILLING_ERROR;
+  }
+  if (isCreditLimitMessage(normalizedMessage)) {
+    return { code: "INSUFFICIENT_CREDITS", message: "Insufficient AI credits", status: 402 };
+  }
+  if (normalizedMessage.includes("overload") || normalizedMessage.includes("capacity")) {
+    return { code: "OVERLOADED_ERROR", message: "The LLM provider is currently overloaded" };
+  }
+  // Before the rate-limit wording: a refusal of one request too large for the
+  // per-minute token limit mentions that limit too, yet waiting never clears it.
+  if (
+    normalizedMessage.includes(REQUEST_TOO_LARGE_TOKENS_CODE) ||
+    (normalizedMessage.includes("request too large") &&
+      normalizedMessage.includes("tokens per min"))
+  ) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
+  }
+  if (
+    normalizedMessage.includes("rate limit") ||
+    normalizedMessage.includes("too many requests") ||
+    normalizedMessage.includes("429")
+  ) {
+    return {
+      code: "RATE_LIMITED",
+      message: "Too many requests. Please wait a moment and try again.",
+      status: 429,
+    };
+  }
+  if (
+    normalizedMessage.includes("prompt is too long") ||
+    normalizedMessage.includes("too many tokens") ||
+    normalizedMessage.includes("context size has been exceeded") ||
+    normalizedMessage.includes("context length exceeded")
+  ) {
+    return { code: "CONTEXT_LENGTH_EXCEEDED", message: "Conversation is too long" };
+  }
+  if (normalizedMessage.includes("invalid veryfront schema")) {
+    return PROJECT_SCHEMA_ERROR;
+  }
+  return null;
+}
+
+function parseProviderMessageBodies(
+  message: string,
+  parseProblemBody: typeof parseKnownProblemBody,
+): ParsedProviderError | null {
+  const parsedMessage = parseErrorJson(message);
+  const parsedMessageError = parseKnownProviderBody(
+    parsedMessage,
+    new WeakSet(),
+    0,
+    parseProblemBody,
+  );
+  if (parsedMessageError) {
+    return parsedMessageError;
+  }
+
+  const parsedEmbeddedMessage = parseEmbeddedErrorJson(message);
+  const parsedEmbeddedMessageError = parseKnownProviderBody(
+    parsedEmbeddedMessage,
+    new WeakSet(),
+    0,
+    parseProblemBody,
+  );
+  if (parsedEmbeddedMessageError) {
+    return parsedEmbeddedMessageError;
+  }
+
+  return null;
+}
+
+function parseProviderResponseBody(
+  responseBody: string | undefined,
+  parseProblemBody: typeof parseKnownProblemBody,
+): ParsedProviderError | null {
+  if (responseBody) {
+    const normalizedResponseBody = responseBody.toLowerCase();
+    if (normalizedResponseBody.includes("invalid veryfront schema")) {
+      return PROJECT_SCHEMA_ERROR;
+    }
+
+    const parsedBody = parseErrorJson(responseBody);
+    const parsedError = parseKnownProviderBody(parsedBody, new WeakSet(), 0, parseProblemBody);
+    if (parsedError) {
+      return parsedError;
+    }
+  }
+  return null;
+}
+
+function parseNestedProviderError(
+  error: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+): ParsedProviderError | null {
+  if (isErrorRecord(error)) {
+    for (const key of ["lastError", "cause"]) {
+      const nested = parseProviderErrorInner(getOwnDataProperty(error, key), seen, depth + 1);
+      if (
+        nested.code !== DEFAULT_EXTERNAL_SERVICE_ERROR.code ||
+        nested.message !== DEFAULT_EXTERNAL_SERVICE_ERROR.message
+      ) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function classifyProviderErrorMessage(
+  error: unknown,
+  parseProblemBody: typeof parseKnownProblemBody,
+): ParsedProviderError | null {
+  const message = getErrorMessage(error);
+  if (message) {
+    const messageBodyError = parseProviderMessageBodies(message, parseProblemBody);
+    if (messageBodyError) return messageBodyError;
+    const classifiedMessage = classifyProviderMessage(message);
+    if (classifiedMessage) return classifiedMessage;
+  }
+  return null;
+}
+
+/**
+ * Name an unrecognised 4xx rejection by its status and the provider's
+ * allowlisted protocol fields (`type`, `code`, `param`).
+ *
+ * A rejected request fails the same way on every retry, and the generic
+ * service error hides which request was wrong. The provider's own wording
+ * stays private: only fields that `recordProviderErrorDiagnostic` already
+ * validated against a fixed allowlist reach the message. Authentication,
+ * billing and rate-limit statuses keep their own classifications, and the
+ * timing statuses 408 and 425 stay generic service errors.
+ */
+function classifyProviderRequestRejection(error: unknown): ParsedProviderError | null {
+  if (!(error instanceof ProviderError)) return null;
+  const status = error.status;
+  if (
+    typeof status !== "number" || status < 400 || status > 499 ||
+    status === 401 || status === 402 || status === 403 || status === 429 ||
+    // Timing statuses, not a wrong request: the same request can succeed later.
+    status === 408 || status === 425
+  ) {
+    return null;
+  }
+  return {
+    code: PROVIDER_REQUEST_REJECTED_CODE,
+    message: formatProviderRequestRejection(status, error),
+    status,
+  };
+}
+
+function parseProviderErrorInner(
+  error: unknown,
+  seen: WeakSet<object>,
+  depth: number,
+): ParsedProviderError {
+  if (depth >= MAX_PROVIDER_ERROR_DEPTH) {
+    return DEFAULT_EXTERNAL_SERVICE_ERROR;
+  }
+
+  const registered = registeredProviderFailure(error);
+  if (registered) return registered;
+
+  const typedFailure = classifyTypedProviderFailure(error);
+  if (typedFailure) return typedFailure;
 
   if (isErrorRecord(error)) {
     if (seen.has(error)) {
@@ -570,104 +817,22 @@ function parseProviderErrorInner(
   const parseProblemBody = error instanceof ProviderError && error.viaVeryfrontGateway === true
     ? parseGatewayProblemBody
     : parseKnownProblemBody;
-  if (responseBody) {
-    const normalizedResponseBody = responseBody.toLowerCase();
-    if (normalizedResponseBody.includes("invalid veryfront schema")) {
-      return PROJECT_SCHEMA_ERROR;
-    }
+  const responseError = parseProviderResponseBody(responseBody, parseProblemBody);
+  if (responseError) return responseError;
 
-    const parsedBody = parseErrorJson(responseBody);
-    const parsedError = parseKnownProviderBody(parsedBody, new WeakSet(), 0, parseProblemBody);
-    if (parsedError) {
-      return parsedError;
-    }
-  }
-
-  if (isErrorRecord(error)) {
-    for (const key of ["lastError", "cause"]) {
-      const nested = parseProviderErrorInner(getOwnDataProperty(error, key), seen, depth + 1);
-      if (
-        nested.code !== DEFAULT_EXTERNAL_SERVICE_ERROR.code ||
-        nested.message !== DEFAULT_EXTERNAL_SERVICE_ERROR.message
-      ) {
-        return nested;
-      }
-    }
-  }
+  const nestedError = parseNestedProviderError(error, seen, depth);
+  if (nestedError) return nestedError;
 
   const parsedDirectError = parseKnownProviderBody(error, new WeakSet(), 0, parseProblemBody);
   if (parsedDirectError) {
     return parsedDirectError;
   }
 
-  const message = getErrorMessage(error);
-  if (message) {
-    const parsedMessage = parseErrorJson(message);
-    const parsedMessageError = parseKnownProviderBody(
-      parsedMessage,
-      new WeakSet(),
-      0,
-      parseProblemBody,
-    );
-    if (parsedMessageError) {
-      return parsedMessageError;
-    }
+  const messageError = classifyProviderErrorMessage(error, parseProblemBody);
+  if (messageError) return messageError;
 
-    const parsedEmbeddedMessage = parseEmbeddedErrorJson(message);
-    const parsedEmbeddedMessageError = parseKnownProviderBody(
-      parsedEmbeddedMessage,
-      new WeakSet(),
-      0,
-      parseProblemBody,
-    );
-    if (parsedEmbeddedMessageError) {
-      return parsedEmbeddedMessageError;
-    }
-
-    const normalizedMessage = message.toLowerCase();
-    if (isAssistantPrefillUnsupportedMessage(message)) {
-      return MODEL_UNSUPPORTED_ASSISTANT_PREFILL_ERROR;
-    }
-    // Also matched here, not only on the structured-body path: the same
-    // rejection reaches this function as a bare `Error` whenever the body was
-    // never preserved -- an unparsed shape, a truncated read, or a provider
-    // whose envelope carries no `invalid_request_error` type at all.
-    if (isOpenObjectSchemaRejection(message)) {
-      return OUTPUT_SCHEMA_NOT_CLOSED_ERROR;
-    }
-    if (isProviderWorkspaceLimitMessage(normalizedMessage)) {
-      return AI_PROVIDER_WORKSPACE_LIMIT_ERROR;
-    }
-    if (isProviderBillingMessage(normalizedMessage)) {
-      return AI_PROVIDER_BILLING_ERROR;
-    }
-    if (isCreditLimitMessage(normalizedMessage)) {
-      return { code: "INSUFFICIENT_CREDITS", message: "Insufficient AI credits", status: 402 };
-    }
-    if (normalizedMessage.includes("overload") || normalizedMessage.includes("capacity")) {
-      return { code: "OVERLOADED_ERROR", message: "The LLM provider is currently overloaded" };
-    }
-    if (
-      normalizedMessage.includes("rate limit") ||
-      normalizedMessage.includes("too many requests") ||
-      normalizedMessage.includes("429")
-    ) {
-      return {
-        code: "RATE_LIMITED",
-        message: "Too many requests. Please wait a moment and try again.",
-        status: 429,
-      };
-    }
-    if (
-      normalizedMessage.includes("prompt is too long") ||
-      normalizedMessage.includes("too many tokens")
-    ) {
-      return { code: "CONTEXT_LENGTH_EXCEEDED", message: "Conversation is too long" };
-    }
-    if (normalizedMessage.includes("invalid veryfront schema")) {
-      return PROJECT_SCHEMA_ERROR;
-    }
-  }
+  const rejection = classifyProviderRequestRejection(error);
+  if (rejection) return rejection;
 
   return DEFAULT_EXTERNAL_SERVICE_ERROR;
 }

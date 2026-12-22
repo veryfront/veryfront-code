@@ -17,6 +17,8 @@ import {
 import type { HandlerContext } from "../../types.ts";
 import { ensurePreviewSourceSnapshotFresh } from "../source-snapshot-freshness.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
+import { evictWorkerScopeIfPresent } from "#veryfront/security/sandbox/worker-pool.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 
 const logger = serverLogger.component("reset-api-handler");
 
@@ -156,6 +158,133 @@ interface ApiHandlerOptions {
   sourceSnapshotReady?: boolean;
 }
 
+/**
+ * The worker scope shared by every handler of one project context.
+ *
+ * The worker key must not depend on which handler instance serves a request.
+ * Uncached handlers are recreated for every request, and a cached handler is
+ * replaced whenever its context's config snapshot changes identity: a hosted
+ * release without a config file gets a fresh defaults object on every
+ * request. With a handler-owned scope each new handler would start a cold
+ * worker, and the replaced handlers' workers would fill the project's worker
+ * slots. The scope names the project, its release or branch and its
+ * environment only: the worker key adds the env and source-policy generation,
+ * and prepared route modules are content-addressed inside the worker, so
+ * changed source never runs a stale module. A context without a project
+ * identity keeps a handler-owned scope.
+ */
+async function resolveSharedApiWorkerScope(ctx: HandlerContext): Promise<string | undefined> {
+  if (!ctx.projectSlug && !ctx.projectId) return undefined;
+  const cacheContext = getApiHandlerCacheContext(ctx);
+  const material = JSON.stringify([
+    "api-handler-scope:v1",
+    ctx.projectDir,
+    ctx.projectSlug ?? null,
+    ctx.projectId ?? null,
+    cacheContext?.projectId ?? null,
+    cacheContext?.mode ?? null,
+    cacheContext?.versionId ?? null,
+    ctx.environmentId ?? null,
+    ctx.environmentName ?? null,
+  ]);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material)),
+  );
+  const scopeId = `api-shared:${
+    Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("")
+  }`;
+  return scopeId;
+}
+
+/** Who a shared worker scope belongs to, so a reset can find it. */
+interface SharedApiWorkerScopeOwner {
+  projectDir: string;
+  projectSlug: string | undefined;
+}
+
+/** A shared worker scope and the live handlers that can start its workers. */
+interface SharedApiWorkerScopeEntry {
+  owner: SharedApiWorkerScopeOwner;
+  handlers: Set<APIRouteHandler>;
+}
+
+/** The shared scope a handler was built with. */
+interface HandlerSharedScope {
+  scopeId: string;
+  owner: SharedApiWorkerScopeOwner;
+}
+
+/**
+ * Most idle shared scopes remembered for resets. Past this, the least recently
+ * used scope that no live handler holds has its workers retired, as a reset
+ * would, so the map stays bounded by the live handlers plus this many.
+ */
+const MAX_SHARED_API_WORKER_SCOPES = 1024;
+
+/**
+ * Shared worker scopes in use, least recently used first. No handler owns a
+ * shared scope, so a reset is what retires its workers; without this the
+ * project's warm worker would outlive every reset. A scope stays registered
+ * while any live handler holds it, because that handler can start a new
+ * worker in it on its next request.
+ */
+const sharedApiWorkerScopes = new Map<string, SharedApiWorkerScopeEntry>();
+const handlerSharedScopes = new WeakMap<APIRouteHandler, HandlerSharedScope>();
+
+/**
+ * Register the handler's shared scope and mark it most recently used. Every
+ * acquisition calls this, cached handlers included, so a scope dropped by a
+ * reset is registered again before the handler can start a worker in it.
+ */
+function holdSharedApiWorkerScope(handler: APIRouteHandler): void {
+  const held = handlerSharedScopes.get(handler);
+  if (!held) return;
+  const entry = sharedApiWorkerScopes.get(held.scopeId) ??
+    { owner: held.owner, handlers: new Set<APIRouteHandler>() };
+  entry.handlers.add(handler);
+  sharedApiWorkerScopes.delete(held.scopeId);
+  sharedApiWorkerScopes.set(held.scopeId, entry);
+  trimSharedApiWorkerScopes();
+}
+
+/**
+ * Drop a destroyed handler's hold on its shared scope. A handler whose hold a
+ * reset already dropped may have started a worker after that reset, so its
+ * scope's workers are retired instead of left for the next handler.
+ */
+function releaseSharedApiWorkerScope(handler: APIRouteHandler): void {
+  const held = handlerSharedScopes.get(handler);
+  if (!held) return;
+  handlerSharedScopes.delete(handler);
+  const entry = sharedApiWorkerScopes.get(held.scopeId);
+  if (!entry?.handlers.delete(handler)) {
+    evictWorkerScopeIfPresent(held.scopeId);
+    return;
+  }
+  trimSharedApiWorkerScopes();
+}
+
+function trimSharedApiWorkerScopes(): void {
+  if (sharedApiWorkerScopes.size <= MAX_SHARED_API_WORKER_SCOPES) return;
+  for (const [scopeId, entry] of sharedApiWorkerScopes) {
+    if (sharedApiWorkerScopes.size <= MAX_SHARED_API_WORKER_SCOPES) return;
+    if (entry.handlers.size > 0) continue;
+    sharedApiWorkerScopes.delete(scopeId);
+    evictWorkerScopeIfPresent(scopeId);
+  }
+}
+
+/** Retire the workers of every shared scope whose owner matches. */
+function evictSharedApiWorkerScopes(
+  matches: (owner: SharedApiWorkerScopeOwner) => boolean,
+): void {
+  for (const [scopeId, entry] of sharedApiWorkerScopes) {
+    if (!matches(entry.owner)) continue;
+    sharedApiWorkerScopes.delete(scopeId);
+    evictWorkerScopeIfPresent(scopeId);
+  }
+}
+
 async function createApiHandler(
   ctx: HandlerContext,
   options: ApiHandlerOptions = {},
@@ -164,8 +293,23 @@ async function createApiHandler(
     await ensurePreviewSourceSnapshotFresh(ctx);
   }
 
-  const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config);
-  await handler.initialize();
+  const sharedWorkerScope = await resolveSharedApiWorkerScope(ctx);
+  const handler = new APIRouteHandler(ctx.projectDir, ctx.adapter, ctx.config, {
+    sharedWorkerScope,
+  });
+  if (sharedWorkerScope) {
+    handlerSharedScopes.set(handler, {
+      scopeId: sharedWorkerScope,
+      owner: { projectDir: ctx.projectDir, projectSlug: ctx.projectSlug },
+    });
+    holdSharedApiWorkerScope(handler);
+  }
+  try {
+    await handler.initialize();
+  } catch (error) {
+    releaseSharedApiWorkerScope(handler);
+    throw error;
+  }
   return handler;
 }
 
@@ -187,7 +331,11 @@ function destroyHandlerNow(
   state.destroyPromise = (async () => {
     try {
       const handler = await promise;
-      handler.destroy?.();
+      try {
+        handler.destroy?.();
+      } finally {
+        releaseSharedApiWorkerScope(handler);
+      }
     } catch (error) {
       try {
         logger.debug("Failed to destroy handler", error);
@@ -244,7 +392,9 @@ function getApiHandlerPromise(
 }
 
 export async function getApiHandler(ctx: HandlerContext): Promise<APIRouteHandler> {
-  return await getApiHandlerPromise(ctx).promise;
+  const handler = await getApiHandlerPromise(ctx).promise;
+  holdSharedApiWorkerScope(handler);
+  return handler;
 }
 
 /**
@@ -260,12 +410,15 @@ export async function withApiHandler<T>(
   const { promise, cached } = getApiHandlerPromise(ctx, options);
   const release = retainHandler(promise);
 
-  try {
-    return await use(await promise);
-  } finally {
+  // The lease also covers a response body that is still streaming.
+  return await withResponseBodyScope(async () => {
+    const handler = await promise;
+    holdSharedApiWorkerScope(handler);
+    return await use(handler);
+  }, async () => {
     if (!cached) await destroyHandler(promise);
     await release();
-  }
+  });
 }
 
 export async function resetApiHandler(projectDir?: string): Promise<void> {
@@ -274,12 +427,14 @@ export async function resetApiHandler(projectDir?: string): Promise<void> {
   if (projectDir) {
     const cached = cache.get(projectDir);
     cache.delete(projectDir);
+    evictSharedApiWorkerScopes((owner) => owner.projectDir === projectDir);
     await destroyHandler(cached);
     return;
   }
 
   const handlers = Array.from(cache.values());
   cache.clear();
+  evictSharedApiWorkerScopes(() => true);
   await Promise.all(handlers.map(destroyHandler));
 }
 
@@ -305,5 +460,6 @@ export async function resetApiHandlerForProject(
     }
   }
 
+  evictSharedApiWorkerScopes((owner) => owner.projectSlug === projectSlug);
   await Promise.all(toDestroy.map(destroyHandler));
 }

@@ -20,6 +20,7 @@
  */
 import * as React from "react";
 import { flushSync } from "react-dom";
+import { renderToString } from "react-dom/server";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert } from "#veryfront/testing/assert.ts";
@@ -286,4 +287,15 @@ describe("veryfront/ui conformance - compounds (smoke render)", () => {
       }
     });
   }
+});
+
+describe("Button destructive fill", () => {
+  it("fills with --destructive-solid, which stays dark in dark mode for its white label", () => {
+    const html = renderToString(<Button variant="destructive">Delete</Button>);
+    assert(
+      html.includes("bg-[var(--destructive-solid,var(--destructive))]"),
+      "destructive fill uses the solid token, falling back to a host's --destructive",
+    );
+    assert(!html.includes("bg-[var(--destructive)]"), "never the soft dark-mode text red");
+  });
 });

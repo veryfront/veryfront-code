@@ -5,6 +5,7 @@ import { requestTracker } from "./runtime-handler/request-tracker.ts";
 import { markServerShuttingDown } from "./shutdown-state.ts";
 import type { ProductionShutdownReason } from "./production-shutdown-coordinator.ts";
 import { stopMemoryMonitoring } from "#veryfront/utils/memory/profiler.ts";
+import { flushHttpBundleCacheWrites } from "#veryfront/transforms/esm/http-cache-wrapper.ts";
 
 /** Default drain timeout leaves headroom under Kubernetes' default 30 second grace period. */
 export const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS = 25_000;
@@ -51,6 +52,8 @@ interface GracefulProductionShutdownDependencies {
   setServerInitialized: (ready: boolean) => void;
   requestTracker: GracefulShutdownRequestTracker;
   shutdownTelemetry: () => Promise<void>;
+  /** Send queued distributed-cache writes; bounded by the cleanup deadline. */
+  flushDistributedCacheWrites?: () => Promise<void>;
 }
 
 const defaultDependencies: GracefulProductionShutdownDependencies = {
@@ -58,6 +61,7 @@ const defaultDependencies: GracefulProductionShutdownDependencies = {
   setServerInitialized,
   requestTracker,
   shutdownTelemetry: shutdownOTLP,
+  flushDistributedCacheWrites: flushHttpBundleCacheWrites,
 };
 
 /** Parse the configured request-drain timeout or return the production default. */
@@ -113,7 +117,7 @@ async function runCleanupStep(
     | { status: "failed"; error: unknown }
     | { status: "timeout" };
 
-  let timeoutId: number | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const outcome = await Promise.race<CleanupOutcome>([
     actionPromise.then(
       () => ({ status: "completed" }),
@@ -180,6 +184,14 @@ export async function gracefullyShutdownProductionServerWithDependencies(
     logger,
     cleanupDeadlineMs,
   );
+  if (dependencies.flushDistributedCacheWrites) {
+    await runCleanupStep(
+      "flush queued distributed cache writes",
+      dependencies.flushDistributedCacheWrites,
+      logger,
+      cleanupDeadlineMs,
+    );
+  }
   if (options.dispose) {
     await runCleanupStep(
       "dispose the production bootstrap",

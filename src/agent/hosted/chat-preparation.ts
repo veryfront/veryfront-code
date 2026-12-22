@@ -1,6 +1,9 @@
+import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
+import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import {
   bindHostedTerminalRun,
+  hostedAcceptedChildEvidence,
   hostedInheritedRunAdmitter,
   hostedTerminalCanonicalRunId,
 } from "./terminal-credential.ts";
@@ -10,7 +13,10 @@ import type {
   ChatUiMessage,
 } from "#veryfront/chat/types.ts";
 import { registerHostedAgentPauseCreationOptions } from "./manual-pause-credential.ts";
-import type { HistoricalToolInputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
+import type {
+  HistoricalToolInputCompactionDiagnostic,
+  HistoricalToolOutputCompactionDiagnostic,
+} from "#veryfront/chat/message-prep.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
 import type {
@@ -29,7 +35,10 @@ import {
   prepareAgentRuntimeMessagesFromUiMessages,
   type PrepareAgentRuntimeMessagesFromUiMessagesOptions,
 } from "../runtime/message-preparation.ts";
-import type { RuntimeAgentThinkingConfig } from "../runtime/agent-definition.ts";
+import {
+  applyClosedRuntimeToolSelector,
+  type RuntimeAgentThinkingConfig,
+} from "../runtime/agent-definition.ts";
 import type { RuntimeSkillLoaderToolName } from "../runtime/skill-prompt.ts";
 import type { AgentConfig } from "../types.ts";
 import {
@@ -44,6 +53,7 @@ import {
   isLoadSkillToolName,
   restoreTrustedHostedPlatformPolicyResultsFromServerHistory,
 } from "../runtime/skill-policy-enforcement.ts";
+import { studioUploadProjectId } from "../runtime/message-file-url-refresh.ts";
 import { getRuntimeUploadUrl } from "../runtime/upload-url-client.ts";
 import {
   resolveRuntimeSkillSelectorForAgent,
@@ -108,6 +118,7 @@ export type PrepareHostedChatRuntimeMessagesOptions =
     | "abortSignal"
     | "fileContentFetchTimeoutMs"
     | "historicalToolInputRetention"
+    | "trustedToolReplayMessageIds"
     | "onUnresolvableAttachment"
   >
   & {
@@ -169,12 +180,18 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     maxSteps?: number;
     allowedRemoteTools?: unknown;
     providerTools?: string[];
-    tools?: true | string[];
+    tools?: boolean | string[];
     deniedTools?: string[];
     skills?: import("#veryfront/skill/selector.ts").SkillSelector;
     toolLoading?: AgentConfig["toolLoading"];
+    bootstrapTools?: AgentConfig["bootstrapTools"];
+    optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
+    bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   };
   projectId: string | null;
   authToken: string;
@@ -365,7 +382,7 @@ export type HostedChatExecutionPreparationInput<
     maxSteps?: number;
     allowedRemoteTools?: unknown;
     providerTools?: string[];
-    tools?: true | string[];
+    tools?: boolean | string[];
     deniedTools?: string[];
   },
   TRuntimeResult extends HostedChatRuntimeCreationResult,
@@ -422,6 +439,7 @@ export type HostedChatExecutionPreparationResult<
   finalMessages: AgentRuntimeMessage[];
   contextBudgetDiagnostics?: ContextBudgetDiagnostics;
   historicalToolInputCompactions?: HistoricalToolInputCompactionDiagnostic[];
+  historicalToolOutputCompactions?: HistoricalToolOutputCompactionDiagnostic[];
   steering: HostedChatRuntimeCreationPreparationResult<
     TRuntimeAgentDefinition
   >["steering"];
@@ -532,6 +550,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
 >(
   input: HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition>,
 ): Promise<HostedChatRuntimeCreationPreparationResult<TRuntimeAgentDefinition>> {
+  // The closed selector must survive runtime construction: strip every field
+  // that would otherwise reintroduce a callable helper or tool source.
+  input = { ...input, agentConfig: applyClosedRuntimeToolSelector(input.agentConfig) };
   const steering = await input.fetchSteering({
     projectId: input.projectId,
     authToken: input.authToken,
@@ -568,19 +589,8 @@ export async function prepareHostedChatRuntimeCreationOptions<
     availableToolNames: initialModelVisibleToolNames,
     skillLoaderToolName: resolveHostedRuntimeSkillLoaderToolName(initialModelVisibleToolNames),
   });
-  return {
-    creationOptions: {
-      projectId: input.projectId,
-      ...(input.request.projectSlug ? { projectSlug: input.request.projectSlug } : {}),
-      authToken: input.authToken,
-      instructions: agentInstructions,
-      ...(input.branchId !== undefined ? { branchId: input.branchId } : {}),
-      ...(input.runtimeTargetKind !== undefined
-        ? { runtimeTargetKind: input.runtimeTargetKind }
-        : {}),
-      ...(input.runtimeTargetEnvironmentId !== undefined
-        ? { runtimeTargetEnvironmentId: input.runtimeTargetEnvironmentId }
-        : {}),
+  function createModelOptions() {
+    return {
       ...(runtimeConfig.requestedModel ? { model: runtimeConfig.requestedModel } : {}),
       ...(runtimeConfig.requestedThinking ? { thinking: runtimeConfig.requestedThinking } : {}),
       ...(runtimeConfig.requestedTemperature !== undefined
@@ -601,8 +611,22 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(runtimeConfig.deniedToolNames !== undefined
         ? { deniedTools: runtimeConfig.deniedToolNames }
         : {}),
+    };
+  }
+
+  function createAgentToolOptions() {
+    return {
       ...(input.agentConfig.toolLoading !== undefined
         ? { toolLoading: input.agentConfig.toolLoading }
+        : {}),
+      ...(input.agentConfig.bootstrapTools !== undefined
+        ? { bootstrapTools: input.agentConfig.bootstrapTools }
+        : {}),
+      ...(input.agentConfig.optionalBootstrapTools !== undefined
+        ? { optionalBootstrapTools: input.agentConfig.optionalBootstrapTools }
+        : {}),
+      ...(input.agentConfig.bootstrapSkill !== undefined
+        ? { bootstrapSkill: input.agentConfig.bootstrapSkill }
         : {}),
       ...(input.agentConfig.toolResultContext !== undefined
         ? { toolResultContext: input.agentConfig.toolResultContext }
@@ -610,8 +634,17 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledge !== undefined
         ? { knowledge: input.agentConfig.knowledge }
         : {}),
-      allowedProviderTools: runtimeConfig.requestedAllowedProviderTools,
-      includeRuntimeEssentialToolsWhenEmpty: runtimeConfig.includeRuntimeEssentialToolsWhenEmpty,
+      ...(input.agentConfig.knowledgeSearchFirst !== undefined
+        ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
+        : {}),
+      ...(input.agentConfig.toolApproval !== undefined
+        ? { toolApproval: input.agentConfig.toolApproval as AgentConfig["toolApproval"] }
+        : {}),
+    };
+  }
+
+  function createReplayAndRunOptions() {
+    return {
       ...(input.serverResolvedToolExposureCheckpoint
         ? { serverResolvedToolExposureCheckpoint: input.serverResolvedToolExposureCheckpoint }
         : {}),
@@ -633,6 +666,28 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.rootRunContext?.durableRootRun?.runId
         ? { runId: input.rootRunContext.durableRootRun.runId }
         : {}),
+    };
+  }
+
+  return {
+    creationOptions: {
+      projectId: input.projectId,
+      ...(input.request.projectSlug ? { projectSlug: input.request.projectSlug } : {}),
+      authToken: input.authToken,
+      instructions: agentInstructions,
+      ...(input.branchId !== undefined ? { branchId: input.branchId } : {}),
+      ...(input.runtimeTargetKind !== undefined
+        ? { runtimeTargetKind: input.runtimeTargetKind }
+        : {}),
+      ...(input.runtimeTargetEnvironmentId !== undefined
+        ? { runtimeTargetEnvironmentId: input.runtimeTargetEnvironmentId }
+        : {}),
+      ...createModelOptions(),
+      ...createAgentToolOptions(),
+      allowedProviderTools: runtimeConfig.requestedAllowedProviderTools,
+      includeRuntimeEssentialToolsWhenEmpty: runtimeConfig.includeRuntimeEssentialToolsWhenEmpty,
+      ...(input.agentConfig.tools === false ? { closedToolSelector: true } : {}),
+      ...createReplayAndRunOptions(),
       agentId: input.agentConfig.id,
       ...(input.rootRunContext?.effectiveParentRunId
         ? { parentRunId: input.rootRunContext.effectiveParentRunId }
@@ -699,11 +754,17 @@ export async function prepareHostedChatExecution<
     maxSteps?: number;
     allowedRemoteTools?: unknown;
     providerTools?: string[];
-    tools?: true | string[];
+    tools?: boolean | string[];
     deniedTools?: string[];
     toolLoading?: AgentConfig["toolLoading"];
+    bootstrapTools?: AgentConfig["bootstrapTools"];
+    optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
+    bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   },
   TRuntimeResult extends HostedChatRuntimeCreationResult,
 >(
@@ -714,18 +775,25 @@ export async function prepareHostedChatExecution<
 ): Promise<
   HostedChatExecutionPreparationResult<TRuntimeAgentDefinition, TRuntimeResult>
 > {
-  if (input.request.conversationId && !input.request.durableRootRun) {
-    throw new Error("Hosted conversation execution requires an API-admitted durable root run");
+  function assertDurableRunAdmission() {
+    if (input.request.conversationId && !input.request.durableRootRun) {
+      throw new Error("Hosted conversation execution requires an API-admitted durable root run");
+    }
+    if (input.request.durableRootRun && !hostedTerminalCanonicalRunId(input.request)) {
+      throw new Error("Current run terminal authority is required");
+    }
   }
-  if (input.request.durableRootRun && !hostedTerminalCanonicalRunId(input.request)) {
-    throw new Error("Current run terminal authority is required");
-  }
+  assertDurableRunAdmission();
   const normalized = normalizeParsedHostedChatRequest(input.request);
   const rootRunEventWriterCapability = input.request.durableRootRun
     ? createHostedRunEventWriterCapabilityForRequest(input.request, {
       apiUrl: input.apiUrl.toString(),
       runId: input.request.durableRootRun.runId,
       canonicalRunId: hostedTerminalCanonicalRunId(input.request),
+      acceptedChildEvidence: (projectId, signal) =>
+        hostedAcceptedChildEvidence(input.request, projectId, signal, {
+          apiUrl: input.apiUrl.toString(),
+        }),
       inheritedAdmitter: hostedInheritedRunAdmitter(input.request, {
         apiUrl: input.apiUrl.toString(),
       }),
@@ -781,6 +849,7 @@ export async function prepareHostedChatExecution<
     trustedHostedHistoryMessageIds: input.request.serverResolvedTrustedHostedHistoryMessageIds,
   });
   const historicalToolInputCompactions: HistoricalToolInputCompactionDiagnostic[] = [];
+  const historicalToolOutputCompactions: HistoricalToolOutputCompactionDiagnostic[] = [];
   const providerReplayCheckpointMessageIds = input.serverResolvedProviderReplayCheckpoints?.map(
     (checkpoint) => checkpoint.messageId,
   );
@@ -797,9 +866,13 @@ export async function prepareHostedChatExecution<
       abortSignal: input.abortSignal,
       providerReplayCheckpointMessageIds,
       trustedHostedHistoryMessageIds: input.request.serverResolvedTrustedHostedHistoryMessageIds,
+      trustedToolReplayMessageIds: input.request.serverEnvelopeVerified === true
+        ? normalized.effectiveMessages.map((message) => message.id)
+        : undefined,
       legacyLoadSkillReplayAllowed: input.legacyLoadSkillReplayAllowed,
       historicalToolInputRetention: {
         diagnostics: historicalToolInputCompactions,
+        outputDiagnostics: historicalToolOutputCompactions,
       },
       onUnresolvableAttachment: ({ uploadId, error }) => {
         // Deliberately narrow: the filename is user-controlled, and a provider
@@ -823,6 +896,11 @@ export async function prepareHostedChatExecution<
       toolInputCompactions: historicalToolInputCompactions,
     });
   }
+  if (historicalToolOutputCompactions.length > 0) {
+    input.contextBudget?.logger?.debug?.("Hosted chat historical tool outputs compacted", {
+      toolOutputCompactions: historicalToolOutputCompactions,
+    });
+  }
   let budgetedContext: Awaited<ReturnType<typeof applyContextBudget>> | undefined;
   if (input.contextBudget) {
     try {
@@ -843,6 +921,12 @@ export async function prepareHostedChatExecution<
     }
   }
 
+  if (budgetedContext?.droppedActiveSkill) {
+    historicalToolOutputCompactions.push(budgetedContext.droppedActiveSkill);
+    input.contextBudget?.logger?.debug?.("Hosted chat active skill dropped by compaction", {
+      toolOutputCompactions: [budgetedContext.droppedActiveSkill],
+    });
+  }
   if (budgetedContext?.eventPayload) {
     input.contextBudget?.logger?.debug?.("Hosted chat context compacted", {
       ...budgetedContext.diagnostics,
@@ -856,8 +940,18 @@ export async function prepareHostedChatExecution<
   }
   const creationOptions = {
     ...runtimePreparation.creationOptions,
+    ...(input.request.serverResolvedRootRunId
+      ? { rootRunId: input.request.serverResolvedRootRunId }
+      : {}),
+    ...(input.request.serverResolvedTaskInput
+      ? {
+        taskInput: input.request.serverResolvedTaskInput,
+        rootRunId: input.request.serverResolvedTaskInput.rootRunId,
+      }
+      : {}),
     ...(submittedFormInputResult ? { submittedFormInputResult } : {}),
   };
+  bindHostedToolRunAuthorization(creationOptions, input.request);
   registerHostedAgentPauseCreationOptions(
     creationOptions,
     input.request,
@@ -875,6 +969,7 @@ export async function prepareHostedChatExecution<
     finalMessages: budgetedContext?.messages ?? finalMessages,
     contextBudgetDiagnostics: budgetedContext?.diagnostics,
     ...(historicalToolInputCompactions.length > 0 ? { historicalToolInputCompactions } : {}),
+    ...(historicalToolOutputCompactions.length > 0 ? { historicalToolOutputCompactions } : {}),
     steering: runtimePreparation.steering,
     runtimeConfig: runtimePreparation.runtimeConfig,
   };
@@ -888,25 +983,45 @@ export function restoreTrustedHostedPolicyMetadataFromUiMessages(
   if (!trustedSourceMessageIds || trustedSourceMessageIds.length === 0) {
     return [...runtimeMessages];
   }
-  const trustedSourceIds = createPrivateMap<string, true>();
-  for (let index = 0; index < trustedSourceMessageIds.length; index++) {
-    if (!Object.hasOwn(trustedSourceMessageIds, index)) continue;
-    const messageId = trustedSourceMessageIds[index];
-    if (typeof messageId === "string") trustedSourceIds.set(messageId, true);
-  }
-  const sourceById = createPrivateMap<string, ChatUiMessage | null>();
-  for (let index = 0; index < sourceMessages.length; index++) {
-    if (!Object.hasOwn(sourceMessages, index)) continue;
-    const message = sourceMessages[index]!;
-    if (!message.id || !trustedSourceIds.has(message.id)) continue;
-    if (
-      sourceById.has(message.id) ||
-      (message.role !== "assistant" && message.role !== "tool")
-    ) {
-      sourceById.set(message.id, null);
-    } else {
-      sourceById.set(message.id, message);
+  function collectTrustedSourceMessages(ids: readonly string[]) {
+    const trustedSourceIds = createPrivateMap<string, true>();
+    for (let index = 0; index < ids.length; index++) {
+      if (!Object.hasOwn(ids, index)) continue;
+      const messageId = ids[index];
+      if (typeof messageId === "string" && !isActiveSkillContextId(messageId)) {
+        trustedSourceIds.set(messageId, true);
+      }
     }
+    const sourceById = createPrivateMap<string, ChatUiMessage | null>();
+    for (let index = 0; index < sourceMessages.length; index++) {
+      if (!Object.hasOwn(sourceMessages, index)) continue;
+      const message = sourceMessages[index]!;
+      if (!message.id || !trustedSourceIds.has(message.id)) continue;
+      if (
+        sourceById.has(message.id) ||
+        (message.role !== "assistant" && message.role !== "tool")
+      ) {
+        sourceById.set(message.id, null);
+      } else {
+        sourceById.set(message.id, message);
+      }
+    }
+
+    return sourceById;
+  }
+  const sourceById = collectTrustedSourceMessages(trustedSourceMessageIds);
+
+  function restoreMessagePolicyMetadata(
+    message: AgentRuntimeMessage,
+    sourceMessage: ChatUiMessage | null | undefined,
+  ): AgentRuntimeMessage {
+    if (message.role === "tool") {
+      return inheritTrustedPlatformPolicyToolResultMetadata(message, (id) => sourceById.get(id));
+    }
+    if (sourceMessage?.role === "assistant" && message.role === "assistant") {
+      return inheritTrustedPlatformPolicyMessageMetadata(sourceMessage, message);
+    }
+    return message;
   }
 
   const restoredMessages: AgentRuntimeMessage[] = [];
@@ -914,11 +1029,7 @@ export function restoreTrustedHostedPolicyMetadataFromUiMessages(
     if (!Object.hasOwn(runtimeMessages, index)) continue;
     const message = runtimeMessages[index]!;
     const sourceMessage = sourceById.get(message.id);
-    const restoredMessage = message.role === "tool"
-      ? inheritTrustedPlatformPolicyToolResultMetadata(message, (id) => sourceById.get(id))
-      : sourceMessage && sourceMessage.role === "assistant" && message.role === "assistant"
-      ? inheritTrustedPlatformPolicyMessageMetadata(sourceMessage, message)
-      : message;
+    const restoredMessage = restoreMessagePolicyMetadata(message, sourceMessage);
     restoredMessages[restoredMessages.length] = sourceMessage
       ? inheritTrustedHostedHistorySourceIdentity(sourceMessage, restoredMessage)
       : restoredMessage;
@@ -933,6 +1044,7 @@ export async function prepareHostedChatRuntimeMessages(
 ): Promise<AgentRuntimeMessage[]> {
   if (!options.authToken || !options.apiUrl) {
     const runtimeMessages = await prepareAgentRuntimeMessagesFromUiMessages({
+      trustedToolReplayMessageIds: options.trustedToolReplayMessageIds,
       messages,
       emptyConversationPrompt: options.emptyConversationPrompt,
       providerOwnedToolNames: options.providerOwnedToolNames,
@@ -964,6 +1076,7 @@ export async function prepareHostedChatRuntimeMessages(
   const apiUrl = options.apiUrl;
 
   const runtimeMessages = await prepareAgentRuntimeMessagesFromUiMessages({
+    trustedToolReplayMessageIds: options.trustedToolReplayMessageIds,
     messages,
     emptyConversationPrompt: options.emptyConversationPrompt,
     providerOwnedToolNames: options.providerOwnedToolNames,
@@ -978,12 +1091,12 @@ export async function prepareHostedChatRuntimeMessages(
         options.historicalToolInputRetention?.preserveSourceMessageIds,
       ),
     },
-    resolveFileUrl: ({ uploadId }) =>
+    resolveFileUrl: ({ uploadId, part }) =>
       getRuntimeUploadUrl({
         apiUrl,
         authToken,
         uploadId,
-        projectId: options.projectId,
+        projectId: options.projectId ?? studioUploadProjectId(part.url, uploadId),
       }),
     onUnresolvableAttachment: options.onUnresolvableAttachment,
   });

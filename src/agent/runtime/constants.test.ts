@@ -14,6 +14,7 @@ import {
 } from "#veryfront/utils/logger/logger.ts";
 import {
   __resetUnknownModelWarningsForTests,
+  ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS,
   FALLBACK_MODEL_MAX_OUTPUT_TOKENS,
   getModelMaxOutputTokens,
   UNKNOWN_MODEL_MAX_OUTPUT_TOKENS_WARNING,
@@ -48,6 +49,25 @@ describe("getModelMaxOutputTokens", () => {
     assertEquals(getModelMaxOutputTokens("anthropic/claude-sonnet-4-6"), 64_000);
   });
 
+  it("returns the documented 128K limit for Claude 5 models", () => {
+    // https://platform.claude.com/docs/en/about-claude/models/overview: max output 128K tokens.
+    for (
+      const id of [
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+      ]
+    ) {
+      assertEquals(getModelMaxOutputTokens(`anthropic/${id}`), 128_000, id);
+      assertEquals(getModelMaxOutputTokens(`veryfront-cloud/anthropic/${id}`), 128_000, id);
+    }
+  });
+
   it("strips veryfront-cloud/ prefix before matching", () => {
     assertEquals(getModelMaxOutputTokens("veryfront-cloud/anthropic/claude-opus-4-8"), 128_000);
     assertEquals(getModelMaxOutputTokens("veryfront-cloud/openai/gpt-5.5"), 128_000);
@@ -79,11 +99,42 @@ describe("getModelMaxOutputTokens", () => {
     assertEquals(getModelMaxOutputTokens("veryfront-cloud/openai/gpt-5-nano"), 128_000);
   });
 
+  // The GPT-5.6 tier was missing, so it fell back
+  // to 4_096 and truncated structured output.
+  it("returns the documented limit for the OpenAI GPT-5.6 family", () => {
+    assertEquals(getModelMaxOutputTokens("openai/gpt-5.6-luna"), 128_000);
+    assertEquals(getModelMaxOutputTokens("openai/gpt-5.6-sol"), 128_000);
+    assertEquals(getModelMaxOutputTokens("openai/gpt-5.6-terra"), 128_000);
+    assertEquals(getModelMaxOutputTokens("veryfront-cloud/openai/gpt-5.6-luna"), 128_000);
+    // OpenAI routes the bare gpt-5.6 alias to GPT-5.6 Sol.
+    assertEquals(getModelMaxOutputTokens("openai/gpt-5.6"), 128_000);
+    assertEquals(getModelMaxOutputTokens("veryfront-cloud/openai/gpt-5.6"), 128_000);
+  });
+
+  it("takes the served catalog output limit for a model the table does not list", () => {
+    assertEquals(getModelMaxOutputTokens("veryfront-cloud/acme/new-model", 100_000), 100_000);
+    // A table entry is a deliberate budget, so it still wins over the served ceiling.
+    assertEquals(getModelMaxOutputTokens("mistral/mistral-large-2512", 128_000), 1_024);
+  });
+
+  it("gives an unlisted Claude id a 32K budget instead of the 4K fallback", () => {
+    // Every current Claude model documents at least 32K max output.
+    assertEquals(
+      getModelMaxOutputTokens("anthropic/claude-opus-6"),
+      ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS,
+    );
+    assertEquals(
+      getModelMaxOutputTokens("veryfront-cloud/anthropic/claude-sonnet-5-7"),
+      ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS,
+    );
+    assertEquals(ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS, 32_000);
+  });
+
   it("returns the safe fallback limit for unknown models", () => {
     assertEquals(getModelMaxOutputTokens("unknown/model"), FALLBACK_MODEL_MAX_OUTPUT_TOKENS);
   });
 
-  // veryfront-issue-inbox#1480: the table is keyed by exact model id, so the
+  // The table is keyed by exact model id, so the
   // undated spelling of a dated model missed it and silently collapsed to the
   // 4_096 fallback while its dated sibling got 64_000.
   it("resolves an undated model id to the same limit as its dated sibling", () => {
@@ -143,7 +194,7 @@ describe("MODEL_MAX_OUTPUT_TOKENS covers the catalog", () => {
     assertEquals(missing, []);
   });
 
-  // veryfront-issue-inbox#1480: agent definitions are written with the undated
+  // Agent definitions are written with the undated
   // spelling as often as the dated one. Both must carry the same budget.
   it("every dated catalog model gives its undated id the same budget", () => {
     const mismatched = CATALOG_MODELS

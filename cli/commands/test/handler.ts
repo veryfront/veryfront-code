@@ -1,7 +1,7 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import type { ParsedArgs } from "#cli/shared/types";
-import { exitProcess, logSuccess } from "#cli/utils";
+import { exitProcessAfterOutput, logSuccess } from "#cli/utils";
 import { runCommand } from "#cli/process-command";
 import {
   createErrorEnvelope,
@@ -74,5 +74,5 @@ export async function handleTestCommand(args: ParsedArgs): Promise<void> {
     }
   }
 
-  exitProcess(parsed.success ? 0 : result.code);
+  return exitProcessAfterOutput(parsed.success ? 0 : result.code);
 }

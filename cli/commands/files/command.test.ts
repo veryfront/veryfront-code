@@ -16,12 +16,12 @@ import {
   listRemoteFiles,
   putRemoteFileFromLocal,
 } from "./command.ts";
-import type { ApiClient } from "#cli/shared/config";
+import type { ApiClient, ApiReadOptions } from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 
 function createMockClient(overrides: {
   get?: (path: string, params?: Record<string, string>) => Promise<unknown>;
-  put?: (path: string, body?: unknown) => Promise<unknown>;
+  put?: (path: string, body?: unknown, options?: ApiReadOptions) => Promise<unknown>;
   delete?: (path: string) => Promise<unknown>;
 } = {}): ApiClient {
   return {
@@ -30,8 +30,8 @@ function createMockClient(overrides: {
       return result as T;
     },
     post: <T>(): Promise<T> => Promise.resolve({} as T),
-    put: async <T>(path: string, body?: unknown): Promise<T> => {
-      const result = await (overrides.put?.(path, body) ?? Promise.resolve({ path }));
+    put: async <T>(path: string, body?: unknown, options?: ApiReadOptions): Promise<T> => {
+      const result = await (overrides.put?.(path, body, options) ?? Promise.resolve({ path }));
       return result as T;
     },
     patch: <T>(): Promise<T> => Promise.resolve({} as T),
@@ -139,6 +139,59 @@ describe("putRemoteFileFromLocal", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+  it("sends create-only and update-only guards without automatic retries", async () => {
+    const tempDir = await makeTempDir();
+    const localPath = `${tempDir}/proof.md`;
+    await Deno.writeTextFile(localPath, "# Proof\n");
+    const calls: Array<{ body: unknown; options?: ApiReadOptions }> = [];
+    try {
+      const unsupportedGuard = new Error("Unrecognized key: required_version_id");
+      const client = createMockClient({
+        put: (_path, body, options) => {
+          calls.push({ body, options });
+          if (calls.length === 2) return Promise.reject(unsupportedGuard);
+          return Promise.resolve({ path: "knowledge/proof.md" });
+        },
+      });
+      await putRemoteFileFromLocal(
+        client,
+        "my-project",
+        "knowledge/proof.md",
+        localPath,
+        undefined,
+        undefined,
+        undefined,
+        { absent: true },
+      );
+      const error = await assertRejects(() =>
+        putRemoteFileFromLocal(
+          client,
+          "my-project",
+          "knowledge/proof.md",
+          localPath,
+          undefined,
+          undefined,
+          undefined,
+          { versionId: "v-1" },
+        )
+      );
+      assertEquals(error, unsupportedGuard);
+
+      assertEquals(calls, [
+        {
+          body: { content: "# Proof\n", expected_absent: true },
+          options: { retryPolicy: "none" },
+        },
+        {
+          body: { content: "# Proof\n", required_version_id: "v-1" },
+          options: { retryPolicy: "none" },
+        },
+      ]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
   it("rejects an empty explicit branch before reading or uploading", async () => {
     let writes = 0;
     const client = createMockClient({
@@ -262,6 +315,31 @@ describe("deleteRemoteFile", () => {
     await deleteRemoteFile(client, "my-project", "knowledge/q1-report.md");
 
     assertEquals(capturedPath, "/projects/my-project/files/knowledge%2Fq1-report.md");
+  });
+
+  it("guards a delete with the branch and the expected version", async () => {
+    const paths: string[] = [];
+    const client = createMockClient({
+      delete: (path) => {
+        paths.push(path);
+        return Promise.resolve({});
+      },
+    });
+    const version = "6f1a1d1e-0000-4000-8000-000000000001";
+
+    // The expected version is appended beside a selector and alone without one,
+    // so the content API answers 409 instead of deleting a newer write.
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", { branch: "next" }, {
+      versionId: version,
+    });
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", undefined, {
+      versionId: version,
+    });
+
+    assertEquals(paths, [
+      `/projects/my-project/files/knowledge%2Fq1.md?ref=branch%3Anext&expected_version_id=${version}`,
+      `/projects/my-project/files/knowledge%2Fq1.md?expected_version_id=${version}`,
+    ]);
   });
 });
 

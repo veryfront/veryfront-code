@@ -1,7 +1,7 @@
 /**
  * Scaffold parity gate.
  *
- * veryfront-issue-inbox #475: a project created outside the CLI must be
+ * A project created outside the CLI must be
  * byte-identical to one `veryfront init` creates from the same template.
  * Nothing enforced that, because the hosted flow copied its own stored
  * starter project instead of reading this repository's templates — so it

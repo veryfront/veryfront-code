@@ -4,7 +4,8 @@ import { validateDataResult } from "./data-result-validation.ts";
 import type { DataContext, PageWithData, StaticDataResult } from "./types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
-import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import { TimeoutError, withDeadlineSignal } from "#veryfront/rendering/utils/stream-utils.ts";
 import { getSemaphore } from "#veryfront/utils/semaphore.ts";
 import {
   MAX_CONCURRENT_REVALIDATIONS,
@@ -14,6 +15,7 @@ import {
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
+import { runInRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 /** Semaphore to limit concurrent revalidations and prevent resource exhaustion */
 const revalidationSemaphore = getSemaphore("revalidation", MAX_CONCURRENT_REVALIDATIONS, {
@@ -58,10 +60,22 @@ function resolveProjectId(context: DataContext, fallback: string): string {
   return context.request?.headers?.get("x-project-id") ?? context.url?.hostname ?? fallback;
 }
 
-type StaticDataHandler = NonNullable<PageWithData["getStaticData"]>;
+/** The context a static data function sees: no request, no query. */
+export type StaticDataContext = Omit<DataContext, "request" | "query">;
+
+/** Runs a static data function within `timeoutMs`. */
+type StaticDataHandler = (context: StaticDataContext, timeoutMs: number) => unknown;
 
 export interface StaticDataFetchOptions {
   modulePath?: string;
+  /** Project directory a host-run `getStaticData` resolves relative store paths against. */
+  projectDir?: string;
+  /**
+   * Runs the module's `getStaticData` somewhere other than this realm, such as
+   * its project worker. The cache and revalidation behave exactly as they do
+   * for a function the host imported.
+   */
+  runStaticData?: (context: StaticDataContext, timeoutMs: number) => Promise<unknown>;
 }
 
 export class StaticDataFetcher {
@@ -70,12 +84,19 @@ export class StaticDataFetcher {
   constructor(private cacheManager: CacheManager) {}
 
   async fetch(
-    pageModule: PageWithData,
+    pageModule: Pick<PageWithData, "getStaticData">,
     context: DataContext,
     options: StaticDataFetchOptions = {},
   ): Promise<StaticDataResult> {
-    const getStaticData = pageModule.getStaticData;
-    if (typeof getStaticData !== "function") return { props: {} };
+    const hostStaticData = pageModule.getStaticData;
+    const getStaticData: StaticDataHandler | undefined = options.runStaticData ??
+      (typeof hostStaticData === "function"
+        // A data function on the host uses the same project-relative store
+        // as the project's API routes, on first fetch and on revalidation.
+        ? (staticContext) =>
+          runInRagStoreProjectDir(options.projectDir, () => hostStaticData(staticContext))
+        : undefined);
+    if (getStaticData === undefined) return { props: {} };
 
     const pathname = context.url?.pathname ?? "unknown";
     const cacheKey = this.cacheManager.createCacheKey(context, options.modulePath);
@@ -117,10 +138,17 @@ export class StaticDataFetcher {
     return cached.data;
   }
 
-  private createStaticDataContext(
+  /**
+   * Cache a result the caller already fetched with `getStaticData`, exactly
+   * as a cache miss would have stored it.
+   */
+  store(
     context: DataContext,
-  ): Omit<DataContext, "request" | "query"> {
-    return { params: context.params, url: context.url };
+    result: StaticDataResult,
+    options: StaticDataFetchOptions = {},
+  ): void {
+    const cacheKey = this.cacheManager.createCacheKey(context, options.modulePath);
+    if (cacheKey) this.storeCacheEntry(cacheKey, result);
   }
 
   private async executeStaticData(
@@ -130,13 +158,19 @@ export class StaticDataFetcher {
     label: string,
   ): Promise<StaticDataResult> {
     try {
-      const result = await withTimeoutThrow(
-        Promise.resolve(getStaticData(this.createStaticDataContext(context))),
+      const result = await withDeadlineSignal(
+        (signal) =>
+          Promise.resolve(
+            getStaticData({ params: context.params, url: context.url, signal }, timeoutMs),
+          ),
         timeoutMs,
         label,
+        context.signal,
       );
+      throwIfAborted(context.signal);
       return validateDataResult(result, "getStaticData");
     } catch (error) {
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       // `throw notFound()` / `throw redirect(...)`: treat a thrown control
       // result exactly like a returned one. Normalising at the one place every
       // path runs the handler covers the cached path as well as the preview
@@ -172,6 +206,7 @@ export class StaticDataFetcher {
         `getStaticData for ${pathname}`,
       );
     } catch (error) {
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       const durationMs = Math.round(performance.now() - start);
 
       if (error instanceof TimeoutError) {
@@ -212,9 +247,12 @@ export class StaticDataFetcher {
           context,
           DATA_FETCH_TIMEOUT_MS,
           `getStaticData for ${pathname}`,
-        )
-      );
+        ), {
+        isNeutralError: () =>
+          context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
+      });
 
+      throwIfAborted(context.signal);
       await withSpan(
         SpanNames.DATA_CACHE_SET,
         () => {
@@ -226,6 +264,7 @@ export class StaticDataFetcher {
 
       return result;
     } catch (error) {
+      if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
       const durationMs = Math.round(performance.now() - start);
 
       if (error instanceof CircuitBreakerOpen) {
@@ -285,7 +324,8 @@ export class StaticDataFetcher {
         try {
           const result = await this.executeStaticData(
             getStaticData,
-            context,
+            // The refresh belongs to the cache, independent of the requesting render.
+            { ...context, signal: undefined },
             REVALIDATION_TIMEOUT_MS,
             `getStaticData revalidation for ${pathname}`,
           );

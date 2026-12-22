@@ -5,7 +5,7 @@ import { parse } from "#std/yaml/parse";
 const WORKFLOW_PR_GUARD =
   "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository";
 const CREATE_APP_TOKEN_ACTION =
-  "actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1";
+  "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc";
 const TRUSTED_AGGREGATE_JOBS = new Set([
   "tests",
   "quality-gate-merge",
@@ -190,13 +190,15 @@ describe("repository hardening", () => {
       "npm-compatibility-artifact",
     );
     const prerelease = jobBlock(workflow, "prerelease");
+    const npmPublication = jobBlock(workflow, "npm-rc-publication");
     assert(
       compatibilityArtifact.indexOf(
         "deno run -A scripts/ci/prepare-rc-build.ts",
       ) <
         compatibilityArtifact.indexOf("deno task build:npm"),
     );
-    assert(prerelease.includes("npm-compatibility-artifact.ts materialize"));
+    assert(npmPublication.includes("npm-compatibility-artifact.ts materialize"));
+    assertEquals(npmPublication.includes("deno task build:npm"), false);
     assertEquals(prerelease.includes("deno task build:npm"), false);
 
     assertEquals(publishScript.includes("NPM_TOKEN"), false);
@@ -360,7 +362,7 @@ describe("repository hardening", () => {
     );
   });
 
-  it("runs only trusted non-code aggregates for fork pull requests", async () => {
+  it("runs no job, trusted non-code aggregates included, for fork pull requests", async () => {
     for (
       const path of [
         ".github/workflows/cicd.yml",
@@ -389,12 +391,14 @@ describe("repository hardening", () => {
           path === ".github/workflows/cicd.yml" &&
           TRUSTED_AGGREGATE_JOBS.has(jobName)
         ) {
+          // The aggregate inspects skipped dependencies everywhere it runs and
+          // skips with them on a fork pull request; the merge queue gates fork code.
           assertEquals(
             jobIf.trim(),
             jobName === "quality-gate-merge"
-              ? "if: ${{ always() && github.event_name != 'push' }}"
-              : "if: ${{ always() }}",
-            `expected trusted aggregate ${jobName} to run and inspect skipped dependencies`,
+              ? `if: \${{ always() && github.event_name != 'push' && (${WORKFLOW_PR_GUARD}) }}`
+              : `if: \${{ always() && (${WORKFLOW_PR_GUARD}) }}`,
+            `expected trusted aggregate ${jobName} to inspect skipped dependencies and skip on fork pull requests`,
           );
           assertEquals(
             block.includes("actions/checkout@"),
@@ -415,8 +419,30 @@ describe("repository hardening", () => {
           continue;
         }
 
+        if (path === ".github/workflows/cicd.yml" && jobName === "ci-fork-pull-request") {
+          // The one job that starts on a fork pull request. A skipped matrix
+          // reports under its unexpanded name, so this job posts the required
+          // `ci (<check>)` contexts there. It must never touch repository code.
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}",
+          );
+          assert(/\n {4}permissions: \{\}\n/.test(block), "expected no token permissions");
+          assertEquals(block.includes("uses:"), false, "expected no checkout and no action");
+          assertEquals(block.includes("secrets."), false, "expected no secret");
+          assertEquals(block.match(/^ {8}run:/gm)?.length, 1, "expected a single run step");
+          assert(
+            /\n {8}run: echo "::notice::\$CHECK [^"$`\\]*"\n/.test(`${block}\n`),
+            "expected the only step to print a fixed notice",
+          );
+          continue;
+        }
+
         if (path === ".github/workflows/cicd.yml" && jobName.startsWith("cancel-after-")) {
-          assertEquals(jobIf.trim(), "if: ${{ failure() && github.event_name == 'merge_group' }}");
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+          );
           assertEquals(block.includes("actions/checkout@"), false);
           assertEquals(block.includes("run:"), false);
           assert(
@@ -431,7 +457,11 @@ describe("repository hardening", () => {
           assertEquals(cancellation.includes("pull_request:"), false);
           assertEquals(cancellation.includes("actions/checkout@"), false);
           assertEquals(cancellation.includes("uses:"), false);
-          assert(cancellation.includes("if: ${{ github.event_name == 'merge_group' }}"));
+          assertEquals(
+            jobBlock(cancellation, "cancel").split("\n").find((line) => /^ {4}if:/.test(line))
+              ?.trim(),
+            "if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
+          );
           assert(
             cancellation.includes(
               'run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"',

@@ -1,8 +1,10 @@
+import { describeAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { isKnowledgeEnabled } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { DiscoveryResult } from "#veryfront/discovery/types.ts";
 import { replaceDiscoveredProjectPrimitives } from "#veryfront/discovery/registry-replacement.ts";
 import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
+import { isNormalizedAgentEntrypointPath } from "#veryfront/discovery/agent-entrypoint-path.ts";
 import { clearTranspileCache } from "#veryfront/discovery/transpiler.ts";
 import { getConfig, type VeryfrontConfig } from "#veryfront/config";
 import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-registry-manager.ts";
@@ -36,14 +38,16 @@ import { CONFIG_INVALID } from "#veryfront/errors";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { copyActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
+const objectFreeze = Object.freeze;
 const objectEntries = Object.entries;
 const arraySort = Array.prototype.sort;
 const apply = Reflect.apply;
 const mapGet = Map.prototype.get;
 
-const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "search_knowledge";
+const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "veryfront__search_knowledge";
 
 function shouldProjectPositiveToolName(
   name: string,
@@ -117,6 +121,8 @@ export type ProjectAgentRuntimeAgentIdCandidates = {
 /** Input payload for discover project agent runtime. */
 export type DiscoverProjectAgentRuntimeInput = {
   projectDir: string;
+  /** Exact agent source selected by the trusted caller; never a fallback search. */
+  agentEntrypoint?: { path: string };
   adapter?: RuntimeAdapter;
   config?: VeryfrontConfig | null;
   fsAdapter?: FileSystemAdapter;
@@ -126,6 +132,11 @@ export type DiscoverProjectAgentRuntimeInput = {
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
   /** Explicit host-owned capability for a trusted local or dedicated runtime. */
   allowHostProjectCodeExecution?: boolean;
+  /**
+   * Whether to import the project's evals into `evals`. Defaults to true. A caller that never
+   * reads `evals` sets false: discovery imports each eval module and its test-only imports.
+   */
+  discoverEvals?: boolean;
 };
 
 /** Project discovery plus the normalized policy owned by that exact source. */
@@ -148,7 +159,10 @@ async function resolveAgentSystem(system: AgentConfig["system"]): Promise<AgentS
 function resolveAgentToolNames(
   tools: AgentConfig["tools"],
   knowledge: AgentConfig["knowledge"],
-): true | string[] | undefined {
+): boolean | string[] | undefined {
+  if (tools === false) {
+    return false;
+  }
   if (tools === true) {
     return true;
   }
@@ -250,6 +264,12 @@ export function getProjectAgentRuntimeInlineTools(
 export async function discoverProjectAgentRuntime(
   input: DiscoverProjectAgentRuntimeInput,
 ): Promise<ProjectAgentRuntimeDiscovery> {
+  const agentEntrypoint = input.agentEntrypoint === undefined
+    ? undefined
+    : objectFreeze({ path: input.agentEntrypoint.path });
+  if (agentEntrypoint && !isNormalizedAgentEntrypointPath(agentEntrypoint.path)) {
+    throw CONFIG_INVALID.create({ detail: "Expected a normalized agent source file" });
+  }
   return await runWithEffectiveSourceIntegrationPolicy(
     input.sourceIntegrationPolicy,
     async () => {
@@ -265,7 +285,9 @@ export async function discoverProjectAgentRuntime(
         fsAdapter: input.fsAdapter,
         verbose: input.verbose,
         allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
+        agentEntrypoint,
       });
+      if (input.discoverEvals === false) discoveryOptions.evalDirs = [];
 
       const currentSourcePolicy = normalizeSourceIntegrationPolicy(config.integrations);
       return await runWithEffectiveSourceIntegrationPolicy(
@@ -286,7 +308,8 @@ export async function discoverProjectAgentRuntime(
             });
             return discovery;
           });
-          return { ...discovery, sourceIntegrationPolicy };
+          // Preserve the exact discovery identity used for pre-override selector observations.
+          return Object.assign(discovery, { sourceIntegrationPolicy });
         },
       );
     },
@@ -326,6 +349,8 @@ export async function createRuntimeAgentDefinitionFromAgent(
     id: runtimeAgent.id,
     name: config.name ?? runtimeAgent.id,
     description: config.description ?? "",
+    ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.listed === undefined ? {} : { listed: config.listed }),
     ...(config.avatarUrl ?? config.avatar_url
       ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
       : {}),
@@ -342,15 +367,31 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(skills === undefined ? {} : { skills }),
     ...(toolNames === undefined ? {} : { tools: toolNames }),
     ...(config.toolLoading === undefined ? {} : { toolLoading: config.toolLoading }),
+    ...(config.bootstrapTools === undefined ? {} : { bootstrapTools: config.bootstrapTools }),
+    ...(config.optionalBootstrapTools === undefined
+      ? {}
+      : { optionalBootstrapTools: config.optionalBootstrapTools }),
+    ...(config.bootstrapSkill === undefined ? {} : { bootstrapSkill: config.bootstrapSkill }),
     ...(config.toolResultContext === undefined
       ? {}
       : { toolResultContext: config.toolResultContext }),
     ...(config.knowledge === undefined ? {} : { knowledge: config.knowledge }),
+    ...(config.knowledgeSearchFirst === undefined
+      ? {}
+      : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
+    ...(config.toolApproval === undefined
+      ? {}
+      : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(config.actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
   };
 }
+
+export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";
 
 /** Return project agent runtime agent ID candidates. */
 export function getProjectAgentRuntimeAgentIdCandidates(

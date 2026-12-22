@@ -90,7 +90,11 @@ function serializeJavaScriptString(value: string): string {
   );
 }
 
-function scopedCssModuleProxyExpression(moduleKey: string): string {
+/**
+ * A JavaScript expression for a CSS module's class map: any class name maps
+ * to its scoped name for `moduleKey`.
+ */
+export function scopedCssModuleProxyExpression(moduleKey: string): string {
   const scope = getCssModuleScope(moduleKey);
   const base = serializeJavaScriptString(`${scope.base}_`);
   const hash = serializeJavaScriptString(`__${scope.hash}`);
@@ -1766,7 +1770,7 @@ function generateCSSReExportStub(
   const clause = stripImportClauseComments(trimmed.slice("export".length, fromIndex)).trim();
 
   // Namespace re-export: export * as styles from "./X.module.css"
-  const nsMatch = clause.match(/^\*\s*as\s+(.+)$/);
+  const nsMatch = clause.match(/^\*\s*as\s+(\S.*)$/);
   const namespaceExportName = parseExportNameToken(nsMatch?.[1]);
   if (namespaceExportName !== undefined) {
     return `${

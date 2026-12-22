@@ -1,7 +1,8 @@
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
-import { cliLogger, exitProcess } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
+import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { runTriggerTarget } from "veryfront/trigger";
@@ -102,6 +103,8 @@ function formatWebhook(webhook: WebhookDefinition): string {
 }
 
 async function handleWebhookList(projectDir: string): Promise<void> {
+  // Listing reads local definitions only and makes no Cloud request, so an
+  // expired login must not stop it. Runs keep the check.
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
     const result = await discoverWebhooks({
       projectDir,
@@ -115,10 +118,13 @@ async function handleWebhookList(projectDir: string): Promise<void> {
       errors: result.errors,
       formatItem: formatWebhook,
     });
-  });
+  }, { checkLinkedLogin: false });
 }
 
 export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
+  // A local command: trust the shell-exported Veryfront API origin, such as a
+  // staging API that resolves to a private address, before project code loads.
+  trustOperatorConfiguredVeryfrontApiOrigins();
   const opts: WebhookArgs = parseArgsOrThrow(parseWebhookArgs, "webhook", args);
   const projectDir = opts.projectDir ?? Deno.cwd();
 
@@ -141,6 +147,8 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
 
   const payload = await readJsonFile(opts.payload, "--payload JSON file");
 
+  // A payload the filter does not match is a local no-op, so the linked-login
+  // check waits until the webhook will actually run its target.
   await withProjectSourceContext(projectDir, async (context) => {
     const { adapter, config, configCacheKey, projectId } = context;
     const result = await discoverWebhooks({
@@ -164,6 +172,7 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
       await outputFilteredWebhook(webhook);
       return;
     }
+    await context.assertLinkedLogin();
 
     const run = await runTriggerTarget({
       projectDir,
@@ -184,7 +193,7 @@ export async function handleWebhookCommand(args: ParsedArgs): Promise<void> {
       output: run.output,
       durationMs: run.durationMs,
     });
-  });
+  }, { checkLinkedLogin: false });
 
-  exitProcess(0);
+  return exitProcessAfterOutput(0);
 }

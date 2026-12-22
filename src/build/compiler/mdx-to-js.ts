@@ -1,3 +1,4 @@
+import { IMPORT_TRIVIA } from "../../modules/loader-shared/import-syntax.mjs";
 import { bundlerLogger as logger } from "#veryfront/utils";
 import * as esbuild from "veryfront/extensions/bundler";
 import { extract } from "#std/front-matter/yaml.ts";
@@ -5,6 +6,7 @@ import { resolve as resolveContract } from "#veryfront/extensions/contracts.ts";
 import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createError, toError } from "#veryfront/errors";
+import { frontmatterExportStatement } from "./mdx-compiler/frontmatter-export.ts";
 
 export interface MDXFrontmatter {
   title?: string;
@@ -73,7 +75,11 @@ export async function compileMDXToJS(
 ): Promise<{ code: string; frontmatter: MDXFrontmatter }> {
   const { frontmatter, content } = await extractFrontmatter(mdxContent);
 
-  const importRegex = /import\s+(\w+)\s+from\s+['"]([^'"]+)['"]/g;
+  const importRegex = new RegExp(
+    String
+      .raw`\bimport(?![\p{ID_Continue}$])${IMPORT_TRIVIA}([A-Za-z_$][\w$]*)${IMPORT_TRIVIA}from${IMPORT_TRIVIA}['"]([^'"\r\n]+)['"];?`,
+    "gu",
+  );
   const imports: Array<{ name: string; path: string }> = [];
 
   for (let match: RegExpExecArray | null; (match = importRegex.exec(content)) !== null;) {
@@ -82,15 +88,19 @@ export async function compileMDXToJS(
     if (name && path) imports.push({ name, path });
   }
 
-  const contentWithoutImports = content.replace(/import\s+.*?from\s+['"].*?['"];?\s*/g, "");
+  // Only remove declarations whose bindings were collected above. Other
+  // imports must reach the MDX processor so it can retain their bindings.
+  const contentWithoutImports = content.replace(importRegex, "");
 
   const processor = resolveContract<ContentProcessor>("ContentProcessor");
   const compiled = await processor.compileMdx({
     projectDir: options.projectDir,
     content: contentWithoutImports,
+    frontmatter,
     filePath: mdxPath,
     mode: options.mode,
     target: "server",
+    localDefaultExport: true,
   });
 
   const componentStubs = imports
@@ -103,9 +113,15 @@ export async function compileMDXToJS(
     })
     .join("\n");
 
-  const compiledBody = compiled.compiledCode
-    .replace(/export\s+{\s*\w+\s+as\s+default\s*}/g, "")
-    .replace(/export\s+default\s+/g, "");
+  // The processor binds the component locally when it supports that, so the
+  // compiled code, including string literals such as the frontmatter, is
+  // kept as it is. Other processors fall back to removing the export by text.
+  const contentComponent = compiled.localDefaultExport ?? "MDXContent";
+  const compiledBody = compiled.localDefaultExport !== undefined
+    ? compiled.compiledCode
+    : compiled.compiledCode
+      .replace(/export\s+{\s*\w+\s+as\s+default\s*}/g, "")
+      .replace(/export\s+default\s+/g, "");
 
   const runtimeComponentBindings = imports
     .map((imp) => {
@@ -114,19 +130,21 @@ export async function compileMDXToJS(
     })
     .join("\n  ");
 
+  const frontmatterExport = frontmatterExportStatement(compiled.frontmatterBinding, frontmatter);
+
   const componentList = imports.length ? `${imports.map((imp) => imp.name).join(", ")}, ` : "";
 
   const moduleCode = `
 // Generated from ${mdxPath}
 import * as React from "react";
 
-export const frontmatter = ${JSON.stringify(frontmatter, null, 2)};
+${frontmatterExport}
 ${componentStubs}
 ${compiledBody}
 export default function MDXPage({ components = {} }) {
   ${runtimeComponentBindings}
   
-  return React.createElement(MDXContent, { components: { ${componentList}...components } });
+  return React.createElement(${contentComponent}, { components: { ${componentList}...components } });
 
 }
 `;

@@ -64,7 +64,264 @@ async function runNoBrandEval(script: string): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(output.stdout));
 }
 
+const CLAUDE_5_MODEL_IDS = [
+  "claude-sonnet-5",
+  "claude-sonnet-5-5",
+  "claude-opus-5",
+  "claude-opus-5-5",
+  "claude-haiku-5-5",
+  "claude-fable-5",
+  "claude-fable-5-1",
+  "claude-fable-5-2",
+];
+
 describe("ext-llm-anthropic/anthropic-request-builder", () => {
+  it("maps the neutral tool choices and drops a forced one while thinking", () => {
+    const build = (toolChoice: unknown, reasoning?: { enabled: boolean; effort: "high" }) => {
+      const warnings = createWarningCollector();
+      const body = buildAnthropicMessagesRequest(
+        "claude-sonnet-4-5",
+        "anthropic",
+        {
+          prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+          tools: [{
+            type: "function" as const,
+            name: "veryfront__search_knowledge",
+            description: "Search knowledge",
+            inputSchema: { jsonSchema: { type: "object", properties: {} } },
+          }],
+          toolChoice,
+          ...(reasoning ? { reasoning } : {}),
+        },
+        false,
+        warnings,
+      );
+      return { toolChoice: body.tool_choice, warnings: warnings.drain() };
+    };
+
+    assertEquals(build({ type: "tool", toolName: "veryfront__search_knowledge" }).toolChoice, {
+      type: "tool",
+      name: "veryfront__search_knowledge",
+    });
+    assertEquals(build("required").toolChoice, { type: "any" });
+    assertEquals(build({ type: "tool", name: "native" }).toolChoice, {
+      type: "tool",
+      name: "native",
+    });
+    const thinking = build(
+      { type: "tool", toolName: "veryfront__search_knowledge" },
+      { enabled: true, effort: "high" },
+    );
+    assertEquals(thinking.toolChoice, undefined);
+    assertEquals(thinking.warnings.map((warning) => warning.setting), ["toolChoice"]);
+  });
+
+  for (const url of ["data:application/pdf;base64,JVBERi0=", "https://example.test/report.pdf"]) {
+    it(`preserves PDF documents from ${url.startsWith("data:") ? "bytes" : "URLs"}`, () => {
+      const body = buildAnthropicMessagesRequest(
+        "claude-sonnet-4-5",
+        "anthropic",
+        {
+          prompt: [{
+            role: "user",
+            content: [{ type: "file", url, mediaType: "application/pdf", filename: "report.pdf" }],
+          }],
+        },
+        false,
+        createWarningCollector(),
+      );
+      assertEquals(body.messages, [{
+        role: "user",
+        content: [{
+          type: "document",
+          source: url.startsWith("data:")
+            ? { type: "base64", media_type: "application/pdf", data: "JVBERi0=" }
+            : { type: "url", url },
+        }],
+      }]);
+    });
+  }
+  it("maps inline image bytes to a base64 image source", () => {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-5",
+      "anthropic",
+      {
+        prompt: [{
+          role: "user",
+          content: [{ type: "file", url: "data:image/png;base64,AQ==", mediaType: "image/png" }],
+        }],
+      },
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(body.messages, [{
+      role: "user",
+      content: [{
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: "AQ==" },
+      }],
+    }]);
+  });
+  it("sends a remote image URL as a url source", () => {
+    const url = "https://example.test/photo.png";
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-5",
+      "anthropic",
+      { prompt: [{ role: "user", content: [{ type: "image", url, mediaType: "image/png" }] }] },
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(body.messages, [{
+      role: "user",
+      content: [{ type: "image", source: { type: "url", url } }],
+    }]);
+  });
+  it("sends an image/jpg inline image as image/jpeg", () => {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-5",
+      "anthropic",
+      {
+        prompt: [{
+          role: "user",
+          content: [{ type: "file", url: "data:image/jpeg;base64,/9j/", mediaType: "image/jpg" }],
+        }],
+      },
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(body.messages, [{
+      role: "user",
+      content: [{
+        type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: "/9j/" },
+      }],
+    }]);
+  });
+  it("matches inline data MIME types case-insensitively", () => {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-5",
+      "anthropic",
+      {
+        prompt: [{
+          role: "user",
+          content: [{
+            type: "file",
+            url: "data:application/PDF;base64,JVBERi0=",
+            mediaType: "application/pdf",
+          }],
+        }],
+      },
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(body.messages, [{
+      role: "user",
+      content: [{
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" },
+      }],
+    }]);
+  });
+  for (
+    const [label, url] of [
+      ["malformed", "data:application/pdf;base64,not-base64"],
+      ["mismatched", "data:image/png;base64,AQ=="],
+    ] as const
+  ) {
+    it(`rejects ${label} inline PDF data`, () => {
+      assertThrows(
+        () =>
+          buildAnthropicMessagesRequest(
+            "claude-sonnet-4-5",
+            "anthropic",
+            {
+              prompt: [{
+                role: "user",
+                content: [{ type: "file", url, mediaType: "application/pdf" }],
+              }],
+            },
+            false,
+            createWarningCollector(),
+          ),
+        TypeError,
+        "matching MIME",
+      );
+    });
+  }
+  for (
+    const url of [
+      "/path/to/photo.png",
+      "file:///path/to/photo.png",
+      "ftp://example.test/photo.png",
+    ]
+  ) {
+    it(`rejects an image URL that is not remote or inline: ${url}`, () => {
+      assertThrows(
+        () =>
+          buildAnthropicMessagesRequest(
+            "claude-sonnet-4-5",
+            "anthropic",
+            {
+              prompt: [{ role: "user", content: [{ type: "image", url, mediaType: "image/png" }] }],
+            },
+            false,
+            createWarningCollector(),
+          ),
+        TypeError,
+        "Anthropic does not support file input (image/png). Send an https URL or inline data",
+      );
+    });
+  }
+
+  it("rejects a PDF whose URL is a local path instead of sending it", () => {
+    assertThrows(
+      () =>
+        buildAnthropicMessagesRequest(
+          "claude-sonnet-4-5",
+          "anthropic",
+          {
+            prompt: [{
+              role: "user",
+              content: [{
+                type: "file",
+                url: "/home/user/report.pdf",
+                mediaType: "application/pdf",
+              }],
+            }],
+          },
+          false,
+          createWarningCollector(),
+        ),
+      TypeError,
+      "Anthropic does not support file input (application/pdf). Send an https URL or inline data",
+    );
+  });
+
+  it("rejects unsupported document types", () => {
+    assertThrows(
+      () =>
+        buildAnthropicMessagesRequest(
+          "claude-sonnet-4-5",
+          "anthropic",
+          {
+            prompt: [{
+              role: "user",
+              content: [{
+                type: "file",
+                url: "data:application/zip;base64,AQ==",
+                mediaType: "application/zip",
+                filename: "notes.zip",
+              }],
+            }],
+          },
+          false,
+          createWarningCollector(),
+        ),
+      TypeError,
+      'Anthropic does not support file input "notes.zip" (application/zip)',
+    );
+  });
+
   it("keeps a cached static system block separate from the uncached dynamic tail", () => {
     const body = buildAnthropicMessagesRequest(
       "claude-sonnet-4-5-20250929",
@@ -2989,7 +3246,7 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
   });
 
   it("replays checkpoint-shaped signed thinking blocks byte-exact on the resume turn", () => {
-    // Shape delivered by a provider replay checkpoint (veryfront-issue-inbox#522):
+    // Shape delivered by a provider replay checkpoint:
     // on Opus 4.7+/Sonnet 5/Fable 5 the thinking text comes back empty and the
     // signature is the only carrier, so the rebuilt turn must echo the raw
     // blocks unchanged beside the tool_use they accompanied.
@@ -4560,6 +4817,41 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
     }]);
   });
 
+  it("gives Claude 5 models their documented 128K output limit", () => {
+    // https://platform.claude.com/docs/en/about-claude/models/overview: max output 128K tokens.
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Write a long reply." }] },
+    ];
+    for (const modelId of CLAUDE_5_MODEL_IDS) {
+      for (const maxOutputTokens of [undefined, 200_000]) {
+        const body = buildAnthropicMessagesRequest(
+          modelId,
+          "anthropic",
+          { prompt, maxOutputTokens },
+          false,
+          createWarningCollector(),
+        );
+        assertEquals(body.max_tokens, 128_000, modelId);
+      }
+    }
+  });
+
+  it("defaults an unlisted Claude id to 32K output and passes a larger request through", () => {
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Write a long reply." }] },
+    ];
+    const build = (maxOutputTokens?: number) =>
+      buildAnthropicMessagesRequest(
+        "claude-opus-6",
+        "anthropic",
+        { prompt, maxOutputTokens },
+        false,
+        createWarningCollector(),
+      ).max_tokens;
+    assertEquals(build(), 32_000);
+    assertEquals(build(100_000), 100_000);
+  });
+
   it("treats provider-option thinking as enabled while shaping sampling settings", () => {
     const prompt: RuntimePromptMessage[] = [
       { role: "user", content: [{ type: "text", text: "Think carefully." }] },
@@ -4689,6 +4981,272 @@ describe("ext-llm-anthropic/anthropic-request-builder", () => {
     );
 
     assertEquals(body.thinking, { type: "enabled", budget_tokens: 4096 });
+  });
+
+  it("keeps the active skill round when it compacts completed historical tool rounds", () => {
+    const round = (toolCallId: string, instructions: string): RuntimePromptMessage[] => [
+      {
+        role: "assistant",
+        content: [{
+          type: "tool-call",
+          toolCallId,
+          toolName: "veryfront__load_skill",
+          input: { skillId: "plan" },
+        }],
+      },
+      {
+        role: "tool",
+        content: [{
+          type: "tool-result",
+          toolCallId,
+          toolName: "veryfront__load_skill",
+          output: { type: "json", value: { skillId: "plan", instructions } },
+        }],
+      },
+    ];
+    const prompt: RuntimePromptMessage[] = [
+      { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+      ...round("old", "OLD_SKILL"),
+      ...round("active", "ACTIVE_SKILL"),
+      ...round("repeat", 'Skill "plan" is already loaded in this turn.'),
+      { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+      { role: "user", content: [{ type: "text", text: "Continue." }] },
+    ];
+
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      { prompt },
+      false,
+      createWarningCollector(),
+    );
+
+    const serialized = JSON.stringify(body.messages);
+    assertEquals(serialized.includes("ACTIVE_SKILL"), true);
+    assertEquals(serialized.includes("OLD_SKILL"), false);
+    assertEquals(
+      body.messages.flatMap(({ content }: { content: Array<Record<string, unknown>> }) =>
+        content.flatMap((block) =>
+          block.type === "tool_use"
+            ? [`use:${block.id}`]
+            : block.type === "tool_result"
+            ? [`result:${block.tool_use_id}`]
+            : []
+        )
+      ),
+      ["use:active", "result:active"],
+    );
+  });
+
+  const skillCallPart = {
+    type: "tool-call" as const,
+    toolCallId: "active",
+    toolName: "load_skill",
+    input: { skillId: "plan" },
+  };
+  const largeCallPart = {
+    type: "tool-call" as const,
+    toolCallId: "large",
+    toolName: "read_file",
+    input: {},
+  };
+  const skillResultPart = {
+    type: "tool-result" as const,
+    toolCallId: "active",
+    toolName: "load_skill",
+    output: { type: "json" as const, value: { skillId: "plan", instructions: "ACTIVE" } },
+  };
+  const largeResultPart = {
+    type: "tool-result" as const,
+    toolCallId: "large",
+    toolName: "read_file",
+    output: { type: "json" as const, value: "LARGE ".repeat(50_000) },
+  };
+  const skillPairMessages = [
+    { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+    {
+      role: "assistant",
+      content: [
+        { type: "text", text: "Loading." },
+        { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+      ],
+    },
+    {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        tool_use_id: "active",
+        content: '{"skillId":"plan","instructions":"ACTIVE"}',
+      }],
+    },
+    { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+    { role: "user", content: [{ type: "text", text: "Continue." }] },
+  ];
+  function sentSkillRound(
+    round: RuntimePromptMessage,
+    between: RuntimePromptMessage[],
+  ): unknown {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      {
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+          round,
+          ...between,
+          { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+          { role: "user", content: [{ type: "text", text: "Continue." }] },
+        ],
+      },
+      false,
+      createWarningCollector(),
+    );
+    return JSON.parse(JSON.stringify(body.messages));
+  }
+  const parallelRound: RuntimePromptMessage = {
+    role: "assistant",
+    content: [{ type: "text", text: "Loading." }, largeCallPart, skillCallPart],
+  };
+
+  it("keeps only the active skill pair from a historical parallel round", () => {
+    for (
+      const between of [
+        [{ role: "tool" as const, content: [largeResultPart, skillResultPart] }],
+        [
+          { role: "tool" as const, content: [largeResultPart] },
+          { role: "tool" as const, content: [skillResultPart] },
+        ],
+        // The parallel call has no result.
+        [{ role: "tool" as const, content: [skillResultPart] }],
+      ]
+    ) {
+      assertEquals(sentSkillRound(parallelRound, between), skillPairMessages);
+    }
+  });
+
+  it("keeps only the active skill pair when it has no parallel call", () => {
+    assertEquals(
+      sentSkillRound(
+        { role: "assistant", content: [{ type: "text", text: "Loading." }, skillCallPart] },
+        [{ role: "tool", content: [skillResultPart] }],
+      ),
+      skillPairMessages,
+    );
+  });
+
+  it("sends no skill call when its result is missing or not next to it", () => {
+    const withoutTools = skillPairMessages.filter((_, index) => index !== 2).map((message) => ({
+      ...message,
+      content: message.content.filter((block) => block.type === "text"),
+    }));
+    assertEquals(
+      sentSkillRound(parallelRound, [{ role: "tool", content: [largeResultPart] }]),
+      withoutTools,
+    );
+    const separated = JSON.stringify(sentSkillRound(parallelRound, [
+      { role: "assistant", content: [{ type: "text", text: "Waiting." }] },
+      { role: "tool", content: [skillResultPart] },
+    ]));
+    assertEquals(separated.includes("tool_use"), false);
+    assertEquals(separated.includes("tool_result"), false);
+  });
+
+  it("drops thinking and server tools beside a partial skill round", () => {
+    const largeUse = { type: "tool_use", id: "large", name: "read_file", input: {} };
+    const serverUse = {
+      type: "server_tool_use",
+      id: "server_search",
+      name: "web_search",
+      input: { query: "plan" },
+    };
+    for (
+      const { parallel, siblings } of [
+        { parallel: [largeCallPart], siblings: [largeUse] },
+        { parallel: [], siblings: [serverUse] },
+        // The raw message has a call that the canonical history no longer has.
+        { parallel: [], siblings: [largeUse] },
+      ]
+    ) {
+      assertEquals(
+        sentSkillRound({
+          role: "assistant",
+          content: [{ type: "text", text: "Loading." }, ...parallel, skillCallPart],
+          providerMetadata: {
+            anthropic: {
+              rawAssistantMessages: [[
+                { type: "thinking", thinking: "Load it.", signature: "signed" },
+                { type: "text", text: "Loading." },
+                ...siblings,
+                { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+              ]],
+            },
+          },
+        }, [{ role: "tool", content: [largeResultPart, skillResultPart] }]),
+        skillPairMessages,
+      );
+    }
+  });
+
+  it("replays thinking with the active skill round and its result", () => {
+    const body = buildAnthropicMessagesRequest(
+      "claude-sonnet-4-6",
+      "anthropic",
+      {
+        prompt: [
+          { role: "user", content: [{ type: "text", text: "Load the plan." }] },
+          {
+            role: "assistant",
+            content: [{
+              type: "tool-call",
+              toolCallId: "active",
+              toolName: "load_skill",
+              input: { skillId: "plan" },
+            }],
+            providerMetadata: {
+              anthropic: {
+                rawAssistantMessages: [[
+                  { type: "thinking", thinking: "Load it.", signature: "signed" },
+                  {
+                    type: "tool_use",
+                    id: "active",
+                    name: "load_skill",
+                    input: { skillId: "plan" },
+                  },
+                ]],
+              },
+            },
+          },
+          {
+            role: "tool",
+            content: [{
+              type: "tool-result",
+              toolCallId: "active",
+              toolName: "load_skill",
+              output: { type: "json", value: { skillId: "plan", instructions: "ACTIVE" } },
+            }],
+          },
+          { role: "assistant", content: [{ type: "text", text: "Loaded." }] },
+          { role: "user", content: [{ type: "text", text: "Continue." }] },
+        ],
+      },
+      false,
+      createWarningCollector(),
+    );
+
+    assertEquals(JSON.parse(JSON.stringify(body.messages)).slice(1, 3), [{
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Load it.", signature: "signed" },
+        { type: "tool_use", id: "active", name: "load_skill", input: { skillId: "plan" } },
+      ],
+    }, {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        tool_use_id: "active",
+        content: '{"skillId":"plan","instructions":"ACTIVE"}',
+      }],
+    }]);
   });
 
   it("compacts completed historical tool rounds before replaying later user turns", () => {

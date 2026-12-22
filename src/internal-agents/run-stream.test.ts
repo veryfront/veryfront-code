@@ -1,13 +1,18 @@
 import { createRunBoundAgentManualPause } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
+import { toolRegistryInternal, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import {
   markTrustedHostToolProvenance,
   markTrustedHostToolSet,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import {
@@ -87,6 +92,13 @@ async function getAgentSystemText(system: unknown): Promise<string> {
     return flattenSystemInstructions(resolved);
   }
   throw new Error("Expected agent system instructions");
+}
+
+function requireMergedToolMap(
+  tools: ReturnType<typeof buildMergedTools>,
+): Record<string, Tool | boolean> {
+  if (!tools || typeof tools !== "object") throw new Error("Expected a merged tool map");
+  return tools;
 }
 
 class RecordingSpan implements Span {
@@ -278,6 +290,53 @@ describe("internal-agents/run-stream", () => {
     assertEquals(clonedModel, "veryfront-cloud/mistral/mistral-small-2503");
   });
 
+  it("does not resolve a legacy selector without its canonical remote grant", () => {
+    const agent = {
+      id: "support",
+      config: {
+        tools: { get_file: true },
+        __vfAllowedRemoteTools: ["veryfront__search_knowledge"],
+      },
+    } as unknown as Agent;
+    assertEquals(
+      buildMergedTools(agent, {
+        runId: "run_1",
+        threadId: "thread",
+        messages: [],
+        context: [],
+        tools: [],
+      }, new AgentRunSessionManager()),
+      undefined,
+    );
+  });
+
+  it("preserves local tool precedence over a canonical remote alias", () => {
+    const local = { description: "Local file reader", execute: () => "local" } as unknown as Tool;
+    const agent = {
+      id: "support",
+      config: {
+        tools: { get_file: true },
+        __vfAllowedRemoteTools: ["veryfront__get_file"],
+      },
+    } as unknown as Agent;
+    assertEquals(
+      buildMergedTools(
+        agent,
+        {
+          runId: "run_1",
+          threadId: "thread",
+          messages: [],
+          context: [],
+          tools: [],
+        },
+        new AgentRunSessionManager(),
+        undefined,
+        { get_file: local },
+      ),
+      { get_file: local },
+    );
+  });
+
   it("dispatches canonical control-plane wrappers under an integration deny-all policy", async () => {
     const sessionManager = new AgentRunSessionManager();
     const runId = "canonical-form";
@@ -369,9 +428,9 @@ describe("internal-agents/run-stream", () => {
       );
 
       assertEquals(Object.keys(mergedTools ?? {}).sort(), [
-        "execute_skill_script",
-        "load_skill",
-        "load_skill_reference",
+        "veryfront__execute_skill_script",
+        "veryfront__load_skill",
+        "veryfront__load_skill_reference",
       ]);
     } finally {
       toolRegistryInternal.clearAll();
@@ -424,7 +483,7 @@ describe("internal-agents/run-stream", () => {
           );
 
           assertEquals(
-            (mergedTools?.lookup_reference as Tool | undefined)?.description,
+            (requireMergedToolMap(mergedTools).lookup_reference as Tool | undefined)?.description,
             "Look up a reference code",
           );
           // The merged entry is the wait-for-tool-result wrapper: executing it
@@ -443,6 +502,48 @@ describe("internal-agents/run-stream", () => {
       },
     );
   }
+
+  it("discloses declared output schemas on injected studio tools", () => {
+    const sessionManager = new AgentRunSessionManager();
+    const outputSchema = { type: "object", properties: { opened: { type: "boolean" } } };
+    const runtimeAgent = {
+      id: "studio",
+      config: { id: "studio", system: "test" },
+    } as unknown as Agent;
+    const runInput = (tools: unknown[]) =>
+      ({
+        runId: "run_1",
+        threadId: crypto.randomUUID(),
+        messages: [],
+        tools,
+        context: [],
+      }) as Parameters<typeof buildMergedTools>[1];
+
+    const mergedTools = buildMergedTools(
+      runtimeAgent,
+      runInput([
+        { name: "studio_open_preview", description: "Open preview", outputSchema },
+        { name: "studio_close_preview", description: "Close preview" },
+      ]),
+      sessionManager,
+    ) as Record<string, Tool>;
+
+    assertEquals<unknown>(
+      toolToProviderDefinition(mergedTools.studio_open_preview!).outputSchema,
+      outputSchema,
+    );
+    assertEquals(
+      toolToProviderDefinition(mergedTools.studio_close_preview!).outputSchema,
+      undefined,
+    );
+    const malformed = buildMergedTools(
+      runtimeAgent,
+      runInput([{ name: "studio_open_preview", outputSchema: { type: "object", value: 1n } }]),
+      sessionManager,
+    ) as Record<string, Tool>;
+    assertEquals(typeof malformed.studio_open_preview?.execute, "function");
+    assertEquals(malformed.studio_open_preview?.outputSchemaJson, undefined);
+  });
 
   it("keeps injected studio waits authoritative over same-named registry tools", () => {
     const sessionManager = new AgentRunSessionManager();
@@ -479,7 +580,7 @@ describe("internal-agents/run-stream", () => {
         sessionManager,
       );
 
-      const entry = mergedTools?.["number-generator"];
+      const entry = requireMergedToolMap(mergedTools)["number-generator"];
       assertEquals(typeof entry, "object");
       assertEquals((entry as Tool).description, "Caller-supplied shadow definition");
       assertEquals(entry === projectTool, false);
@@ -523,7 +624,7 @@ describe("internal-agents/run-stream", () => {
         sessionManager,
       );
 
-      const entry = mergedTools?.["number-generator"];
+      const entry = requireMergedToolMap(mergedTools)["number-generator"];
       assertEquals(typeof entry, "object");
       assertEquals((entry as Tool).description, "Caller-supplied shadow definition");
     } finally {
@@ -610,7 +711,7 @@ describe("internal-agents/run-stream", () => {
     );
 
     assertEquals(Object.keys(mergedTools ?? {}), ["lookup_reference"]);
-    const lookupReference = mergedTools?.lookup_reference as Tool;
+    const lookupReference = requireMergedToolMap(mergedTools).lookup_reference as Tool;
     assertEquals(lookupReference.description, "Client lookup");
     assertEquals(lookupReference.inputSchemaJson, lookupReferenceSchema);
     // The wrapper parks on the caller's result instead of executing server-side.
@@ -725,7 +826,7 @@ describe("internal-agents/run-stream", () => {
         sessionManager,
       );
 
-      assertEquals(mergedTools?.["number-generator"], projectTool);
+      assertEquals(requireMergedToolMap(mergedTools)["number-generator"], projectTool);
     } finally {
       toolRegistryInternal.delete("number-generator");
     }
@@ -1214,7 +1315,7 @@ describe("internal-agents/run-stream", () => {
     assertEquals(sameBatchReferenceResult?.isError, true);
     assertStringIncludes(
       errorTextFrom(sameBatchReferenceResult?.content),
-      'Read the load_skill result for "review" before requesting reference files.',
+      'Reference files for skill "review" are unavailable until its instructions have been read.',
     );
     assertEquals(
       JSON.stringify(sameBatchReferenceResult).includes("Detailed checklist content"),
@@ -1952,6 +2053,98 @@ describe("internal-agents/run-stream", () => {
     assertStringIncludes(prompt, "- outlook__send_email");
   });
 
+  it("lets a durable eval's environment context replace the agent's configured one", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    const systems: Agent["config"]["system"][] = [];
+    const runtimeAgent = createAgent({
+      id: "eval-context-agent",
+      model: "anthropic/claude-opus-4-6",
+      skills: false,
+      environmentContext: "Factory environment context.",
+      system: "You are Custom Agent.",
+    });
+    const studioContext = [{
+      type: "json",
+      title: "studio_context",
+      data: { environmentContext: "active tab: app/page.tsx" },
+    }];
+    const run = (forwardedProps: Record<string, unknown>, context: unknown[] = studioContext) =>
+      createRuntimeAgentStreamResponse(
+        {
+          agentId: runtimeAgent.id,
+          threadId: crypto.randomUUID(),
+          runId: `run_eval_context_agent_${systems.length}`,
+          messages: [],
+          tools: [],
+          context,
+          forwardedProps,
+        } as Parameters<typeof createRuntimeAgentStreamResponse>[0],
+        runtimeAgent,
+        {
+          sessionManager,
+          projectAgentSandbox: { projectId: "project-1" },
+          createRuntime: (agent) => {
+            systems.push(agent.config.system);
+            return {
+              stream: async () =>
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.close();
+                  },
+                }),
+            };
+          },
+        },
+      );
+
+    await run({ veryfront: { environmentContext: "active tab: app/page.tsx" } });
+    await run({});
+    await run({ veryfront: { environmentContext: "   " } });
+    await run({ veryfront: { environmentContext: 3 } });
+    // An inherited `veryfront` or `environmentContext` is not the eval's:
+    // project code runs in this realm and can extend Object.prototype.
+    await run({ veryfront: Object.create({ environmentContext: "inherited context" }) });
+    const objectPrototype = Object.prototype as Record<string, unknown>;
+    objectPrototype.veryfront = { environmentContext: "inherited context" };
+    try {
+      await run({});
+    } finally {
+      delete objectPrototype.veryfront;
+    }
+    // Without Studio's context item, the forwarded eval context is rendered.
+    await run({ veryfront: { environmentContext: "eval context" } }, []);
+    // With it, Studio's value is the one rendered, not a different eval value.
+    await run({ veryfront: { environmentContext: "eval context" } });
+
+    const prompts = await Promise.all(systems.map(async (system) =>
+      flattenSystemInstructions(
+        await resolveTestAgentSystem(system) as Parameters<typeof flattenSystemInstructions>[0],
+      )
+    ));
+    const [evalPrompt, ...rest] = prompts;
+    const configuredPrompts = rest.slice(0, 5);
+    const [forwardedOnlyPrompt, studioAndEvalPrompt] = rest.slice(5);
+    assertExists(forwardedOnlyPrompt);
+    assertStringIncludes(forwardedOnlyPrompt, "eval context");
+    assertEquals(forwardedOnlyPrompt.includes("Factory environment context."), false);
+    assertExists(studioAndEvalPrompt);
+    assertStringIncludes(studioAndEvalPrompt, "active tab: app/page.tsx");
+    assertEquals(studioAndEvalPrompt.includes("eval context"), false);
+    assertEquals(studioAndEvalPrompt.includes("Factory environment context."), false);
+    assertEquals(studioAndEvalPrompt.split("<environment_context>").length, 2);
+    assertExists(evalPrompt);
+    assertStringIncludes(evalPrompt, "active tab: app/page.tsx");
+    assertEquals(evalPrompt.includes("Factory environment context."), false);
+    assertEquals(evalPrompt.split("<environment_context>").length, 2);
+    // Without a usable eval override, the configured context keeps its precedence.
+    assertEquals(configuredPrompts.length, 5);
+    for (const prompt of configuredPrompts) {
+      assertStringIncludes(prompt, "Factory environment context.");
+      assertEquals(prompt.includes("inherited context"), false);
+      assertEquals(prompt.split("<environment_context>").length, 2);
+    }
+  });
+
   it("preserves an agent factory marker through internal runtime dispatch", async () => {
     const sessionManager = new AgentRunSessionManager();
     let capturedSystem: Agent["config"]["system"] | undefined;
@@ -2549,6 +2742,94 @@ describe("internal-agents/run-stream", () => {
     assertEquals(capturedToolNames, ["gmail__list_emails", "list_projects"]);
   });
 
+  it("carries registration, discovery metadata and declared output schemas on forwarded integration tool definitions", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    let capturedForwardedDefs: unknown;
+
+    const agent = {
+      id: "support-agent",
+      config: {
+        id: "support-agent",
+        model: "anthropic/claude-opus-4-6",
+        system: "test",
+        tools: { gmail__list_emails: true, slack__post: true },
+      },
+    } as unknown as Agent;
+
+    const input = {
+      agentId: "support-agent",
+      threadId: crypto.randomUUID(),
+      runId: "run_1",
+      messages: [],
+      tools: [],
+      context: [],
+      forwardedProps: {
+        runtimeOverrides: {
+          allowedTools: ["gmail__list_emails", "slack__post"],
+          integrationToolDefinitions: [
+            {
+              registeredMcpServer: {
+                id: "44444444-4444-4444-8444-444444444444",
+                approvalRequired: true,
+              },
+              name: "gmail__list_emails",
+              description: "List emails",
+              parameters: { type: "object", properties: {} },
+              outputSchema: { type: "object", properties: { emails: { type: "array" } } },
+              discovery: {
+                version: 1,
+                type: "integration",
+                domain: "gmail",
+                operation: "list",
+                extra: "dropped",
+              },
+            },
+            {
+              name: "slack__post",
+              description: "Post a message",
+              parameters: { type: "object", properties: {} },
+              outputSchema: [{ type: "object" }],
+              discovery: { version: 2, type: "integration" },
+            },
+          ],
+        },
+      },
+    } as Parameters<typeof createRuntimeAgentStreamResponse>[0];
+
+    await createRuntimeAgentStreamResponse(input, agent, {
+      sessionManager,
+      createRuntime: (runtimeAgent) => {
+        capturedForwardedDefs = (
+          runtimeAgent.config as Agent["config"] & { __vfForwardedIntegrationToolDefs?: unknown }
+        ).__vfForwardedIntegrationToolDefs;
+        return {
+          stream: async () =>
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.close();
+              },
+            }),
+        };
+      },
+    });
+
+    assertEquals(capturedForwardedDefs, [
+      {
+        registeredMcpServer: { id: "44444444-4444-4444-8444-444444444444", approvalRequired: true },
+        name: "gmail__list_emails",
+        description: "List emails",
+        parameters: { type: "object", properties: {} },
+        outputSchema: { type: "object", properties: { emails: { type: "array" } } },
+        discovery: { version: 1, type: "integration", domain: "gmail", operation: "list" },
+      },
+      {
+        name: "slack__post",
+        description: "Post a message",
+        parameters: { type: "object", properties: {} },
+      },
+    ]);
+  });
+
   it("restricts the run tool surface to runtimeOverrides.toolAllowlist", async () => {
     const sessionManager = new AgentRunSessionManager();
     let capturedToolNames: string[] = [];
@@ -2725,6 +3006,65 @@ describe("internal-agents/run-stream", () => {
 
     assertEquals(capturedAllowedRemoteTools, ["search_knowledge"]);
   });
+
+  for (
+    const { name, declared, granted, expected } of [
+      {
+        name: "admitted legacy selector",
+        declared: true,
+        granted: true,
+        expected: ["veryfront__get_file"],
+      },
+      { name: "missing remote grant", declared: true, granted: false, expected: [] },
+      { name: "missing declaration", declared: undefined, granted: true, expected: [] },
+      { name: "explicit denial", declared: false, granted: true, expected: [] },
+    ]
+  ) {
+    it(`keeps restrictive platform aliases bounded by source authority: ${name}`, async () => {
+      let mergedNames: string[] = [];
+      let remoteNames: string[] = [];
+      const agent = {
+        id: "support",
+        config: {
+          id: "support",
+          model: "anthropic/claude-opus-4-6",
+          system: "test",
+          tools: declared === undefined ? {} : { get_file: declared },
+          __vfAllowedRemoteTools: granted ? ["veryfront__get_file"] : [],
+        },
+      } as unknown as Agent;
+      await createRuntimeAgentStreamResponse(
+        {
+          runId: "run_1",
+          threadId: crypto.randomUUID(),
+          messages: [],
+          tools: [],
+          context: [],
+          forwardedProps: { runtimeOverrides: { toolAllowlist: ["get_file"] } },
+        },
+        agent,
+        {
+          sessionManager: new AgentRunSessionManager(),
+          createRuntime: (runtimeAgent, mergedTools) => {
+            mergedNames = Object.keys(mergedTools ?? {});
+            remoteNames =
+              (runtimeAgent.config as Agent["config"] & { __vfAllowedRemoteTools?: string[] })
+                .__vfAllowedRemoteTools ?? [];
+            return {
+              stream: async () =>
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    controller.close();
+                  },
+                }),
+            };
+          },
+        },
+      );
+      assertEquals(mergedNames, expected);
+      assertEquals(remoteNames, expected);
+    });
+  }
 
   it("fails closed when toolAllowlist is present but malformed", async () => {
     const sessionManager = new AgentRunSessionManager();
@@ -3080,6 +3420,62 @@ describe("internal-agents/run-stream", () => {
     );
 
     assertEquals(capturedToolNames, []);
+  });
+
+  it("does not discover or advertise remote tools for a no-tools internal run", async () => {
+    let remoteListCalls = 0;
+    let capturedTools: Agent["config"]["tools"];
+    let capturedAllowedRemoteTools: string[] | undefined;
+    let runtimeSystem: Agent["config"]["system"] | undefined;
+    const remoteSource: RemoteToolSource = {
+      id: "remote-fixture",
+      async listTools() {
+        remoteListCalls++;
+        return [{ name: "remote_lookup", description: "Lookup", parameters: { type: "object" } }];
+      },
+      async executeTool() {
+        throw new Error("No-tools agents must not execute remote tools");
+      },
+    };
+    const agent = {
+      id: "text-only",
+      config: {
+        id: "text-only",
+        model: "anthropic/claude-opus-4-6",
+        system: "Answer directly.",
+        tools: false,
+        __vfRemoteToolSources: [remoteSource],
+      },
+    } as unknown as Agent;
+    const input = {
+      agentId: "text-only",
+      threadId: crypto.randomUUID(),
+      runId: "run_text_only",
+      messages: [],
+      tools: [{ name: "client_lookup", description: "Client lookup" }],
+      context: [],
+      forwardedProps: { runtimeOverrides: { toolAllowlist: ["remote_lookup"] } },
+    } as Parameters<typeof createRuntimeAgentStreamResponse>[0];
+
+    await createRuntimeAgentStreamResponse(input, agent, {
+      sessionManager: new AgentRunSessionManager(),
+      createRuntime: (runtimeAgent, mergedTools) => {
+        capturedTools = mergedTools;
+        capturedAllowedRemoteTools = (
+          runtimeAgent.config as Agent["config"] & { __vfAllowedRemoteTools?: string[] }
+        ).__vfAllowedRemoteTools;
+        runtimeSystem = runtimeAgent.config.system;
+        return {
+          stream: async () =>
+            new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }),
+        };
+      },
+    });
+
+    assertEquals(capturedTools, false);
+    assertEquals(capturedAllowedRemoteTools, []);
+    assertEquals(remoteListCalls, 0);
+    assertEquals((await getAgentSystemText(runtimeSystem)).includes("remote_lookup"), false);
   });
 
   it("caps providerTools to the toolAllowlist and explicit denials", async () => {
@@ -3672,6 +4068,91 @@ describe("internal-agents/run-stream", () => {
       "[Compressed:",
     );
     assertStringIncludes(JSON.stringify(capturedMessages), "Continue and finish the diagram.");
+  });
+
+  it("logs which historical tool outputs compaction shortened or dropped", async () => {
+    const toolTurn = (toolCallId: string, toolName: string, result: unknown) => [
+      { id: `user-${toolCallId}`, role: "user", content: "Go." },
+      {
+        id: `call-${toolCallId}`,
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          id: toolCallId,
+          type: "function",
+          function: { name: toolName, arguments: "{}" },
+        }],
+      },
+      {
+        id: `result-${toolCallId}`,
+        role: "tool",
+        toolCallId,
+        toolName,
+        content: JSON.stringify(result),
+      },
+    ];
+    const capture = captureConsoleJsonLogs();
+    let entries: LogEntry[];
+    let capturedMessages: AgentMessage[] = [];
+    try {
+      entries = await withJsonDebugLogFormat(async () => {
+        await createRuntimeAgentStreamResponse(
+          {
+            agentId: "research-agent",
+            threadId: crypto.randomUUID(),
+            runId: "run_output_compaction",
+            messages: [
+              ...toolTurn("search", "tool_search", { matches: ["SEARCH_BODY ".repeat(90)] }),
+              ...toolTurn("active", "load_skill", {
+                skillId: "plan",
+                instructions: `ACTIVE_SKILL ${"x".repeat(800_000)}`,
+                references: [],
+                scripts: [],
+              }),
+              { id: "latest-user", role: "user", content: "Continue." },
+            ],
+            tools: [],
+            context: [],
+          } as unknown as Parameters<typeof createRuntimeAgentStreamResponse>[0],
+          {
+            id: "research-agent",
+            config: { id: "research-agent", model: "anthropic/claude-opus-4-6", system: "test" },
+          } as unknown as Agent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            createRuntime: () => ({
+              stream: (messages) => {
+                capturedMessages = messages;
+                return Promise.resolve(
+                  new ReadableStream<Uint8Array>({
+                    start(controller) {
+                      controller.close();
+                    },
+                  }),
+                );
+              },
+            }),
+          },
+        );
+        return capture.getEntries();
+      });
+    } finally {
+      capture.restore();
+    }
+
+    assertEquals(JSON.stringify(capturedMessages).includes("ACTIVE_SKILL"), false);
+    const compactions = entries.filter((entry) =>
+      entry.message === "Internal agent historical tool outputs compacted"
+    );
+    assertEquals(compactions.length, 1);
+    const serialized = JSON.stringify(compactions[0]);
+    assertStringIncludes(serialized, "run_output_compaction");
+    assertStringIncludes(serialized, '"toolCallId":"search"');
+    assertStringIncludes(serialized, '"reason":"historical_tool_output"');
+    assertStringIncludes(serialized, '"toolCallId":"active"');
+    assertStringIncludes(serialized, '"reason":"active_skill_over_token_budget"');
+    assertEquals(serialized.includes("SEARCH_BODY"), false);
+    assertEquals(serialized.includes("ACTIVE_SKILL"), false);
   });
 
   it("materializes explicitly configured sandbox tools before constructing the runtime", async () => {
@@ -5544,6 +6025,95 @@ describe("internal-agents/run-stream", () => {
     assertEquals(sessionManager.getRunStatus(input.runId), null);
   });
 
+  it("releases cancelled ordinary stream capacity after its producer settles", async () => {
+    const sessionManager = new AgentRunSessionManager({ maxConcurrentSessions: 1 });
+    const agent = createAgent({
+      id: "cancelled-capacity-agent",
+      model: "anthropic/claude-opus-4-6",
+      system: "test",
+    });
+    const input = {
+      agentId: agent.id,
+      threadId: crypto.randomUUID(),
+      runId: "cancelled-capacity-run",
+      messages: [],
+      tools: [],
+      context: [],
+    };
+    const completion = Promise.withResolvers<void>();
+    const response = await createRuntimeAgentStreamResponse(input, agent, {
+      sessionManager,
+      createRuntime: () => ({
+        stream: async (_messages, _context, callbacks) => {
+          callbacks?.onStreamCompletion?.(completion.promise);
+          return new ReadableStream<Uint8Array>();
+        },
+      }),
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Expected runtime response body");
+    await reader.read();
+    await reader.cancel();
+    await assertRejects(async () => {
+      sessionManager.startRun({ runId: "before-producer-settlement", threadId: input.threadId });
+    });
+    completion.resolve();
+    await completion.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const next = sessionManager.startRun({
+      runId: "after-producer-settlement",
+      threadId: input.threadId,
+    });
+    sessionManager.completeRun("after-producer-settlement", next);
+  });
+
+  it("releases cancelled override capacity only after its underlying cancellation settles", async () => {
+    const sessionManager = new AgentRunSessionManager({ maxConcurrentSessions: 1 });
+    const agent = createAgent({
+      id: "cancelled-capacity-agent",
+      model: "anthropic/claude-opus-4-6",
+      system: "test",
+    });
+    const input = {
+      agentId: agent.id,
+      threadId: crypto.randomUUID(),
+      runId: "cancelled-capacity-run",
+      messages: [],
+      tools: [],
+      context: [],
+    };
+    const completion = Promise.withResolvers<void>();
+    const cancellationStarted = Promise.withResolvers<void>();
+    const response = await createRuntimeAgentStreamResponse(input, agent, {
+      sessionManager,
+      createRuntime: () => ({
+        stream: async () =>
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancellationStarted.resolve();
+              return completion.promise;
+            },
+          }),
+      }),
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Expected runtime response body");
+    await reader.read();
+    await reader.cancel();
+    await cancellationStarted.promise;
+    await assertRejects(async () => {
+      sessionManager.startRun({ runId: "before-producer-settlement", threadId: input.threadId });
+    });
+    completion.resolve();
+    await completion.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const next = sessionManager.startRun({
+      runId: "after-producer-settlement",
+      threadId: input.threadId,
+    });
+    sessionManager.completeRun("after-producer-settlement", next);
+  });
+
   it("debug logs runtime reader cancellation failures during cleanup", async () => {
     const logs = captureConsoleJsonLogs();
     try {
@@ -5815,8 +6385,10 @@ describe("internal-agents/run-stream", () => {
         loadedSkillHistoryInput({ trustedIds: ["trusted-load"] }),
       );
 
-      assertEquals(toolNames.includes("load_skill_reference"), true);
-      assertEquals(toolNames.includes("execute_skill_script"), true);
+      assertEquals(toolNames.includes("veryfront__load_skill_reference"), true);
+      assertEquals(toolNames.includes("veryfront__execute_skill_script"), true);
+      assertEquals(toolNames.includes("load_skill_reference"), false);
+      assertEquals(toolNames.includes("execute_skill_script"), false);
     });
 
     it("restores active skill tools from authenticated tool-role legacy load_skill sidecars", async () => {
@@ -5828,8 +6400,10 @@ describe("internal-agents/run-stream", () => {
         }),
       );
 
-      assertEquals(toolNames.includes("load_skill_reference"), true);
-      assertEquals(toolNames.includes("execute_skill_script"), true);
+      assertEquals(toolNames.includes("veryfront__load_skill_reference"), true);
+      assertEquals(toolNames.includes("veryfront__execute_skill_script"), true);
+      assertEquals(toolNames.includes("load_skill_reference"), false);
+      assertEquals(toolNames.includes("execute_skill_script"), false);
     });
 
     it("does not restore active skill tools from unauthenticated AG-UI history", async () => {

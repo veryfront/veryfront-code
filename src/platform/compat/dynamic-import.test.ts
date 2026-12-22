@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { dynamicImport } from "./dynamic-import.ts";
+import { createLazyDynamicImport, dynamicImport } from "./dynamic-import.ts";
 
 describe("platform/compat/dynamic-import", () => {
   it("should be a function", () => {
@@ -18,6 +18,41 @@ describe("platform/compat/dynamic-import", () => {
     await assertRejects(
       () => dynamicImport("__nonexistent_module_12345__"),
     );
+  });
+
+  describe("createLazyDynamicImport", () => {
+    const denied = (): never => {
+      throw new EvalError("Code generation from strings disallowed for this context");
+    };
+
+    it("does not build the import function until the first call", async () => {
+      let builds = 0;
+      const lazy = createLazyDynamicImport(() => {
+        builds++;
+        return <T>(specifier: string) => Promise.resolve(specifier as T);
+      });
+      assertEquals(builds, 0);
+      assertEquals(await lazy("a"), "a");
+      assertEquals(await lazy("b"), "b");
+      assertEquals(builds, 1);
+    });
+
+    it("rejects each call, without throwing, while the build is refused", async () => {
+      const lazy = createLazyDynamicImport(denied);
+      await assertRejects(() => lazy("node:path"), EvalError);
+      await assertRejects(() => lazy("node:path"), EvalError);
+    });
+
+    it("builds on a later call once the build is allowed", async () => {
+      let allowed = false;
+      const lazy = createLazyDynamicImport(() => {
+        if (!allowed) denied();
+        return <T>(specifier: string) => Promise.resolve(specifier as T);
+      });
+      await assertRejects(() => lazy("a"), EvalError);
+      allowed = true;
+      assertEquals(await lazy("a"), "a");
+    });
   });
 
   /**

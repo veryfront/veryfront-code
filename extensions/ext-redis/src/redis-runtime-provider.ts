@@ -137,7 +137,7 @@ function bindClientMethods<T>(
  * redis v5 takes and returns the SCAN cursor as a string, and rejects a
  * numeric cursor while encoding the command, so the command never reaches
  * Redis. The core `NodeRedisClient` contract uses numeric cursors, so convert
- * at this boundary (veryfront-issue-inbox#2109).
+ * at this boundary.
  */
 export function withNumericScanCursor(client: NodeRedisClient): NodeRedisClient {
   return Object.freeze({

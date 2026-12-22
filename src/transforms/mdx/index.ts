@@ -1,3 +1,5 @@
+import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
+import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /**
  * Transforms Mdx
  *
@@ -7,6 +9,7 @@
 import { rendererLogger as logger } from "#veryfront/utils";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
+import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { MDX_RENDERER_MAX_ENTRIES, MDX_RENDERER_TTL_MS } from "#veryfront/utils/constants/cache.ts";
 import React from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -28,6 +31,7 @@ export interface MDXRenderOptions {
 
 /** Options for {@link MDXRenderer.loadModuleESM}. */
 export interface MDXLoadModuleOptions {
+  reactPeers?: LocalReactPeerSnapshot;
   adapter?: RuntimeAdapter;
   /** Original source identity, required by an executor-owned module loader. */
   sourcePath?: string;
@@ -45,9 +49,12 @@ export interface MDXLoadModuleOptions {
   serverExternalPackages?: readonly string[];
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
+  dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   dependencyPinningSource?: DependencyPinningSourceInput;
   moduleServerOrigin?: string;
   isLocalProject?: boolean;
+  /** Cancels module resolution when the render that owns this load is aborted. */
+  signal?: AbortSignal;
 }
 
 function isRuntimeAdapter(value: unknown): value is RuntimeAdapter {
@@ -61,6 +68,11 @@ export class MDXRenderer {
     maxEntries: MDX_RENDERER_MAX_ENTRIES,
     ttlMs: MDX_RENDERER_TTL_MS,
   });
+
+  constructor(
+    private readonly resolveDependencySnapshot: typeof resolveDependencyPinningSnapshot =
+      resolveDependencyPinningSnapshot,
+  ) {}
 
   clearCache(): void {
     this.moduleCache.destroy();
@@ -80,6 +92,7 @@ export class MDXRenderer {
     dependencyPinningSource?: DependencyPinningSourceInput,
     moduleServerOrigin?: string,
     isLocalProject?: boolean,
+    dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
   ): Promise<MDXModule>;
   async loadModuleESM(
     compiledProgramCode: string,
@@ -94,6 +107,7 @@ export class MDXRenderer {
     legacyDependencyPinningSource?: DependencyPinningSourceInput,
     legacyModuleServerOrigin?: string,
     legacyIsLocalProject?: boolean,
+    legacyDependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
   ): Promise<MDXModule> {
     const options: MDXLoadModuleOptions =
       arguments.length <= 2 && !isRuntimeAdapter(optionsOrAdapter)
@@ -107,16 +121,23 @@ export class MDXRenderer {
           reactVersion: legacyReactVersion,
           dependencyPinningCacheKey: legacyDependencyPinningCacheKey,
           dependencyPinningDependencies: legacyDependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: legacyDependencyPinningConfiguredVersions,
           dependencyPinningSource: legacyDependencyPinningSource,
           moduleServerOrigin: legacyModuleServerOrigin,
           isLocalProject: legacyIsLocalProject,
         };
+    options.signal?.throwIfAborted();
     const prepared = getRuntimeModuleLoader(options.adapter);
     if (prepared) {
       if (!options.sourcePath) {
         throw INVALID_ARGUMENT.create({ detail: "Prepared MDX imports require sourcePath" });
       }
-      const module = await prepared.importModule({ kind: "source", path: options.sourcePath });
+      // The prepared loader takes no signal, and module evaluation, such as a
+      // top-level await, may never settle. An aborted render stops waiting.
+      const module = await waitForSharedPromise(
+        prepared.importModule({ kind: "source", path: options.sourcePath }),
+        options.signal,
+      );
       // Older prepared modules expose the compiler-private layout under this alias.
       return !module.MDXLayout && module.__vfLayout
         ? { ...module, MDXLayout: module.__vfLayout } as MDXModule
@@ -130,19 +151,30 @@ export class MDXRenderer {
       contentSourceId,
       mode,
       reactVersion,
+      reactPeers,
       serverExternalPackages,
       dependencyPinningCacheKey,
       dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions,
       dependencyPinningSource,
       moduleServerOrigin,
       isLocalProject,
+      signal,
     } = options;
     const resolvedDependencyPinningSource = dependencyPinningSource ?? projectDir;
-    const dependencySnapshot = await resolveDependencyPinningSnapshot(
-      resolvedDependencyPinningSource,
-      dependencyPinningCacheKey,
-      dependencyPinningDependencies,
+    // Package metadata reads and snapshot-store writes may stall. Other renders
+    // can share that work, so an aborted render stops waiting without
+    // cancelling it.
+    const dependencySnapshot = await waitForSharedPromise(
+      this.resolveDependencySnapshot(
+        resolvedDependencyPinningSource,
+        dependencyPinningCacheKey,
+        dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions,
+      ),
+      signal,
     );
+    signal?.throwIfAborted();
     const context: ESMLoaderContext = {
       esmCacheDir: undefined,
       moduleCache: this.moduleCache,
@@ -153,17 +185,22 @@ export class MDXRenderer {
       contentSourceId,
       mode,
       reactVersion,
+      reactPeers,
       serverExternalPackages,
       dependencyPinningCacheKey: dependencySnapshot.cacheKey,
       dependencyPinningDependencies: dependencySnapshot.dependencies,
+      dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
       dependencyPinningSource: resolvedDependencyPinningSource,
       moduleServerOrigin: dependencySnapshot.cacheKey.startsWith("on:")
         ? moduleServerOrigin
         : undefined,
       isLocalProject,
+      signal,
     };
 
-    return await loadModuleESM(compiledProgramCode, context);
+    // Module resolution stops on the signal itself; evaluating the compiled
+    // module does not, so an aborted render also stops waiting for it.
+    return await waitForSharedPromise(loadModuleESM(compiledProgramCode, context), signal);
   }
 
   render(_compiledCode: string, _options: MDXRenderOptions = {}): React.ReactElement {

@@ -39,7 +39,9 @@ export const getHostedExecutorOwnerSchema = defineSchema((v) =>
   ])
 );
 
-const getExecutionProfileSchema = defineSchema((v) => v.enum(["project-tools", "http"] as const));
+const getExecutionProfileSchema = defineSchema((v) =>
+  v.enum(["project-tools", "http", "project-runs"] as const)
+);
 
 /** The control plane injects authenticated brokerInstanceId; callers cannot submit it here. */
 export const getHostedExecutorAllocationRequestSchema = defineSchema((v) =>

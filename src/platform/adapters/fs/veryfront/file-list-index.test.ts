@@ -28,6 +28,56 @@ describe("platform/adapters/fs/veryfront/file-list-index", () => {
     ]);
   });
 
+  describe("isKnownMissing", () => {
+    it("answers only from a fresh index built for the same scope and snapshot", async () => {
+      let version = 1;
+      let invalidated = false;
+      let listReads = 0;
+      const index = new FileListIndex(
+        () => {
+          listReads += 1;
+          return Promise.resolve([{ path: "app/page.tsx", content: "page" }]);
+        },
+        () => version,
+        () => invalidated,
+      );
+
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
+
+      await index.match("app/page.tsx", "scope-a");
+      const readsAfterBuild = listReads;
+
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), true);
+      assertEquals(index.isKnownMissing("app/page.tsx", "scope-a"), false);
+      assertEquals(index.isKnownMissing("deno.json", "scope-b"), false);
+      assertEquals(listReads, readsAfterBuild);
+
+      invalidated = true;
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
+      invalidated = false;
+
+      version = 2;
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
+      version = 1;
+
+      index.clear();
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
+    });
+
+    it("does not trust an index kept after its file list expired", async () => {
+      let available = true;
+      const index = new FileListIndex(
+        () => Promise.resolve(available ? [{ path: "app/page.tsx", content: "page" }] : undefined),
+        () => 1,
+      );
+      await index.match("app/page.tsx", "scope-a");
+      available = false;
+      await index.match("app/page.tsx", "scope-a");
+
+      assertEquals(index.isKnownMissing("deno.json", "scope-a"), false);
+    });
+  });
+
   describe("lookup without getFileListCache", () => {
     it("should return undefined when no cache function provided", async () => {
       const index = new FileListIndex();

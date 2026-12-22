@@ -82,6 +82,89 @@ describe("executor tool schema", () => {
     assert(!Object.hasOwn(definition, "title"));
   });
 
+  it("preserves a declared output schema and omits an absent one", () => {
+    const source = {
+      name: "create_file",
+      description: "Create file",
+      parameters: { type: "object" },
+      outputSchema: { type: "object", properties: { path: { type: "string" } } },
+    } as const;
+    assertEquals(
+      executorToolDefinition(source, executorToolLimits()).outputSchema,
+      source.outputSchema,
+    );
+    assertEquals(
+      Object.hasOwn(
+        executorToolDefinition({ ...source, outputSchema: undefined }, executorToolLimits()),
+        "outputSchema",
+      ),
+      false,
+    );
+  });
+
+  it("carries a tool's published approval and refuses one that is not a valid policy", () => {
+    const source = { name: "transfer", description: "Move money", parameters: { type: "object" } };
+    const limits = executorToolLimits();
+    const approval = {
+      approvers: [{ kind: "role" as const, role: "admin" as const }],
+      stepUpSeconds: 300,
+    };
+    assertEquals(executorToolDefinition({ ...source, approval }, limits).approval, approval);
+    assertEquals(
+      executorToolDefinition({ ...source, approval: { perCall: true } }, limits).approval,
+      {
+        perCall: true,
+      },
+    );
+    assertEquals(
+      executorToolDefinition({ ...source, approval: undefined }, limits).approval,
+      undefined,
+    );
+    for (
+      const invalid of [
+        { perCall: false },
+        { perCall: true, quorum: 2 },
+        { summary: "text" },
+        { approvers: [] },
+        { approvers: [{ kind: "group", name: "x" }] },
+        { quorum: 0 },
+        { unknown: 1 },
+        "required",
+        null,
+      ]
+    ) {
+      assertThrows(
+        () => executorToolDefinition({ ...source, approval: invalid }, limits),
+        TypeError,
+      );
+    }
+  });
+
+  it("preserves bounded discovery metadata through executor definition validation", () => {
+    const discovery = {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "agents",
+      resource: "Agents",
+    };
+    const source = {
+      name: "list_agents",
+      description: "List agents",
+      parameters: { type: "object" },
+      discovery,
+    };
+    assertEquals(executorToolDefinition(source, executorToolLimits()).discovery, discovery);
+    assertEquals(
+      executorToolDefinition({ ...source, discovery: undefined }, executorToolLimits()).discovery,
+      undefined,
+    );
+    assertThrows(() =>
+      executorToolDefinition(
+        { ...source, discovery: { version: 2, type: "platform" } },
+        executorToolLimits(),
+      )
+    );
+  });
   it("bounds IDs, correlations, definitions, progress and JSON byte size", () => {
     const call = { sourceId: "source", toolName: "tool", args: {} };
     for (

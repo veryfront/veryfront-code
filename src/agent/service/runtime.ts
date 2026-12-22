@@ -182,6 +182,7 @@ function normalizeAgentServiceTools(
   tools: RuntimeAgentMarkdownDefinition["tools"],
   deniedTools: RuntimeAgentMarkdownDefinition["deniedTools"],
 ): AgentConfig["tools"] {
+  if (tools === false) return false;
   if (!deniedTools?.length) {
     if (tools === undefined || tools === true) return tools;
     return Object.fromEntries(tools.map((toolId) => [toolId, true]));
@@ -274,6 +275,7 @@ export function createAgentServiceRuntime<
     authenticateRequest: auth.authenticateRequest,
     verifyProjectAccess: (projectId, authToken) => auth.verifyProjectAccess(projectId, authToken),
     verifyRunEventAppendToken: auth.verifyRunEventAppendToken,
+    verifyRunTerminalToken: auth.verifyRunTerminalToken,
     verifyRunCancellationToken: auth.verifyRunCancellationToken,
     verifyRunResumeToken: auth.verifyRunResumeToken,
     tracker,
@@ -312,8 +314,15 @@ export function createAgentServiceRuntime<
       skills: failClosedUnrestrictedSelector ? false : agentConfig.skills,
       tools: normalizeAgentServiceTools(agentConfig.tools, agentConfig.deniedTools),
       toolLoading: agentConfig.toolLoading,
+      bootstrapTools: agentConfig.bootstrapTools,
+      optionalBootstrapTools: agentConfig.optionalBootstrapTools,
+      bootstrapSkill: agentConfig.bootstrapSkill,
       toolResultContext: agentConfig.toolResultContext,
       knowledge: agentConfig.knowledge,
+      knowledgeSearchFirst: agentConfig.knowledgeSearchFirst,
+      ...(agentConfig.actsForPeople === undefined
+        ? {}
+        : { actsForPeople: agentConfig.actsForPeople as AgentConfig["actsForPeople"] }),
     }),
     server: {
       port: config.PORT,

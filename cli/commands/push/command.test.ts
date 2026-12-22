@@ -32,7 +32,13 @@ import {
   uploadFiles,
   type UploadOp,
 } from "./command.ts";
-import { type ApiClient, type ApiReadOptions, resolveConfig } from "#cli/shared/config";
+import { planPushChanges } from "./plan.ts";
+import {
+  type ApiClient,
+  type ApiReadOptions,
+  createApiClient,
+  resolveConfig,
+} from "#cli/shared/config";
 import {
   createDefaultIgnoreChecker,
   createIgnoreChecker,
@@ -43,8 +49,10 @@ import {
   readPushReceipt,
   writePushReceipt,
 } from "../../shared/deployment-provenance.ts";
+import { resetInteractiveMode, setAutoConfirm } from "../../shared/interactive.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { readProjectLink, writeProjectLink } from "../../shared/project-link.ts";
+import type { InferredProjectChoice } from "../../shared/project-resolution.ts";
 import { stripAnsi } from "../../ui/ansi.ts";
 import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
 
@@ -793,6 +801,41 @@ describe("ensureBranch", () => {
     ]);
   });
 
+  it("URL-encodes the project slug in the lookup after a create conflict", async () => {
+    const getRequests: Array<{ url: string; params?: Record<string, string> }> = [];
+    const conflict = Object.assign(new Error("conflict"), { status: 409 });
+    const mockClient = createMockClient({
+      post: () => Promise.reject(conflict),
+      get: (url: string, params?: Record<string, string>) => {
+        getRequests.push({ url, params });
+        if (getRequests.length === 1) {
+          return Promise.resolve({
+            data: [{ id: "other-branch", name: "feature-x-old", project_id: "proj-456" }],
+            page_info: { next: "cursor-2" },
+          });
+        }
+        return Promise.resolve({
+          data: [{ id: "branch-existing", name: "feature-x", project_id: "proj-456" }],
+        });
+      },
+    });
+
+    const result = await ensureBranch(mockClient, "my project/x", "feature-x");
+
+    assertEquals(result.id, "branch-existing");
+    assertEquals(result.created, false);
+    assertEquals(getRequests, [
+      {
+        url: "/projects/my%20project%2Fx/branches",
+        params: { search: "feature-x", limit: "100" },
+      },
+      {
+        url: "/projects/my%20project%2Fx/branches",
+        params: { search: "feature-x", limit: "100", cursor: "cursor-2" },
+      },
+    ]);
+  });
+
   it("rethrows a create conflict when the existing branch cannot be found", async () => {
     const conflict = Object.assign(new Error("conflict"), { status: 409 });
     const mockClient = createMockClient({
@@ -916,7 +959,7 @@ describe("resolvePushRemoteFiles", () => {
         params: { search: "feature-x", limit: "100" },
       },
       {
-        url: "/projects/my-project/files?branch=feature-x",
+        url: "/projects/my-project/files?ref=branch%3Afeature-x",
         params: { limit: "100", sort_by: "updated_at", sort_order: "desc" },
       },
     ]);
@@ -1227,7 +1270,7 @@ describe("push receipt source snapshot", () => {
     });
   });
 
-  it("persists a renamed inferred project link for later push and deploy commands", async () => {
+  it("persists a renamed inferred project link that the caller creates, for later push and deploy commands", async () => {
     const originalFetch = globalThis.fetch;
     const envKeys = [
       "VERYFRONT_API_TOKEN",
@@ -1312,16 +1355,16 @@ describe("push receipt source snapshot", () => {
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
 
-        await pushCommand({ projectDir, quiet: true });
+        await pushCommand({ projectDir, quiet: true, inferredProject: "create" });
 
         const link = await readProjectLink(projectDir);
         assertEquals(link?.projectId, "project-123");
         assertEquals(link?.projectSlug, reservedSlug);
         assertEquals((await resolveConfig(projectDir)).projectId, "project-123");
         assertEquals((await resolveConfig(projectDir)).projectSlug, reservedSlug);
-        await assertRejects(
-          () => Deno.stat(`${projectDir}/veryfront.json`),
-          Deno.errors.NotFound,
+        assertEquals(
+          JSON.parse(await Deno.readTextFile(`${projectDir}/veryfront.json`)).projectSlug,
+          reservedSlug,
         );
 
         const projectCreateRequestsAfterFirstPush = projectCreateRequests;
@@ -1332,7 +1375,7 @@ describe("push receipt source snapshot", () => {
           requests.filter((request) => request === "GET /projects/project-123/files").length > 0,
           true,
         );
-        assertEquals([...uploaded.keys()].sort(), ["app.ts", "package.json"]);
+        assertEquals([...uploaded.keys()].sort(), ["app.ts", "package.json", "veryfront.json"]);
         assertEquals((await readPushReceipt(projectDir))?.projectSlug, reservedSlug);
       } finally {
         globalThis.fetch = originalFetch;
@@ -1342,7 +1385,7 @@ describe("push receipt source snapshot", () => {
     });
   });
 
-  it("creates a new project instead of linking an inferred existing-project slug", async () => {
+  it("creates a new project for an inferred existing-project slug when the caller creates it", async () => {
     const originalFetch = globalThis.fetch;
     const envKeys = [
       "VERYFRONT_API_TOKEN",
@@ -1402,7 +1445,7 @@ describe("push receipt source snapshot", () => {
         }) as typeof fetch;
 
         await assertRejects(
-          () => pushCommand({ projectDir, quiet: true }),
+          () => pushCommand({ projectDir, quiet: true, inferredProject: "create" }),
           Error,
           "failed",
         );
@@ -1413,9 +1456,9 @@ describe("push receipt source snapshot", () => {
         const link = await readProjectLink(projectDir);
         assertEquals(link?.projectId, "project-123");
         assertEquals(link?.projectSlug, reservedSlug);
-        await assertRejects(
-          () => Deno.stat(`${projectDir}/veryfront.json`),
-          Deno.errors.NotFound,
+        assertEquals(
+          JSON.parse(await Deno.readTextFile(`${projectDir}/veryfront.json`)).projectSlug,
+          reservedSlug,
         );
       } finally {
         globalThis.fetch = originalFetch;
@@ -1425,7 +1468,65 @@ describe("push receipt source snapshot", () => {
     });
   });
 
-  it("persists an accepted inferred slug before uploading project files", async () => {
+  it("reports a taken slug for a configured reference as project-slug-taken", async () => {
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_API_BASE_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+
+    await withGitProject(async ({ projectDir }) => {
+      const createSlugs: string[] = [];
+
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.delete("VERYFRONT_API_BASE_URL");
+        for (const key of envKeys.slice(3)) Deno.env.delete(key);
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "taken-slug");
+        await Deno.writeTextFile(`${projectDir}/package.json`, "{}\n");
+        _resetEnvironmentConfig();
+
+        const mock = (async (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          if (request.method === "POST" && url.pathname === "/projects") {
+            createSlugs.push((await request.json() as { slug: string }).slug);
+            return Response.json({ error: "slug taken" }, { status: 409 });
+          }
+          if (url.pathname.startsWith("/projects/taken-slug")) {
+            return Response.json({ error: "not found" }, { status: 404 });
+          }
+          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
+        }) as typeof fetch;
+
+        const error = await withMockFetch(
+          mock,
+          () => assertRejects(() => pushCommand({ projectDir, quiet: true }), VeryfrontError),
+        );
+        assertInstanceOf(error, VeryfrontError, "the failure is a typed Veryfront error");
+
+        assertEquals(createSlugs, ["taken-slug"], "push tries the configured slug once");
+        assertEquals(error.slug, "project-slug-taken", "the collision has its own registry slug");
+        assertEquals(error.exitCode, 1, "a taken slug is a runtime failure, not a usage error");
+        assertEquals(
+          error.message,
+          'Project slug "taken-slug" is already in use. Update or remove VERYFRONT_PROJECT_SLUG, then run veryfront push again.',
+          "the message names where the slug came from and how to change it",
+        );
+      } finally {
+        envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  });
+
+  it("persists an inferred slug the caller creates before uploading project files", async () => {
     const originalFetch = globalThis.fetch;
     const envKeys = [
       "VERYFRONT_API_TOKEN",
@@ -1472,9 +1573,9 @@ describe("push receipt source snapshot", () => {
             const link = await readProjectLink(projectDir);
             assertEquals(link?.projectId, "project-123");
             assertEquals(link?.projectSlug, "my-project");
-            await assertRejects(
-              () => Deno.stat(`${projectDir}/veryfront.json`),
-              Deno.errors.NotFound,
+            assertEquals(
+              JSON.parse(await Deno.readTextFile(`${projectDir}/veryfront.json`)).projectSlug,
+              "my-project",
             );
             return Response.json({ error: "upload failed" }, { status: 500 });
           }
@@ -1483,7 +1584,7 @@ describe("push receipt source snapshot", () => {
         }) as typeof fetch;
 
         await assertRejects(
-          () => pushCommand({ projectDir, quiet: true }),
+          () => pushCommand({ projectDir, quiet: true, inferredProject: "create" }),
           Error,
           "failed",
         );
@@ -1491,9 +1592,9 @@ describe("push receipt source snapshot", () => {
         const link = await readProjectLink(projectDir);
         assertEquals(link?.projectId, "project-123");
         assertEquals(link?.projectSlug, "my-project");
-        await assertRejects(
-          () => Deno.stat(`${projectDir}/veryfront.json`),
-          Deno.errors.NotFound,
+        assertEquals(
+          JSON.parse(await Deno.readTextFile(`${projectDir}/veryfront.json`)).projectSlug,
+          "my-project",
         );
       } finally {
         globalThis.fetch = originalFetch;
@@ -1584,6 +1685,52 @@ describe("push receipt source snapshot", () => {
     } finally {
       globalThis.fetch = originalFetch;
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+
+  it("keeps a resolved dev project ID when its shared-association slug disappears", async () => {
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const saved = envKeys.map((key) => Deno.env.get(key));
+    const requests: string[] = [];
+    try {
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      for (const key of envKeys.slice(2)) Deno.env.delete(key);
+      _resetEnvironmentConfig();
+      await withGitProject(async ({ projectDir }) => {
+        await Deno.writeTextFile(
+          `${projectDir}/veryfront.json`,
+          JSON.stringify({ projectSlug: "stale-slug" }),
+        );
+        await withMockFetch((input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          requests.push(`${request.method} ${new URL(request.url).pathname}`);
+          return Promise.resolve(Response.json({ error: "not found" }, { status: 404 }));
+        }, async () => {
+          await assertRejects(
+            () =>
+              pushCommand({
+                projectDir,
+                projectSlug: "stale-slug",
+                projectId: "resolved-project-id",
+                quiet: true,
+              }),
+            Error,
+            'Project "resolved-project-id" was not found',
+          );
+        });
+      });
+      assertEquals(requests, ["GET /projects/resolved-project-id"]);
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, saved[index]));
       _resetEnvironmentConfig();
     }
   });
@@ -1701,18 +1848,73 @@ describe("push receipt source snapshot", () => {
           'Project "other-account-project" (11111111-2222-4333-8444-555555555555) was not found.',
         );
         assertStringIncludes(rendered, ".veryfront/project.json");
-        assertStringIncludes(rendered, "veryfront whoami");
+        assertStringIncludes(rendered, "veryfront link <slug>");
         // The registry suggestion is one static string, and this raise site is
         // `push`. `veryfront up` creates the project *and* publishes a live
         // Preview deployment, so a remedy that names it hands a push or CI
-        // user a deploy they never asked for. Unlinking is the whole remedy:
-        // push resolves the inferred slug and re-links on the next run.
+        // user a deploy they never asked for. Once unlinked, push resolves the
+        // inferred slug and re-links on the next run.
         assertStringIncludes(rendered, "veryfront push");
         assertEquals(
           rendered.includes("veryfront up"),
           false,
           "the remedy must not send a push user through a deployment",
         );
+        // veryfront.json's projectSlug outranks the link, so the remedy for a
+        // new project is veryfront unlink, which removes both.
+        assertStringIncludes(error.suggestion ?? "", "run veryfront unlink, then veryfront push");
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+
+  it("classifies a veryfront.json slug written with the local link as project-link-stale", async () => {
+    // push and up write veryfront.json's projectSlug with the link, and the
+    // lookup uses the link's id, so its 404 is the stale link's.
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+
+    try {
+      await withGitProject(async ({ projectDir }) => {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        for (const key of envKeys.slice(2)) Deno.env.delete(key);
+        _resetEnvironmentConfig();
+
+        await writeProjectLink(projectDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "11111111-2222-4333-8444-555555555555",
+          projectSlug: "other-account-project",
+        });
+        await Deno.writeTextFile(
+          `${projectDir}/veryfront.json`,
+          JSON.stringify({ projectSlug: "other-account-project" }),
+        );
+
+        const error = await withMockFetch(
+          () => Promise.resolve(Response.json({ error: "not found" }, { status: 404 })),
+          async () => {
+            try {
+              await pushCommand({ projectDir, quiet: true });
+            } catch (thrown) {
+              return thrown;
+            }
+            throw new Error("Expected push to reject");
+          },
+        );
+
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "project-link-stale");
+        assertEquals((error.context as { source?: string } | undefined)?.source, "json-config");
       });
     } finally {
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
@@ -1775,6 +1977,265 @@ describe("push receipt source snapshot", () => {
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
+  });
+});
+
+describe("push in a folder with no linked project", () => {
+  const ENV_KEYS = [
+    "VERYFRONT_API_TOKEN",
+    "VERYFRONT_API_URL",
+    "VERYFRONT_API_BASE_URL",
+    "VERYFRONT_PROJECT_SLUG",
+    "TENANT_PROJECT_SLUG",
+    "VERYFRONT_PROJECT_ID",
+    "TENANT_PROJECT_ID",
+  ];
+  const UNLINKED_MESSAGE =
+    "No Veryfront project is linked to this folder. Run veryfront up to create one, or pass --project <slug> to push to an existing project.";
+
+  async function withUnlinkedProject(
+    test: (projectDir: string, requests: string[]) => Promise<void>,
+    respond: (request: Request, url: URL) => Promise<Response | null> | Response | null = () =>
+      null,
+  ): Promise<void> {
+    const savedEnv = ENV_KEYS.map((key) => Deno.env.get(key));
+    await withGitProject(async ({ projectDir }) => {
+      const requests: string[] = [];
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        for (const key of ENV_KEYS.slice(2)) Deno.env.delete(key);
+        await Deno.writeTextFile(
+          `${projectDir}/package.json`,
+          `${JSON.stringify({ name: "my-project" }, null, 2)}\n`,
+        );
+        _resetEnvironmentConfig();
+        await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          requests.push(`${request.method} ${url.pathname}`);
+          const response = await respond(request, url);
+          if (response) return response;
+          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
+        }, () => test(projectDir, requests));
+      } finally {
+        ENV_KEYS.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  }
+
+  /** Run `test` with stdout as a terminal, answering every prompt with `answer`. */
+  async function withTerminalAnswer(
+    answer: string,
+    test: (questions: string[]) => Promise<void>,
+  ): Promise<void> {
+    const questions: string[] = [];
+    const originalPrompt = globalThis.prompt;
+    const ownIsTerminal = Object.getOwnPropertyDescriptor(Deno.stdout, "isTerminal");
+    globalThis.prompt = (message?: string) => {
+      questions.push(stripAnsi(message ?? ""));
+      return answer;
+    };
+    Object.defineProperty(Deno.stdout, "isTerminal", { value: () => true, configurable: true });
+    try {
+      await test(questions);
+    } finally {
+      globalThis.prompt = originalPrompt;
+      if (ownIsTerminal) Object.defineProperty(Deno.stdout, "isTerminal", ownIsTerminal);
+      else delete (Deno.stdout as { isTerminal?: unknown }).isTerminal;
+    }
+  }
+
+  it("stops before any request when nobody can be asked", async () => {
+    await withUnlinkedProject(async (projectDir, requests) => {
+      for (const dryRun of [false, true]) {
+        const error = await assertRejects(
+          () => pushCommand({ projectDir, quiet: true, dryRun }),
+          VeryfrontError,
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "invalid-argument");
+        assertEquals(error.exitCode, 2);
+        assertEquals(error.message, UNLINKED_MESSAGE);
+      }
+      assertEquals(requests, []);
+      assertEquals(await readProjectLink(projectDir), null);
+    });
+  });
+
+  it("names the existing project it would use, and links it without creating one", async () => {
+    const choices: InferredProjectChoice[] = [];
+    const uploaded = new Map<string, string>();
+    await withUnlinkedProject(
+      async (projectDir, requests) => {
+        await pushCommand({
+          projectDir,
+          quiet: true,
+          inferredProject: (choice) => {
+            choices.push(choice);
+            return Promise.resolve(true);
+          },
+        });
+
+        assertEquals(choices, [{
+          slug: "my-project",
+          existing: { id: "project-123", slug: "my-project" },
+        }]);
+        assertEquals(requests.includes("POST /projects"), false);
+        const link = await readProjectLink(projectDir);
+        assertEquals(link?.projectId, "project-123");
+        assertEquals(link?.projectSlug, "my-project");
+      },
+      async (request, url) => {
+        if (request.method === "GET" && url.pathname === "/projects/my-project") {
+          return Response.json({ id: "project-123", slug: "my-project" });
+        }
+        if (request.method === "GET" && url.pathname === "/projects/project-123/files") {
+          return Response.json({
+            data: [...uploaded].map(([path, content], index) => ({
+              path,
+              content,
+              version_id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+            })),
+            page_info: {},
+          });
+        }
+        if (request.method === "PUT" && url.pathname.startsWith("/projects/project-123/files/")) {
+          const body = await request.json() as { content: string };
+          uploaded.set(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""), body.content);
+          return Response.json({});
+        }
+        if (request.method === "GET" && url.pathname === "/projects/project-123") {
+          return Response.json({ id: "project-123", slug: "my-project" });
+        }
+        return null;
+      },
+    );
+  });
+
+  it("stops without creating a project when the answer is no", async () => {
+    await withUnlinkedProject(
+      async (projectDir, requests) => {
+        const error = await assertRejects(
+          () =>
+            pushCommand({
+              projectDir,
+              quiet: true,
+              inferredProject: () => Promise.resolve(false),
+            }),
+          VeryfrontError,
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.message, UNLINKED_MESSAGE);
+        assertEquals(requests, ["GET /projects/my-project"]);
+        assertEquals(await readProjectLink(projectDir), null);
+      },
+      (request, url) =>
+        request.method === "GET" && url.pathname === "/projects/my-project"
+          ? Response.json({ error: "not found" }, { status: 404 })
+          : null,
+    );
+  });
+
+  it("asks in a terminal and stops with nothing created when the answer is no", async () => {
+    await withUnlinkedProject(
+      (projectDir, requests) =>
+        withTerminalAnswer("n", async (questions) => {
+          const error = await assertRejects(() => pushCommand({ projectDir }), VeryfrontError);
+
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals(error.exitCode, 2);
+          assertEquals(error.message, UNLINKED_MESSAGE);
+          assertEquals(error.context, { inferredSlug: "my-project", declined: true });
+          assertEquals(questions, [
+            'No Veryfront project is linked to this folder. Create project "my-project"? [y/N] ',
+          ]);
+          assertEquals(requests, ["GET /projects/my-project"]);
+          assertEquals(await readProjectLink(projectDir), null);
+        }),
+      (request, url) =>
+        request.method === "GET" && url.pathname === "/projects/my-project"
+          ? Response.json({ error: "not found" }, { status: 404 })
+          : null,
+    );
+  });
+
+  it("asks in a terminal and pushes to the existing project once the answer is yes", async () => {
+    const uploaded = new Map<string, string>();
+    await withUnlinkedProject(
+      (projectDir, requests) =>
+        withTerminalAnswer("y", async (questions) => {
+          // `force` skips the remote-conflict check, whose spinner replaces the
+          // running one without stopping it in a terminal.
+          await pushCommand({ projectDir, force: true });
+
+          assertEquals(questions, [
+            'No Veryfront project is linked to this folder. Push to your existing project "my-project"? [y/N] ',
+          ]);
+          assertEquals(requests.includes("POST /projects"), false);
+          assertEquals(uploaded.has("package.json"), true);
+          const link = await readProjectLink(projectDir);
+          assertEquals(link?.projectId, "project-123");
+          assertEquals(link?.projectSlug, "my-project");
+        }),
+      async (request, url) => {
+        if (request.method === "GET" && url.pathname === "/projects/my-project") {
+          return Response.json({ id: "project-123", slug: "my-project" });
+        }
+        if (request.method === "GET" && url.pathname === "/projects/project-123/files") {
+          return Response.json({
+            data: [...uploaded].map(([path, content], index) => ({
+              path,
+              content,
+              version_id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+            })),
+            page_info: {},
+          });
+        }
+        if (request.method === "PUT" && url.pathname.startsWith("/projects/project-123/files/")) {
+          const body = await request.json() as { content: string };
+          uploaded.set(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""), body.content);
+          return Response.json({});
+        }
+        if (request.method === "GET" && url.pathname === "/projects/project-123") {
+          return Response.json({ id: "project-123", slug: "my-project" });
+        }
+        return null;
+      },
+    );
+  });
+
+  it("does not ask under --yes, --quiet or JSON mode, even in a terminal", async () => {
+    const modes: Array<{ name: string; quiet: boolean; enter: () => void }> = [
+      // The router turns `--yes` into auto-confirm, which must not answer this.
+      { name: "--yes", quiet: false, enter: () => setAutoConfirm(true) },
+      { name: "--quiet", quiet: true, enter: () => {} },
+      { name: "--json", quiet: false, enter: () => setJsonMode(true) },
+    ];
+    await withUnlinkedProject((projectDir, requests) =>
+      withTerminalAnswer("y", async (questions) => {
+        for (const mode of modes) {
+          mode.enter();
+          try {
+            const error = await assertRejects(
+              () => pushCommand({ projectDir, quiet: mode.quiet }),
+              VeryfrontError,
+            );
+            assertInstanceOf(error, VeryfrontError);
+            assertEquals(error.exitCode, 2, mode.name);
+            assertEquals(error.message, UNLINKED_MESSAGE, mode.name);
+            assertEquals(error.context, { inferredSlug: "my-project", declined: false }, mode.name);
+          } finally {
+            resetInteractiveMode();
+            setJsonMode(false);
+          }
+        }
+        assertEquals(questions, []);
+        assertEquals(requests, []);
+        assertEquals(await readProjectLink(projectDir), null);
+      })
+    );
   });
 });
 
@@ -1842,7 +2303,238 @@ describe("push dry-run project bootstrap", () => {
   });
 });
 
+describe("push permission errors", () => {
+  it("propagates upload permission classification and source to the command caller", async () => {
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_API_BASE_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+    try {
+      for (const key of envKeys) Deno.env.delete(key);
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+      _resetEnvironmentConfig();
+      await withGitProject(async ({ projectDir }) => {
+        const transport = ((input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "GET" && path === "/projects/test-project/files") {
+            return Promise.resolve(Response.json({ data: [], page_info: {} }));
+          }
+          if (request.method === "GET" && path === "/projects/test-project") {
+            return Promise.resolve(Response.json({ id: "project-id", slug: "test-project" }));
+          }
+          if (request.method === "PUT" && path.includes("/files/")) {
+            return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+          }
+          throw new Error(`Unexpected request: ${request.method} ${path}`);
+        }) as typeof fetch;
+        const error = await assertRejects(
+          () => pushCommand({ projectDir, quiet: true, transport }),
+          VeryfrontError,
+          "Permission denied",
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "permission-denied");
+        assertStringIncludes(error.message, "shell environment");
+        assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+});
+
+describe("forced push permission context", () => {
+  for (const prune of [false, true]) {
+    it(`preserves token source after protected deletion during forced repair (prune=${prune})`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+        _resetEnvironmentConfig();
+        await withGitProject(async ({ projectDir }) => {
+          const files = new Map([
+            ["app.ts", "remote"],
+            [".env.production", "SECRET=<REDACTED>"],
+          ]);
+          let lists = 0;
+          let uploads = 0;
+          const transport = (async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path.endsWith("/files")) {
+              if (++lists === 2) files.set("app.ts", "changed after upload");
+              return Response.json({
+                data: [...files].map(([path, content]) => ({ path, content })),
+                page_info: {},
+              });
+            }
+            if (request.method === "GET") {
+              return Response.json({ id: "project-id", slug: "test-project" });
+            }
+            const file = decodeURIComponent(path.split("/files/")[1]!);
+            if (request.method === "DELETE") {
+              files.delete(file);
+              return Response.json({});
+            }
+            if (request.method === "PUT") {
+              if (++uploads > 1) {
+                return Response.json({ message: "SERVER REASON" }, { status: 403 });
+              }
+              files.set(file, (await request.json()).content);
+              return Response.json({});
+            }
+            throw new Error(`Unexpected request: ${request.method} ${path}`);
+          }) as typeof fetch;
+          const error = await assertRejects(
+            () => pushCommand({ projectDir, force: true, prune, quiet: true, transport }),
+            VeryfrontError,
+            "Permission denied",
+          );
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+          if (prune) {
+            assertEquals((error.context as Record<string, unknown> | undefined)?.protectedDeleted, [
+              ".env.production",
+            ]);
+          }
+          assertEquals(uploads, 2);
+        });
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  }
+});
+
 describe("uploadFiles", () => {
+  for (
+    const [source, label] of [
+      ["env", "shell environment"],
+      ["env-file", "project .env file"],
+      ["config-file", "config file"],
+      ["token-store", "veryfront login"],
+    ] as const
+  ) {
+    it(`reports upload permission denied with ${source} token source`, async () => {
+      let requests = 0;
+      const client = createApiClient(
+        {
+          apiUrl: "https://api.example.test",
+          apiToken: "read-only-test-token",
+          apiTokenSource: source,
+          projectSlug: "test-project",
+        },
+        (() => {
+          requests++;
+          return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+        }) as typeof fetch,
+      );
+      const result = await uploadFiles(client, "test-project", null, [
+        { path: "app.ts", content: "first" },
+        { path: "other.ts", content: "second" },
+      ], false);
+      const error = result.permissionError;
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "Permission denied");
+      assertEquals(error.slug, "permission-denied");
+      assertStringIncludes(error.message, label);
+      assertStringIncludes(error.message, "Forbidden");
+      if (source === "env-file") assertStringIncludes(error.message, "remove or rename");
+      assertEquals(error.message.includes("read-only-test-token"), false);
+      assertEquals(requests, 1);
+    });
+  }
+
+  it("preserves successful uploads before permission denial", async () => {
+    let requests = 0;
+    const client = createApiClient(
+      {
+        apiUrl: "https://api.example.test",
+        apiToken: "read-only-test-token",
+        apiTokenSource: "env",
+        projectSlug: "test-project",
+      },
+      (() => {
+        requests++;
+        return Promise.resolve(
+          requests === 1
+            ? Response.json({ ok: true })
+            : Response.json({ message: "Forbidden" }, { status: 403 }),
+        );
+      }) as typeof fetch,
+    );
+    const result = await uploadFiles(client, "test-project", null, [
+      { path: "first.ts", content: "first" },
+      { path: "denied.ts", content: "second" },
+      { path: "unattempted.ts", content: "third" },
+    ], false);
+    assertInstanceOf(result.permissionError, VeryfrontError);
+    assertEquals(result.applied, ["first.ts"]);
+    assertEquals(result.uploaded, 1);
+    assertEquals(result.failed, 1);
+    assertEquals(requests, 2);
+  });
+
+  it("keeps an annotated forced create conditional and preserves a concurrent file", async () => {
+    const path = "knowledge/acme/doc.md";
+    const metadata = { _veryfront: { okf: { bundle_root_path: "knowledge/acme" } } };
+    const plan = await planPushChanges({
+      localFiles: [{ path, content: "local\r\n", metadata }],
+      remoteFiles: [],
+      baselineFiles: {},
+      deletePaths: [],
+      force: true,
+    });
+    assertEquals(plan.uploads, [{ path, content: "local\r\n", metadata, expectedAbsent: true }]);
+    const concurrent = { content: "concurrent", metadata: { _veryfront: { unknown: false } } };
+    const before = structuredClone(concurrent);
+    const client = createMockClient({
+      put: (_url: string, body?: unknown, options?: unknown) => {
+        assertEquals(options, { retryPolicy: "none" });
+        if (body && typeof body === "object" && "expected_absent" in body && body.expected_absent) {
+          return Promise.reject(Object.assign(new Error("File was created"), { status: 409 }));
+        }
+        throw new Error("Annotated create must not overwrite the concurrent file");
+      },
+    });
+    const result = await uploadFiles(client, "my-project", "branch-123", plan.uploads, false);
+    assertEquals(result, { uploaded: 0, failed: 0, conflicts: [path], applied: [] });
+    assertEquals(concurrent, before);
+  });
+
+  it("omits derived metadata on updates even when passed a scanned annotated file", async () => {
+    const bodies: unknown[] = [];
+    const client = createMockClient({
+      put: (_url: string, body?: unknown) => {
+        bodies.push(body);
+        return Promise.resolve({});
+      },
+    });
+    await uploadFiles(client, "my-project", null, [{
+      path: "knowledge/acme/doc.md",
+      content: "unchanged bytes\r\n",
+      metadata: { _veryfront: { okf: { bundle_root_path: "knowledge/acme" } } },
+      expectedVersionId: "observed-version",
+    }], false);
+    assertEquals(bodies, [{
+      content: "unchanged bytes\r\n",
+      expected_version_id: "observed-version",
+    }]);
+  });
+
   it("sends update and create preconditions", async () => {
     const capturedBodies: unknown[] = [];
     const capturedOptions: unknown[] = [];
@@ -2249,7 +2941,7 @@ describe("push divergence guard", () => {
             });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            const isBranch = url.searchParams.get("branch") === "feature-x";
+            const isBranch = url.searchParams.get("ref") === "branch:feature-x";
             return Response.json({
               data: [{
                 path: "app.ts",
@@ -2329,7 +3021,7 @@ describe("push divergence guard", () => {
             });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            const isBranch = url.searchParams.get("branch") === "feature-x";
+            const isBranch = url.searchParams.get("ref") === "branch:feature-x";
             return Response.json({
               data: [{
                 path: "app.ts",
@@ -2455,7 +3147,7 @@ describe("push divergence guard", () => {
             return Response.json({ error: "already exists" }, { status: 409 });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            const branchContent = url.searchParams.get("branch") === "feature-x";
+            const branchContent = url.searchParams.get("ref") === "branch:feature-x";
             return Response.json({
               data: [{
                 path: "app.ts",
@@ -2524,7 +3216,7 @@ describe("push divergence guard", () => {
             });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            const branchContent = url.searchParams.get("branch") === "feature-x";
+            const branchContent = url.searchParams.get("ref") === "branch:feature-x";
             return Response.json({
               data: [{
                 path: "app.ts",
@@ -7463,10 +8155,11 @@ describe("push dependency pin reconciliation", () => {
 
   it("names a recovery the operator can actually run when it cannot ask", async () => {
     // The issue's headline command is `veryfront up`, which reaches this push
-    // with `quiet: true` and therefore cannot prompt. `--adopt-new-deps` is
-    // registered on `push` only, so a refusal that says "re-run with
-    // --adopt-new-deps" sends the operator to a flag the command they ran
-    // rejects.
+    // with `quiet: true` and therefore cannot prompt. The same refusal is
+    // reached from `veryfront dev`, which takes no `--adopt-new-deps`, so a
+    // refusal that says "re-run with --adopt-new-deps" can send the operator
+    // to a flag the command they ran rejects. It names the explicit push
+    // first, then the commands that forward the flag.
     const withAddition = `${
       JSON.stringify(
         { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
@@ -7494,6 +8187,10 @@ describe("push dependency pin reconciliation", () => {
         assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
         const text = output.map(stripAnsi).join("\n");
         assertStringIncludes(text, "veryfront push --adopt-new-deps");
+        assertStringIncludes(
+          text,
+          "veryfront up also takes --adopt-new-deps",
+        );
         assertEquals(
           /re-run with/i.test(text),
           false,

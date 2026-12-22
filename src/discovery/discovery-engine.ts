@@ -1,3 +1,4 @@
+import { isNormalizedAgentEntrypointPath } from "./agent-entrypoint-path.ts";
 /**
  * Discovery Engine
  *
@@ -5,6 +6,9 @@
  * tools, agents, resources, prompts, and workflows.
  */
 
+import { readAgentSelectorObservation } from "#veryfront/agent/factory.ts";
+import type { Agent } from "#veryfront/agent/types.ts";
+import { type NormalizedProjectKnowledgeScopeSelector } from "#veryfront/knowledge/index.ts";
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
@@ -30,10 +34,88 @@ import {
   webhookHandler,
   workflowHandler,
 } from "./handlers/index.ts";
-import { discoverRuntimeAgentMarkdownDefinitions } from "./handlers/runtime-agent-markdown-handler.ts";
+import {
+  discoverRuntimeAgentMarkdownDefinitions,
+  discoverRuntimeAgentMarkdownEntrypoint,
+} from "./handlers/runtime-agent-markdown-handler.ts";
 import { filenameToId } from "./discovery-utils.ts";
 
 const logger = agentLogger.component("discovery");
+
+type SelectorObservation = Readonly<{
+  agentId: string;
+  exportName: string;
+  path: string;
+  // null means no declared selector. Explicit false normalizes to deny all.
+  selector: NormalizedProjectKnowledgeScopeSelector | null;
+}>;
+
+const observations = new WeakMap<
+  DiscoveryResult,
+  Map<string, { agent: Agent; observation: SelectorObservation }>
+>();
+
+/**
+ * Read the exact TypeScript discovery observation before applying runtime overrides.
+ * This is untrusted evidence only. A tenant can control its module and process.
+ * Never grant access from this value or forward it as an authorization receipt.
+ * @internal
+ */
+export function readDiscoveredSelector(
+  result: DiscoveryResult,
+  id: string,
+  agent: Agent,
+): SelectorObservation | undefined {
+  const saved = observations.get(result)?.get(id);
+  if (
+    !saved || saved.agent !== agent || result.agents.get(id) !== agent ||
+    (result.agentEntrypointErrors ?? result.errors).length
+  ) return undefined;
+  const current = readAgentSelectorObservation(agent);
+  const original = saved.observation.selector;
+  if (current === undefined) return undefined;
+  if (current === null || original === null) {
+    return current === original ? saved.observation : undefined;
+  }
+  const same = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((value, index) => right[index] === value);
+  return current.includeAll === original.includeAll && same(current.includes, original.includes) &&
+      same(current.excludes, original.excludes)
+    ? saved.observation
+    : undefined;
+}
+
+/**
+ * Reject stale descriptions for exact TypeScript discoveries. Markdown and
+ * general discovery have no such record. This check can only refuse a read.
+ * @internal
+ */
+export function hasDiscoverySelectorDrift(result: DiscoveryResult, id: string): boolean {
+  const entries = observations.get(result);
+  if (!entries) return false;
+  const agent = result.agents.get(id);
+  if (!agent) return entries.has(id);
+  return readDiscoveredSelector(result, id, agent) === undefined;
+}
+
+function exactAgentHandler(result: DiscoveryResult, path: string): DiscoveryHandler<Agent> {
+  const entries = new Map<string, { agent: Agent; observation: SelectorObservation }>();
+  observations.set(result, entries);
+  return {
+    ...agentHandler,
+    register(id, agent, file, dir, exportName) {
+      const selector = readAgentSelectorObservation(agent);
+      const registered = agentHandler.register(id, agent, file, dir, exportName);
+      if (exportName && selector !== undefined && registered === agent) {
+        entries.set(id, {
+          agent,
+          observation: Object.freeze({ agentId: id, exportName, path, selector }),
+        });
+      }
+      return registered;
+    },
+  };
+}
 
 type DiscoveryCandidate<Candidate, Prepared> = {
   exportName: string;
@@ -105,8 +187,11 @@ async function discoverItems<T, Candidate, Prepared>(
   context: FileDiscoveryContext,
   handler: DiscoveryHandler<T, Candidate, Prepared>,
   verbose?: boolean,
+  selectedFiles?: readonly string[],
 ): Promise<void> {
-  const files = (await findTypeScriptFiles(dir, context)).sort(compareDiscoveryFiles);
+  const files = [...(selectedFiles ?? await findTypeScriptFiles(dir, context))].sort(
+    compareDiscoveryFiles,
+  );
   const resultMap = handler.getResultMap(result);
 
   if (verbose) {
@@ -262,6 +347,9 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     );
   }
 
+  if (config.agentEntrypoint && !isNormalizedAgentEntrypointPath(config.agentEntrypoint.path)) {
+    throw new TypeError("Expected a normalized agent source file");
+  }
   const baseDir = config.baseDir;
 
   const context: FileDiscoveryContext = {
@@ -270,6 +358,7 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     cacheNamespace: config.cacheNamespace,
     baseDir,
     allowHostProjectCodeExecution: true,
+    assertCurrent: config.assertCurrent,
   };
 
   const result: DiscoveryResult = {
@@ -324,12 +413,39 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     );
   }
 
-  // Discover agents
-  for (const dir of config.agentDirs ?? ["agents"]) {
-    const agentDir = resolveDiscoveryDir(baseDir, dir);
-    await discoverItems(agentDir, result, context, agentHandler, config.verbose);
-    await discoverRuntimeAgentMarkdownDefinitions(agentDir, result, context);
+  // Discover agents. Keep this phase separate from unrelated global primitive diagnostics.
+  const agentErrorStart = result.errors.length;
+  if (config.agentEntrypoint) {
+    const file = resolveDiscoveryDir(baseDir, config.agentEntrypoint.path);
+    const dir = file.slice(0, file.lastIndexOf("/"));
+    if (/\.tsx?$/.test(file)) {
+      await discoverItems(
+        dir,
+        result,
+        context,
+        exactAgentHandler(result, config.agentEntrypoint.path),
+        config.verbose,
+        [`file://${file}`],
+      );
+    } else if (file.endsWith(".md")) {
+      await discoverRuntimeAgentMarkdownEntrypoint(
+        file,
+        result,
+        context,
+        config.agentEntrypoint.path,
+      );
+    } else {
+      result.errors.push({ file, error: new TypeError("Unsupported agent source file") });
+    }
+  } else {
+    for (const dir of config.agentDirs ?? ["agents"]) {
+      const agentDir = resolveDiscoveryDir(baseDir, dir);
+      await discoverItems(agentDir, result, context, agentHandler, config.verbose);
+      await discoverRuntimeAgentMarkdownDefinitions(agentDir, result, context);
+    }
   }
+
+  if (config.agentEntrypoint) result.agentEntrypointErrors = result.errors.slice(agentErrorStart);
 
   // Discover resources
   await discoverConfiguredItems(

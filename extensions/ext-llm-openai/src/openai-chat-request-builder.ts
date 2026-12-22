@@ -7,6 +7,7 @@ import type {
   ModelRuntimeCallOptions,
   ModelRuntimeToolDefinition,
   OpenAICompatibleChatRequest,
+  RemoteFileUrlPolicy,
 } from "veryfront/provider/shared";
 import {
   rejectsOpenAISamplingParams,
@@ -16,6 +17,7 @@ import {
   defineOpenAIProviderOptions,
   readOpenAIProviderOptions,
 } from "./openai-provider-options.ts";
+import { isNeutralNamedToolChoice, toOpenAIChatToolChoice } from "./openai-tool-choice.ts";
 
 const ArrayIsArray = Array.isArray;
 const ObjectHasOwn = Object.hasOwn;
@@ -28,6 +30,12 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
 export type OpenAIChatRequestCapabilities = {
   readonly reasoningWithFunctionTools?: boolean;
   readonly preserveSystemMessages?: boolean;
+  /**
+   * `false` applies no default reasoning: a request without `reasoning` sends
+   * no `reasoning_effort`, whatever the model id looks like. For providers that
+   * speak this wire format without being OpenAI.
+   */
+  readonly defaultReasoning?: boolean;
 };
 
 /** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider` instead. */
@@ -52,6 +60,11 @@ function isNativeOpenAIModel(modelId: string): boolean {
   return /^(gpt-|o[134](-|$)|chatgpt-)/.test(modelId);
 }
 
+/** Kimi accepts only `auto` and `none`; a named forced tool is rejected. */
+function rejectsNamedToolChoice(modelId: string): boolean {
+  return /(^|\/)kimi-/.test(modelId);
+}
+
 function isFixedSamplingModel(modelId: string): boolean {
   return /^kimi-k2\.5/.test(modelId);
 }
@@ -63,6 +76,7 @@ export function buildOpenAIChatRequest(
   stream: boolean,
   warnings: WarningCollector,
   capabilities?: OpenAIChatRequestCapabilities,
+  fileUrlPolicy?: RemoteFileUrlPolicy,
 ): OpenAICompatibleChatRequest {
   const tools = toOpenAICompatibleTools(options.tools);
   // Env-BYOK users historically registered options under "openai-compatible";
@@ -84,11 +98,10 @@ export function buildOpenAIChatRequest(
     );
   }
   const finalTools = ObjectHasOwn(providerOpts, "tools") ? providerOpts.tools : tools;
-  const resolvedReasoning = resolveOpenAIReasoningConfig(
-    modelId,
-    providerName,
-    options.reasoning,
-  );
+  const resolvedReasoning =
+    options.reasoning === undefined && capabilities?.defaultReasoning === false
+      ? undefined
+      : resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
   const suppressReasoningForFunctionTools = hasOpenAIFunctionTools(finalTools) &&
     capabilities?.reasoningWithFunctionTools === false;
   const reasoning = suppressReasoningForFunctionTools ? undefined : resolvedReasoning;
@@ -98,6 +111,7 @@ export function buildOpenAIChatRequest(
   const dropSamplingParams = reasoningEnabled || samplingRejected || fixedSampling;
   const messages = toOpenAICompatibleMessages(options.prompt, {
     preserveSystemMessages: capabilities?.preserveSystemMessages,
+    fileUrlPolicy,
   });
 
   // OpenAI Chat Completions has no top_k surface.
@@ -112,7 +126,13 @@ export function buildOpenAIChatRequest(
 
   // Reasoning models and models with fixed sampling params
   // reject sampling params outright. Emit warnings.
-  if (dropSamplingParams) {
+  const samplingWarningDetails = (openaiName: string) => {
+    if (fixedSampling) return `Dropped because this model uses fixed sampling parameters.`;
+    if (samplingRejected) return `Dropped because this model rejects ${openaiName}.`;
+    return `Dropped because reasoning was active for this request and OpenAI rejects ${openaiName} with reasoning.`;
+  };
+  const warnDroppedSamplingParams = () => {
+    if (!dropSamplingParams) return;
     const dropped: Array<[keyof typeof options, string]> = [
       ["temperature", "temperature"],
       ["topP", "top_p"],
@@ -125,25 +145,20 @@ export function buildOpenAIChatRequest(
           type: "unsupported-setting",
           provider: "openai",
           setting: key,
-          details: fixedSampling
-            ? `Dropped because this model uses fixed sampling parameters.`
-            : samplingRejected
-            ? `Dropped because this model rejects ${openaiName}.`
-            : `Dropped because reasoning was active for this request and OpenAI rejects ${openaiName} with reasoning.`,
+          details: samplingWarningDetails(openaiName),
         });
       }
     }
-  }
+  };
+  warnDroppedSamplingParams();
 
-  const body: OpenAICompatibleChatRequest = {
-    model: modelId,
-    messages,
-    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
-    ...(options.maxOutputTokens !== undefined
-      ? isNativeOpenAIModel(modelId)
-        ? { max_completion_tokens: options.maxOutputTokens }
-        : { max_tokens: options.maxOutputTokens }
-      : {}),
+  const tokenLimitFields = () => {
+    if (options.maxOutputTokens === undefined) return {};
+    return isNativeOpenAIModel(modelId)
+      ? { max_completion_tokens: options.maxOutputTokens }
+      : { max_tokens: options.maxOutputTokens };
+  };
+  const samplingAndStopFields = () => ({
     ...(!dropSamplingParams && options.temperature !== undefined
       ? { temperature: options.temperature }
       : {}),
@@ -151,23 +166,16 @@ export function buildOpenAIChatRequest(
     ...(options.stopSequences && options.stopSequences.length > 0
       ? { stop: [...options.stopSequences] }
       : {}),
-    ...(tools ? { tools } : {}),
-    ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
-    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+  });
+  const penaltyFields = () => ({
     ...(!dropSamplingParams && options.presencePenalty !== undefined
       ? { presence_penalty: options.presencePenalty }
       : {}),
     ...(!dropSamplingParams && options.frequencyPenalty !== undefined
       ? { frequency_penalty: options.frequencyPenalty }
       : {}),
-    ...(reasoning !== undefined ? { reasoning_effort: reasoning.effort } : {}),
-    ...(typeof options.userId === "string" && options.userId.length > 0
-      ? { user: options.userId }
-      : {}),
-    ...(options.serviceTier !== undefined ? { service_tier: options.serviceTier } : {}),
-    ...(options.parallelToolCalls !== undefined
-      ? { parallel_tool_calls: options.parallelToolCalls }
-      : {}),
+  });
+  const responseFormatFields = () => ({
     ...(options.responseFormat && options.responseFormat.type !== "text"
       ? {
         response_format: options.responseFormat.type === "json" ? { type: "json_object" } : {
@@ -185,32 +193,71 @@ export function buildOpenAIChatRequest(
         },
       }
       : {}),
+  });
+  const userFields = () => ({
+    ...(typeof options.userId === "string" && options.userId.length > 0
+      ? { user: options.userId }
+      : {}),
+  });
+  const toolChoiceFields = () => {
+    if (options.toolChoice === undefined) return {};
+    if (rejectsNamedToolChoice(modelId) && isNeutralNamedToolChoice(options.toolChoice)) {
+      warnings.push({
+        type: "unsupported-setting",
+        provider: "openai",
+        setting: "toolChoice",
+        details: "Dropped because this model rejects a named tool choice.",
+      });
+      return {};
+    }
+    return { tool_choice: toOpenAIChatToolChoice(options.toolChoice) };
+  };
+  const body: OpenAICompatibleChatRequest = {
+    model: modelId,
+    messages,
+    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+    ...tokenLimitFields(),
+    ...samplingAndStopFields(),
+    ...(tools ? { tools } : {}),
+    ...toolChoiceFields(),
+    ...(options.seed !== undefined ? { seed: options.seed } : {}),
+    ...penaltyFields(),
+    ...(reasoning !== undefined ? { reasoning_effort: reasoning.effort } : {}),
+    ...userFields(),
+    ...(options.serviceTier !== undefined ? { service_tier: options.serviceTier } : {}),
+    ...(options.parallelToolCalls !== undefined
+      ? { parallel_tool_calls: options.parallelToolCalls }
+      : {}),
+    ...responseFormatFields(),
   };
 
   defineOpenAIProviderOptions(body as Record<string, unknown>, providerOpts);
   // Provider-native options may tune request behavior, but they must not
   // replace the runtime-owned transport mode, model, or conversation.
-  body.model = modelId;
-  body.messages = messages;
-  if (stream) {
-    body.stream = true;
-    body.stream_options = { include_usage: true };
-  } else {
-    delete body.stream;
-    delete body.stream_options;
-  }
-  if (suppressReasoningForFunctionTools) {
-    if (resolvedReasoning !== undefined || body.reasoning_effort !== undefined) {
-      warnings.push({
-        type: "unsupported-setting",
-        provider: "openai",
-        setting: "reasoning",
-        details: "Veryfront drops reasoning because this Chat Completions transport " +
-          "does not support reasoning alongside function tools.",
-      });
+  const applyTransportCapabilities = () => {
+    body.model = modelId;
+    body.messages = messages;
+    if (stream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    } else {
+      delete body.stream;
+      delete body.stream_options;
     }
-    delete body.reasoning_effort;
-  }
+    if (suppressReasoningForFunctionTools) {
+      if (resolvedReasoning !== undefined || body.reasoning_effort !== undefined) {
+        warnings.push({
+          type: "unsupported-setting",
+          provider: "openai",
+          setting: "reasoning",
+          details: "Veryfront drops reasoning because this Chat Completions transport " +
+            "does not support reasoning alongside function tools.",
+        });
+      }
+      delete body.reasoning_effort;
+    }
+  };
+  applyTransportCapabilities();
   return body;
 }
 

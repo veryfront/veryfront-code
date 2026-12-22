@@ -196,7 +196,7 @@ it("missing publication receipt, oversized complete sets and provider failures n
       Error,
       "credentials unavailable",
     );
-    await Deno.writeTextFile(localPath, "a".repeat(1_100_000));
+    await Deno.writeTextFile(localPath, "a".repeat(2_200_000));
     const oversizedPublished = await publishedForLocalPath(localPath);
     await assertRejects(
       () =>
@@ -209,6 +209,69 @@ it("missing publication receipt, oversized complete sets and provider failures n
         }),
       Error,
       "atomic index limit",
+    );
+    assertEquals(commits, 0);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+it("indexes a document of exactly 750 chunks atomically and rejects 751 before embedding", async () => {
+  const root = await makeTempDir();
+  // Each 1,500-character paragraph becomes exactly one chunk.
+  const paragraphs = (count: number) =>
+    Array.from({ length: count }, (_, index) => `${index}`.padEnd(1_500, "x")).join("\n\n");
+  try {
+    const localPath = `${root}/topic.md`;
+    await Deno.writeTextFile(localPath, paragraphs(750));
+    const atCap = await publishedForLocalPath(localPath);
+    let committedChunks = 0;
+    let embedded = 0;
+    const receipt = await indexKnowledgeDocument({
+      client: createMockClient({
+        post: async (_path, body) => {
+          committedChunks = (body as { chunks: unknown[] }).chunks.length;
+          return {
+            ...atCap,
+            indexed_chunk_count: committedChunks,
+            model: { name: "text-embedding-3-small", provider: "openai", dimension: 1536 },
+          };
+        },
+      }),
+      projectSlug: "project",
+      branch: "preview",
+      published: atCap,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts.length;
+      }),
+    });
+    assertEquals(embedded, 750);
+    assertEquals(committedChunks, 750);
+    assertEquals(receipt.indexed_chunk_count, 750);
+
+    await Deno.writeTextFile(localPath, paragraphs(751));
+    const overCap = await publishedForLocalPath(localPath);
+    let commits = 0;
+    await assertRejects(
+      () =>
+        indexKnowledgeDocument({
+          client: createMockClient({
+            post: async () => {
+              commits++;
+              return {};
+            },
+          }),
+          projectSlug: "project",
+          branch: "preview",
+          published: overCap,
+          localPath,
+          embedder: embedder(() => {
+            throw new Error("must not embed a source over the chunk limit");
+          }),
+        }),
+      Error,
+      "requires 751 chunks; the atomic index limit is 750.",
     );
     assertEquals(commits, 0);
   } finally {
@@ -633,6 +696,100 @@ it("repeated text chunks retain their actual canonical offsets", async () => {
   }
 });
 
+it("attributes every chunk of a long page to its page while content stays on its source span", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    const words = (page: number, count: number) =>
+      Array.from({ length: count }, (_, i) => `p${page}w${i}`).join(" ");
+    // Page 2 is about 5,000 characters, longer than the 2,000-character chunk limit.
+    const source = '---\ntype: Document\nsource_type: "pdf"\n---\n' +
+      [40, 800, 30].map((count, i) => `\n\n<!-- page ${i + 1} -->\n\n${words(i + 1, count)}`)
+        .join("");
+    await Deno.writeTextFile(localPath, source);
+    const currentPublished = await publishedForLocalPath(localPath);
+    let embedded: string[] = [];
+    let chunks: Array<{
+      content: string;
+      start_offset: number;
+      end_offset: number;
+      metadata: { page?: number };
+    }> = [];
+    const client = createMockClient({
+      post: async (_path, payload) => {
+        const body = JSON.parse(JSON.stringify(payload));
+        chunks = body.chunks;
+        return { ...currentPublished, indexed_chunk_count: chunks.length, model: body.model };
+      },
+    });
+    await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "preview",
+      published: currentPublished,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts;
+      }),
+    });
+    const page2 = chunks.filter((item) => item.content.includes("p2w"));
+    assertEquals(page2.length >= 3, true, `page 2 spans ${page2.length} chunks`);
+    for (const [index, item] of chunks.entries()) {
+      assertEquals(source.slice(item.start_offset, item.end_offset), item.content);
+      const firstWord = /\bp(\d+)w\d+\b/.exec(item.content);
+      const firstMarker = /<!-- page (\d+) -->/.exec(item.content);
+      const startsOnMarker = firstMarker !== null &&
+        (firstWord === null || firstMarker.index < firstWord.index);
+      const page = Number(startsOnMarker ? firstMarker![1] : firstWord![1]);
+      assertEquals(item.metadata.page, page, `chunk ${index} page`);
+      assertEquals(
+        embedded[index]!.trimStart().startsWith(`<!-- page ${page} -->`),
+        true,
+        `chunk ${index} embedded text must name page ${page}`,
+      );
+    }
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+it("treats marker-shaped text as ordinary text in knowledge not parsed from a PDF", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    const words = (count: number) => Array.from({ length: count }, (_, i) => `w${i}`).join(" ");
+    // Authored Markdown that happens to contain marker-shaped comments.
+    const source = '---\ntype: Topic\nsource_type: "md"\n---\n' +
+      `<!-- page 3 -->\n\n${words(900)}\n\n<!-- page 4 -->\n\n${words(50)}`;
+    await Deno.writeTextFile(localPath, source);
+    const currentPublished = await publishedForLocalPath(localPath);
+    let embedded: string[] = [];
+    let chunks: Array<{ content: string; metadata: { page?: number } }> = [];
+    const client = createMockClient({
+      post: async (_path, payload) => {
+        const body = JSON.parse(JSON.stringify(payload));
+        chunks = body.chunks;
+        return { ...currentPublished, indexed_chunk_count: chunks.length, model: body.model };
+      },
+    });
+    await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "preview",
+      published: currentPublished,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts;
+      }),
+    });
+    assertEquals(chunks.length > 1, true);
+    assertEquals(embedded, chunks.map((item) => item.content));
+    assertEquals(chunks.every((item) => item.metadata.page === undefined), true);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
 it("publishes more than one embedding batch as one complete canonical index with exact offsets", async () => {
   const root = await makeTempDir();
   try {
@@ -665,6 +822,91 @@ it("publishes more than one embedding batch as one complete canonical index with
     assertEquals(chunkCount > 100, true);
     assertEquals(commits, 1);
     assertEquals(await Deno.readTextFile(localPath), source);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+function wideEmbedder(dimension: number): Embedding {
+  const vector = Array(dimension).fill(0.012345678901234567);
+  return {
+    model: "veryfront-cloud/google/gemini-embedding-001",
+    embed: async () => vector,
+    embedMany: async (texts) => texts.map(() => vector),
+  };
+}
+
+it("commits a book-length index above 10 MiB as one atomic request", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    await Deno.writeTextFile(localPath, "a".repeat(360_200));
+    const currentPublished = await publishedForLocalPath(localPath);
+    const commits: { path: string; chunks: number; bytes: number }[] = [];
+    const client = createMockClient({
+      post: async (path, payload) => {
+        const json = JSON.stringify(payload);
+        const body = JSON.parse(json);
+        commits.push({
+          path,
+          chunks: body.chunks.length,
+          bytes: new TextEncoder().encode(json).byteLength,
+        });
+        return {
+          ...currentPublished,
+          indexed_chunk_count: body.chunks.length,
+          model: body.model,
+        };
+      },
+    });
+    const receipt = await indexKnowledgeDocument({
+      client,
+      projectSlug: "project",
+      branch: "preview",
+      published: currentPublished,
+      localPath,
+      embedder: wideEmbedder(3072),
+    });
+    assertEquals(commits.length, 1);
+    assertEquals(
+      commits[0]?.path,
+      "/projects/project/branches/preview/files/knowledge%2Ftopic.md/index",
+    );
+    assertEquals(commits[0]?.chunks, 200);
+    assertEquals(commits[0]!.bytes > 10 * 1024 * 1024, true);
+    assertEquals(receipt.indexed_chunk_count, 200);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+it("rejects an index above 32 MiB under the chunk cap without committing", async () => {
+  const root = await makeTempDir();
+  try {
+    const localPath = `${root}/topic.md`;
+    await Deno.writeTextFile(localPath, "a".repeat(810_200));
+    const currentPublished = await publishedForLocalPath(localPath);
+    let commits = 0;
+    const client = createMockClient({
+      post: async () => {
+        commits++;
+        return {};
+      },
+    });
+    await assertRejects(
+      () =>
+        indexKnowledgeDocument({
+          client,
+          projectSlug: "project",
+          branch: "preview",
+          published: currentPublished,
+          localPath,
+          embedder: wideEmbedder(4096),
+        }),
+      Error,
+      "32 MiB atomic request limit",
+    );
+    assertEquals(commits, 0);
   } finally {
     await Deno.remove(root, { recursive: true });
   }

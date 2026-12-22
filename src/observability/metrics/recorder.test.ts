@@ -65,6 +65,9 @@ function createMockInstruments(): MetricsInstruments & {
   _dependencyArtifactBuildBytes: MockHistogram;
   _dependencyArtifactBuildAssetCount: MockHistogram;
   _dependencyArtifactBuildExternalImportCount: MockHistogram;
+  _releaseAssetBuildCounter: MockCounter;
+  _releaseAssetBuildDuration: MockHistogram;
+  _releaseAssetBuildDependencyCount: MockHistogram;
   _dataFetchDuration: MockHistogram;
   _dataFetchCounter: MockCounter;
   _dataFetchErrorCounter: MockCounter;
@@ -108,6 +111,9 @@ function createMockInstruments(): MetricsInstruments & {
   const dependencyArtifactBuildBytes = createMockHistogram();
   const dependencyArtifactBuildAssetCount = createMockHistogram();
   const dependencyArtifactBuildExternalImportCount = createMockHistogram();
+  const releaseAssetBuildCounter = createMockCounter();
+  const releaseAssetBuildDuration = createMockHistogram();
+  const releaseAssetBuildDependencyCount = createMockHistogram();
   const dataFetchDuration = createMockHistogram();
   const dataFetchCounter = createMockCounter();
   const dataFetchErrorCounter = createMockCounter();
@@ -153,6 +159,9 @@ function createMockInstruments(): MetricsInstruments & {
     dependencyArtifactBuildBytes: dependencyArtifactBuildBytes as never,
     dependencyArtifactBuildAssetCount: dependencyArtifactBuildAssetCount as never,
     dependencyArtifactBuildExternalImportCount: dependencyArtifactBuildExternalImportCount as never,
+    releaseAssetBuildCounter: releaseAssetBuildCounter as never,
+    releaseAssetBuildDuration: releaseAssetBuildDuration as never,
+    releaseAssetBuildDependencyCount: releaseAssetBuildDependencyCount as never,
     dataFetchDuration: dataFetchDuration as never,
     dataFetchCounter: dataFetchCounter as never,
     dataFetchErrorCounter: dataFetchErrorCounter as never,
@@ -163,6 +172,7 @@ function createMockInstruments(): MetricsInstruments & {
     heapUsageGauge: null,
     heapTotalGauge: null,
     heapPercentGauge: null,
+    eventLoopMaxLagGauge: null,
     streamLifecycleOutcomeCounter: streamLifecycleOutcomeCounter as never,
     streamLifecycleDeadlineCounter: streamLifecycleDeadlineCounter as never,
     streamLifecycleTelemetryCounter: streamLifecycleTelemetryCounter as never,
@@ -200,6 +210,9 @@ function createMockInstruments(): MetricsInstruments & {
     _dependencyArtifactBuildBytes: dependencyArtifactBuildBytes,
     _dependencyArtifactBuildAssetCount: dependencyArtifactBuildAssetCount,
     _dependencyArtifactBuildExternalImportCount: dependencyArtifactBuildExternalImportCount,
+    _releaseAssetBuildCounter: releaseAssetBuildCounter,
+    _releaseAssetBuildDuration: releaseAssetBuildDuration,
+    _releaseAssetBuildDependencyCount: releaseAssetBuildDependencyCount,
     _dataFetchDuration: dataFetchDuration,
     _dataFetchCounter: dataFetchCounter,
     _dataFetchErrorCounter: dataFetchErrorCounter,
@@ -520,6 +533,42 @@ describe("observability/metrics/recorder", () => {
     });
   });
 
+  describe("recordReleaseAssetBuild", () => {
+    it("labels the dependency mode and records the published dependency count", () => {
+      recorder.recordReleaseAssetBuild({
+        dependencyMode: "immutable",
+        outcome: "success",
+        durationMs: 250,
+        dependencyCount: 4,
+      });
+
+      assertEquals(instruments._releaseAssetBuildCounter._value, 1);
+      assertEquals(instruments._releaseAssetBuildCounter._lastAttributes, {
+        dependency_mode: "immutable",
+        outcome: "success",
+      });
+      assertEquals(instruments._releaseAssetBuildDuration._value, 250);
+      assertEquals(instruments._releaseAssetBuildDependencyCount._value, 4);
+    });
+
+    it("labels typed failures and skips an unknown dependency count", () => {
+      recorder.recordReleaseAssetBuild({
+        dependencyMode: "source",
+        outcome: "failure",
+        durationMs: 30,
+        failureCode: "release-dependency-vendor-missing",
+      });
+
+      assertEquals(instruments._releaseAssetBuildCounter._lastAttributes, {
+        dependency_mode: "source",
+        outcome: "failure",
+        failure_code: "release-dependency-vendor-missing",
+      });
+      assertEquals(instruments._releaseAssetBuildDuration._value, 30);
+      assertEquals(instruments._releaseAssetBuildDependencyCount._value, 0);
+    });
+  });
+
   describe("recordDependencyArtifactBuild", () => {
     it("should record lifecycle, output, and remaining external metrics", () => {
       recorder.recordDependencyArtifactBuild({
@@ -774,6 +823,9 @@ describe("observability/metrics/recorder", () => {
         dependencyArtifactBuildBytes: null,
         dependencyArtifactBuildAssetCount: null,
         dependencyArtifactBuildExternalImportCount: null,
+        releaseAssetBuildCounter: null,
+        releaseAssetBuildDuration: null,
+        releaseAssetBuildDependencyCount: null,
         dataFetchDuration: null,
         dataFetchCounter: null,
         dataFetchErrorCounter: null,
@@ -784,6 +836,7 @@ describe("observability/metrics/recorder", () => {
         heapUsageGauge: null,
         heapTotalGauge: null,
         heapPercentGauge: null,
+        eventLoopMaxLagGauge: null,
         streamLifecycleOutcomeCounter: null,
         streamLifecycleDeadlineCounter: null,
         streamLifecycleTelemetryCounter: null,
@@ -816,6 +869,12 @@ describe("observability/metrics/recorder", () => {
       nullRecorder.recordBuild(100);
       nullRecorder.recordBundle(100);
       nullRecorder.recordDependencyArtifactBuild({ event: "claim" });
+      nullRecorder.recordReleaseAssetBuild({
+        dependencyMode: "immutable",
+        outcome: "success",
+        durationMs: 1,
+        dependencyCount: 1,
+      });
       nullRecorder.recordDataFetch(100);
       nullRecorder.recordDataFetchError();
       nullRecorder.recordCorsRejection();

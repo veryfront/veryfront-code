@@ -1,3 +1,4 @@
+import { readStructuredAgentOutput } from "../output-schema.ts";
 /**
  * Agent Composition and Registry
  *
@@ -15,9 +16,10 @@ import {
 import type { Agent, AgentResponse } from "../types.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import {
-  getPrivateApplicationInferenceRuntimeOptions,
+  admitApplicationInferenceRuntime,
+  type ApplicationInferenceRuntimeAdmission,
+  mayRequireApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
-  shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool";
@@ -78,17 +80,18 @@ async function runAgentAsStreamingTool(
   const execute = async (): Promise<AgentResponse> => {
     let finalResponse: AgentResponse | undefined;
     const signal = control?.signal ?? context?.abortSignal;
-    const useApplicationRuntime = shouldUseApplicationInferenceRuntime(
-      getAgentExecutionConfig(agent.config).model,
-    );
+    const model = getAgentExecutionConfig(agent.config).model;
+    const admission: ApplicationInferenceRuntimeAdmission =
+      !control?.resolveModelRuntime && mayRequireApplicationInferenceRuntime(model)
+        ? await admitApplicationInferenceRuntime(agent.id, model, signal)
+        : { required: false };
+    const useApplicationRuntime = admission.required;
     // The factory also imports the registry. Defer loading it until invocation
     // so composition does not create an eager module-initialization cycle.
-    const createAdmittedAgent = useApplicationRuntime
+    const createAdmittedAgent = useApplicationRuntime || control?.resolveModelRuntime
       ? (await import("../factory.ts")).createEphemeralAgentWithRuntimeOptions
       : undefined;
-    const privateRuntime = useApplicationRuntime
-      ? await getPrivateApplicationInferenceRuntimeOptions(agent.id, signal)
-      : undefined;
+    const privateRuntime = admission.runtime;
     if (useApplicationRuntime && !privateRuntime) {
       if (signal?.aborted) {
         throw signal.reason ??
@@ -97,7 +100,19 @@ async function runAgentAsStreamingTool(
       throw new Error("Application inference admission was cancelled");
     }
     try {
-      const streamAgent = privateRuntime && createAdmittedAgent
+      const streamAgent = control?.resolveModelRuntime && createAdmittedAgent
+        ? createAdmittedAgent(
+          {
+            ...getAgentExecutionConfig(agent.config),
+            id: agent.id,
+            ...(agent.config.tools === true ? {} : { delegates: undefined }),
+          },
+          {
+            resolveModelRuntime: control.resolveModelRuntime,
+            preserveToolCatalog: agent.config.tools !== true,
+          },
+        )
+        : privateRuntime && createAdmittedAgent
         ? await privateRuntime.prepareAgent(() => {
           const admittedAgent = createAdmittedAgent(
             { ...getAgentExecutionConfig(agent.config), id: agent.id },
@@ -107,8 +122,9 @@ async function runAgentAsStreamingTool(
           return admittedAgent;
         })
         : agent;
-      const streamContext = privateRuntime
-        ? buildAdmittedChildStreamContext(context, privateRuntime.runId)
+      const childRunId = control?.runId ?? privateRuntime?.runId;
+      const streamContext = childRunId
+        ? buildAdmittedChildStreamContext(context, childRunId)
         : undefined;
       const streamInput = {
         input,
@@ -171,8 +187,6 @@ async function runAgentAsStreamingTool(
     : execute();
 }
 
-const objectHasOwn = Object.hasOwn;
-
 export function agentAsTool(
   agent: Agent,
   description: string,
@@ -209,12 +223,12 @@ export function agentAsTool(
               });
 
               // The child's accepted value: its parsed object when it declares an
-              // outputSchema and parsing succeeded, next to the text. Any own `object`
+              // outputSchema and parsing succeeded, next to the text. Own `data` or `object`
               // (including null or a transform's undefined) is passed through; an
-              // inherited `object` is never forwarded.
+              // inherited aliases are never forwarded. Conflicting aliases are rejected.
               return {
                 text: response.text,
-                ...(objectHasOwn(response, "object") ? { object: response.object } : {}),
+                ...readStructuredAgentOutput(response),
                 toolCalls: response.toolCalls.length,
                 status: response.status,
               };
@@ -401,7 +415,9 @@ export function getAgentsAsTools(descriptions?: Record<string, string>): Record<
   for (const id of getAllAgentIds()) {
     const agent = getAgent(id);
     if (!agent) continue;
-    tools[id] = agentAsTool(agent, descriptions?.[id] ?? `Call ${id} agent`);
+    // The tool is registered under the agent's id, so a host that runs delegates
+    // as child runs must see that name on the delegate call.
+    tools[id] = agentAsTool(agent, descriptions?.[id] ?? `Call ${id} agent`, { toolName: id });
   }
 
   return tools;

@@ -22,14 +22,26 @@ const RUNTIME_TOOL_INVENTORY_FOOTER =
 If the list is "- none", say plainly that no tools are available.
 Do NOT infer tool availability from examples, skills, or the base prompt.`;
 const RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE =
-  "No tools are available in this run. Tool discovery and tool execution are unavailable. Do not fabricate tool calls, tool results, or tool_search calls. If the user requests an action that requires a tool, explain that the action is unavailable.";
-const RUNTIME_TOOL_SEARCH_GUIDANCE =
-  "When tool_search is listed, additional authorized tools may be deferred. You MUST call tool_search before declaring a requested or required tool unavailable. Query with one exact tool name when known, or one short capability phrase; do not combine alternatives in one query. A loaded match becomes callable on the next model step.";
+  "No tools are available in this run. Tool discovery and tool execution are unavailable. Do not fabricate tool calls, tool results, or veryfront__tool_search calls. If the user requests an action that requires a tool, explain that the action is unavailable.";
+/**
+ * Footer used when veryfront__tool_search is callable. The strict footer above
+ * would forbid loading any tool the base prompt or a skill names, which is
+ * exactly what deferred loading asks the model to do.
+ */
+const RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER = `The tools listed above are callable now.
+An authorized tool that is not listed above, such as a deferred tool below or a tool named by the base prompt or a skill, can be loaded by name with veryfront__tool_search before you call it.
+Do not call a tool before it is loaded. Do not invent tools: a tool that veryfront__tool_search cannot load is not available in this run.`;
+/**
+ * Footer written by older runtimes when veryfront__tool_search was callable.
+ * Stored or flattened instructions can still end with it, so it must keep
+ * terminating an inventory or the next step would append a second one.
+ */
+const LEGACY_RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER =
+  `${RUNTIME_TOOL_INVENTORY_FOOTER}\nAdditional authorized tools may be deferred.`;
 
 const RUNTIME_DEFERRED_TOOL_HEADER =
   "Authorized but not loaded. You cannot call these until they are loaded:";
-const RUNTIME_DEFERRED_TOOL_FOOTER =
-  "Load one by calling tool_search with its exact name. It becomes callable on the next model step. You must not call a deferred tool directly.";
+const RUNTIME_DEFERRED_TOOL_FOOTER = "Load a deferred tool before calling it.";
 const MAX_DEFERRED_TOOL_SUMMARIES = 20;
 const MAX_DEFERRED_TOOL_DESCRIPTION_LENGTH = 240;
 
@@ -43,8 +55,8 @@ function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
   if (toolNames.length === 0) {
     return `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
   }
-  return somePrivateArray(toolNames, (name) => name === "tool_search")
-    ? `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_TOOL_SEARCH_GUIDANCE}`
+  return somePrivateArray(toolNames, (name) => name === "veryfront__tool_search")
+    ? RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER
     : RUNTIME_TOOL_INVENTORY_FOOTER;
 }
 
@@ -55,8 +67,8 @@ const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
  * Render the deferred catalog.
  *
  * Kept out of the callable list on purpose. The footer above it tells the model
- * to treat that list as the tools it actually has, so a deferred name mixed in
- * would invite a direct call that cannot succeed. Descriptions are included
+ * that the listed tools are callable now, so a deferred name mixed in would
+ * invite a direct call that cannot succeed before the tool is loaded. Descriptions are included
  * because a bare name gives the model nothing to match a task against, which is
  * the whole reason an unloaded tool is worth mentioning at all.
  */
@@ -80,7 +92,7 @@ function createDeferredToolSection(deferredTools: readonly DeferredToolSummary[]
   );
   const omittedCount = deferredTools.length - displayedToolCount;
   const omittedGuidance = omittedCount > 0
-    ? `\n\n${omittedCount} additional authorized deferred tools are omitted from this prompt. Use tool_search with exact names or capability phrases to load omitted tools.`
+    ? `\n\n${omittedCount} additional authorized deferred tools are omitted from this prompt.`
     : "";
 
   return `\n\n${RUNTIME_DEFERRED_TOOL_HEADER}
@@ -121,10 +133,8 @@ function removeFlattenedRuntimeToolInventory(instructions: string): string {
   // and append a second one on the next step.
   const terminatesInventory = privateTextEndsWith(inventory, RUNTIME_TOOL_INVENTORY_FOOTER) ||
     privateTextEndsWith(inventory, RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER) ||
-    privateTextEndsWith(
-      inventory,
-      `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_TOOL_SEARCH_GUIDANCE}`,
-    ) ||
+    privateTextEndsWith(inventory, RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER) ||
+    privateTextEndsWith(inventory, LEGACY_RUNTIME_TOOL_SEARCH_INVENTORY_FOOTER) ||
     privateTextEndsWith(inventory, RUNTIME_DEFERRED_TOOL_FOOTER);
   if (
     !privateTextStartsWith(inventory, `${RUNTIME_TOOL_INVENTORY_HEADER}\n\n- `) ||

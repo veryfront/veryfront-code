@@ -16,10 +16,29 @@ import type {
 import {
   createHostedProjectRemoteToolSource,
   createHostedProjectRemoteToolSources,
+  type HostedStudioProjectReferenceResolver,
+  resolveHostedStudioProjectToolInput,
 } from "./project-remote-tool-source.ts";
 import { NETWORK_ERROR, PERMISSION_DENIED, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
-import { FakeTime } from "#std/testing/time";
 import { createUnconfirmedProjectContextSwitchResult } from "../project/context.ts";
+
+it("forwards owner disposal through the hosted project source without changing run scope", async () => {
+  const context = { runId: "run-one" };
+  let disposedContext: ToolExecutionContext | undefined;
+  const source = createHostedProjectRemoteToolSource({
+    source: {
+      id: "owned",
+      listTools: async () => [],
+      executeTool: async () => undefined,
+      dispose: async (value) => {
+        disposedContext = value;
+      },
+    },
+    defaultProjectId: "project-one",
+  });
+  await source.dispose?.(context);
+  assertEquals(disposedContext, context);
+});
 
 function projectFileTool(name: string): ToolDefinition {
   return {
@@ -166,8 +185,17 @@ Deno.test("createHostedProjectRemoteToolSource scopes tool listings and hydrates
   ]);
 });
 
+/** Make the next listing refetch: a call names a tool the cached catalog lacks. */
+async function refreshCatalog(source: RemoteToolSource): Promise<unknown> {
+  await source.listTools();
+  return await source.executeTool("not_advertised", {}).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
 describe("hosted project remote tool catalog resilience", () => {
-  it("retains file tools after a catalog timeout", async () => {
+  it("serves every listing and call of a run from one catalog fetch", async () => {
     let listCalls = 0;
     const executeCalls: Array<{ toolName: string; args: unknown }> = [];
     const source = createHostedProjectRemoteToolSource({
@@ -175,12 +203,6 @@ describe("hosted project remote tool catalog resilience", () => {
         id: "veryfront-mcp",
         async listTools() {
           listCalls++;
-          if (listCalls > 1) {
-            throw new DOMException(
-              "Chat stream idle timeout after 120000ms during response_pending",
-              "TimeoutError",
-            );
-          }
           return [
             projectFileTool("create_file"),
             projectFileTool("get_file"),
@@ -212,7 +234,7 @@ describe("hosted project remote tool catalog resilience", () => {
       }),
       { success: true, version: 2 },
     );
-    assertEquals(listCalls, 2);
+    assertEquals(listCalls, 1);
     assertEquals(executeCalls, [{
       toolName: "update_file",
       args: {
@@ -223,71 +245,43 @@ describe("hosted project remote tool catalog resilience", () => {
     }]);
   });
 
-  it("treats framework timeout errors as transient", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls > 1) {
-            throw TIMEOUT_ERROR.create({ detail: "timed out" });
-          }
-          return [
-            projectFileTool("create_file"),
-            projectFileTool("get_file"),
-            projectFileTool("update_file"),
-          ];
+  for (
+    const [label, transientError] of [
+      ["a timeout", () => new DOMException("Chat stream idle timeout", "TimeoutError")],
+      ["a framework timeout error", () => TIMEOUT_ERROR.create({ detail: "timed out" })],
+    ] as const
+  ) {
+    it(`keeps the previous catalog when a refresh fails with ${label}`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw transientError();
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
         },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
+        defaultProjectId: "project-1",
+      });
+
+      const refused = await refreshCatalog(source);
+      assertInstanceOf(refused, VeryfrontError);
+      assertEquals(refused.slug, "permission-denied");
+      assertEquals(listCalls, 2, "the refresh must have reached the source once");
+      assertEquals(
+        (await source.listTools()).map((tool) => tool.name),
+        ["update_file"],
+        "a failed refresh must not be cached",
+      );
+      assertEquals(listCalls, 3, "the next listing must retry the refresh");
+      assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+      assertEquals(listCalls, 3, "a successful refresh must be cached again");
     });
-
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file", "get_file", "update_file"],
-      "VeryfrontError timeout must keep the cached catalog",
-    );
-    assertEquals(listCalls, 2, "the framework timeout must have reached the source once");
-  });
-
-  it("honors the backoff window after a transient failure", async () => {
-    using time = new FakeTime();
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw new DOMException("Chat stream idle timeout", "TimeoutError");
-          }
-          return [projectFileTool("create_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    await source.listTools();
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file"],
-      "cached catalog must be served inside the backoff window",
-    );
-    assertEquals(listCalls, 2, "third call inside the backoff window must not hit the source");
-
-    time.tick(1_001);
-    await source.listTools();
-    assertEquals(listCalls, 3, "call after the backoff window must refresh");
-  });
+  }
 
   it("does not reuse a catalog after a project switch", async () => {
     let projectId = "project-1";
@@ -315,6 +309,31 @@ describe("hosted project remote tool catalog resilience", () => {
       DOMException,
       "Timed out",
     );
+  });
+
+  it("does not reuse a catalog after a branch switch", async () => {
+    let branchId = "branch-1";
+    let listCalls = 0;
+    const source = createHostedProjectRemoteToolSource({
+      source: {
+        id: "veryfront-mcp",
+        async listTools() {
+          listCalls++;
+          if (listCalls > 1) throw new DOMException("Timed out", "TimeoutError");
+          return [projectFileTool("update_file")];
+        },
+        async executeTool() {
+          return { success: true };
+        },
+      },
+      defaultProjectId: "project-1",
+      getActiveBranchId: () => branchId,
+    });
+
+    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+    branchId = "branch-2";
+
+    await assertRejects(() => source.listTools(), DOMException, "Timed out");
   });
 
   it("does not reuse a catalog across authorization contexts", async () => {
@@ -345,17 +364,49 @@ describe("hosted project remote tool catalog resilience", () => {
     );
   });
 
-  it("does not retain a catalog after a permission failure", async () => {
+  for (
+    const [slug, failure] of [
+      ["permission-denied", () => PERMISSION_DENIED.create({ detail: "Catalog access denied" })],
+      ["network-error", () => NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" })],
+    ] as const
+  ) {
+    it(`does not retain a catalog after a ${slug} refresh failure`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw failure();
+            if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
+        },
+        defaultProjectId: "project-1",
+      });
+
+      const error = await refreshCatalog(source);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, slug);
+      await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    });
+  }
+
+  it("fetches again for a waiting caller when the caller that started the shared fetch is cancelled", async () => {
     let listCalls = 0;
+    let releaseFirst!: () => void;
     const source = createHostedProjectRemoteToolSource({
       source: {
         id: "veryfront-mcp",
-        async listTools() {
+        async listTools(context) {
           listCalls++;
-          if (listCalls === 2) {
-            throw PERMISSION_DENIED.create({ detail: "Catalog access denied" });
+          if (listCalls === 1) {
+            await new Promise<void>((resolve) => releaseFirst = resolve);
+            context?.abortSignal?.throwIfAborted();
           }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
           return [projectFileTool("update_file")];
         },
         async executeTool() {
@@ -365,38 +416,15 @@ describe("hosted project remote tool catalog resilience", () => {
       defaultProjectId: "project-1",
     });
 
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "permission-denied");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
-  });
+    const controller = new AbortController();
+    const cancelled = source.listTools({ abortSignal: controller.signal });
+    const waiting = source.listTools();
+    controller.abort(new Error("step cancelled"));
+    releaseFirst();
 
-  it("does not retain a catalog after a validation failure", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" });
-          }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
-          return [projectFileTool("update_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "network-error");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    await assertRejects(() => cancelled, Error, "step cancelled");
+    assertEquals((await waiting).map((tool) => tool.name), ["update_file"]);
+    assertEquals(listCalls, 2);
   });
 });
 
@@ -802,7 +830,7 @@ Deno.test("createHostedProjectRemoteToolSources filters Veryfront API MCP tools 
 
   assertEquals(
     (await sources[0]?.listTools({ projectId: "project-1" }))?.map((tool) => tool.name),
-    ["delete_server", "update_file", "veryfront__delete_server", "veryfront__update_file"],
+    ["veryfront__delete_server", "veryfront__update_file"],
   );
   assertEquals(executed, [
     {
@@ -825,6 +853,7 @@ Deno.test("createHostedProjectRemoteToolSources fails closed for mapped API tool
           simpleTool("create_invite"),
           simpleTool("create_project_invitation"),
           simpleTool("delete_member"),
+          simpleTool("delete_project_member"),
           simpleTool("update_file"),
         ],
         execute: (toolName) => {
@@ -838,7 +867,7 @@ Deno.test("createHostedProjectRemoteToolSources fails closed for mapped API tool
 
   assertEquals(
     (await sources[0]?.listTools({ projectId: "project-1" }))?.map((tool) => tool.name),
-    ["update_file", "veryfront__update_file"],
+    ["veryfront__update_file"],
   );
 });
 
@@ -1054,11 +1083,11 @@ Deno.test("createHostedProjectRemoteToolSources applies API and Studio policies 
   assertEquals(sources.map((source) => source.id), ["veryfront-mcp", "studio-mcp"]);
   assertEquals(
     (await sources[0]?.listTools({ projectId: "project-1" }))?.map((tool) => tool.name),
-    ["update_file", "veryfront__update_file"],
+    ["veryfront__update_file"],
   );
   assertEquals(
     (await sources[1]?.listTools({ projectId: "project-1" }))?.map((tool) => tool.name),
-    ["studio_open_project"],
+    ["veryfront__studio_open_project"],
   );
   await assertRejects(
     () => sources[0]!.executeTool("studio_open_project", { project_reference: "project-2" }),
@@ -1220,8 +1249,10 @@ Deno.test("createHostedProjectRemoteToolSources applies project wrapper policy t
       }),
   });
 
-  await sources[0]?.executeTool("update_file", { path: "AGENTS.md" });
-  await sources[1]?.executeTool("studio_open_project", { project_reference: "project-two" });
+  await sources[0]?.executeTool("veryfront__update_file", { path: "AGENTS.md" });
+  await sources[1]?.executeTool("veryfront__studio_open_project", {
+    project_reference: "project-two",
+  });
 
   assertEquals(executed, [
     {
@@ -1358,7 +1389,7 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
           simpleTool("veryfront__create_server"),
         ],
         execute: (name) => {
-          if (name === "get_tool_access_profile") throw new Error("Unavailable");
+          if (name === "veryfront__get_tool_access_profile") throw new Error("Unavailable");
           return { name };
         },
       }),
@@ -1369,7 +1400,7 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
       sourceIntegrationPolicy: { schemaVersion: 1, mode: "allowlist", integrations: {} },
       context: { authToken: "token-1" },
     }),
-    ["get_file", "veryfront__get_file"],
+    ["veryfront__get_file"],
   );
   assertEquals(
     await sources[0]!.executeTool("veryfront__get_file", {}, { projectId: "project-1" }),
@@ -1426,7 +1457,9 @@ Deno.test("hosted platform aliases preserve exact ceilings, live activation, and
       await source!.executeTool(name, {}, { projectId: "project-1" })
     );
   }
-  assertEquals(executions.filter((name) => name !== "get_tool_access_profile"), ["get_file"]);
+  assertEquals(executions.filter((name) => name !== "get_tool_access_profile"), [
+    "get_file",
+  ]);
 });
 
 for (const gate of ["allowance", "activation"] as const) {
@@ -1445,33 +1478,30 @@ for (const gate of ["allowance", "activation"] as const) {
           tools: [simpleTool("veryfront__get_file"), simpleTool("veryfront__delete_file")],
           execute: (name) => {
             executions.push(name);
-            if (name === "get_tool_access_profile") throw new Error("Unavailable");
+            if (name === "veryfront__get_tool_access_profile") throw new Error("Unavailable");
             return { name };
           },
         }),
     });
-    assertEquals((await source!.listTools({ projectId: "project-1" })).map(({ name }) => name), [
-      "get_file",
-    ]);
-    assertEquals(await source!.executeTool("get_file", {}, { projectId: "project-1" }), {
-      name: "veryfront__get_file",
-    });
-    assertEquals(executions.includes("veryfront__get_file"), true);
-    for (const denied of ["veryfront__get_file", "delete_file", "veryfront__delete_file"]) {
+    assertEquals(await source!.listTools({ projectId: "project-1" }), []);
+    for (
+      const denied of ["get_file", "veryfront__get_file", "delete_file", "veryfront__delete_file"]
+    ) {
       await assertRejects(async () =>
         await source!.executeTool(denied, {}, { projectId: "project-1" })
       );
     }
+
     names.clear();
     assertEquals(await source!.listTools({ projectId: "project-1" }), []);
     await assertRejects(async () =>
-      await source!.executeTool("get_file", {}, { projectId: "project-1" })
+      await source!.executeTool("veryfront__get_file", {}, { projectId: "project-1" })
     );
   });
 }
 
 for (const canonicalCatalog of [false, true]) {
-  for (const canonicalSelector of [false, true]) {
+  for (const canonicalSelector of [true]) {
     for (const denial of ["none", "policy", "run"] as const) {
       const deniedRetry = denial !== "none";
       for (const returnedError of [false, true]) {
@@ -1610,5 +1640,295 @@ describe("optional Studio MCP eligibility", () => {
       }), VeryfrontError);
     assertInstanceOf(error, VeryfrontError);
     assertEquals(error.slug, "permission-denied");
+  });
+});
+
+Deno.test("createHostedProjectRemoteToolSources forwards disposal through every hosted wrapper", async () => {
+  for (
+    const server of [
+      { kind: "veryfront-api" as const, toolPolicy: { allow: ["update_file"] } },
+      { kind: "veryfront-studio" as const, toolPolicy: { allow: ["update_file"] } },
+      { kind: "veryfront-api" as const },
+    ]
+  ) {
+    const disposed: Array<string | undefined> = [];
+    const sources = createHostedProjectRemoteToolSources({
+      authToken: "token-1",
+      apiMcpUrl: "https://api.example/mcp",
+      studioMcpUrl: "https://studio.example/mcp",
+      clientProfile: {
+        id: "veryfront-studio",
+        type: "web",
+        trusted: true,
+        capabilities: ["ui_panels"],
+      },
+      mcpServers: [server],
+      getProjectId: () => "project-1",
+      createRemoteToolSource: (config) => ({
+        ...createRemoteSource({ id: config.id, tools: [projectFileTool("update_file")] }),
+        dispose: async (context?: ToolExecutionContext) => {
+          disposed.push(context?.runId);
+        },
+      }),
+    });
+    assertEquals(sources.length, 1);
+    await sources[0]!.dispose?.({ runId: "run-one" });
+    assertEquals(disposed, ["run-one"], server.kind);
+  }
+});
+
+describe("host-resolved Studio project references", () => {
+  const resolved = { projectId: "project-2", projectSlug: "project-two" };
+  const studioTools = [
+    navigationTool("studio_open_project"),
+    {
+      name: "studio_navigate",
+      description: "Navigate Studio",
+      parameters: {
+        type: "object",
+        properties: { target: { type: "object" }, project: { type: "string" } },
+        required: ["target"],
+      },
+    } satisfies ToolDefinition,
+    simpleTool("studio_todo_write"),
+  ];
+
+  function studioSource(input: {
+    resolveProjectReference?: HostedStudioProjectReferenceResolver;
+    execute?: (toolName: string, args: unknown) => unknown;
+    onProjectSwitch?: (projectId: string, slug: string | undefined) => void;
+  }) {
+    const forwarded: Array<{ toolName: string; args: unknown }> = [];
+    const resolveProjectReference = input.resolveProjectReference;
+    const source = createHostedProjectRemoteToolSource({
+      source: createRemoteSource({
+        id: "studio-mcp",
+        tools: studioTools,
+        execute: (toolName, args) => {
+          forwarded.push({ toolName, args });
+          return input.execute?.(toolName, args) ??
+            { success: true, project_id: "project-2", slug: "project-two" };
+        },
+      }),
+      defaultProjectId: () => "project-1",
+      projectScopedRemoteToolOptions: { projectNavigationToolNames: ["studio_open_project"] },
+      ...(resolveProjectReference
+        ? {
+          prepareToolInput: ({ toolName, toolInput, context }) =>
+            resolveHostedStudioProjectToolInput({
+              toolName,
+              toolInput,
+              context,
+              resolveProjectReference,
+            }),
+        }
+        : {}),
+      onProjectSwitch: (projectId, confirmed) =>
+        input.onProjectSwitch?.(projectId, confirmed?.projectSlug),
+    });
+    return { source, forwarded };
+  }
+
+  it("forwards the resolved slug to studio_open_project and studio_navigate", async () => {
+    const lookups: Array<{ projectReference: string; aborted: boolean | undefined }> = [];
+    const switches: Array<[string, string | undefined]> = [];
+    const abort = new AbortController();
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: ({ projectReference, abortSignal }) => {
+        lookups.push({ projectReference, aborted: abortSignal?.aborted });
+        return Promise.resolve(resolved);
+      },
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+
+    await source.executeTool("studio_open_project", { project_reference: " Project Two " }, {
+      abortSignal: abort.signal,
+    });
+    await source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
+
+    assertEquals(lookups, [
+      { projectReference: "Project Two", aborted: false },
+      { projectReference: "Project Two", aborted: undefined },
+    ]);
+    assertEquals(forwarded, [
+      { toolName: "studio_open_project", args: { project_reference: "project-two" } },
+      {
+        toolName: "studio_navigate",
+        args: { target: { type: "project" }, project: "project-two" },
+      },
+    ]);
+    // studio_navigate reports the host's resolution once Studio succeeds.
+    assertEquals(switches, [["project-2", "project-two"], ["project-2", "project-two"]]);
+  });
+
+  it("reports a studio_navigate project only after Studio succeeds", async () => {
+    const switches: Array<[string, string | undefined]> = [];
+    const { source } = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      // Studio's answer need not name the project: the resolution does.
+      execute: () => ({ structuredContent: { success: true, action: "navigate" } }),
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+    await source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
+    assertEquals(switches, [["project-2", "project-two"]]);
+
+    const failed = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => ({ structuredContent: { success: false, message: "navigation refused" } }),
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    await failed.source.executeTool("studio_navigate", {
+      target: { type: "project" },
+      project: "Project Two",
+    });
+  });
+
+  it("forwards the project id when the project has no slug", async () => {
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () => Promise.resolve({ projectId: "project-2" }),
+      execute: () => ({ success: true, project_id: "project-2" }),
+    });
+    await source.executeTool("studio_open_project", { project_reference: "Two" });
+    assertEquals(forwarded[0]!.args, { project_reference: "project-2" });
+    // The canonical platform names resolve the same way.
+    for (
+      const [toolName, toolInput, expected] of [
+        ["veryfront__studio_open_project", { project_reference: "Two" }, {
+          project_reference: "project-2",
+        }],
+        ["veryfront__studio_navigate", { project: "Two" }, { project: "project-2" }],
+      ] as const
+    ) {
+      assertEquals(
+        await resolveHostedStudioProjectToolInput({
+          toolName,
+          toolInput,
+          resolveProjectReference: () => Promise.resolve({ projectId: "project-2" }),
+        }),
+        expected,
+      );
+    }
+  });
+
+  it("keeps today's behaviour without a resolver", async () => {
+    const switches: string[] = [];
+    const { source, forwarded } = studioSource({
+      onProjectSwitch: (projectId) => switches.push(projectId),
+    });
+    await source.executeTool("studio_open_project", { project_reference: "project-two" });
+    await source.executeTool("studio_navigate", { target: { type: "project" }, project: "Two" });
+    assertEquals(forwarded.map(({ args }) => args), [
+      { project_reference: "project-two" },
+      { target: { type: "project" }, project: "Two" },
+    ]);
+    assertEquals(switches, ["project-2"]);
+  });
+
+  it("resolves nothing for other tools or a call that names no project", async () => {
+    let lookups = 0;
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () => {
+        lookups += 1;
+        return Promise.resolve(resolved);
+      },
+    });
+    await source.executeTool("studio_navigate", { target: { type: "inbox" } });
+    await source.executeTool("studio_navigate", { target: { type: "inbox" }, project: "  " });
+    await source.executeTool("studio_todo_write", { project: "Project Two" });
+    assertEquals(lookups, 0);
+    assertEquals(forwarded.map(({ args }) => args), [
+      { target: { type: "inbox" } },
+      { target: { type: "inbox" }, project: "  " },
+      { project: "Project Two" },
+    ]);
+  });
+
+  it("fails the call without reaching Studio when the project cannot be resolved", async () => {
+    let switched = false;
+    const { source, forwarded } = studioSource({
+      resolveProjectReference: () =>
+        Promise.reject(new Error('No project "Nowhere" was found among the person\'s projects.')),
+      onProjectSwitch: () => {
+        switched = true;
+      },
+    });
+    await assertRejects(
+      () => source.executeTool("studio_open_project", { project_reference: "Nowhere" }),
+      Error,
+      'No project "Nowhere" was found',
+    );
+    assertEquals(forwarded, []);
+    assertEquals(switched, false);
+  });
+
+  it("confirms a switch Studio reports without an identity by the host's own resolution", async () => {
+    const switches: Array<[string, string | undefined]> = [];
+    const { source } = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => ({ structuredContent: { success: true, action: "open_project" } }),
+      onProjectSwitch: (projectId, slug) => switches.push([projectId, slug]),
+    });
+    assertEquals(
+      await source.executeTool("studio_open_project", { project_reference: "Project Two" }),
+      { structuredContent: { success: true, action: "open_project" } },
+    );
+    assertEquals(switches, [["project-2", "project-two"]]);
+
+    // Without a host resolution the same answer stays unconfirmed, as before.
+    const unresolved = studioSource({
+      execute: () => ({ structuredContent: { success: true, action: "open_project" } }),
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    assertEquals(
+      await unresolved.source.executeTool("studio_open_project", {
+        project_reference: "project-two",
+      }),
+      createUnconfirmedProjectContextSwitchResult(),
+    );
+  });
+
+  it("does not confirm a switch when Studio names another project or reports failure", async () => {
+    for (
+      const result of [
+        { success: true, project_id: "project-3", slug: "project-two" },
+        { success: true, project_id: "project-2", slug: "project-three" },
+        { success: true, slug: 7 },
+      ]
+    ) {
+      const { source } = studioSource({
+        resolveProjectReference: () => Promise.resolve(resolved),
+        execute: () => result,
+        onProjectSwitch: () => {
+          throw new Error("unexpected project switch");
+        },
+      });
+      assertEquals(
+        await source.executeTool("studio_open_project", { project_reference: "Project Two" }),
+        createUnconfirmedProjectContextSwitchResult(),
+      );
+    }
+
+    const failure = { structuredContent: { success: false, message: "navigation refused" } };
+    const failed = studioSource({
+      resolveProjectReference: () => Promise.resolve(resolved),
+      execute: () => failure,
+      onProjectSwitch: () => {
+        throw new Error("unexpected project switch");
+      },
+    });
+    assertEquals(
+      await failed.source.executeTool("studio_open_project", { project_reference: "Two" }),
+      failure,
+    );
   });
 });

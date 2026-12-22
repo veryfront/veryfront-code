@@ -380,7 +380,7 @@ describe("chat/ag-ui", () => {
     );
   });
 
-  // veryfront/veryfront-issue-inbox#2117: a schema-bound agent's parsed object.
+  // A schema-bound agent's parsed object.
   it("keeps a RunFinished structured result on the decoded wire event", () => {
     const state = createAgUiChatEventDecoderState({ validationMode: "strict" });
     const result = decodeAgUiSseChunk(

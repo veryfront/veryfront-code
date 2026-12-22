@@ -532,7 +532,7 @@ describe("createWorkflowHandler", () => {
     expect((await client.getRun(runId))?.context.after).toBeDefined();
   });
 
-  // veryfront-issue-inbox#2102: a workflow run the control plane owns is
+  // A workflow run the control plane owns is
   // decided only through POST /runs/{run_id}/resume, so the canonical run moves.
   it("rejects an approval decision for a run the control plane owns and points to the canonical resume", async () => {
     client.register(

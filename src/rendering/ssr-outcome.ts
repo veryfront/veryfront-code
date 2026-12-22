@@ -171,6 +171,23 @@ export function resolveSSRFailure(
     return { kind: "overloaded", status: error.status ?? 503, error: errorObj };
   }
 
+  // The project's own code went past an execution limit and its worker was
+  // replaced: a 504 for the request that overran, a retryable 503 for the
+  // others. Neither is a render failure of the page itself.
+  if (
+    error instanceof VeryfrontError &&
+    (error.slug === "project-execution-limit-exceeded" ||
+      error.slug === "project-worker-restarted")
+  ) {
+    return { kind: "overloaded", status: error.status ?? 503, error: errorObj };
+  }
+
+  // Isolated rendering refused a page it cannot serve yet: a 503 the SSR
+  // handler answers with the refusal's detail, not a render failure.
+  if (error instanceof VeryfrontError && error.slug === "project-execution-unavailable") {
+    return { kind: "overloaded", status: 503, error: errorObj };
+  }
+
   if (context.isLocalProject) {
     return { kind: "runtime", exposure: "development-overlay", error: errorObj };
   }

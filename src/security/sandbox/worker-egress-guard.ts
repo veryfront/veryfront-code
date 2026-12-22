@@ -22,6 +22,12 @@
 
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import {
+  privateTextEndsWith,
+  privateTextSlice,
+  privateTextToLowerCase,
+  privateTextTrim,
+} from "#veryfront/security/private-text.ts";
+import {
   addAbortSignalListenerOnce,
   getAbortSignalReason,
   isAbortSignalAborted,
@@ -49,6 +55,53 @@ const ObjectDefineProperty = Object.defineProperty;
 const ObjectCreate = Object.create;
 
 function sealHostResponse(response: Response): Response {
+  defineOwnDataProperty(response, "ok", IntrinsicReflectApply(ResponseOk, response, []), {
+    configurable: true,
+  });
+  defineOwnDataProperty(
+    response,
+    "statusText",
+    IntrinsicReflectApply(ResponseStatusText, response, []),
+    { configurable: true },
+  );
+  defineOwnDataProperty(response, "json", () => IntrinsicReflectApply(ResponseJson, response, []), {
+    configurable: true,
+  });
+  defineOwnDataProperty(response, "text", () => IntrinsicReflectApply(ResponseText, response, []), {
+    configurable: true,
+  });
+  defineOwnDataProperty(
+    response,
+    "arrayBuffer",
+    () => IntrinsicReflectApply(ResponseArrayBuffer, response, []),
+    { configurable: true },
+  );
+  defineOwnDataProperty(
+    response,
+    "clone",
+    () => sealHostResponse(IntrinsicReflectApply(ResponseClone, response, []) as Response),
+    { configurable: true },
+  );
+  const status = IntrinsicReflectApply(ResponseStatus, response, []);
+  const headers = IntrinsicReflectApply(ResponseHeaders, response, []) as Headers;
+  const body = IntrinsicReflectApply(ResponseBody, response, []) as ReadableStream | null;
+  defineOwnDataProperty(response, "status", status, { configurable: true });
+  defineOwnDataProperty(response, "headers", headers, { configurable: true });
+  defineOwnDataProperty(response, "body", body, { configurable: true });
+  defineOwnDataProperty(
+    headers,
+    "get",
+    (name: string) => IntrinsicReflectApply(HeadersGet, headers, [name]),
+    { configurable: true },
+  );
+  if (body) {
+    defineOwnDataProperty(
+      body,
+      "cancel",
+      (reason?: unknown) => IntrinsicReflectApply(StreamCancel, body, [reason]),
+      { configurable: true },
+    );
+  }
   return defineOwnDataProperty(response, "then", undefined, { configurable: true });
 }
 
@@ -66,6 +119,17 @@ function bindResponseMetadata(response: Response, url: string, redirected: boole
 const NativeHeaders = Headers;
 const NativeRequest = Request;
 const NativeResponse = Response;
+const ResponseOk = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "ok")!.get!;
+const ResponseStatusText = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "statusText")!
+  .get!;
+const ResponseJson = NativeResponse.prototype.json;
+const ResponseText = NativeResponse.prototype.text;
+const ResponseArrayBuffer = NativeResponse.prototype.arrayBuffer;
+const ResponseClone = NativeResponse.prototype.clone;
+const ResponseStatus = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "status")!.get!;
+const ResponseHeaders = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "headers")!.get!;
+const ResponseBody = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "body")!.get!;
+const StreamCancel = ReadableStream.prototype.cancel;
 const NativeURL = URL;
 const HeadersDelete = NativeHeaders.prototype.delete;
 const HeadersGet = NativeHeaders.prototype.get;
@@ -162,6 +226,31 @@ function privateAddressEgressBlock(message: string): WorkerEgressBlockedError {
   return error;
 }
 
+// The subset of private-address blocks that the hostname allowlist can lift:
+// a DNS hostname (not an IP literal or localhost name) whose answer contained a
+// private address.
+const allowlistablePrivateAddressEgressBlocks = new NativeWeakSet<object>();
+
+function allowlistablePrivateAddressEgressBlock(message: string): WorkerEgressBlockedError {
+  const error = privateAddressEgressBlock(message);
+  IntrinsicReflectApply(WeakSetPrototypeAdd, allowlistablePrivateAddressEgressBlocks, [error]);
+  return error;
+}
+
+/**
+ * True when the guard blocked a DNS hostname because its answer contained a
+ * private address, which listing the hostname in
+ * `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS` lifts.
+ */
+export function isAllowlistablePrivateAddressEgressBlock(error: unknown): boolean {
+  return typeof error === "object" && error !== null &&
+    IntrinsicReflectApply(
+      WeakSetPrototypeHas,
+      allowlistablePrivateAddressEgressBlocks,
+      [error],
+    ) as boolean;
+}
+
 /**
  * True when the guard blocked a destination because it is, or its DNS answer
  * contains, a private or otherwise non-global address. Proxy connection
@@ -180,12 +269,30 @@ export interface WorkerEgressSocksProxyConfig {
   port: number;
   username: string;
   password: string;
+  /** Socket file the proxy listens on instead of `hostname:port`. */
+  path?: string;
 }
 
 export interface WorkerEgressHttpBrokerConfig {
   url: string;
   token: string;
+  /** Socket file the broker listens on; `url` then names no reachable host. */
+  path?: string;
 }
+
+/** Where the host's egress broker listens for its worker. */
+export type WorkerEgressBrokerTransport = "tcp" | "unix";
+
+/**
+ * Host in the broker URL when the broker listens on a socket file. Deno asks
+ * for net permission on the URL's host even though the request never leaves
+ * the socket; `.invalid` never resolves.
+ */
+const UNIX_BROKER_HOST = "egress-broker.invalid";
+
+// The relay and the handshake use only what TCP and Unix connections share.
+type UnixListen = (options: { transport: "unix"; path: string }) => Deno.TcpListener;
+type UnixConnect = (options: { transport: "unix"; path: string }) => Promise<Deno.TcpConn>;
 
 export interface WorkerEgressGuardOptions {
   allowInternalEgress?: boolean;
@@ -208,12 +315,18 @@ export type WorkerEgressStartTls = (
 export type WorkerEgressCreateHttpClient = (
   options: Deno.CreateHttpClientOptions | (Deno.CreateHttpClientOptions & Deno.TlsCertifiedKeyPem),
 ) => Deno.HttpClient;
+/** Reads a process environment variable; undefined when unset or unreadable. */
+export type WorkerEgressReadEnv = (key: string) => string | undefined;
 
 export interface PinnedEgressRuntime {
   connect: WorkerEgressTcpConnect;
   listen: WorkerEgressTcpListen;
   startTls: WorkerEgressStartTls;
   createHttpClient: WorkerEgressCreateHttpClient;
+  readEnv: WorkerEgressReadEnv;
+  /** The same native connect and listen, typed for socket files. */
+  connectUnix: UnixConnect;
+  listenUnix: UnixListen;
 }
 
 const guardInstalled = Symbol.for("veryfront.workerEgressGuardInstalled");
@@ -270,7 +383,7 @@ function parseIpv4(value: string): number[] | null {
 }
 
 function parseIpv6(value: string): number[] | null {
-  let normalized = stripIpv6Zone(stripIpv6Brackets(value)).toLowerCase();
+  let normalized = privateTextToLowerCase(stripIpv6Zone(stripIpv6Brackets(value)));
 
   const lastColon = normalized.lastIndexOf(":");
   const dottedSuffix = lastColon === -1 ? "" : normalized.slice(lastColon + 1);
@@ -375,24 +488,24 @@ function isInternalIpv6(value: string): boolean {
 }
 
 export function isInternalEgressIp(address: string): boolean {
-  const host = stripIpv6Zone(stripIpv6Brackets(address.trim().toLowerCase()));
+  const host = stripIpv6Zone(stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(address))));
   const ipv4 = parseIpv4(host);
   if (ipv4) return isPrivateIpv4(ipv4);
   return host.includes(":") && isInternalIpv6(host);
 }
 
 function isIpLiteral(address: string): boolean {
-  const host = stripIpv6Zone(stripIpv6Brackets(address.trim().toLowerCase()));
+  const host = stripIpv6Zone(stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(address))));
   return parseIpv4(host) !== null || parseIpv6(host) !== null;
 }
 
 function isLocalhostName(hostname: string): boolean {
-  const normalized = hostname.trim().toLowerCase();
+  const normalized = privateTextToLowerCase(privateTextTrim(hostname));
   return normalized === "localhost" || normalized.endsWith(".localhost");
 }
 
 function normalizeInternalHost(hostname: string): string {
-  return stripIpv6Brackets(hostname.trim().toLowerCase());
+  return stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(hostname)));
 }
 
 function parseAllowedInternalHosts(value: string | undefined): string[] {
@@ -468,7 +581,7 @@ async function resolveWorkerHostEgressAddresses(
 ): Promise<string[]> {
   const allowInternalEgress = options.allowInternalEgress === true;
 
-  const host = stripIpv6Brackets(hostname.trim().toLowerCase());
+  const host = stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(hostname)));
   const allowedInternalHost = isAllowedInternalHost(host, options);
   if (
     !allowInternalEgress && !allowedInternalHost &&
@@ -487,8 +600,7 @@ async function resolveWorkerHostEgressAddresses(
   } catch (error) {
     // The broker boundary forwards only WorkerEgressBlockedError messages and
     // collapses everything else into a generic failure, so translate the DNS
-    // permission diagnosis here or it never reaches the primary consumer
-    // (veryfront-issue-inbox#744).
+    // permission diagnosis here or it never reaches the primary consumer.
     if (error instanceof DnsPermissionError) {
       // Keep the resolver's error (and its NotCapable cause) on the chain so
       // logs that walk causes still see the original permission failure.
@@ -507,7 +619,9 @@ async function resolveWorkerHostEgressAddresses(
 
   const normalizedAddresses: string[] = [];
   for (const address of addresses) {
-    const normalizedAddress = stripIpv6Zone(stripIpv6Brackets(address.trim().toLowerCase()));
+    const normalizedAddress = stripIpv6Zone(
+      stripIpv6Brackets(privateTextToLowerCase(privateTextTrim(address))),
+    );
     if (!isIpLiteral(normalizedAddress)) {
       throw new WorkerEgressBlockedError(
         `Worker network egress blocked: resolver returned an invalid address for host ${hostname}`,
@@ -518,7 +632,7 @@ async function resolveWorkerHostEgressAddresses(
       isInternalEgressIp(normalizedAddress) &&
       !allowedResolvedAddresses.includes(normalizedAddress)
     ) {
-      throw privateAddressEgressBlock(
+      throw allowlistablePrivateAddressEgressBlock(
         `Worker network egress blocked for host: ${hostname}`,
       );
     }
@@ -549,12 +663,135 @@ function getPinnedEgressRuntime(
   const createHttpClient = override?.createHttpClient ??
     deno?.createHttpClient?.bind(deno) as WorkerEgressCreateHttpClient | undefined;
 
-  if (!connect || !listen || !startTls || !createHttpClient) {
+  const connectUnix = override?.connectUnix ??
+    deno?.connect?.bind(deno) as UnixConnect | undefined;
+  const listenUnix = override?.listenUnix ?? deno?.listen?.bind(deno) as UnixListen | undefined;
+
+  const envGet = deno?.env?.get?.bind(deno.env);
+  const readEnv = override?.readEnv ?? ((key: string) => {
+    try {
+      return envGet?.(key);
+    } catch {
+      // Without env permission the value cannot be checked here; the pinned
+      // tunnel's receipt check still rejects a response that skipped it.
+      return undefined;
+    }
+  });
+
+  if (!connect || !listen || !startTls || !createHttpClient || !connectUnix || !listenUnix) {
     throw new WorkerEgressBlockedError(
       "Worker network egress blocked: a DNS-pinned transport is unavailable",
     );
   }
-  return { connect, listen, startTls, createHttpClient };
+  return { connect, listen, startTls, createHttpClient, readEnv, connectUnix, listenUnix };
+}
+
+const NO_PROXY_ENV_KEYS = ["NO_PROXY", "no_proxy"] as const;
+
+function ipPrefixMatches(
+  address: readonly number[],
+  network: readonly number[],
+  prefixLength: number,
+  bitsPerPart: number,
+): boolean {
+  let remaining = prefixLength;
+  for (let index = 0; index < address.length && remaining > 0; index++) {
+    const bits = Math.min(bitsPerPart, remaining);
+    const shift = bitsPerPart - bits;
+    if ((address[index]! >> shift) !== (network[index]! >> shift)) return false;
+    remaining -= bits;
+  }
+  return true;
+}
+
+/**
+ * Whether one NO_PROXY list would send a request for `hostname` around an
+ * HttpClient's own proxy. It follows Deno's rules (exact or dot-suffix domain,
+ * IP address, CIDR, `*`) but matches wider on purpose: it ignores case and
+ * lets `*` cover IP literals, which Deno does not.
+ */
+function noProxyListCovers(hostname: string, noProxy: string): boolean {
+  const host = parseNoProxyHost(hostname);
+  const entries = noProxy.split(",");
+  for (let index = 0; index < entries.length; index++) {
+    if (noProxyEntryCovers(host, privateTextToLowerCase(privateTextTrim(entries[index]!)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface NoProxyHost {
+  name: string;
+  ipv4: number[] | null;
+  ipv6: number[] | null;
+}
+
+function parseNoProxyHost(hostname: string): NoProxyHost {
+  let name = privateTextToLowerCase(stripIpv6Brackets(privateTextTrim(hostname)));
+  if (IntrinsicReflectApply(StringEndsWith, name, ["."])) name = privateTextSlice(name, 0, -1);
+  const ipv4 = parseIpv4(name);
+  return { name, ipv4, ipv6: ipv4 ? null : parseIpv6(name) };
+}
+
+/** Whether one normalized (trimmed, lower-case) NO_PROXY entry covers the host. */
+function noProxyEntryCovers(host: NoProxyHost, entry: string): boolean {
+  if (entry === "") return false;
+  if (entry === "*") return true;
+
+  const slash = entry.indexOf("/");
+  const addressText = stripIpv6Brackets(slash === -1 ? entry : entry.slice(0, slash));
+  const entryIpv4 = parseIpv4(addressText);
+  if (entryIpv4) {
+    return host.ipv4 !== null && ipEntryCovers(host.ipv4, entryIpv4, entry, slash, 32, 8);
+  }
+  const entryIpv6 = parseIpv6(addressText);
+  if (entryIpv6) {
+    return host.ipv6 !== null && ipEntryCovers(host.ipv6, entryIpv6, entry, slash, 128, 16);
+  }
+
+  const domain = IntrinsicReflectApply(StringStartsWith, entry, ["."])
+    ? privateTextSlice(entry, 1)
+    : entry;
+  if (domain === "") return false;
+  return host.name === domain ||
+    IntrinsicReflectApply(StringEndsWith, host.name, [`.${domain}`]);
+}
+
+/** Whether an IP or CIDR entry covers the host address; a malformed prefix covers nothing. */
+function ipEntryCovers(
+  address: readonly number[],
+  network: readonly number[],
+  entry: string,
+  slash: number,
+  maxPrefix: number,
+  bitsPerPart: number,
+): boolean {
+  const prefixText = slash === -1 ? String(maxPrefix) : entry.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return false;
+  const prefixLength = Number(prefixText);
+  if (prefixLength > maxPrefix) return false;
+  return ipPrefixMatches(address, network, prefixLength, bitsPerPart);
+}
+
+/**
+ * Deno applies NO_PROXY to every HttpClient, even one created with its own
+ * proxy. A matching entry would send the request straight to the target, past
+ * the egress proxy's resolver, internal-address block and address pinning.
+ * Refuse before anything is sent. The env is read at send time because it is
+ * process-wide and can change after the guard starts.
+ */
+function assertProxyRoutingNotBypassed(hostname: string, runtime: PinnedEgressRuntime): void {
+  for (let index = 0; index < NO_PROXY_ENV_KEYS.length; index++) {
+    const value = runtime.readEnv(NO_PROXY_ENV_KEYS[index]!);
+    if (value && noProxyListCovers(hostname, value)) {
+      throw new WorkerEgressBlockedError(
+        `Worker network egress blocked: ${
+          NO_PROXY_ENV_KEYS[index]
+        } would route this request around the egress proxy`,
+      );
+    }
+  }
 }
 
 function safeClose(connection: { close(): void }): void {
@@ -693,7 +930,10 @@ function hostsMatch(left: string, right: string): boolean {
       leftV6.every((value, index) => value === rightV6[index]);
   }
 
-  const normalizeName = (value: string) => value.trim().toLowerCase().replace(/\.$/, "");
+  const normalizeName = (value: string) => {
+    const normalized = privateTextToLowerCase(privateTextTrim(value));
+    return privateTextEndsWith(normalized, ".") ? privateTextSlice(normalized, 0, -1) : normalized;
+  };
   return normalizeName(left) === normalizeName(right);
 }
 
@@ -817,19 +1057,43 @@ async function discardSocksAddress(connection: Deno.Conn, addressType: number): 
   }
 }
 
+/**
+ * Open the proxy's socket file. Callers were written for TCP, so the two TCP
+ * tuning methods exist and do nothing.
+ */
+async function connectUnixProxy(
+  path: string,
+  connect: UnixConnect,
+  signal?: AbortSignal,
+): Promise<Deno.TcpConn> {
+  // A Unix connect takes no signal, so cancellation is checked on both sides of it.
+  signal?.throwIfAborted();
+  const connection = await connect({ transport: "unix", path });
+  if (signal?.aborted) {
+    safeClose(connection);
+    throw signal.reason;
+  }
+  const noop = () => {};
+  ObjectDefineProperty(connection, "setNoDelay", { value: noop, configurable: true });
+  ObjectDefineProperty(connection, "setKeepAlive", { value: noop, configurable: true });
+  return connection;
+}
+
 async function connectThroughWorkerEgressProxy(
   hostname: string,
   port: number,
   proxy: WorkerEgressSocksProxyConfig,
-  connect: WorkerEgressTcpConnect,
+  runtime: PinnedEgressRuntime,
   signal?: AbortSignal,
 ): Promise<Deno.TcpConn> {
-  const connection = await connect({
-    hostname: proxy.hostname,
-    port: proxy.port,
-    transport: "tcp",
-    signal,
-  });
+  const connection = proxy.path === undefined
+    ? await runtime.connect({
+      hostname: proxy.hostname,
+      port: proxy.port,
+      transport: "tcp",
+      signal,
+    })
+    : await connectUnixProxy(proxy.path, runtime.connectUnix, signal);
   const abortConnection = () => safeClose(connection);
   signal?.addEventListener("abort", abortConnection, { once: true });
   try {
@@ -894,6 +1158,8 @@ async function connectFirstAddress(
 
 interface PinnedSocksTunnel {
   client: Deno.HttpClient;
+  /** Whether the client's request reached the tunnel and claimed it. */
+  wasClaimed(): boolean;
   abort(): void;
   closeListener(): void;
   closed: Promise<void>;
@@ -1044,7 +1310,7 @@ function startPinnedSocksTunnel(
     throw error;
   }
 
-  return { client, abort, closeListener, closed };
+  return { client, wasClaimed: () => claimed, abort, closeListener, closed };
 }
 
 export interface WorkerEgressSocksProxy {
@@ -1057,20 +1323,29 @@ export interface WorkerEgressSocksProxy {
 export function startWorkerEgressSocksProxy(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
+  socketPath?: string,
 ): WorkerEgressSocksProxy {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
-  const listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
-  const address = listener.addr;
-  if (address.transport !== "tcp") {
-    safeClose(listener);
-    throw new Error("Worker egress proxy requires a TCP listener");
+  let listener: Deno.TcpListener;
+  let port = 0;
+  if (socketPath === undefined) {
+    listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
+    const address = listener.addr;
+    if (address.transport !== "tcp") {
+      safeClose(listener);
+      throw new Error("Worker egress proxy requires a TCP listener");
+    }
+    port = address.port;
+  } else {
+    listener = runtime.listenUnix({ transport: "unix", path: socketPath });
   }
 
   const config: WorkerEgressSocksProxyConfig = {
     hostname: "127.0.0.1",
-    port: address.port,
+    port,
     username: `vf-${randomCredential()}`,
     password: randomCredential(),
+    ...(socketPath === undefined ? {} : { path: socketPath }),
   };
   const encoder = new TextEncoder();
   const username = encoder.encode(config.username);
@@ -1233,11 +1508,26 @@ function createSocksHttpClient(
   });
 }
 
+let unixBrokerClientCache: { path: string; client: Deno.HttpClient } | undefined;
+
+/** One HTTP client per broker socket file; a worker has one broker. */
+function unixBrokerClient(
+  path: string,
+  createHttpClient: WorkerEgressCreateHttpClient,
+): Deno.HttpClient {
+  if (unixBrokerClientCache?.path !== path) {
+    const options = { proxy: { transport: "unix", path } } as Deno.CreateHttpClientOptions;
+    unixBrokerClientCache = { path, client: createHttpClient(options) };
+  }
+  return unixBrokerClientCache.client;
+}
+
 async function fetchThroughHttpBroker(
   fetchImpl: WorkerEgressFetch,
   broker: WorkerEgressHttpBrokerConfig,
   targetUrl: string,
   init: RequestInit,
+  createHttpClient: WorkerEgressCreateHttpClient,
 ): Promise<Response> {
   // Everything up to the send below runs in this turn, so one check covers the
   // copy, the header edits and the native call that see the broker token.
@@ -1251,7 +1541,7 @@ async function fetchThroughHttpBroker(
   const brokerInit = createNativeRequestInit(init, {
     headers,
     redirect: "manual",
-    client: undefined,
+    client: broker.path === undefined ? undefined : unixBrokerClient(broker.path, createHttpClient),
   });
   // Indexed, not destructured: see the per-hop send in guardedEgressFetch.
   const brokerArguments = nativeFetchArguments(broker.url, brokerInit);
@@ -1342,6 +1632,12 @@ export interface GuardedEgressFetchDeps {
   runtime?: Partial<PinnedEgressRuntime>;
   /** Resolved addresses admitted by an installed test transport. */
   allowedResolvedAddressesForTests?: readonly string[];
+  /**
+   * Reject a response that did not travel through the DNS-pinned tunnel. On by
+   * default; off by default when `fetchImpl` is supplied, since a substitute
+   * transport may answer without dialing.
+   */
+  verifyPinnedRouting?: boolean;
 }
 
 /** A request body that can be safely replayed across a body-preserving redirect. */
@@ -1369,6 +1665,7 @@ export async function guardedEgressFetch(
   deps: GuardedEgressFetchDeps = {},
 ): Promise<Response> {
   const doFetch = deps.fetchImpl ?? fetch;
+  const verifyPinnedRouting = deps.verifyPinnedRouting ?? deps.fetchImpl === undefined;
   const options = deps.options ?? {};
   let resolvedRuntime: PinnedEgressRuntime | undefined;
   const getRuntime = () => resolvedRuntime ??= getPinnedEgressRuntime(deps.runtime);
@@ -1465,10 +1762,17 @@ export async function guardedEgressFetch(
     });
 
     if (options.httpBroker && isNetworkRequest) {
-      response = await fetchThroughHttpBroker(doFetch, options.httpBroker, url, requestInit);
+      response = await fetchThroughHttpBroker(
+        doFetch,
+        options.httpBroker,
+        url,
+        requestInit,
+        getRuntime().createHttpClient,
+      );
     } else {
       if (hostname && isNetworkRequest) {
         if (options.socksProxy) {
+          assertProxyRoutingNotBypassed(hostname, getRuntime());
           client = createSocksHttpClient(options.socksProxy, getRuntime().createHttpClient);
         } else {
           const addresses = await resolveWorkerHostEgressAddresses(
@@ -1502,6 +1806,7 @@ export async function guardedEgressFetch(
               },
             );
           } else {
+            assertProxyRoutingNotBypassed(hostname, getRuntime());
             tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime());
             client = tunnel.client;
           }
@@ -1524,6 +1829,14 @@ export async function guardedEgressFetch(
         });
       try {
         response = await waitForOperation(pendingResponse, requestInit.signal ?? undefined);
+        // The SOCKS handshake precedes any response bytes, so a response from
+        // an unclaimed tunnel came from somewhere else. The catch below
+        // cancels its body.
+        if (tunnel && verifyPinnedRouting && !tunnel.wasClaimed()) {
+          throw new WorkerEgressBlockedError(
+            "Worker network egress blocked: the response did not arrive through the egress proxy",
+          );
+        }
       } catch (error) {
         tunnel?.abort();
         // A non-cooperative fetch can resolve after the request has already
@@ -1635,6 +1948,8 @@ export interface WorkerEgressBrokerConfig {
   socksProxy: WorkerEgressSocksProxyConfig;
   httpBroker: WorkerEgressHttpBrokerConfig;
   netAllowlist: string[];
+  /** Socket files the worker must be able to read and write; empty for TCP. */
+  socketPaths: string[];
 }
 
 export interface WorkerEgressBroker {
@@ -1739,6 +2054,7 @@ function brokerErrorResponse(message: string, status: number): Response {
 export function startWorkerEgressBroker(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
+  transport: WorkerEgressBrokerTransport = "tcp",
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const deno = getDenoRuntime();
@@ -1746,7 +2062,48 @@ export function startWorkerEgressBroker(
     throw new Error("Worker egress broker requires the Deno HTTP server");
   }
 
-  const socks = startWorkerEgressSocksProxy(options, runtime);
+  // Socket files live in a directory only this process's user can enter. It
+  // is removed once both listeners have stopped.
+  const socketDirectory = transport === "unix"
+    ? deno.makeTempDirSync({ prefix: "vf-egress-" })
+    : undefined;
+  const removeSocketDirectory = () => {
+    if (socketDirectory === undefined) return;
+    try {
+      deno.removeSync(socketDirectory, { recursive: true });
+    } catch {
+      // Already gone.
+    }
+  };
+  const httpSocketPath = socketDirectory === undefined ? undefined : `${socketDirectory}/http.sock`;
+  const socksSocketPath = socketDirectory === undefined
+    ? undefined
+    : `${socketDirectory}/socks.sock`;
+
+  // The broker's own fetches leave through `socks` on loopback, because
+  // Deno's HTTP client reaches a SOCKS proxy only over TCP. A worker on socket
+  // files gets a second listener and never learns the loopback credentials.
+  let socks: WorkerEgressSocksProxy;
+  let workerSocks: WorkerEgressSocksProxy;
+  try {
+    socks = startWorkerEgressSocksProxy(options, runtime);
+    try {
+      workerSocks = socksSocketPath === undefined
+        ? socks
+        : startWorkerEgressSocksProxy(options, runtime, socksSocketPath);
+    } catch (error) {
+      socks.close();
+      throw error;
+    }
+  } catch (error) {
+    removeSocketDirectory();
+    throw error;
+  }
+  const closeSocks = () => {
+    socks.close();
+    workerSocks.close();
+  };
+  const socksClosed = Promise.all([socks.closed, workerSocks.closed]);
   const token = randomCredential();
   const tokenBytes = new TextEncoder().encode(token);
   const controller = new AbortController();
@@ -1877,39 +2234,45 @@ export function startWorkerEgressBroker(
     return runAdmittedRequest(request, lease);
   };
 
-  let server: Deno.HttpServer<Deno.NetAddr>;
+  let server: Deno.HttpServer<Deno.NetAddr> | Deno.HttpServer<Deno.UnixAddr>;
+  let httpBroker: WorkerEgressHttpBrokerConfig;
+  let netAllowlist: string[];
   try {
-    server = deno.serve(
-      {
-        hostname: "127.0.0.1",
-        port: 0,
-        signal: controller.signal,
-        onListen() {},
-      },
-      handler,
-    );
+    if (httpSocketPath === undefined || socksSocketPath === undefined) {
+      const tcpServer = deno.serve(
+        { hostname: "127.0.0.1", port: 0, signal: controller.signal, onListen() {} },
+        handler,
+      );
+      server = tcpServer;
+      httpBroker = { url: `http://127.0.0.1:${tcpServer.addr.port}/fetch`, token };
+      netAllowlist = [
+        `${socks.config.hostname}:${socks.config.port}`,
+        `127.0.0.1:${tcpServer.addr.port}`,
+      ];
+    } else {
+      server = deno.serve(
+        { path: httpSocketPath, signal: controller.signal, onListen() {} },
+        handler,
+      );
+      httpBroker = { url: `http://${UNIX_BROKER_HOST}/fetch`, token, path: httpSocketPath };
+      netAllowlist = [
+        `unix:${socksSocketPath}`,
+        `unix:${httpSocketPath}`,
+        `${UNIX_BROKER_HOST}:80`,
+      ];
+    }
   } catch (error) {
-    socks.close();
+    closeSocks();
+    void socksClosed.then(removeSocketDirectory, removeSocketDirectory);
     throw error;
   }
-  const address = server.addr;
-  if (address.transport !== "tcp") {
-    controller.abort();
-    socks.close();
-    throw new Error("Worker egress broker requires a TCP HTTP listener");
-  }
-
-  const httpBroker: WorkerEgressHttpBrokerConfig = {
-    url: `http://127.0.0.1:${address.port}/fetch`,
-    token,
-  };
   const close = () => {
     if (!open) return;
     open = false;
     const reason = new Error("Worker egress broker closed");
     controller.abort(reason);
     for (const request of activeRequests) request.abort(reason);
-    socks.close();
+    closeSocks();
   };
   const serverFinished = server.finished;
   const closed = (async () => {
@@ -1923,17 +2286,18 @@ export function startWorkerEgressBroker(
     }
     close();
     await Promise.all([...activeRequests].map((request) => request.completion));
-    await socks.closed;
+    await socksClosed;
+    removeSocketDirectory();
     if (serverFailed) throw serverError;
   })();
   return {
     config: {
-      socksProxy: socks.config,
+      socksProxy: workerSocks.config,
       httpBroker,
-      netAllowlist: [
-        `${socks.config.hostname}:${socks.config.port}`,
-        `127.0.0.1:${address.port}`,
-      ],
+      netAllowlist,
+      socketPaths: httpSocketPath === undefined || socksSocketPath === undefined
+        ? []
+        : [httpSocketPath, socksSocketPath],
     },
     close,
     closed,
@@ -1952,7 +2316,7 @@ export async function guardedWorkerConnect(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
       connectOptions.signal,
     );
   }
@@ -1978,6 +2342,13 @@ export async function guardedWorkerConnectTls(
     );
   }
 
+  if (options.socksProxy?.path !== undefined) {
+    // Deno upgrades only a TCP connection to TLS, and this proxy is a socket file.
+    throw new WorkerEgressBlockedError(
+      "Worker network egress blocked: raw TLS connections are unavailable in this runner",
+    );
+  }
+
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const hostname = connectOptions.hostname ?? "127.0.0.1";
   let connection: Deno.TcpConn;
@@ -1986,7 +2357,7 @@ export async function guardedWorkerConnectTls(
       hostname,
       connectOptions.port,
       options.socksProxy,
-      runtime.connect,
+      runtime,
     );
   } else {
     const addresses = await resolveWorkerHostEgressAddresses(hostname, options);
@@ -2037,6 +2408,7 @@ export function installWorkerEgressGuard(
       fetchImpl: originalFetch,
       options: baseOptions,
       runtime,
+      verifyPinnedRouting: true,
     });
   };
   Object.defineProperty(fetchWrapper, guardedFetch, { value: true });

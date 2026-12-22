@@ -515,9 +515,79 @@ describe("ext-llm-google/google-stream", () => {
     }]);
   });
 
-  it("coalesces replayed anonymous function calls by candidate position", async () => {
+  for (const cities of [["Paris", "London"], ["Paris", "Paris"]]) {
+    it(`retains separate anonymous calls across envelopes: ${cities.join(",")}`, async () => {
+      const parts = await collectParts(streamFromText([
+        ...cities.map((city) =>
+          data({
+            candidates: [{
+              content: {
+                role: "model",
+                parts: [{ functionCall: { name: "lookup", args: { city } } }],
+              },
+            }],
+          })
+        ),
+        data({ candidates: [{ finishReason: "STOP" }] }),
+      ].join("")));
+      assertEquals(
+        parts.filter((part) => (part as { type?: string }).type === "tool-call"),
+        cities.map((city, index) => ({
+          type: "tool-call",
+          toolCallId: `tool-${TEST_SCOPE}-${index}`,
+          toolName: "lookup",
+          input: JSON.stringify({ city }),
+        })),
+      );
+    });
+  }
+
+  for (const providerFirst of [false, true]) {
+    it(`separates provider ids from anonymous correlation keys: ${providerFirst}`, async () => {
+      const anonymous = { functionCall: { name: "lookup", args: { city: "Paris" } } };
+      const explicit = {
+        functionCall: {
+          id: `anonymous-${providerFirst ? 1 : 0}`,
+          name: "lookup",
+          args: { city: "Paris" },
+        },
+      };
+      const calls = providerFirst ? [explicit, anonymous] : [anonymous, explicit];
+      const parts = await collectParts(streamFromText([
+        ...calls.map((call) => data({ candidates: [{ content: { parts: [call] } }] })),
+        data({ candidates: [{ finishReason: "STOP" }] }),
+      ].join("")));
+      assertEquals(
+        parts.filter((part) => (part as { type?: string }).type === "tool-call").length,
+        2,
+      );
+    });
+  }
+
+  it("rejects changed arguments for a repeated provider function call id", async () => {
+    await assertRejects(
+      () =>
+        collectParts(streamFromText([
+          ...["Paris", "London"].map((city) =>
+            data({
+              candidates: [{
+                content: {
+                  parts: [{ functionCall: { id: "call-1", name: "lookup", args: { city } } }],
+                },
+              }],
+            })
+          ),
+          data({ candidates: [{ finishReason: "STOP" }] }),
+        ].join(""))),
+      ProviderStreamProtocolError,
+      "candidate function call changed after emission",
+    );
+  });
+
+  it("coalesces replayed function calls with the same provider id", async () => {
     const functionCall = {
       functionCall: {
+        id: "call-paris",
         name: "lookup",
         args: { city: "Paris" },
       },
@@ -544,7 +614,7 @@ describe("ext-llm-google/google-stream", () => {
       ),
       [{
         type: "tool-call",
-        toolCallId: `tool-${TEST_SCOPE}-0`,
+        toolCallId: "call-paris",
         toolName: "lookup",
         input: '{"city":"Paris"}',
       }],
@@ -1535,5 +1605,137 @@ describe("ext-llm-google/google-stream", () => {
       ProviderRequestError,
       "stream ended before a terminal marker",
     );
+  });
+});
+
+describe("Google gateway usage extraction", () => {
+  const gatewayFields = {
+    billing_mode: "direct",
+    cost_source: "gateway",
+    usage_capture_status: "complete",
+    billable_input_tokens: 8,
+    billable_output_tokens: 2,
+    cost_credits: "0.0250000000",
+  };
+  const nativeUsage = { promptTokenCount: 8, candidatesTokenCount: 2, totalTokenCount: 10 };
+  const normalizedNativeUsage = { inputTokens: 8, outputTokens: 2, totalTokens: 10 };
+
+  for (const inherited of [false, true]) {
+    it(`ignores ${inherited ? "inherited" : "own"} billing getters without invoking them`, () => {
+      let reads = 0;
+      const accessors = {};
+      for (const [key, value] of Object.entries(gatewayFields)) {
+        Object.defineProperty(accessors, key, {
+          enumerable: true,
+          get() {
+            reads++;
+            return value;
+          },
+        });
+      }
+      const veryfront = inherited ? Object.setPrototypeOf({}, accessors) : accessors;
+      const actual = extractGoogleUsage({ usageMetadata: { ...nativeUsage, veryfront } });
+      assertEquals(reads, 0);
+      assertEquals(actual, normalizedNativeUsage);
+    });
+  }
+
+  for (const field of ["usageMetadata", "veryfront"]) {
+    for (const inherited of [false, true]) {
+      it(`ignores ${inherited ? "inherited" : "own"} ${field} getters without invoking them`, () => {
+        let reads = 0;
+        const accessors = {};
+        Object.defineProperty(accessors, field, {
+          enumerable: true,
+          get() {
+            reads++;
+            return field === "usageMetadata"
+              ? { ...nativeUsage, veryfront: gatewayFields }
+              : gatewayFields;
+          },
+        });
+        const record = inherited ? Object.setPrototypeOf({}, accessors) : accessors;
+        const actual = extractGoogleUsage(
+          field === "usageMetadata" ? record : {
+            usageMetadata: Object.assign(record, nativeUsage),
+          },
+        );
+        assertEquals(reads, 0);
+        assertEquals(actual, field === "usageMetadata" ? undefined : normalizedNativeUsage);
+      });
+    }
+    it(`ignores inherited ${field} data`, () => {
+      const inheritedValue = field === "usageMetadata"
+        ? { ...nativeUsage, veryfront: gatewayFields }
+        : gatewayFields;
+      const record = Object.setPrototypeOf({}, { [field]: inheritedValue });
+      assertEquals(
+        extractGoogleUsage(
+          field === "usageMetadata" ? record : {
+            usageMetadata: Object.assign(record, nativeUsage),
+          },
+        ),
+        field === "usageMetadata" ? undefined : normalizedNativeUsage,
+      );
+    });
+  }
+
+  it("preserves valid own native and gateway billing data", () => {
+    assertEquals(
+      extractGoogleUsage({ usageMetadata: { ...nativeUsage, veryfront: gatewayFields } }),
+      {
+        ...normalizedNativeUsage,
+        billingMode: "direct",
+        costSource: "gateway",
+        usageCaptureStatus: "complete",
+        billableInputTokens: 8,
+        billableOutputTokens: 2,
+        costCredits: 0.025,
+      },
+    );
+  });
+
+  it("preserves valid own data in null-prototype metadata", () => {
+    assertEquals(
+      extractGoogleUsage({
+        usageMetadata: Object.setPrototypeOf({
+          ...nativeUsage,
+          veryfront: Object.setPrototypeOf({ ...gatewayFields }, null),
+        }, null),
+      }),
+      {
+        ...normalizedNativeUsage,
+        billingMode: "direct",
+        costSource: "gateway",
+        usageCaptureStatus: "complete",
+        billableInputTokens: 8,
+        billableOutputTokens: 2,
+        costCredits: 0.025,
+      },
+    );
+  });
+
+  it("ignores malformed gateway amounts, enums and token counters", () => {
+    assertEquals(
+      extractGoogleUsage({
+        usageMetadata: {
+          promptTokenCount: 8,
+          candidatesTokenCount: 2,
+          totalTokenCount: 10,
+          veryfront: {
+            cost_source: "unexpected",
+            billing_mode: "unexpected",
+            usage_capture_status: "unexpected",
+            cost_credits: "not-a-number",
+            provider_cost_usd: -1,
+            billable_input_tokens: -1,
+            billable_output_tokens: 0.5,
+          },
+        },
+      }),
+      { inputTokens: 8, outputTokens: 2, totalTokens: 10 },
+    );
+    assertEquals(extractGoogleUsage({ usageMetadata: { veryfront: null } }), undefined);
+    assertEquals(extractGoogleUsage({ usageMetadata: { veryfront: "not-an-object" } }), undefined);
   });
 });

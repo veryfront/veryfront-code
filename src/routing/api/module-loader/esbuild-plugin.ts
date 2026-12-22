@@ -1,4 +1,9 @@
 import {
+  createApiImportRejection,
+  isApiImportRejection,
+  markApiImportRejection,
+} from "#veryfront/errors/api-import-rejection.ts";
+import {
   computeIntegrity,
   createLockfileManager,
   getLockfileEntryForBuild,
@@ -10,7 +15,8 @@ import {
   sleep,
 } from "#veryfront/utils";
 import type { Message, Plugin } from "veryfront/extensions/bundler";
-import { isAllowedRemoteHost, validateHTTPImports } from "./http-validator.ts";
+import { isAllowedRemoteHost, type SourceAnalyzer, validateHTTPImports } from "./http-validator.ts";
+import { getLoaderForFile } from "./loader-helpers.ts";
 import {
   type ImportMetaSpecifierResolver,
   rewriteImportMetaLocations,
@@ -34,6 +40,8 @@ const HTTP_MODULE_FETCH_RETRY_DELAY_MS = 100;
 
 interface HTTPPluginOptions {
   allowedHosts: string[];
+  /** Runs each fetched module's capability analysis; in-process by default. */
+  analyze?: SourceAnalyzer;
   /** One end-to-end deadline for response headers and the bounded source body. */
   fetchTimeoutMs?: number;
   lockfile?: LockfileManager;
@@ -65,15 +73,20 @@ async function validateRemoteModuleSource(
   contents: string,
   allowedHosts: string[],
   moduleUrl: string,
-  resolveImportMetaSpecifier?: ImportMetaSpecifierResolver,
+  resolveImportMetaSpecifier: ImportMetaSpecifierResolver | undefined,
+  analyze: SourceAnalyzer | undefined,
 ): Promise<{
   readonly contents: string;
-  readonly loader: "js";
+  readonly loader: "js" | "jsx" | "ts" | "tsx";
 }> {
   // A fetched module is ESM; a top-level `return` must not parse as CommonJS.
-  const scan = await validateHTTPImports(contents, allowedHosts, { commonJS: false });
+  const scan = await validateHTTPImports(contents, allowedHosts, {
+    commonJS: false,
+    path: describeRemoteModuleUrl(moduleUrl),
+    analyze,
+  });
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw new TypeError(
+    throw createApiImportRejection(
       "[API] handler build failed: a fetched remote module cannot start a local Worker whose graph is outside remote source validation.",
     );
   }
@@ -81,13 +94,22 @@ async function validateRemoteModuleSource(
     contents,
     moduleUrl,
     resolveImportMetaSpecifier,
+    undefined,
+    undefined,
+    undefined,
+    analyze?.locateImportMeta,
   );
   if (rewritten === null) {
     throw new TypeError(
       "[API] handler build failed: import.meta location cannot be preserved because the remote module source could not be parsed or its resolver is dynamic",
     );
   }
-  return { contents: rewritten, loader: "js" };
+  const pathname = new URL(moduleUrl).pathname.toLowerCase();
+  // .mts and .cts are TypeScript module extensions the shared helper does not map.
+  const loader = /\.[mc]ts$/.test(pathname) ? "ts" : getLoaderForFile(pathname);
+  // Remote sources are validated as executable modules, not JSON. Query
+  // parameters and redirect aliases must not determine their source grammar.
+  return { contents: rewritten, loader: loader === "json" ? "js" : loader };
 }
 
 function describeRemoteModuleUrl(value: string): string {
@@ -117,7 +139,7 @@ async function removeLegacyHTTPModuleCache(projectDir: string | undefined): Prom
 
 export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin {
   const opts: HTTPPluginOptions = Array.isArray(options) ? { allowedHosts: options } : options;
-  const { allowedHosts, resolveImportMetaSpecifier, strict = false } = opts;
+  const { allowedHosts, analyze, resolveImportMetaSpecifier, strict = false } = opts;
   const fetchTimeoutMs = opts.fetchTimeoutMs ?? HTTP_MODULE_FETCH_TIMEOUT_MS;
   if (!Number.isSafeInteger(fetchTimeoutMs) || fetchTimeoutMs <= 0) {
     throw new TypeError("HTTP module fetch timeout must be a positive safe integer");
@@ -135,8 +157,15 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
 
       function authorizeRemoteUrl(url: URL): void {
         if (isAllowedRemoteHost(url, allowedHosts)) return;
-        throw new OutboundRequestBlockedError(
-          `Remote import blocked by allow-list: ${url.origin}`,
+        // A redirect to a host outside the allow-list is the same deliberate
+        // refusal as a blocked import in the source: the class stays
+        // OutboundRequestBlockedError for the guard and the callers below, and
+        // only this instance is branded, so the egress guard's own blocks are
+        // still reported as server faults.
+        throw markApiImportRejection(
+          new OutboundRequestBlockedError(
+            `Remote import blocked by allow-list: ${url.origin}`,
+          ),
         );
       }
 
@@ -317,6 +346,9 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
               errors: [
                 {
                   text: `Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
+                  detail: createApiImportRejection(
+                    `Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
+                  ),
                 } as Message,
               ],
             };
@@ -357,6 +389,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
                   allowedHosts,
                   res.url,
                   resolveImportMetaSpecifier,
+                  analyze,
                 );
                 return loaded;
               }
@@ -387,11 +420,19 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
             }
           } catch (error) {
             if (error instanceof OutboundRequestBlockedError) throw error;
+            // The fetch succeeded and the validator refused the source: report
+            // the refusal itself, not "failed to fetch". Suppressing the Sentry
+            // capture is only correct while the user still gets the reason and
+            // the remedy in the response.
+            const rejected = isApiImportRejection(error);
             return {
               errors: [{
-                text: `Failed to fetch locked remote module ${
-                  describeRemoteModuleUrl(lockfileEntry.resolved)
-                }`,
+                text: rejected
+                  ? (error as Error).message
+                  : `Failed to fetch locked remote module ${
+                    describeRemoteModuleUrl(lockfileEntry.resolved)
+                  }`,
+                detail: rejected ? error : undefined,
               } as Message],
             };
           }
@@ -402,7 +443,12 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           res = await fetchRemoteModule(requestUrl);
         } catch (error) {
           if (error instanceof OutboundRequestBlockedError) {
-            return { errors: [{ text: error.message } as Message] };
+            return {
+              errors: [{
+                text: error.message,
+                detail: isApiImportRejection(error) ? error : undefined,
+              } as Message],
+            };
           }
           throw error;
         }
@@ -428,6 +474,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
           allowedHosts,
           resolvedUrl,
           resolveImportMetaSpecifier,
+          analyze,
         );
 
         await persistLockfileEntry(args.path, {

@@ -19,6 +19,11 @@ import {
   type Histogram,
   type ObservableGauge,
 } from "#veryfront/observability";
+import {
+  type ExecutorMetricKind,
+  type ExecutorMetricSample,
+  getExecutorMetricsSink,
+} from "./executor-sink.ts";
 import { getGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { getEnv, getHostEnv } from "#veryfront/platform/compat/process.ts";
@@ -104,6 +109,8 @@ const directScopeSeries = new Map<string, Set<string>>();
 // Any recent token of the project will do, so it is kept per scope rather than per
 // target: a rotated token must not restart the cumulative totals kept per target.
 const directScopeProjectTokens = new Map<string, string>();
+const warnedReservedMetricNames = new Set<string>();
+let warnedReservedMetricNameCount = 0;
 let directFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const DIRECT_FLUSH_DELAY_MS = 1_000;
@@ -121,6 +128,12 @@ const DIRECT_MAX_ATTRIBUTE_VALUE_LENGTH = 256;
 const DIRECT_MAX_SERIES_PER_SCOPE = 500;
 const DIRECT_METRIC_NAME = /^[A-Za-z_][A-Za-z0-9_.:]{0,127}$/;
 const DIRECT_LABEL_KEY = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/;
+/**
+ * Metric names the platform keeps for its own series. The tenant OTLP proxy
+ * drops a project's sample with such a name, except `vf_eval_` for eval runners.
+ */
+export const RESERVED_PLATFORM_METRIC_NAME = /^(ai_gateway_|vf_(?!eval_))/;
+const RESERVED_NAME_WARNING_LIMIT = 100;
 // Prometheus treats a series as stale after five minutes without a sample, so
 // a cumulative point after a longer gap is restated next to its previous total.
 const DIRECT_RESTATE_AFTER_NS = 5n * 60n * 1_000_000_000n;
@@ -491,11 +504,15 @@ function resolveDirectCapacityScope(): string {
 // makes the sample the project's too.
 function hasTenantMetricsScope(): boolean {
   const context = getRuntimeRequestContext();
-  return getTrustedProjectEnvIdentity() !== undefined || isProjectEnvActive() ||
+  return getExecutorMetricsSink() !== undefined || getTrustedProjectEnvIdentity() !== undefined ||
+    isProjectEnvActive() ||
     (nonEmptyIdentity(context?.projectId) ?? nonEmptyIdentity(context?.projectSlug)) !== undefined;
 }
 
 function resolveDirectMetricsTarget(): DirectMetricsTarget | null {
+  // An executor never exports directly, even when project configuration names an endpoint:
+  // the host admits, attributes and bounds every sample it sends.
+  if (getExecutorMetricsSink() !== undefined) return null;
   const projectOtlpUrl = resolveProjectOtlpMetricsUrl();
   if (isDedicatedRuntime() && projectOtlpUrl) {
     return {
@@ -1260,14 +1277,66 @@ function enqueueDirectMetric(
   scheduleDirectFlush();
 }
 
+// A project's sample under a platform name would be dropped by the tenant proxy
+// with a 200, so drop it here and say why once per name. Platform code that
+// records outside any project scope keeps these names.
+function isReservedProjectMetric(name: string): boolean {
+  if (!apply(regExpTest, RESERVED_PLATFORM_METRIC_NAME, [name])) return false;
+  if (!(resolveDirectMetricsTarget()?.tenantScoped || hasTenantMetricsScope())) return false;
+  if (
+    !apply(setHas, warnedReservedMetricNames, [name]) &&
+    warnedReservedMetricNameCount < RESERVED_NAME_WARNING_LIMIT
+  ) {
+    apply(setAdd, warnedReservedMetricNames, [name]);
+    warnedReservedMetricNameCount++;
+    serverLogger.warn(
+      "metrics: names starting with vf_ or ai_gateway_ are reserved for platform metrics; " +
+        "this metric is not exported. Rename it without the prefix (vf_eval_ is allowed).",
+      { metric: name },
+    );
+  }
+  return true;
+}
+
+// An executor pod has no export target and no internal credential, so its
+// samples go to the host over the run's channel. The host files them under the
+// admitted run's project and applies the name, label and series limits again.
+function sendViaExecutorSink(
+  kind: ExecutorMetricKind,
+  name: string,
+  value: number,
+  attributes: Record<string, AttributeValue>,
+): boolean {
+  const sink = getExecutorMetricsSink();
+  if (sink === undefined) return false;
+  const own: ExecutorMetricSample["attributes"] = apply(objectCreate, Object, [null]);
+  const entries = apply(objectEntries, Object, [attributes]) as Array<[string, AttributeValue]>;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const attribute = entry[1];
+    if (
+      typeof attribute === "string" || typeof attribute === "number" ||
+      typeof attribute === "boolean"
+    ) {
+      if (apply(arrayIncludes, PROJECT_LABEL_KEYS, [entry[0]])) continue;
+      apply(objectDefineProperty, Object, [own, entry[0], dataPropertyDescriptor(attribute)]);
+    }
+  }
+  sink({ kind, name, value, attributes: own });
+  return true;
+}
+
 export function counter(
   name: string,
   value = 1,
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
+    if (sendViaExecutorSink("counter", name, value, normalizedAttributes)) return;
     getCounter(name, options)?.add(value, normalizedAttributes);
     return;
   }
@@ -1280,8 +1349,10 @@ export function histogram(
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
+    if (sendViaExecutorSink("histogram", name, value, normalizedAttributes)) return;
     getHistogram(name, options)?.record(value, normalizedAttributes);
     return;
   }
@@ -1294,11 +1365,13 @@ export function gauge(
   attributes?: MetricAttributes,
   options?: MetricInstrumentOptions,
 ): void {
+  if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() !== null) {
     enqueueDirectMetric("gauge", name, value, normalizedAttributes);
     return;
   }
+  if (sendViaExecutorSink("gauge", name, value, normalizedAttributes)) return;
   const target = getGauge(name, options);
   if (!target) return;
 
@@ -1336,6 +1409,8 @@ export const metrics = {
     directHistogramTotals.clear();
     directScopeSeries.clear();
     directScopeProjectTokens.clear();
+    warnedReservedMetricNames.clear();
+    warnedReservedMetricNameCount = 0;
     apply(mapClear, directTargetExportTails, []);
     internedTargets.length = 0;
     nextInternedTargetId = 0;

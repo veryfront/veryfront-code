@@ -5,6 +5,7 @@ import {
   assertExists,
   assertInstanceOf,
   assertRejects,
+  assertStrictEquals,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -12,7 +13,10 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
-import { __setCompiledBinaryForTests } from "./isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "./isolation-capability.ts";
 import type { ProjectWorker, ProjectWorkerOptions } from "./project-worker.ts";
 import {
   __resetPoolForTests,
@@ -22,6 +26,8 @@ import {
   isWorkerIsolationEnabled,
   WorkerPool,
   type WorkerPoolDependencies,
+  type WorkerPoolLimitConfig,
+  WorkerPoolLimitError,
 } from "./worker-pool.ts";
 import type {
   ExecuteAppRouteRequest,
@@ -34,6 +40,18 @@ import { DEFAULT_WORKER_POOL_CONFIG, MAX_WORKER_BODY_BYTES } from "./worker-type
 import { WORKER_INTERNAL_EGRESS_OVERRIDE_ENV } from "./worker-egress-guard.ts";
 import { resolveWorkerGeneration, snapshotWorkerGenerationIdentity } from "./worker-generation.ts";
 import { fromFileUrl, join } from "#veryfront/compat/path";
+import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
+import {
+  __registerLogRecordEmitter,
+  __resetLoggerConfigForTests,
+  __resetLogRecordEmitterForTests,
+  type LogEntry,
+} from "#veryfront/utils/logger/logger.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 // Worker isolation only works in Deno (requires Deno Worker permissions API)
 const testSuite = isDeno ? describe : describe.skip;
@@ -56,6 +74,8 @@ interface ControlledWorkerBehavior {
   completeStreamsSynchronously?: boolean;
   notifyIdleOnSubscription?: boolean;
   shutdownCompletion?: Promise<void>;
+  /** Mirror ProjectWorker: fail a stream with a plain error after requestTimeoutMs. */
+  streamTimeout?: boolean;
 }
 
 function deferred<T>(): {
@@ -91,6 +111,21 @@ function makeRequest(
     sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
     projectEnv,
     applicationIdentity: null,
+  };
+}
+
+function makeDataRequest(id: string): WorkerRequest {
+  return {
+    type: "fetch-data",
+    id,
+    modulePath: "/tmp/page.ts",
+    context: {
+      params: {},
+      query: "",
+      request: { url: "http://localhost/page", method: "GET", headers: [], body: null },
+      url: "http://localhost/page",
+    },
+    sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
   };
 }
 
@@ -135,6 +170,14 @@ class ControlledWorker {
   readonly allowInternalEgress: boolean | undefined;
   readonly permissions: ProjectWorkerOptions["permissions"];
   readonly isolatedSsrRendererModuleUrl: string | undefined;
+  readonly requestTimeoutMs: number;
+  readonly runner: ProjectWorkerOptions["runner"];
+  readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
+  /** What the runner process reports; a function may throw. */
+  runnerMemoryBytes: number | undefined | (() => number) = undefined;
+  /** CPU milliseconds the runner process reports. */
+  runnerCpuMs: number | undefined = undefined;
+  readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
   status: "idle" | "busy" | "crashed" | "terminated" = "idle";
   readonly requests: WorkerRequest[] = [];
   requestCount = 0;
@@ -155,9 +198,12 @@ class ControlledWorker {
     behavior: ControlledWorkerBehavior = {},
   ) {
     this.projectId = options.projectId;
+    this.runnerSpares = options.runnerSpares;
     this.allowInternalEgress = options.allowInternalEgress;
     this.permissions = options.permissions;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl;
+    this.requestTimeoutMs = options.requestTimeoutMs;
+    this.runner = options.runner;
     this.behavior = behavior;
   }
 
@@ -194,6 +240,16 @@ class ControlledWorker {
     this.requests.push(request);
     this.requestCount++;
     this.status = "busy";
+    if (this.behavior.streamTimeout) {
+      const timer = setTimeout(() => {
+        const controller = this.streams.get(request.id);
+        if (!controller) return;
+        this.streams.delete(request.id);
+        controller.error(new Error("worker stream timed out"));
+        this.terminate();
+      }, this.requestTimeoutMs);
+      this.streamTimers.push(timer);
+    }
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         if (this.behavior.completeStreamsSynchronously) {
@@ -269,6 +325,15 @@ class ControlledWorker {
     this.notifyIdle();
   }
 
+  readRunnerMemoryBytes(): number | undefined {
+    const bytes = this.runnerMemoryBytes;
+    return typeof bytes === "function" ? bytes() : bytes;
+  }
+
+  readRunnerCpuMs(): number | undefined {
+    return this.runnerCpuMs;
+  }
+
   async isHealthy(): Promise<boolean> {
     this.healthCheckCalls++;
     return await this.healthCheckResult;
@@ -308,11 +373,15 @@ class ControlledWorker {
 }
 
 function createControlledPool(
-  config: Partial<WorkerPoolConfig> = {},
+  config: Partial<WorkerPoolConfig & WorkerPoolLimitConfig> = {},
   behavior: ControlledWorkerBehavior = {},
   dependencies: Pick<
     WorkerPoolDependencies,
-    "getHeapUsedPercent" | "resolveIsolatedSsrRendererProvider"
+    | "getHeapUsedPercent"
+    | "resolveIsolatedSsrRendererProvider"
+    | "readMemoryUsage"
+    | "resolveCpuBudget"
+    | "createRunnerSpares"
   > = {},
 ): {
   pool: WorkerPool;
@@ -327,10 +396,16 @@ function createControlledPool(
       healthCheckIntervalMs: 60_000,
       maxRequestsPerWorker: 100,
       maxWorkerAgeMs: 600_000,
+      // Legacy admission tests assert immediate refusal; queueing is opt-in here.
+      maxQueuedRequestsPerProject: 0,
+      // They also assume one request per worker; multiplexing is opt-in here.
+      maxConcurrentRequestsPerWorker: 1,
       ...config,
     },
     {
       resolveIsolatedSsrRendererProvider: () => TEST_ISOLATED_SSR_RENDERER_PROVIDER,
+      // A large budget keeps slot-limit tests independent of the host's CPUs.
+      resolveCpuBudget: () => ({ cpus: 64, source: "default" }),
       ...dependencies,
       createWorker(options) {
         const worker = new ControlledWorker(options, behavior);
@@ -874,7 +949,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
 
     await assertRejects(
-      () => pool.execute("scope-b", ["/tmp"], makeRequest("b-1")),
+      () => pool.execute("scope-b", ["/var"], makeRequest("b-1", undefined, "/var/module.ts")),
       VeryfrontError,
       "capacity reached",
     );
@@ -886,7 +961,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     assertEquals(response.type, "result");
     assertEquals(workerA.terminateCalls, 0);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
   });
@@ -900,7 +975,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     assertEquals(workerA.hasPendingRequests, true);
 
     await assertRejects(
-      () => pool.execute("scope-b", ["/tmp"], makeRequest("b-1")),
+      () => pool.execute("scope-b", ["/var"], makeRequest("b-1", undefined, "/var/module.ts")),
       VeryfrontError,
       "capacity reached",
     );
@@ -930,7 +1005,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
     workerA.completeStream("stream-a", [new Uint8Array([7, 8])]);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
 
@@ -949,7 +1024,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const workerA = latestWorker(controlled.workers, "scope-a");
     assertEquals(workerA.hasPendingRequests, false);
 
-    const workerB = pool.getOrCreateWorker("scope-b", ["/tmp"]);
+    const workerB = pool.getOrCreateWorker("scope-b", ["/var"]);
     assert(workerB !== (workerA as unknown as ProjectWorker));
     assertEquals(workerA.terminateCalls, 1);
 
@@ -1505,7 +1580,8 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
 
   it("retires only idle workers when real host heap pressure is high", async () => {
     const controlled = createControlledPool(
-      { maxPoolSize: 5 },
+      // Every scope shares one project directory here; lift the per-project cap.
+      { maxPoolSize: 5, maxWorkersPerProject: 5 },
       {},
       { getHeapUsedPercent: () => 75 },
     );
@@ -1543,6 +1619,1088 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
 
     busyWorker.complete("busy-1");
     await active;
+  });
+});
+
+async function generationKey(scope: string, generation: string): Promise<string> {
+  return (await resolveWorkerGeneration(
+    "api",
+    snapshotWorkerGenerationIdentity(scope, generation),
+  )).workerId;
+}
+
+async function settled<T>(promise: Promise<T>): Promise<"pending" | "settled"> {
+  let state: "pending" | "settled" = "pending";
+  void promise.then(() => (state = "settled"), () => (state = "settled"));
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+  return state;
+}
+
+function item<T>(list: readonly T[], index: number): T {
+  const value = list[index];
+  assertExists(value, `item ${index} must exist`);
+  return value;
+}
+
+async function limitRejection(promise: Promise<unknown>): Promise<WorkerPoolLimitError> {
+  const error = await promise.then(() => null, (reason: unknown) => reason);
+  assert(error instanceof WorkerPoolLimitError, `expected WorkerPoolLimitError, got ${error}`);
+  return error;
+}
+
+function sampleMemory(pool: WorkerPool): void {
+  (pool as unknown as { sampleMemory(): void }).sampleMemory();
+}
+
+testSuite("WorkerPool - per-project limits", () => {
+  let pool: WorkerPool | undefined;
+
+  afterEach(async () => {
+    await pool?.shutdown();
+    pool = undefined;
+  });
+
+  it("caps one project's slots so a flooding project cannot take every worker", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 3,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 2,
+    });
+    pool = controlled.pool;
+    const keys = await Promise.all(
+      ["g1", "g2", "g3", "g4", "g5", "g6"].map((g) => generationKey("project-a", g)),
+    );
+
+    const admitted = keys.map((key, index) =>
+      pool!.execute(key, ["/tmp"], makeRequest(`a-${index}`))
+    );
+    for (const promise of admitted) promise.catch(() => {});
+    // Two slots run, two requests queue, and the rest are refused at once.
+    const refusals = await Promise.allSettled(admitted.slice(4));
+    for (const refusal of refusals) {
+      assertEquals(refusal.status, "rejected");
+      const reason = (refusal as PromiseRejectedResult).reason;
+      assert(reason instanceof WorkerPoolLimitError);
+      assertEquals(reason.reason, "project_queue_full");
+      assertEquals(reason.status, 503);
+      assertEquals(reason.retryAfterSeconds, 1);
+    }
+    assertEquals(pool.getStats().poolSize, 2);
+    assertEquals(pool.getMetrics().queuedRequests, 2);
+
+    const served = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    latestWorker(controlled.workers, "project-b").complete("b-1");
+    assertEquals((await served).type, "result");
+
+    for (const [index, key] of keys.slice(0, 2).entries()) {
+      latestWorker(controlled.workers, key).complete(`a-${index}`);
+      await admitted[index];
+    }
+    await waitForWorkerGeneration(controlled.workers, item(keys, 3), 1);
+    latestWorker(controlled.workers, item(keys, 2)).complete("a-2");
+    latestWorker(controlled.workers, item(keys, 3)).complete("a-3");
+    assertEquals((await item(admitted, 2)).type, "result");
+    assertEquals((await item(admitted, 3)).type, "result");
+  });
+
+  it("counts single-use worker keys against their project's limits", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 4,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 1,
+    });
+    pool = controlled.pool;
+    const active = controlled.pool;
+    const keys = ["a", "b", "c", "d"].map((suffix) => `data-ephemeral-${suffix}`);
+    const requests = keys.map((key, index) =>
+      active.execute(key, ["/tmp"], makeRequest(`a-${index}`))
+    );
+    for (const request of requests) request.catch(() => {});
+
+    // Two single-use workers run and one request queues; the fourth is refused.
+    const refused = await limitRejection(item(requests, 3));
+    assertEquals(refused.reason, "project_queue_full");
+    assertEquals(pool.getStats().poolSize, 2);
+
+    // Another project's single-use key is not counted against the first one.
+    const other = pool.execute(
+      "data-ephemeral-other",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    latestWorker(controlled.workers, "data-ephemeral-other").complete("b-1");
+    assertEquals((await other).type, "result");
+
+    latestWorker(controlled.workers, item(keys, 0)).complete("a-0");
+    latestWorker(controlled.workers, item(keys, 1)).complete("a-1");
+    await waitForWorkerGeneration(controlled.workers, item(keys, 2), 1);
+    latestWorker(controlled.workers, item(keys, 2)).complete("a-2");
+    assertEquals((await item(requests, 2)).type, "result");
+  });
+
+  it("shares one budget across a project's API and data worker scopes", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 3,
+      maxWorkersPerProject: 1,
+      maxQueuedRequestsPerProject: 0,
+    });
+    pool = controlled.pool;
+    // Different execution scopes, same host-owned project directory.
+    const apiKey = await generationKey("api-scope-1", "release");
+    const dataKey = (await resolveWorkerGeneration(
+      "data",
+      snapshotWorkerGenerationIdentity("project-a", "release"),
+    )).workerId;
+
+    const api = pool.execute(apiKey, ["/tmp"], makeRequest("a-1"));
+    const refused = await limitRejection(
+      pool.execute(dataKey, ["/tmp"], makeRequest("a-2")),
+    );
+    assertEquals(refused.reason, "project_queue_full");
+    assertEquals(pool.getStats().poolSize, 1);
+
+    latestWorker(controlled.workers, apiKey).complete("a-1");
+    await api;
+  });
+
+  it("retires a worker created for a queued request after its scope is evicted", async () => {
+    const controlled = createControlledPool({ maxQueuedRequestsPerProject: 1 });
+    pool = controlled.pool;
+    const key = await generationKey("scope-evicted", "release");
+
+    const first = pool.execute(key, ["/tmp"], makeRequest("a-1"));
+    const queued = pool.execute(key, ["/tmp"], makeRequest("a-2"));
+    pool.evictWorkerScope("scope-evicted");
+
+    latestWorker(controlled.workers, key).complete("a-1");
+    await first;
+    await waitForWorkerGeneration(controlled.workers, key, 2);
+    latestWorker(controlled.workers, key).complete("a-2");
+    assertEquals((await queued).type, "result");
+
+    assertEquals(pool.getStats().workers[key], undefined);
+    assertEquals(latestWorker(controlled.workers, key).terminateCalls, 1);
+  });
+
+  it("gives a freed slot to an idle project before a busy project's queue", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 2,
+      maxWorkersPerProject: 2,
+      maxQueuedRequestsPerProject: 4,
+    });
+    pool = controlled.pool;
+    const a1 = await generationKey("project-a", "g1");
+    const a2 = await generationKey("project-a", "g2");
+    const a3 = await generationKey("project-a", "g3");
+
+    const first = pool.execute(a1, ["/tmp"], makeRequest("a-1"));
+    const second = pool.execute(a2, ["/tmp"], makeRequest("a-2"));
+    const queuedA = pool.execute(a3, ["/tmp"], makeRequest("a-3"));
+    const queuedB = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    assertEquals(await settled(queuedB), "pending");
+
+    latestWorker(controlled.workers, a1).complete("a-1");
+    await first;
+    // Project A holds one slot, project B none: B is admitted first even
+    // though A's request was queued earlier.
+    const workerB = latestWorker(controlled.workers, "project-b");
+    assertEquals(controlled.workers.get(a3), undefined);
+    workerB.complete("b-1");
+    assertEquals((await queuedB).type, "result");
+
+    latestWorker(controlled.workers, a2).complete("a-2");
+    await second;
+    await waitForWorkerGeneration(controlled.workers, a3, 1);
+    latestWorker(controlled.workers, a3).complete("a-3");
+    assertEquals((await queuedA).type, "result");
+  });
+
+  it("caps one project's busy worker threads at half the CPU budget", async () => {
+    const controlled = createControlledPool(
+      { maxPoolSize: 4, maxWorkersPerProject: 4, maxQueuedRequestsPerProject: 4 },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    const keys = await Promise.all(["g1", "g2", "g3"].map((g) => generationKey("project-a", g)));
+
+    const requestsA = keys.map((key, index) =>
+      pool!.execute(key, ["/tmp"], makeRequest(`a-${index}`))
+    );
+    for (const request of requestsA) request.catch(() => {});
+    // One CPU: project A keeps one worker thread busy; requests for its other
+    // workers wait without starting one.
+    assertEquals(await settled(item(requestsA, 1)), "pending");
+    assertEquals(controlled.workers.size, 1);
+    assertEquals(pool.getMetrics().queuedRequests, 2);
+
+    // Another project's first request runs at once, beside A's.
+    const requestB = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    const workerB = latestWorker(controlled.workers, "project-b");
+    assertEquals(workerB.requests.length, 1);
+    workerB.complete("b-1");
+    assertEquals((await requestB).type, "result");
+
+    for (const [index, key] of keys.entries()) {
+      await waitForWorkerGeneration(controlled.workers, key, 1);
+      assertEquals(pool.getStats().poolSize, index + 2);
+      latestWorker(controlled.workers, key).complete(`a-${index}`);
+      assertEquals((await item(requestsA, index)).type, "result");
+    }
+  });
+
+  it("counts projects by their caller key, not by read roots they share", async () => {
+    const controlled = createControlledPool(
+      { maxPoolSize: 4, maxWorkersPerProject: 2, maxQueuedRequestsPerProject: 2 },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    // Two projects served from one shared base directory.
+    const a = pool.execute("a-1", ["/tmp"], makeRequest("a-1"), { projectKey: "project-a" });
+    const b = pool.execute("b-1", ["/tmp"], makeRequest("b-1"), { projectKey: "project-b" });
+    const a2 = pool.execute("a-2", ["/tmp"], makeRequest("a-2"), { projectKey: "project-a" });
+    a2.catch(() => {});
+    // B runs beside A; A's second request waits on A's own limit.
+    assertEquals(latestWorker(controlled.workers, "b-1").requests.length, 1);
+    assertEquals(controlled.workers.get("a-2"), undefined);
+    latestWorker(controlled.workers, "b-1").complete("b-1");
+    latestWorker(controlled.workers, "a-1").complete("a-1");
+    assertEquals((await b).type, "result");
+    assertEquals((await a).type, "result");
+    await waitForWorkerGeneration(controlled.workers, "a-2", 1);
+    latestWorker(controlled.workers, "a-2").complete("a-2");
+    assertEquals((await a2).type, "result");
+    await assertRejects(
+      () => pool!.execute("c-1", ["/tmp"], makeRequest("c-1"), { projectKey: "" }),
+      TypeError,
+      "projectKey",
+    );
+  });
+
+  it("lets an explicit per-project thread limit override the CPU budget", () => {
+    let budgetReads = 0;
+    const controlled = createControlledPool(
+      { maxWorkersPerProject: 3, maxWorkerThreadsPerProject: 3 },
+      {},
+      {
+        resolveCpuBudget: () => {
+          budgetReads++;
+          return { cpus: 1, source: "cgroup_v2" };
+        },
+      },
+    );
+    pool = controlled.pool;
+    assertEquals(budgetReads, 0);
+    for (const key of ["a1", "a2", "a3"]) {
+      void pool.execute(key, ["/tmp"], makeRequest(key)).catch(() => {});
+    }
+    assertEquals(pool.getStats().poolSize, 3);
+    assertThrows(
+      () => new WorkerPool({ maxWorkersPerProject: 2, maxWorkerThreadsPerProject: 3 }),
+      TypeError,
+      "maxWorkerThreadsPerProject",
+    );
+  });
+
+  it("runs a project's requests on one busy thread up to its in-flight bound", async () => {
+    const controlled = createControlledPool(
+      { maxConcurrentRequestsPerWorker: 8, maxActiveRequestsPerProject: 3 },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    const running = ["a-1", "a-2", "a-3"].map((id) =>
+      pool!.execute("project-a", ["/tmp"], makeRequest(id))
+    );
+    const worker = latestWorker(controlled.workers, "project-a");
+    // All three run at once on the one worker thread the CPU budget allows.
+    assertEquals(worker.requests.map((request) => request.id), ["a-1", "a-2", "a-3"]);
+    assertEquals(pool.getStats().workers["project-a"]?.activeRequests, 3);
+
+    const over = await limitRejection(pool.execute("project-a", ["/tmp"], makeRequest("a-4")));
+    assertEquals(over.reason, "project_queue_full");
+    assert(over.message.includes("in-flight request limit reached (3)"), over.message);
+
+    // A later request finishes first: nothing waits on the long one.
+    worker.complete("a-3");
+    assertEquals((await item(running, 2)).type, "result");
+    assertEquals(await settled(item(running, 0)), "pending");
+    worker.complete("a-1");
+    worker.complete("a-2");
+    await Promise.all(running);
+    assertEquals(pool.getStats().workers["project-a"]?.activeRequests, 0);
+  });
+
+  it("releases a cancelled request without stopping the worker it shares", async () => {
+    const controlled = createControlledPool({ maxConcurrentRequestsPerWorker: 2 });
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    const cancelled = pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: cancel.signal,
+    });
+    const sibling = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    const worker = latestWorker(controlled.workers, "project-a");
+
+    const reason = new Error("caller deadline");
+    cancel.abort(reason);
+    assertStrictEquals(await cancelled.catch((error) => error), reason);
+    assertEquals(worker.terminateCalls, 0);
+    // The worker is still running the cancelled request, so it stays counted.
+    assertEquals(pool.getStats().workers["project-a"]?.activeRequests, 2);
+
+    worker.complete("a-2");
+    assertEquals((await sibling).type, "result");
+    worker.complete("a-1");
+    for (let turn = 0; turn < 20; turn++) {
+      if (pool.getStats().workers["project-a"]?.activeRequests === 0) break;
+      await Promise.resolve();
+    }
+    assertEquals(pool.getStats().workers["project-a"]?.activeRequests, 0);
+  });
+
+  it("admits a project's own API call while its data requests fill their in-flight bound", async () => {
+    const controlled = createControlledPool(
+      {
+        maxConcurrentRequestsPerWorker: 8,
+        maxActiveRequestsPerProject: 2,
+        maxQueuedRequestsPerProject: 2,
+      },
+      {},
+      { resolveCpuBudget: () => ({ cpus: 1, source: "cgroup_v2" }) },
+    );
+    pool = controlled.pool;
+    const project = { projectKey: "project-a" };
+    const data = ["d-1", "d-2"].map((id) =>
+      pool!.execute("data-a", ["/tmp"], makeDataRequest(id), project)
+    );
+    // Each page data function calls the project's own API.
+    const api = pool.execute("api-a", ["/tmp"], makeRequest("api-1"), project);
+    const apiWorker = latestWorker(controlled.workers, "api-a");
+    assertEquals(apiWorker.requests.map((request) => request.id), ["api-1"]);
+
+    apiWorker.complete("api-1");
+    assertEquals((await api).type, "result");
+    const dataWorker = latestWorker(controlled.workers, "data-a");
+    dataWorker.complete("d-1");
+    dataWorker.complete("d-2");
+    await Promise.all(data);
+  });
+
+  it("keeps bounding a released request's wall time until its worker settles it", async () => {
+    const controlled = createControlledPool({
+      maxConcurrentRequestsPerWorker: 2,
+      requestWallTimeMs: 30,
+    });
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    const released = pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: cancel.signal,
+    });
+    const sibling = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    cancel.abort(new Error("caller deadline"));
+    await released.catch(() => {});
+    worker.complete("a-2");
+    assertEquals((await sibling).type, "result");
+    assertEquals(worker.terminateCalls, 0);
+
+    // The released request is still running on the worker past its budget.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("keeps a page render worker to one request at a time", async () => {
+    const controlled = createControlledPool({ maxConcurrentRequestsPerWorker: 8 });
+    pool = controlled.pool;
+    const stream = pool.executeStream("render-a", ["/tmp"], makeSSRRequest("r-1"));
+    assertThrows(
+      () => pool!.executeStream("render-a", ["/tmp"], makeSSRRequest("r-2")),
+      VeryfrontError,
+      "active request capacity reached (1/1)",
+    );
+    latestWorker(controlled.workers, "render-a").completeStream("r-1");
+    await new Response(stream).arrayBuffer();
+  });
+
+  it("admits the project running the fewest requests first when several are queued", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 4,
+      maxWorkersPerProject: 4,
+      maxQueuedRequestsPerProject: 4,
+    });
+    pool = controlled.pool;
+    const [a1, a2, a3] = await Promise.all(
+      ["g1", "g2", "g3"].map((g) => generationKey("project-a", g)),
+    ) as [string, string, string];
+    const [b1, b2, b3] = await Promise.all(
+      ["g1", "g2", "g3"].map((g) => generationKey("project-b", g)),
+    ) as [string, string, string];
+
+    const runningA = [
+      pool.execute(a1, ["/tmp"], makeRequest("a-1")),
+      pool.execute(a2, ["/tmp"], makeRequest("a-2")),
+    ];
+    const runningB = [
+      pool.execute(b1, ["/var"], makeRequest("b-1", undefined, "/var/module.ts")),
+      pool.execute(b2, ["/var"], makeRequest("b-2", undefined, "/var/module.ts")),
+    ];
+    // The pool is full of running work; A's request queues before B's.
+    const queuedA = pool.execute(a3, ["/tmp"], makeRequest("a-3"));
+    const queuedB = pool.execute(b3, ["/var"], makeRequest("b-3", undefined, "/var/module.ts"));
+    assertEquals(pool.getMetrics().queuedRequests, 2);
+
+    // B finishes one request: both projects hold two slots, but A runs two
+    // requests and B one, so B's waiter is admitted before A's older one.
+    latestWorker(controlled.workers, b1).complete("b-1");
+    await item(runningB, 0);
+    await waitForWorkerGeneration(controlled.workers, b3, 1);
+    assertEquals(controlled.workers.get(a3), undefined);
+
+    latestWorker(controlled.workers, b3).complete("b-3");
+    assertEquals((await queuedB).type, "result");
+    latestWorker(controlled.workers, a1).complete("a-1");
+    await item(runningA, 0);
+    await waitForWorkerGeneration(controlled.workers, a3, 1);
+    latestWorker(controlled.workers, a3).complete("a-3");
+    assertEquals((await queuedA).type, "result");
+    latestWorker(controlled.workers, a2).complete("a-2");
+    latestWorker(controlled.workers, b2).complete("b-2");
+    await Promise.all([item(runningA, 1), item(runningB, 1)]);
+  });
+
+  it("admits a queued request when a health check releases the only slot", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 1,
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 1_000,
+    });
+    pool = controlled.pool;
+    pool.getOrCreateWorker("project-a", ["/tmp"]);
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const ping = deferred<boolean>();
+    workerA.healthCheckResult = ping.promise;
+    const health = runHealthCheck(pool);
+
+    const queued = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    assertEquals(await settled(queued), "pending");
+
+    ping.resolve(true);
+    await health;
+    await waitForWorkerGeneration(controlled.workers, "project-b", 1);
+    assertEquals(workerA.terminateCalls, 1);
+    latestWorker(controlled.workers, "project-b").complete("b-1");
+    assertEquals((await queued).type, "result");
+  });
+
+  it("times out a queued request with the typed error", async () => {
+    const controlled = createControlledPool({
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 20,
+    });
+    pool = controlled.pool;
+    const active = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const error = await limitRejection(pool.execute("project-a", ["/tmp"], makeRequest("a-2")));
+    assertEquals(error.reason, "queue_timeout");
+    latestWorker(controlled.workers, "project-a").complete("a-1");
+    await active;
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+  });
+
+  it("drops a cancelled queued request without running it or touching the busy worker", async () => {
+    const controlled = createControlledPool({
+      maxQueuedRequestsPerProject: 1,
+      queueTimeoutMs: 1_000,
+    });
+    pool = controlled.pool;
+    const active = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const cancel = new AbortController();
+    const queued = pool.execute("project-a", ["/tmp"], makeRequest("a-2"), {
+      signal: cancel.signal,
+    });
+    assertEquals(await settled(queued), "pending");
+
+    const reason = new Error("caller deadline");
+    cancel.abort(reason);
+    assertStrictEquals(await queued.catch((error) => error), reason);
+    assertEquals(pool.getMetrics().queuedRequests, 0);
+
+    const worker = latestWorker(controlled.workers, "project-a");
+    assertEquals(worker.terminateCalls, 0);
+    worker.complete("a-1");
+    assertEquals((await active).type, "result");
+    assertEquals(worker.requests.map((request) => request.id), ["a-1"]);
+  });
+
+  it("terminates only the worker running a cancelled page data request", async () => {
+    const controlled = createControlledPool();
+    pool = controlled.pool;
+    const cancel = new AbortController();
+    // An API route request is stopped inside its worker instead.
+    const running = pool.execute("project-a", ["/tmp"], makeDataRequest("a-1"), {
+      signal: cancel.signal,
+    });
+    const other = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+
+    const reason = new Error("caller deadline");
+    cancel.abort(reason);
+
+    assertStrictEquals(await running.catch((error) => error), reason);
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await other).type, "result");
+  });
+
+  it("refuses an already-cancelled request before admission", async () => {
+    const controlled = createControlledPool();
+    pool = controlled.pool;
+    const reason = new Error("caller deadline");
+
+    const result = await pool.execute("project-a", ["/tmp"], makeRequest("a-1"), {
+      signal: AbortSignal.abort(reason),
+    }).catch((error) => error);
+
+    assertStrictEquals(result, reason);
+    assertEquals(controlled.workers.get("project-a"), undefined);
+  });
+
+  it("replaces only the runaway project's worker after its wall-time budget", async () => {
+    const controlled = createControlledPool({ requestWallTimeMs: 30 });
+    pool = controlled.pool;
+
+    const runaway = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const steady = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+    workerB.complete("b-1");
+    assertEquals((await steady).type, "result");
+
+    const error = await limitRejection(runaway);
+    assertEquals(error.reason, "wall_time_budget");
+    assertEquals(error.slug, "project-execution-limit-exceeded");
+    assertEquals(error.status, 504);
+    assertEquals(error.title, "Project code exceeded its execution limit");
+    assertEquals(error.budgetOutcome, "overran");
+    assertEquals(error.retryAfterSeconds, undefined);
+    assertEquals(
+      error.detail,
+      "Request exceeded its 30ms wall-time budget; the worker was replaced",
+    );
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+
+    const next = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    assertEquals(controlled.workers.get("project-a")?.length, 2);
+    latestWorker(controlled.workers, "project-a").complete("a-2");
+    assertEquals((await next).type, "result");
+  });
+
+  it("answers a request that shared the overrunning request's worker with a retryable restart", async () => {
+    const controlled = createControlledPool({
+      requestWallTimeMs: 60,
+      maxConcurrentRequestsPerWorker: 2,
+    });
+    pool = controlled.pool;
+
+    const runaway = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    runaway.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Admitted later on the same worker, so its own budget has time left.
+    const colocated = pool.execute("project-a", ["/tmp"], makeRequest("a-2"));
+    colocated.catch(() => {});
+    assertEquals(controlled.workers.get("project-a")?.length, 1);
+
+    const overran = await limitRejection(runaway);
+    assertEquals(overran.slug, "project-execution-limit-exceeded");
+    assertEquals(overran.status, 504);
+    assertEquals(overran.retryAfterSeconds, undefined);
+
+    const restarted = await limitRejection(colocated);
+    assertEquals(restarted.reason, "wall_time_budget");
+    assertEquals(restarted.slug, "project-worker-restarted");
+    assertEquals(restarted.status, 503);
+    assertEquals(
+      restarted.title,
+      "Project worker restarted after project code exceeded its execution limit",
+    );
+    assertEquals(restarted.budgetOutcome, "worker-restarted");
+    assertEquals(restarted.retryAfterSeconds, 5);
+    assertEquals(
+      restarted.detail,
+      "Another request of this project exceeded its 60ms wall-time budget; the worker was replaced",
+    );
+    assertEquals(latestWorker(controlled.workers, "project-a").terminateCalls, 1);
+  });
+
+  it("keeps admission refusals as service-overloaded", () => {
+    const refusals = [
+      "worker_busy",
+      "project_worker_limit",
+      "project_concurrency_limit",
+      "project_thread_limit",
+      "pool_capacity",
+      "project_queue_full",
+      "pool_queue_full",
+      "queue_timeout",
+      "shutting_down",
+    ] as const;
+    for (const reason of refusals) {
+      // The outcome argument applies to budget breaches only.
+      const error = new WorkerPoolLimitError(reason, "refused", "overran");
+      assertEquals(error.slug, "service-overloaded", reason);
+      assertEquals(error.status, 503, reason);
+      assertEquals(error.title, "Service overloaded", reason);
+      assertEquals(error.budgetOutcome, undefined, reason);
+      assert(error.retryAfterSeconds !== undefined, reason);
+    }
+  });
+
+  it("charges growth in the first sampling interval against a startup baseline", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const allocating = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    memory.rss += 100 * 1024 * 1024;
+    // The first periodic sample must already see the growth since startup.
+    sampleMemory(pool);
+
+    const error = await limitRejection(allocating);
+    assertEquals(error.reason, "memory_budget");
+  });
+
+  it("replaces a worker whose runner process is over the memory budget", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const within = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+    workerA.runnerMemoryBytes = 64 * 1024 * 1024;
+    workerB.runnerMemoryBytes = 10 * 1024 * 1024;
+    // At the budget is within it, and the host's own memory has not grown.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls, 0);
+
+    workerA.runnerMemoryBytes = 64 * 1024 * 1024 + 1;
+    sampleMemory(pool);
+
+    const error = await limitRejection(over);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(error.slug, "project-worker-restarted");
+    assertEquals(error.status, 503);
+    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(
+      error.detail,
+      "Worker exceeded its 64 MiB memory budget; the worker was replaced",
+    );
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await within).type, "result");
+  });
+
+  it("replaces a worker whose runner process memory cannot be read", async () => {
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const unmeasured = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerMemoryBytes = () => {
+      throw new Error("unreadable");
+    };
+    sampleMemory(pool);
+
+    const error = await limitRejection(unmeasured);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("replaces a runner process that uses more CPU time than its budget in one window", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 60_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const within = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const over = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    const workerB = latestWorker(controlled.workers, "project-b");
+    // A runner is charged from its first reading, not for what it used before.
+    workerA.runnerCpuMs = 5_000;
+    workerB.runnerCpuMs = 0;
+    sampleMemory(pool);
+    workerA.runnerCpuMs = 5_100;
+    workerB.runnerCpuMs = 100;
+    // At the budget is within it.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls, 0);
+
+    workerA.runnerCpuMs = 5_101;
+    sampleMemory(pool);
+
+    const error = await limitRejection(over);
+    assertEquals(error.reason, "cpu_budget");
+    assertEquals(error.slug, "project-worker-restarted");
+    assertEquals(error.status, 503);
+    assertEquals(
+      error.title,
+      "Project worker restarted after project code exceeded its execution limit",
+    );
+    assertEquals(error.budgetOutcome, "worker-restarted");
+    assertEquals(error.retryAfterSeconds, 5);
+    assertEquals(
+      error.detail,
+      "Worker used more than 100 ms of CPU time within 60000 ms; the worker was replaced",
+    );
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    workerB.complete("b-1");
+    assertEquals((await within).type, "result");
+  });
+
+  it("stops an idle runner process over its CPU budget", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 60_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const done = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerCpuMs = 0;
+    worker.complete("a-1");
+    await done;
+    sampleMemory(pool);
+    worker.runnerCpuMs = 500;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("counts runner CPU time per window, not since the runner started", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 5_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    const entries = (pool as unknown as {
+      pool: Map<string, { cpuWindowStartedAt: number | null }>;
+    }).pool;
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+    for (const cpuMs of [80, 160, 240]) {
+      // The window that was open has run its length.
+      for (const entry of entries.values()) {
+        if (entry.cpuWindowStartedAt !== null) entry.cpuWindowStartedAt -= 5_000;
+      }
+      worker.runnerCpuMs = cpuMs;
+      sampleMemory(pool);
+    }
+    assertEquals(worker.terminateCalls, 0);
+
+    // Within one window the same total is over the budget.
+    worker.runnerCpuMs = 240 + 101;
+    sampleMemory(pool);
+    assertEquals((await limitRejection(busy)).reason, "cpu_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("allows a late sample the budget of every window it covers", async () => {
+    const controlled = createControlledPool({
+      runnerCpuBudgetMs: 100,
+      runnerCpuWindowMs: 5_000,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    const entries = (pool as unknown as {
+      pool: Map<string, { cpuWindowStartedAt: number | null }>;
+    }).pool;
+    const elapse = (ms: number): void => {
+      for (const entry of entries.values()) {
+        if (entry.cpuWindowStartedAt !== null) entry.cpuWindowStartedAt -= ms;
+      }
+    };
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+
+    // Twelve windows passed before the next sample: 50 ms in each is within
+    // the budget, though the total is six times one window's budget.
+    elapse(60_000);
+    worker.runnerCpuMs = 600;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    // More than the budget of every window the sample covers is not.
+    elapse(60_000);
+    worker.runnerCpuMs = 600 + 1_300;
+    sampleMemory(pool);
+    assertEquals((await limitRejection(busy)).reason, "cpu_budget");
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("refuses a CPU window too short for the runner's reports to measure", () => {
+    assertThrows(
+      () => new WorkerPool({ runnerCpuBudgetMs: 100, runnerCpuWindowMs: 4_999 }),
+      TypeError,
+      "runnerCpuWindowMs must be at least 5000",
+    );
+  });
+
+  it("sets no CPU budget on runner processes unless one is configured", async () => {
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerCpuMs = 0;
+    sampleMemory(pool);
+    worker.runnerCpuMs = 3_600_000;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    worker.complete("a-1");
+    assertEquals((await busy).type, "result");
+  });
+
+  it("retires idle runner processes, least recently used first, over the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      runnerMemoryTotalBudgetBytes: 100 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const first = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const workerA = latestWorker(controlled.workers, "project-a");
+    workerA.complete("a-1");
+    await first;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const second = pool.execute("project-b", ["/var"], makeRequest("b-1", undefined, "/var/m.ts"));
+    const workerB = latestWorker(controlled.workers, "project-b");
+    workerB.complete("b-1");
+    await second;
+    const busy = pool.execute("project-c", ["/opt"], makeRequest("c-1", undefined, "/opt/m.ts"));
+    const workerC = latestWorker(controlled.workers, "project-c");
+
+    workerA.runnerMemoryBytes = 40 * mib;
+    workerB.runnerMemoryBytes = 40 * mib;
+    workerC.runnerMemoryBytes = 20 * mib;
+    // At the total is within it.
+    sampleMemory(pool);
+    assertEquals(workerA.terminateCalls + workerB.terminateCalls + workerC.terminateCalls, 0);
+
+    workerC.runnerMemoryBytes = 30 * mib;
+    sampleMemory(pool);
+    // One retirement is enough, and it is the runner used longest ago.
+    assertEquals(workerA.terminateCalls, 1);
+    assertEquals(workerB.terminateCalls, 0);
+    assertEquals(workerC.terminateCalls, 0);
+
+    workerC.complete("c-1");
+    assertEquals((await busy).type, "result");
+  });
+
+  it("never stops a busy runner process for the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      runnerMemoryTotalBudgetBytes: 10 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const busy = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.runnerMemoryBytes = 50 * mib;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    worker.complete("a-1");
+    assertEquals((await busy).type, "result");
+  });
+
+  it("sets no total over runner processes unless one is configured", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({ memorySampleIntervalMs: 60_000 });
+    pool = controlled.pool;
+
+    const done = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    worker.complete("a-1");
+    await done;
+    worker.runnerMemoryBytes = 400 * mib;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+  });
+
+  it("stops a stalled stream with the pool budget before the worker's own timeout", async () => {
+    const controlled = createControlledPool(
+      { requestTimeoutMs: 40, requestWallTimeMs: 40 },
+      { streamTimeout: true },
+    );
+    pool = controlled.pool;
+
+    const stream = pool.executeStream("project-a", ["/tmp"], makeSSRRequest("stream-a"));
+    const error = await limitRejection(new Response(stream).arrayBuffer());
+    assertEquals(error.reason, "wall_time_budget");
+    assertEquals(error.slug, "project-execution-limit-exceeded");
+    assertEquals(error.status, 504);
+    assertEquals(error.retryAfterSeconds, undefined);
+    const worker = latestWorker(controlled.workers, "project-a");
+    assertEquals(worker.terminateCalls, 1);
+    for (const timer of worker.streamTimers) clearTimeout(timer);
+  });
+
+  it("charges memory growth to the busy worker and never to an idle one", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const idle = pool.execute(
+      "project-b",
+      ["/var"],
+      makeRequest("b-1", undefined, "/var/module.ts"),
+    );
+    latestWorker(controlled.workers, "project-b").complete("b-1");
+    await idle;
+    sampleMemory(pool);
+
+    const allocating = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Host isolate growth is excluded; the remaining 80 MiB is A's.
+    memory.rss += 100 * 1024 * 1024;
+    memory.hostHeapTotal += 20 * 1024 * 1024;
+    sampleMemory(pool);
+
+    const error = await limitRejection(allocating);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(latestWorker(controlled.workers, "project-a").terminateCalls, 1);
+    assertEquals(latestWorker(controlled.workers, "project-b").terminateCalls, 0);
+    assertEquals(pool.getStats().workers["project-b"]?.activeRequests, 0);
+  });
+
+  it("validates per-project limit options", () => {
+    assertThrows(
+      () => new WorkerPool({ maxPoolSize: 2, maxWorkersPerProject: 3 }),
+      TypeError,
+      "maxWorkersPerProject",
+    );
+    assertThrows(
+      () => new WorkerPool({ maxQueuedRequestsPerProject: -1 }),
+      TypeError,
+      "maxQueuedRequestsPerProject",
+    );
+    assertThrows(
+      () => new WorkerPool({ requestWallTimeMs: 0 }),
+      TypeError,
+      "requestWallTimeMs",
+    );
+  });
+});
+
+testSuite("WorkerPool - worker creation log", () => {
+  afterEach(() => {
+    deleteEnv("LOG_LEVEL");
+    __resetLoggerConfigForTests();
+    __resetLogRecordEmitterForTests();
+  });
+
+  it("logs short digests of each worker key part and no key material", async () => {
+    const entries: LogEntry[] = [];
+    setEnv("LOG_LEVEL", "DEBUG");
+    __resetLoggerConfigForTests();
+    __registerLogRecordEmitter((entry) => entries.push(entry));
+    const { pool } = createControlledPool({ maxPoolSize: 8 });
+    const key = async (scope: string, generation: string) =>
+      (await resolveWorkerGeneration("api", snapshotWorkerGenerationIdentity(scope, generation)))
+        .workerId;
+    const base = await key("api-shared:project-a", "env-v1");
+    const changedEnv = await key("api-shared:project-a", "env-v2");
+    const otherScope = await key("api-shared:project-b", "env-v1");
+
+    try {
+      pool.getOrCreateWorker(base, ["/tmp"]);
+      pool.getOrCreateWorker(changedEnv, ["/tmp"]);
+      pool.getOrCreateWorker(otherScope, ["/tmp"]);
+      pool.getOrCreateWorker("api-ephemeral-request-1", ["/tmp"]);
+    } finally {
+      await pool.shutdown();
+    }
+
+    const created = entries
+      .filter((entry) => entry.message === "Worker created")
+      .map((entry) => entry.context ?? {});
+    assertEquals(created.length, 4);
+    const [first, second, third, ephemeral] = created;
+    assertEquals(first?.keyKind, "api");
+    assertEquals(first?.workKind, "api");
+    // A changed env keeps the scope and changes only the generation digest.
+    assertEquals(second?.scopeDigest, first?.scopeDigest);
+    assert(second?.generationDigest !== first?.generationDigest);
+    // Another scope keeps the generation and changes only the scope digest.
+    assertEquals(third?.generationDigest, first?.generationDigest);
+    assert(third?.scopeDigest !== first?.scopeDigest);
+    assertEquals(ephemeral?.keyKind, "api-ephemeral");
+    assertEquals(typeof ephemeral?.keyDigest, "string");
+    for (const context of created) {
+      assertEquals(typeof context.projectDigest, "string");
+      for (const value of Object.values(context)) {
+        if (typeof value !== "string") continue;
+        assert(!value.includes("project-a") && !value.includes("veryfront-worker"), value);
+        assert(value.length <= 16, value);
+      }
+    }
   });
 });
 
@@ -1601,6 +2759,44 @@ describe("worker pool test reset", () => {
   });
 });
 
+describe("host concurrency limits", () => {
+  const keys = [
+    "WORKER_MAX_PER_PROJECT",
+    "WORKER_MAX_ACTIVE_PER_PROJECT",
+    "WORKER_MAX_THREADS_PER_PROJECT",
+  ];
+
+  afterEach(async () => {
+    for (const key of keys) Deno.env.delete(key);
+    await __resetPoolForTests();
+  });
+
+  it("clamps or ignores invalid values instead of failing pool start-up", async () => {
+    await __resetPoolForTests();
+    Deno.env.set("WORKER_MAX_PER_PROJECT", "2");
+    Deno.env.set("WORKER_MAX_ACTIVE_PER_PROJECT", "lots");
+    Deno.env.set("WORKER_MAX_THREADS_PER_PROJECT", "9");
+
+    const limits = getWorkerPool().getLimits();
+
+    assertEquals(limits.maxWorkersPerProject, 2);
+    assertEquals(limits.maxActiveRequestsPerProject, 8);
+    assertEquals(limits.maxWorkerThreadsPerProject, 2);
+  });
+
+  it("applies valid values", async () => {
+    await __resetPoolForTests();
+    Deno.env.set("WORKER_MAX_PER_PROJECT", "3");
+    Deno.env.set("WORKER_MAX_ACTIVE_PER_PROJECT", "12");
+    Deno.env.set("WORKER_MAX_THREADS_PER_PROJECT", "2");
+
+    const limits = getWorkerPool().getLimits();
+
+    assertEquals(limits.maxActiveRequestsPerProject, 12);
+    assertEquals(limits.maxWorkerThreadsPerProject, 2);
+  });
+});
+
 describe("Feature flag caching", () => {
   afterEach(async () => {
     try {
@@ -1625,6 +2821,7 @@ describe("Feature flag caching", () => {
       Deno.env.delete(HOST_PROJECT_EXECUTION_OVERRIDE_ENV);
     } catch { /* ok */ }
     __setCompiledBinaryForTests(undefined);
+    __setFrameworkResolverForTests(undefined);
     await __resetPoolForTests();
   });
 
@@ -1634,6 +2831,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_API", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), true);
@@ -1643,6 +2841,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
       Deno.env.set("WORKER_ISOLATION_API", "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       // Fails closed; must never become host-realm execution.
@@ -1665,6 +2864,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_DATA", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), true);
@@ -1675,6 +2875,7 @@ describe("Feature flag caching", () => {
       Deno.env.set("WORKER_ISOLATION_ENABLED", "1");
       Deno.env.set(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
       __setCompiledBinaryForTests(true);
+      __setFrameworkResolverForTests(unlinkableFramework);
       await __resetPoolForTests();
 
       assertEquals(isWorkerIsolationEnabled(), false);
@@ -1824,6 +3025,67 @@ describe("Feature flag caching", () => {
     }
   });
 
+  it("reads the total runner memory budget from the host and refuses a bad value", async () => {
+    const name = "WORKER_RUNNER_MEMORY_TOTAL_BYTES";
+    try {
+      await __resetPoolForTests();
+      Deno.env.set(name, "2147483648");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerMemoryTotalBudgetBytes, 2147483648);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "2GiB");
+      assertThrows(
+        () => getWorkerPool(),
+        RangeError,
+        `${name} must be a non-negative safe integer`,
+      );
+    } finally {
+      Deno.env.delete(name);
+      await __resetPoolForTests();
+    }
+  });
+
+  it("reads the runner CPU budget and its window from the host", async () => {
+    try {
+      await __resetPoolForTests();
+      Deno.env.set("WORKER_RUNNER_CPU_BUDGET_MS", "8000");
+      Deno.env.set("WORKER_RUNNER_CPU_WINDOW_MS", "5000");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerCpuBudgetMs, 8000);
+      assertEquals(config.runnerCpuWindowMs, 5000);
+
+      await __resetPoolForTests();
+      Deno.env.set("WORKER_RUNNER_CPU_BUDGET_MS", "-1");
+      assertThrows(() => getWorkerPool(), RangeError, "WORKER_RUNNER_CPU_BUDGET_MS must be");
+    } finally {
+      Deno.env.delete("WORKER_RUNNER_CPU_BUDGET_MS");
+      Deno.env.delete("WORKER_RUNNER_CPU_WINDOW_MS");
+      await __resetPoolForTests();
+    }
+  });
+
+  it("reads the spare runner count from the host and refuses a bad value", async () => {
+    const name = "WORKER_RUNNER_SPARE_COUNT";
+    try {
+      await __resetPoolForTests();
+      Deno.env.set(name, "2");
+      const config = (getWorkerPool() as unknown as { config: WorkerPoolLimitConfig }).config;
+      assertEquals(config.runnerSpareCount, 2);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "two");
+      assertThrows(() => getWorkerPool(), RangeError, `${name} must be`);
+
+      await __resetPoolForTests();
+      Deno.env.set(name, "17");
+      assertThrows(() => getWorkerPool(), TypeError, "runnerSpareCount must be");
+    } finally {
+      Deno.env.delete(name);
+      await __resetPoolForTests();
+    }
+  });
+
   it("fails closed for invalid host isolation flags", async () => {
     await __resetPoolForTests();
     Deno.env.set("WORKER_ISOLATION_ENABLED", "treu");
@@ -1849,5 +3111,98 @@ describe("Feature flag caching", () => {
       Deno.env.delete("WORKER_ISOLATION_API");
     } catch { /* ok */ }
     assertEquals(isWorkerIsolationEnabled(), false);
+  });
+});
+
+describe("WorkerPool runner selection", () => {
+  afterEach(() => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+  });
+
+  it("starts workers in the host process unless the host flag is set", async () => {
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    const inProcess = createControlledPool();
+    inProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(inProcess.workers, "project-a").runner, "worker");
+    await inProcess.pool.shutdown();
+
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const ownProcess = createControlledPool();
+    ownProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(ownProcess.workers, "project-a").runner, "process");
+    await ownProcess.pool.shutdown();
+  });
+
+  function recordingSpares(): {
+    started: number[];
+    disposed: number;
+    create: (count: number) => { take: () => null; dispose: () => Promise<void> };
+  } {
+    const record = {
+      started: [] as number[],
+      disposed: 0,
+      create: (count: number) => {
+        record.started.push(count);
+        return {
+          take: () => null,
+          dispose: () => {
+            record.disposed++;
+            return Promise.resolve();
+          },
+        };
+      },
+    };
+    return record;
+  }
+
+  it("keeps spare runners from the first runner process until shutdown", async () => {
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const spares = recordingSpares();
+    const controlled = createControlledPool({ runnerSpareCount: 2 }, {}, {
+      createRunnerSpares: spares.create,
+    });
+    // A pool that has started no runner keeps no spares.
+    assertEquals(spares.started, []);
+
+    controlled.pool.getOrCreateWorker("project-a", []);
+    controlled.pool.getOrCreateWorker("project-b", []);
+    assertEquals(spares.started, [2]);
+    assert(latestWorker(controlled.workers, "project-a").runnerSpares !== undefined);
+    assertEquals(
+      latestWorker(controlled.workers, "project-a").runnerSpares,
+      latestWorker(controlled.workers, "project-b").runnerSpares,
+    );
+
+    assertEquals(spares.disposed, 0);
+    await controlled.pool.shutdown();
+    assertEquals(spares.disposed, 1);
+  });
+
+  it("keeps no spare runners unless a count is set and workers run in processes", async () => {
+    const spares = recordingSpares();
+    Deno.env.set("WORKER_ISOLATION_PROCESS", "1");
+    const noCount = createControlledPool({}, {}, { createRunnerSpares: spares.create });
+    noCount.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(noCount.workers, "project-a").runnerSpares, undefined);
+    await noCount.pool.shutdown();
+
+    Deno.env.delete("WORKER_ISOLATION_PROCESS");
+    const inProcess = createControlledPool({ runnerSpareCount: 2 }, {}, {
+      createRunnerSpares: spares.create,
+    });
+    inProcess.pool.getOrCreateWorker("project-a", []);
+    assertEquals(latestWorker(inProcess.workers, "project-a").runnerSpares, undefined);
+    await inProcess.pool.shutdown();
+
+    assertEquals(spares.started, []);
+    assertEquals(spares.disposed, 0);
+  });
+
+  it("refuses more spare runners than the pool supports", () => {
+    assertThrows(
+      () => new WorkerPool({ runnerSpareCount: 17 }),
+      TypeError,
+      "runnerSpareCount must be a non-negative safe integer no greater than 16",
+    );
   });
 });

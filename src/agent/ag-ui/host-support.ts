@@ -4,7 +4,12 @@ import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
 import type { Message } from "../types.ts";
 import { parseAgUiJsonBody, parseAgUiJsonRequestOrError } from "./request-shared.ts";
 
-const AGENT_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+// Run ids are minted by the client as ASCII tokens. Agent ids are not: they
+// come from `agents/`, and `agent()` accepts any non-blank id, so this pattern
+// must not be applied to them.
+const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+/** Matches the agent id contract on the wire elsewhere (`worker-model-host`). */
+const MAX_AGENT_ID_LENGTH = 256;
 const MAX_TOOL_PARAMETERS_BYTES = 16_384;
 const MAX_CONTEXT_ITEM_BYTES = 16_384;
 const MAX_CONTEXT_TOTAL_BYTES = 65_536;
@@ -33,7 +38,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const getAgUiRunIdSchema = defineSchema((v) => v.string().min(1).max(128).regex(AGENT_ID_PATTERN));
+const getAgUiRunIdSchema = defineSchema((v) => v.string().min(1).max(128).regex(RUN_ID_PATTERN));
 
 export const getAgUiInjectedToolSchema = defineSchema((v) =>
   v.object({
@@ -87,13 +92,32 @@ const getAgUiMessageSchema = defineSchema((v) =>
     id: v.string().min(1),
     role: v.enum(["user", "assistant", "system", "tool"]),
     parts: v.array(getAgUiMessagePartSchema()).default([]),
+    // The AG-UI protocol sends a message's text as a `content` string. Without
+    // this field it was dropped, and the model was called with no prompt.
+    content: v.string().max(MAX_TEXT_PART_LENGTH).optional(),
     metadata: v.record(v.string(), v.unknown()).optional(),
     createdAt: v.string().optional(),
-  })
+  }).transform(({ content, ...message }) =>
+    // `parts` win when both are sent. A tool result is not text: it keeps its parts.
+    content && message.parts.length === 0 && message.role !== "tool"
+      ? { ...message, parts: [{ type: "text", text: content }] }
+      : message
+  )
 );
 
 export const getAgUiRequestSchema = defineSchema((v) =>
   v.object({
+    /**
+     * The agent the request is for. A route that names its own agent ignores
+     * it; a route that names none resolves the agent from this id, refusing
+     * any the app does not offer.
+     *
+     * Bounded in length only. An agent id is whatever `agents/` defines —
+     * `support.v2` is a valid one — so the run-id token pattern would reject
+     * ids that the rest of the framework accepts, including on a route
+     * explicitly bound to them.
+     */
+    agentId: v.string().min(1).max(MAX_AGENT_ID_LENGTH).optional(),
     threadId: v.string().uuid().optional(),
     runId: getAgUiRunIdSchema().optional(),
     messages: v.array(getAgUiMessageSchema()).min(1).max(MAX_MESSAGES_PER_REQUEST),
@@ -144,15 +168,16 @@ function isToolPartWithOutput(
   type: string;
   toolCallId: string;
   toolName: string;
-  output: unknown;
+  output?: unknown;
+  errorText?: string;
 } {
   return typeof part.type === "string" &&
-    part.type.startsWith("tool-") &&
+    (part.type === "dynamic-tool" || part.type.startsWith("tool-")) &&
     part.type !== "tool-result" &&
     typeof part.toolCallId === "string" &&
     typeof part.toolName === "string" &&
-    "output" in part &&
-    part.output !== undefined;
+    (("output" in part && part.output !== undefined) ||
+      (part.state === "output-error" && typeof part.errorText === "string"));
 }
 
 function hasToolResultPart(
@@ -242,13 +267,13 @@ function normalizeMessagePart(
 
   if (
     typeof part.type === "string" &&
-    part.type.startsWith("tool-") &&
+    (part.type === "dynamic-tool" || part.type.startsWith("tool-")) &&
     part.type !== "tool-result" &&
     typeof part.toolCallId === "string" &&
     typeof part.toolName === "string"
   ) {
     return {
-      type: part.type,
+      type: part.type === "dynamic-tool" ? "tool-call" : part.type,
       toolCallId: part.toolCallId,
       toolName: part.toolName,
       args: normalizeToolArgs(part),
@@ -354,7 +379,10 @@ function normalizeAssistantMessage(
           type: "tool-result",
           toolCallId: part.toolCallId,
           toolName: part.toolName,
-          result: part.output,
+          result: part.output === undefined && part.state === "output-error" &&
+              typeof part.errorText === "string"
+            ? { error: part.errorText }
+            : part.output,
         }],
       } as Message);
       continue;

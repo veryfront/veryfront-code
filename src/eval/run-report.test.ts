@@ -553,6 +553,181 @@ describe("runEvalReport single mode", () => {
     );
   });
 
+  it("lists each failed judge metric with its explanation in report.md and summary.json", async () => {
+    const base = createReport();
+    const judged = (
+      id: string,
+      results: NonNullable<EvalReport["records"][number]["metrics"]>,
+    ): EvalReport["records"][number] => ({
+      ...base.records[0]!,
+      id: `eval:answers/${id}/1`,
+      exampleId: id,
+      metrics: results,
+    });
+    const hostile = "Line one | cell <img src=x onerror=alert(1)>\n\n# Heading\r\n" +
+      "[link](javascript:alert(1)) `code` *bold* _em_ ~~gone~~ back\\slash &amp;";
+    const report = createReport({
+      records: [
+        judged("example-1", [{
+          name: "judge.rubric",
+          family: "judge",
+          severity: "soft",
+          score: 0.5,
+          pass: false,
+          label: "LLM as a judge",
+          explanation: "The email misstates the shared agents chat change.",
+        }]),
+        judged("example-2", [{
+          name: "judge.rubric",
+          family: "judge",
+          severity: "gate",
+          score: 1,
+          pass: true,
+          label: "LLM as a judge",
+          explanation: "Passing verdicts stay out of the failed list.",
+        }]),
+        judged("example-3", [{
+          name: "judge.rubric",
+          family: "judge",
+          severity: "gate",
+          score: 0.1,
+          pass: false,
+          label: "LLM as a judge",
+          explanation: hostile,
+        }]),
+        judged("example-4", [{
+          name: "judge.rubric",
+          family: "judge",
+          severity: "soft",
+          pass: false,
+          explanation: "x".repeat(2000),
+        }]),
+      ],
+    });
+    const { adapters, writes } = createAdapters({ report });
+
+    await runEvalReport({
+      kind: "single",
+      projectDir: "/repo",
+      frameworkVersion: "1.2.3",
+      evalItem: createDiscoveredEval(),
+      targetKind: "agent",
+      target: "agent:answers",
+      targetAdapter: {},
+    }, adapters);
+
+    const markdown = writes.find((write) => write.path.endsWith("report.md"))?.content ?? "";
+    const section = markdown.slice(markdown.indexOf("## Failed judge metrics"));
+    const rows = section.split("\n").filter((line) => line.startsWith("| `"));
+    assertEquals(rows.slice(0, 2), [
+      "| `eval:answers/example-1/1` | LLM as a judge (`judge.rubric`) | soft | failed | 0.50 | The email misstates the shared agents chat change. |",
+      "| `eval:answers/example-3/1` | LLM as a judge (`judge.rubric`) | gate | failed | 0.10 | Line one \\| cell &lt;img src=x onerror=alert(1)&gt; # Heading \\[link\\](javascript:alert(1)) \\`code\\` \\*bold\\* \\_em\\_ \\~\\~gone\\~\\~ back\\\\slash &amp;amp; |",
+    ]);
+    assertEquals(rows.length, 3, "a passing judge metric must not be listed as failed");
+    assertEquals(
+      rows[2],
+      `| \`eval:answers/example-4/1\` | \`judge.rubric\` | soft | failed | - | ${
+        "x".repeat(499)
+      }… |`,
+      "a long explanation must be cut to a bounded length",
+    );
+    for (const row of rows) {
+      assertEquals(
+        row.split(/(?<!\\)\|/).length,
+        8,
+        "an explanation must not add or remove table cells",
+      );
+    }
+
+    const summary = JSON.parse(
+      writes.find((write) => write.path.endsWith("summary.json"))?.content ?? "null",
+    );
+    assertEquals(summary.summary, report.summary, "existing summary fields must be unchanged");
+    assertEquals(summary.judgeFailures.length, 3);
+    assertEquals(summary.judgeFailures[0], {
+      recordId: "eval:answers/example-1/1",
+      exampleId: "example-1",
+      repetition: 1,
+      name: "judge.rubric",
+      severity: "soft",
+      status: "failed",
+      score: 0.5,
+      label: "LLM as a judge",
+      explanation: "The email misstates the shared agents chat change.",
+    });
+    assertEquals(summary.judgeFailures[1].explanation, hostile);
+  });
+
+  it("omits the failed judge section and summary field when every judge metric passed", async () => {
+    const base = createReport();
+    const report = createReport({
+      records: [{
+        ...base.records[0]!,
+        metrics: [{
+          name: "judge.rubric",
+          family: "judge",
+          severity: "gate",
+          score: 1,
+          pass: true,
+          label: "LLM as a judge",
+          explanation: "Good.",
+        }, {
+          name: "judge.rubric",
+          family: "judge",
+          severity: "soft",
+          skipped: true,
+          pass: false,
+        }],
+      }],
+    });
+    const { adapters, writes } = createAdapters({ report });
+
+    await runEvalReport({
+      kind: "single",
+      projectDir: "/repo",
+      frameworkVersion: "1.2.3",
+      evalItem: createDiscoveredEval(),
+      targetKind: "agent",
+      target: "agent:answers",
+      targetAdapter: {},
+    }, adapters);
+
+    const markdown = writes.find((write) => write.path.endsWith("report.md"))?.content ?? "";
+    assertEquals(markdown.includes("Failed judge metrics"), false);
+    const summary = JSON.parse(
+      writes.find((write) => write.path.endsWith("summary.json"))?.content ?? "null",
+    );
+    assertEquals("judgeFailures" in summary, false);
+  });
+
+  it("renders expected terminal errors as passing Markdown and JUnit cases", async () => {
+    const report = createReport({
+      records: [{
+        ...createReport().records[0]!,
+        expectedOutcome: "error",
+        outcome: "error",
+        completed: false,
+        error: "Invalid reference",
+        metrics: [],
+      }],
+    });
+    const { adapters, writes } = createAdapters({ report });
+    await runEvalReport({
+      kind: "single",
+      projectDir: "/repo",
+      frameworkVersion: "1.2.3",
+      evalItem: createDiscoveredEval(),
+      targetKind: "agent",
+      target: "agent:answers",
+      targetAdapter: {},
+      junit: "artifacts/expected.xml",
+    }, adapters);
+    const junit = writes.find((write) => write.path === "artifacts/expected.xml")?.content ?? "";
+    assertEquals(junit.includes("<failure"), false);
+    const markdown = writes.find((write) => write.path.endsWith("report.md"))?.content ?? "";
+    assertStringIncludes(markdown, "| PASS |");
+  });
+
   it("emits record execution errors as JUnit testcase failures", async () => {
     const failedReport = createReport({
       summary: {

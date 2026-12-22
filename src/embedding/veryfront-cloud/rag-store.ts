@@ -7,7 +7,12 @@ import {
   createVeryfrontCloudFetch,
   requireVeryfrontCloudBootstrap,
 } from "#veryfront/provider/veryfront-cloud/shared.ts";
-import { chunk } from "../chunk.ts";
+import {
+  chunkWithOffsets,
+  chunkWithPageMarkers,
+  documentTypeHasPageMarkers,
+  type PositionedTextChunk,
+} from "../chunk.ts";
 import { embedding } from "../embedding.ts";
 import { validateRagDocumentSize } from "../rag-document-size.ts";
 import {
@@ -132,7 +137,7 @@ interface CloudFileDetailResponse {
 }
 
 function buildUrl(base: string, path: string): string {
-  return `${base.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
+  return `${base.replace(/(?<!\/)\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
 
 function estimateTokenCount(text: string): number {
@@ -222,28 +227,22 @@ function toPublicRagDocumentMeta(document: CloudRagDocumentMeta): RagDocumentMet
   };
 }
 
+/**
+ * Offsets come from the chunker, so they point at each chunk's span in the
+ * source text even when the chunk content carries a page-marker prefix.
+ */
 function buildDocumentChunks(
-  sourceText: string,
-  chunkTexts: string[],
+  parts: PositionedTextChunk[],
   metadata: Record<string, unknown>,
 ): ChunkMutationInput[] {
-  let searchStart = 0;
-
-  return chunkTexts.map((content, index) => {
-    const foundAt = sourceText.indexOf(content, searchStart);
-    const startOffset = foundAt >= 0 ? foundAt : searchStart;
-    const endOffset = startOffset + content.length;
-    searchStart = Math.max(startOffset + 1, endOffset);
-
-    return {
-      chunk_index: index,
-      content,
-      start_offset: startOffset,
-      end_offset: endOffset,
-      token_count: estimateTokenCount(content),
-      metadata,
-    };
-  });
+  return parts.map((part, index) => ({
+    chunk_index: index,
+    content: part.content,
+    start_offset: part.startOffset,
+    end_offset: part.endOffset,
+    token_count: estimateTokenCount(part.content),
+    metadata,
+  }));
 }
 
 async function requestJson<T>(
@@ -321,12 +320,43 @@ function getEmbeddingsPath(context: CloudStoreContext): string {
   return `/projects/${encodeURIComponent(context.projectSlug)}/embeddings`;
 }
 
-function getRetrievalDocumentsPath(context: CloudStoreContext): string {
+function getRetrievalDocumentsBasePath(context: CloudStoreContext): string {
   return `/projects/${encodeURIComponent(context.projectSlug)}/knowledge/retrieval-documents`;
 }
 
-function getRetrievalDocumentPath(context: CloudStoreContext, documentId: string): string {
-  return `${getRetrievalDocumentsPath(context)}/${encodeURIComponent(documentId)}`;
+/**
+ * The query for a retrieval-document route, carrying the `branch` selector that
+ * scopes the record to the active branch's copy. Main addresses the
+ * project-wide scope through an absent selector, the way these routes read an
+ * omitted one, so a project that never branches sends what it sends today.
+ */
+function buildRetrievalDocumentQuery(
+  context: CloudStoreContext,
+  params?: Record<string, string>,
+): string {
+  const query = new URLSearchParams(params);
+  if (context.branch !== "" && context.branch !== "main") {
+    query.set("branch", context.branch);
+  }
+  const search = query.toString();
+  return search ? `?${search}` : "";
+}
+
+function getRetrievalDocumentsPath(
+  context: CloudStoreContext,
+  params?: Record<string, string>,
+): string {
+  return `${getRetrievalDocumentsBasePath(context)}${buildRetrievalDocumentQuery(context, params)}`;
+}
+
+function getRetrievalDocumentPath(
+  context: CloudStoreContext,
+  documentId: string,
+  params?: Record<string, string>,
+): string {
+  return `${getRetrievalDocumentsBasePath(context)}/${encodeURIComponent(documentId)}${
+    buildRetrievalDocumentQuery(context, params)
+  }`;
 }
 
 async function deleteFileChunks(context: CloudStoreContext, filePath: string): Promise<void> {
@@ -405,11 +435,11 @@ async function listRetrievalDocuments(
   const cursors = new Set<string>();
   let cursor: string | null | undefined;
   do {
-    const query = new URLSearchParams({ limit: String(RETRIEVAL_DOCUMENT_PAGE_SIZE) });
-    if (cursor) query.set("cursor", cursor);
+    const params: Record<string, string> = { limit: String(RETRIEVAL_DOCUMENT_PAGE_SIZE) };
+    if (cursor) params.cursor = cursor;
     const response = await requestJson<CloudRetrievalDocumentListResponse>(
       context,
-      `${getRetrievalDocumentsPath(context)}?${query}`,
+      getRetrievalDocumentsPath(context, params),
     );
     documents.push(...(response?.data ?? []));
     cursor = response?.page_info?.next;
@@ -480,9 +510,7 @@ async function deleteRetrievalDocument(
 ): Promise<void> {
   await requestJson(
     context,
-    `${getRetrievalDocumentPath(context, documentId)}?expected_revision=${
-      encodeURIComponent(expectedRevision)
-    }`,
+    getRetrievalDocumentPath(context, documentId, { expected_revision: expectedRevision }),
     { method: "DELETE" },
     { allowNotFound: true },
   );
@@ -537,7 +565,7 @@ async function listDocumentPartFiles(
   let cursor: string | null | undefined;
   do {
     const query = new URLSearchParams({
-      branch: context.branch,
+      ref: branchFileRef(context.branch),
       pattern: `${prefix}*`,
       limit: "100",
       fields: "(path)",
@@ -688,7 +716,10 @@ async function writeDocumentContent(
     });
   }
 
-  const chunkTexts = await chunk(text, config.chunkOptions);
+  const chunkParts = documentTypeHasPageMarkers(meta?.type)
+    ? await chunkWithPageMarkers(text, config.chunkOptions)
+    : await chunkWithOffsets(text, config.chunkOptions);
+  const chunkTexts = chunkParts.map((part) => part.content);
   if (chunkTexts.length === 0) {
     throw INVALID_ARGUMENT.create({ detail: "Upload contains no extractable text" });
   }
@@ -697,7 +728,7 @@ async function writeDocumentContent(
   const embedder = createEmbedder(config);
   const vectors = await embedder.embedMany(chunkTexts);
   const dimension = toSupportedDimension(vectors[0]?.length ?? 0);
-  const chunkInputs = buildDocumentChunks(text, chunkTexts, {
+  const chunkInputs = buildDocumentChunks(chunkParts, {
     kind: "rag-document",
     document_id: documentId,
     title,
@@ -772,13 +803,16 @@ async function writeDocumentContent(
 function buildSearchRequestBody(
   vector: number[],
   dimension: SupportedDimension,
+  model: string,
   limit: number,
   threshold: number,
   documentScope?: RagDocumentScope,
 ): Record<string, unknown> {
+  const descriptor = normalizeEmbeddingModelDescriptor(model, dimension);
   return {
     vector,
     dimension,
+    model: { name: descriptor.name, provider: descriptor.provider },
     limit,
     threshold,
     ...(documentScope ? { document_scope: documentScope } : {}),
@@ -827,8 +861,16 @@ async function listContentFiles(
   return files;
 }
 
+/**
+ * The `ref` content selector for a branch on the project file routes. An empty
+ * branch addresses main, as those routes treat an omitted selector.
+ */
+function branchFileRef(branch: string): string {
+  return branch === "" ? "main" : `branch:${branch}`;
+}
+
 function buildContentDirPattern(contentDir: string): string {
-  return `${contentDir.replace(/\/+$/, "")}/**`;
+  return `${contentDir.replace(/(?<!\/)\/+$/, "")}/**`;
 }
 
 function buildContentFilesQuery(
@@ -843,7 +885,7 @@ function buildContentFilesQuery(
   });
 
   if (!context.releaseId && !context.environmentName) {
-    params.set("branch", context.branch);
+    params.set("ref", branchFileRef(context.branch));
   }
 
   if (cursor) {
@@ -893,7 +935,7 @@ function getPublishedFileDetailPath(context: CloudStoreContext, path: string): s
     }/files/${encodedPath}?${query}`;
   }
 
-  query.set("branch", context.branch);
+  query.set("ref", branchFileRef(context.branch));
   return `/projects/${projectRef}/files/${encodedPath}?${query}`;
 }
 
@@ -970,7 +1012,12 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
       const queryEmbedder = createEmbedder(config);
       const vector = await queryEmbedder.embed(query);
       const topK = options?.topK ?? DEFAULT_TOP_K;
-      const limit = Math.min(MAX_SEARCH_LIMIT, topK + SEARCH_OVERSCAN);
+      // Scope version 1 excludes manifests and padding before ranking.
+      // Only unscoped responses need extra candidates for client-side filtering.
+      const limit = Math.min(
+        MAX_SEARCH_LIMIT,
+        options?.documentScope ? topK : topK + SEARCH_OVERSCAN,
+      );
       const dimension = toSupportedDimension(vector.length);
       const response = await requestJson<CloudSearchResponse>(
         context,
@@ -980,6 +1027,7 @@ export function createVeryfrontCloudRagStore(config: ResolvedCloudRagStoreConfig
           body: JSON.stringify(buildSearchRequestBody(
             vector,
             dimension,
+            config.model,
             limit,
             options?.threshold ?? 0,
             options?.documentScope,

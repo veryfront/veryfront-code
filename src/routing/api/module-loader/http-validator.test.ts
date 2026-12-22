@@ -5,6 +5,7 @@ import { dirname, fromFileUrl } from "#veryfront/compat/path";
 import { validateHTTPImports } from "./http-validator.ts";
 import {
   __setSourceCapabilityParserLoaderForTests,
+  type ImportMetaLocator,
   resolveStaticRouteMethods,
   resolveStaticRouteOptionsCapability,
   rewriteImportMetaLocations,
@@ -287,6 +288,51 @@ describe("rewriteImportMetaLocations", () => {
       `const text = "import metadata";`,
       "the conservative prefilter must leave parser-confirmed inert text unchanged",
     );
+  });
+
+  it("rewrites at the sites its locator reports and refuses a range outside the source", async () => {
+    const moduleUrl = "file:///project/lib/helper.ts";
+    const source = `const url = import.meta.url;`;
+    const rewrite = (locate: ImportMetaLocator) =>
+      rewriteImportMetaLocations(
+        source,
+        moduleUrl,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        locate,
+      );
+    const start = source.indexOf("import");
+    const end = source.indexOf(";");
+
+    assertEquals(
+      await rewrite(() =>
+        Promise.resolve({ sites: [{ kind: "url", start, end }], unsupported: false })
+      ),
+      `const url = ${JSON.stringify(moduleUrl)};`,
+    );
+    assertEquals(await rewrite(() => Promise.resolve(null)), null);
+    assertEquals(
+      await rewrite(() => Promise.resolve({ sites: [], unsupported: true })),
+      null,
+    );
+    for (
+      const range of [
+        { start, end: source.length + 1 },
+        { start: -1, end },
+        { start: end, end: start },
+        { start: 1.5, end },
+      ]
+    ) {
+      assertEquals(
+        await rewrite(() =>
+          Promise.resolve({ sites: [{ kind: "url", ...range }], unsupported: false })
+        ),
+        null,
+        `range ${range.start}..${range.end} must be refused`,
+      );
+    }
   });
 
   it("preserves import.meta dirname and filename for the declaring module", async () => {
@@ -1724,6 +1770,87 @@ describe("routing/api/module-loader/http-validator", () => {
         const scan = await validateHTTPImports(source, []);
         assertEquals(scan.specifiers, [], source);
       }
+    });
+
+    it("should name the file, line and expression of an unresolved computed read", async () => {
+      const source = `export function textOf(c: Record<string, unknown>, k: string) {\n` +
+        `  return (c[k] as { text?: string } | undefined)?.text ?? "";\n}\n`;
+      const error = await assertRejects(
+        async () => await validateHTTPImports(source, [], { path: "workflows/pipeline.ts" }),
+        Error,
+      ) as Error;
+      assertEquals(
+        error.message,
+        "[API] handler build failed: dynamic code generation cannot be checked against the " +
+          "remote import allow-list. workflows/pipeline.ts:2:11 reads `c[k]` with a key " +
+          'Veryfront cannot resolve. The key could be "constructor", which reaches Function ' +
+          "and can run code the allow-list never sees. Use a Map, or a literal key such as " +
+          `obj["name"].`,
+      );
+    });
+
+    it("should name only identifiers, never literals or comments, from the rejected read", async () => {
+      const error = await assertRejects(
+        async () =>
+          await validateHTTPImports(
+            `export const f = (c) => c[/* <SECRET> */ lookup("<TOKEN>")];`,
+            [],
+            { path: "lib/x.ts" },
+          ),
+        Error,
+        "lib/x.ts:1:25 reads `c[…]`",
+      ) as Error;
+      assertEquals(error.message.includes("<TOKEN>"), false);
+      assertEquals(error.message.includes("<SECRET>"), false);
+    });
+
+    it("should keep the generic message when no unresolved computed read is involved", async () => {
+      for (const source of [`eval("1");`, `export const f = (c) => c.constructor;`]) {
+        const error = await assertRejects(
+          async () => await validateHTTPImports(source, [], { path: "lib/x.ts" }),
+          Error,
+        ) as Error;
+        assertEquals(
+          error.message,
+          "[API] handler build failed: dynamic code generation cannot be checked against the " +
+            "remote import allow-list.",
+          source,
+        );
+      }
+    });
+
+    it("should keep rejecting an unresolved computed read even when only a named property is read", async () => {
+      // A getter on a shared prototype runs with `this` bound to whatever the
+      // computed read returned, so reading `.x` off `Function` can still call it.
+      const sources = [
+        `export function f(c, k) { return (c[k] as { text?: string })?.text; }`,
+        `Object.defineProperty(Object.prototype, "x", { get() { return this("return 1"); } });` +
+        ` export function f(c, k) { return c[k].x; }`,
+        `Object.prototype.__defineGetter__("x", function () { return this("return 1"); });` +
+        ` export function f(c, k) { return c[k].x; }`,
+        `export function f(c, k) { return c[k].constructor; }`,
+        `export function f(c, k) { return c[k].call(null, "return 1")(); }`,
+        `export function f(c, k) { return c[k]?.bind(null, "return 1")(); }`,
+        `export function f(c, k) { return c[k].valueOf()("return 1")(); }`,
+        "export function f(c, k) { return c[k].call`return 1`; }",
+        `export function f(c, k1, k2) { return c[k1][k2]; }`,
+        `export function f(c, k) { const make = c[k]; return make("return 1")(); }`,
+        `eval("1");`,
+        `export const g = new Function("return 1");`,
+      ];
+      for (const source of sources) {
+        await assertRejects(
+          async () => await validateHTTPImports(source, []),
+          Error,
+          "dynamic code generation",
+          source,
+        );
+      }
+      await assertRejects(
+        async () => await validateHTTPImports(`export const load = (s) => import(s);`, []),
+        Error,
+        "unconstrained dynamic import",
+      );
     });
 
     it("should keep rejecting unresolved computed keys on unknown values", async () => {
@@ -4077,6 +4204,36 @@ describe("routing/api/module-loader/http-validator", () => {
 
     it("should handle source with no imports", async () => {
       await validateHTTPImports("const x = 1;", ["https://esm.sh"]);
+    });
+  });
+
+  describe("analysis cost", () => {
+    it("reads a large closure's returns once, not once per call site", async () => {
+      // Every `make()` call below resolves its value through the return statements
+      // of one large closure. Walking that body once per call site took about 30 s
+      // for this 38 KB module; a cached walk keeps it near-linear.
+      const callSites = 300;
+      const closureBody = Array.from(
+        { length: callSites },
+        (_, index) =>
+          `  var v${index} = { a: ${index}, b: [${index}], c: function () { return ${index}; } };`,
+      ).join("\n");
+      const readers = Array.from(
+        { length: callSites },
+        (_, index) => `function read${index}(key) { var o = make(); return o.pick(key)[key]; }`,
+      ).join("\n");
+      const source = `function make() {\n${closureBody}\n` +
+        `  return { pick: function (value) { return { value: value }; } };\n}\n${readers}\n`;
+
+      const started = performance.now();
+      await assertRejects(
+        () => validateHTTPImports(source, [], { commonJS: true }),
+        Error,
+        "dynamic code generation",
+      );
+      const elapsed = performance.now() - started;
+      // Unfixed: about 33 s. The bound leaves headroom for a loaded CI runner.
+      assert(elapsed < 10_000, `analysis took ${Math.round(elapsed)} ms`);
     });
   });
 });

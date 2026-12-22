@@ -1,9 +1,11 @@
+import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { inheritTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
 
 /** Options accepted by project-scoped remote tool. */
 export type ProjectScopedRemoteToolOptions = {
@@ -29,6 +31,12 @@ export type ProjectScopedRemoteToolCatalogOptions = {
     activeProjectId: string | null;
     context?: ToolExecutionContext;
   }) => Promise<ToolDefinition[]> | ToolDefinition[];
+  /**
+   * Called once when an execution names a tool the listed catalog does not
+   * advertise, before the call is refused. Return `true` when the next listing
+   * refetches the catalog, so the tool is looked up once more.
+   */
+  refreshToolDefinitions?: () => boolean;
 };
 
 /** Public API contract for project-scoped remote tool definitions. */
@@ -168,7 +176,9 @@ export function isProjectNavigationRemoteTool(
     return false;
   }
 
-  return getProjectNavigationToolNames(options).has(toolName);
+  const names = getProjectNavigationToolNames(options);
+  return names.has(toolName) ||
+    [...names].some((name) => !name.includes("__") && toolName === `veryfront__${name}`);
 }
 
 /** Check whether a remote tool name is allowed. */
@@ -293,10 +303,10 @@ function withActiveProjectContext(
     return context;
   }
 
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     projectId: activeProjectId,
-  };
+  });
 }
 
 function snapshotToolInput(
@@ -346,6 +356,25 @@ function normalizeToolDefinitions(
       description: definition.description,
       parameters: snapshotToolParameters(definition),
     };
+    const outputDescriptor = Object.getOwnPropertyDescriptor(definition, "outputSchema");
+    if (outputDescriptor && !("value" in outputDescriptor)) {
+      throw new TypeError(
+        `Remote source "${sourceId}" returned an accessor output schema for tool "${definition.name}"`,
+      );
+    }
+    if (outputDescriptor?.value !== undefined) {
+      const output = snapshotBoundedJsonValue(outputDescriptor.value);
+      if (
+        !output.success || typeof output.value !== "object" ||
+        output.value === null || Array.isArray(output.value)
+      ) {
+        throw new TypeError(
+          `Remote source "${sourceId}" returned a malformed output schema for tool "${definition.name}"`,
+        );
+      }
+      normalized.outputSchema = output.value;
+    }
+    copyToolDiscoveryMetadata(definition, normalized);
     if (definition.title !== undefined) {
       if (typeof definition.title !== "string" || definition.title.length === 0) {
         throw new TypeError(
@@ -424,12 +453,18 @@ export function createProjectScopedRemoteToolCatalog(
         });
       }
 
-      const { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
+      let { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
         executionInput.context,
       );
-      const toolDefinition = toolDefinitions.find((definition) =>
-        definition.name === executionInput.toolName
-      );
+      const findToolDefinition = () =>
+        toolDefinitions.find((definition) => definition.name === executionInput.toolName);
+      let toolDefinition = findToolDefinition();
+      if (!toolDefinition && input.refreshToolDefinitions?.() === true) {
+        ({ activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
+          executionInput.context,
+        ));
+        toolDefinition = findToolDefinition();
+      }
       if (!toolDefinition) {
         throw PERMISSION_DENIED.create({
           detail:

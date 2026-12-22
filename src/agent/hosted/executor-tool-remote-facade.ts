@@ -1,5 +1,7 @@
+import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "./executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { hasProjectPersonActionRequest } from "./project-person-action.ts";
 import type {
   RemoteToolSource,
   ToolDefinition,
@@ -25,6 +27,12 @@ import {
   parseExecutorToolData,
   throwExecutorToolFailure,
 } from "#veryfront/agent/hosted/executor-tool-schema.ts";
+
+function rethrowToolOperationFailure(error: unknown): never {
+  throw isExecutorToolSettledFailure(error) || error instanceof ExecutorAgentError
+    ? error
+    : new TypeError("Executor tool operation failed");
+}
 
 function callerCorrelation(context?: ToolExecutionContext) {
   return {
@@ -81,28 +89,46 @@ export async function createExecutorRemoteToolSources(options: {
       let result: JsonValue | undefined;
       let progressCount = 0;
       let progressBytes = 0;
+      const finishStream = () => {
+        if (!terminal) throw new TypeError("Executor tool completion is missing");
+        complete = true;
+        if (failure) throwExecutorToolFailure(failure, true);
+        return result;
+      };
+      const assertNoTerminalFrame = () => {
+        if (terminal) throw new TypeError("Executor tool has multiple terminal frames");
+      };
+      const acceptNonProgressFrame = (frame: ExecutorToolFrame) => {
+        if (operation === "tool.execute" && frame.type === "result") {
+          result = executorToolJson(frame.result, limits.maxResultBytes);
+          terminal = true;
+        } else if (operation !== "tool.execute" && frame.type === "complete") {
+          terminal = true;
+        } else onFrame(frame);
+      };
       while (true) {
         const next = await iterator.next();
         signal.throwIfAborted();
         if (next.done) {
-          if (!terminal) throw new TypeError("Executor tool completion is missing");
-          complete = true;
-          if (failure) throwExecutorToolFailure(failure, true);
-          return result;
+          return finishStream();
         }
-        if (terminal) throw new TypeError("Executor tool has multiple terminal frames");
+        assertNoTerminalFrame();
         const frame = parseExecutorToolData(getExecutorToolFrameSchema(), next.value);
         if (frame.type === "failure") {
           failure = frame;
           terminal = true;
         } else if (frame.type === "progress" && operation !== "tool.sources") {
-          const event = executorToolProgress(frame.event, limits);
-          if (
-            ++progressCount > limits.maxProgressEvents ||
-            (progressBytes += executorToolBytes(next.value)) > limits.maxProgressBytes
-          ) {
-            throw new TypeError("Executor tool progress limit exceeded");
-          }
+          const readProgressEvent = () => {
+            const event = executorToolProgress(frame.event, limits);
+            if (
+              ++progressCount > limits.maxProgressEvents ||
+              (progressBytes += executorToolBytes(next.value)) > limits.maxProgressBytes
+            ) {
+              throw new TypeError("Executor tool progress limit exceeded");
+            }
+            return event;
+          };
+          const event = readProgressEvent();
           // Joining the local publisher also keeps channel consumption bounded.
           try {
             await context?.publishDataEvent?.(event);
@@ -111,18 +137,11 @@ export async function createExecutorRemoteToolSources(options: {
             // fixed diagnostics before the outer transport catch sees it.
             throwExecutorToolFailure(executorToolFailure(error));
           }
-        } else if (operation === "tool.execute" && frame.type === "result") {
-          result = executorToolJson(frame.result, limits.maxResultBytes);
-          terminal = true;
-        } else if (operation !== "tool.execute" && frame.type === "complete") {
-          terminal = true;
-        } else onFrame(frame);
+        } else acceptNonProgressFrame(frame);
       }
     } catch (error) {
       // Never expose peer/transport diagnostics or classify an unknown failure.
-      throw isExecutorToolSettledFailure(error) || error instanceof ExecutorAgentError
-        ? error
-        : new TypeError("Executor tool operation failed");
+      rethrowToolOperationFailure(error);
     } finally {
       if (!complete) await iterator?.return?.().catch(() => {});
     }
@@ -178,8 +197,18 @@ export async function createExecutorRemoteToolSources(options: {
           toolName,
           args: executorToolJson(args, limits.maxArgumentBytes),
           ...callerCorrelation(context),
-          ...(occurrence ?? {}),
+          ...occurrence,
           ...(projectContext === undefined ? {} : { projectContext }),
+          ...(sourceId === EXECUTOR_PROJECT_TOOL_SOURCE_ID &&
+              typeof (context &&
+                  Object.getOwnPropertyDescriptor(context, "requestToolApproval")?.value) ===
+                "function"
+            ? { toolApproval: 1 }
+            : {}),
+          ...(sourceId === EXECUTOR_PROJECT_TOOL_SOURCE_ID && context &&
+              hasProjectPersonActionRequest(context)
+            ? { personActions: 1 }
+            : {}),
         });
         return await consume("tool.execute", request, () => {
           throw new TypeError("Invalid executor tool execution frame");

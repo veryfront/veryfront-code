@@ -1,7 +1,10 @@
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { observeCachedSource, registerCachedSourceObserver } from "../cached-source-observation.ts";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors/error-registry.ts";
-import type { DirectoryEntry, FSAdapter, FSAdapterConfig } from "./types.ts";
+import type { DirectoryEntry, FSAdapter, FSAdapterConfig, ProjectContextOptions } from "./types.ts";
 import type {
   FileInfo,
   ResolveFileOptions,
@@ -199,7 +202,37 @@ export class MultiProjectFSAdapter implements FSAdapter {
   >();
   private nextSourceSnapshotAdapterGeneration = 1;
 
+  readonly #observedSourceAdapters = createPrivateWeakStore<
+    object,
+    { adapter: VeryfrontFSAdapter; selection: string }
+  >();
+  #sourceObservationSelection(): string | undefined {
+    const context = getCurrentRequestContext();
+    return context
+      ? privateJsonStringify([
+        context.projectSlug,
+        context.projectId,
+        context.token,
+        context.productionMode,
+        context.releaseId,
+        context.environmentName,
+        context.branch,
+      ])
+      : undefined;
+  }
   constructor(config: FSAdapterConfig, manager?: ProxyFSAdapterManager) {
+    registerCachedSourceObserver(this, async () => {
+      const context = getCurrentRequestContext();
+      const selected = context && this.#observedSourceAdapters.get(context);
+      if (!context || !selected || selected.selection !== this.#sourceObservationSelection()) {
+        return undefined;
+      }
+      const observation = await observeCachedSource(selected.adapter);
+      return this.#observedSourceAdapters.get(context) === selected &&
+          selected.selection === this.#sourceObservationSelection()
+        ? observation
+        : undefined;
+    });
     this.#manager = manager ??
       new ProxyFSAdapterManager({
         baseConfig: config,
@@ -239,12 +272,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
     token: string,
     fn: () => Promise<T>,
     projectId?: string,
-    options?: {
-      productionMode?: boolean;
-      releaseId?: string | null;
-      branch?: string | null;
-      environmentName?: string | null;
-    },
+    options?: ProjectContextOptions,
   ): Promise<T> {
     const startTime = performanceNow();
     const productionMode = options?.productionMode ?? false;
@@ -280,7 +308,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
       // Release asset manifest fetchers are registered by the concrete adapter.
       // Materialize it before renderers can ask for the manifest on a first hit.
       if (productionMode && releaseId) {
-        await this.#getAdapter();
+        await this.#getAdapter(undefined, options?.initializationSignal);
       }
 
       const result = await runWithCacheBatching(fn);
@@ -356,6 +384,8 @@ export class MultiProjectFSAdapter implements FSAdapter {
       args,
     ) as VeryfrontFSAdapter;
 
+    const selection = this.#sourceObservationSelection();
+    if (selection !== undefined) this.#observedSourceAdapters.set(context, { adapter, selection });
     logger.debug("getAdapter DONE", {
       projectSlug: context.projectSlug,
       duration: formatDuration(performanceNow() - startTime),

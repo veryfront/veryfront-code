@@ -10,7 +10,11 @@ import { withSpan } from "veryfront/observability/otlp-setup";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { cliLogger } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
-import { type ApiClient, createApiClient, resolveConfigWithAuth } from "#cli/shared/config";
+import {
+  type ApiClient,
+  createApiClient,
+  resolveLinkedProjectConfigWithAuth,
+} from "#cli/shared/config";
 import type { ParsedArgs } from "#cli/shared/types";
 import { printJson } from "../../shared/json-output.ts";
 import { getBooleanArg, getStringArg } from "../../shared/parsed-args.ts";
@@ -197,6 +201,38 @@ export async function getRemoteFile(
   return getFileContent(client, projectSlug, normalizeProjectFilePath(remotePath), MAIN_SOURCE);
 }
 
+/** A guard for a file write: the path must still be absent, or still at this version. */
+export type RemoteFileWriteExpectation = { absent: true } | { versionId: string };
+
+/** Reads a file at its exact path; `undefined` when it does not exist. Binary content reads as `""`. */
+export async function readRemoteFileIfExists(
+  client: ApiClient,
+  projectSlug: string,
+  remotePath: string,
+  destination?: RemoteFileWriteDestination,
+  signal?: AbortSignal,
+): Promise<{ content: string; versionId?: string } | undefined> {
+  const params: Record<string, string> = { exact_path: "true" };
+  if (destination?.branch !== undefined) params.ref = `branch:${destination.branch}`;
+  else if (destination?.branchId !== undefined) params.branch_id = destination.branchId;
+  try {
+    const file = await client.get<{ content?: unknown; version_id?: unknown }>(
+      `/projects/${projectSlug}/files/${encodeURIComponent(normalizeProjectFilePath(remotePath))}`,
+      params,
+      signal ? { signal } : undefined,
+    );
+    return {
+      content: typeof file.content === "string" ? file.content : "",
+      ...(typeof file.version_id === "string" ? { versionId: file.version_id } : {}),
+    };
+  } catch (error) {
+    if (error && typeof error === "object" && "status" in error && error.status === 404) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 export interface PublishedFileReceipt {
   path: string;
   file_id?: string;
@@ -212,16 +248,20 @@ export async function putRemoteFileFromLocal(
   signal?: AbortSignal,
   destination?: RemoteFileWriteDestination,
   metadata?: Record<string, unknown>,
+  expected?: RemoteFileWriteExpectation,
 ): Promise<PublishedFileReceipt> {
   const destinationUrl = buildRemoteFileUrl(projectSlug, remotePath, destination);
   const fs = createFileSystem();
   signal?.throwIfAborted();
   const content = await fs.readTextFile(localPath);
   signal?.throwIfAborted();
+  // A retried guarded write would see its own committed version and report a conflict.
   const result = await client.put<PublishedFileReceipt>(destinationUrl, {
     content,
     ...(metadata ? { metadata } : {}),
-  }, signal ? { signal, retryPolicy: "none" } : undefined);
+    ...(expected && "absent" in expected ? { expected_absent: true } : {}),
+    ...(expected && "versionId" in expected ? { required_version_id: expected.versionId } : {}),
+  }, signal || expected ? { ...(signal ? { signal } : {}), retryPolicy: "none" } : undefined);
   signal?.throwIfAborted();
   return {
     path: result.path ?? normalizeProjectFilePath(remotePath),
@@ -235,8 +275,20 @@ export async function deleteRemoteFile(
   client: ApiClient,
   projectSlug: string,
   remotePath: string,
+  destination?: RemoteFileWriteDestination,
+  expected?: { versionId: string },
 ): Promise<void> {
-  await client.delete(buildRemoteFileUrl(projectSlug, remotePath));
+  const url = buildRemoteFileUrl(projectSlug, remotePath, destination);
+  if (!expected) {
+    await client.delete(url);
+    return;
+  }
+  // The content API guards a delete with expected_version_id and answers 409
+  // when the file has moved on, so a caller that read the file first never
+  // deletes a write that landed after its read.
+  const separator = url.includes("?") ? "&" : "?";
+  const guard = new URLSearchParams({ expected_version_id: expected.versionId });
+  await client.delete(`${url}${separator}${guard}`);
 }
 
 export async function filesCommand(args: ParsedArgs): Promise<void> {
@@ -251,8 +303,10 @@ export async function filesCommand(args: ParsedArgs): Promise<void> {
     switch (subcommand) {
       case "list": {
         const options = parseArgsOrThrow(parseFilesListArgs, "files list", args);
-        let config = await resolveConfigWithAuth(options.projectDir);
-        if (options.projectSlug) config = { ...config, projectSlug: options.projectSlug };
+        const config = await resolveLinkedProjectConfigWithAuth(
+          options.projectDir,
+          options.projectSlug,
+        );
 
         const client = createApiClient(config);
         const files = await listRemoteFiles(client, config.projectSlug, options);
@@ -276,8 +330,10 @@ export async function filesCommand(args: ParsedArgs): Promise<void> {
 
       case "get": {
         const options = parseArgsOrThrow(parseFilesGetArgs, "files get", args);
-        let config = await resolveConfigWithAuth(options.projectDir);
-        if (options.projectSlug) config = { ...config, projectSlug: options.projectSlug };
+        const config = await resolveLinkedProjectConfigWithAuth(
+          options.projectDir,
+          options.projectSlug,
+        );
 
         const client = createApiClient(config);
         const content = await getRemoteFile(client, config.projectSlug, options.remotePath);
@@ -312,8 +368,10 @@ export async function filesCommand(args: ParsedArgs): Promise<void> {
 
       case "put": {
         const options = parseArgsOrThrow(parseFilesPutArgs, "files put", args);
-        let config = await resolveConfigWithAuth(options.projectDir);
-        if (options.projectSlug) config = { ...config, projectSlug: options.projectSlug };
+        const config = await resolveLinkedProjectConfigWithAuth(
+          options.projectDir,
+          options.projectSlug,
+        );
 
         const client = createApiClient(config);
         const result = await putRemoteFileFromLocal(
@@ -337,8 +395,10 @@ export async function filesCommand(args: ParsedArgs): Promise<void> {
       case "delete":
       case "rm": {
         const options = parseArgsOrThrow(parseFilesDeleteArgs, "files delete", args);
-        let config = await resolveConfigWithAuth(options.projectDir);
-        if (options.projectSlug) config = { ...config, projectSlug: options.projectSlug };
+        const config = await resolveLinkedProjectConfigWithAuth(
+          options.projectDir,
+          options.projectSlug,
+        );
 
         const client = createApiClient(config);
         await deleteRemoteFile(client, config.projectSlug, options.remotePath);

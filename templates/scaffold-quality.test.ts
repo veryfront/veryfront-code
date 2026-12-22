@@ -1,7 +1,7 @@
 /**
  * Scaffold quality gate.
  *
- * The issue this guards (veryfront-issue-inbox #475) asks that a freshly
+ * The issue this guards asks that a freshly
  * created project install, run, and build with zero errors and zero lint
  * errors. Nothing enforced that: the starter templates are ordinary files
  * under `templates/files/`, but the repo's own `deno lint` never sees

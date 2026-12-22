@@ -68,6 +68,17 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_MCP_URL, "https://api.example.com/mcp");
   });
 
+  it("reads the registration client credentials, blank as unset", () => {
+    const set = parseHostedAgentServiceConfig({
+      VERYFRONT_AGENT_SERVICE_CLIENT_ID: "agent",
+      VERYFRONT_AGENT_SERVICE_CLIENT_SECRET: "secret",
+    });
+    assertEquals(set.VERYFRONT_AGENT_SERVICE_CLIENT_ID, "agent");
+    assertEquals(set.VERYFRONT_AGENT_SERVICE_CLIENT_SECRET, "secret");
+    const blank = parseHostedAgentServiceConfig({ VERYFRONT_AGENT_SERVICE_CLIENT_ID: " " });
+    assertEquals(blank.VERYFRONT_AGENT_SERVICE_CLIENT_ID, undefined);
+  });
+
   it("builds agent service config defaults", () => {
     const config = parseHostedAgentServiceConfig({});
 
@@ -75,6 +86,7 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_MCP_URL, "https://api.veryfront.com/mcp");
     assertEquals(config.VERYFRONT_STUDIO_MCP_URL, "");
     assertEquals(config.NODE_ENV, "development");
+    assertEquals(config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT, false);
     assertEquals(config.PORT, 3001);
     assertEquals(config.ALLOWED_ORIGINS, ["http://localhost:3000"]);
     assertEquals(config.OTEL_ENABLED, false);
@@ -96,6 +108,60 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_MAX_SUMMARY_TOKENS, 8000);
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_SUMMARY_INPUT_TOKENS, 64000);
     assertEquals(config.VERYFRONT_CONTEXT_COMPACTION_SUMMARY_MODEL, undefined);
+    assertEquals(config.VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS, undefined);
+    assertEquals(config.VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS, undefined);
+  });
+
+  it("takes VERYFRONT_API_KEY as the token when VERYFRONT_API_TOKEN is unset, the token first, a token file blocking it", () => {
+    assertEquals(
+      parseHostedAgentServiceConfig({ VERYFRONT_API_KEY: "key-1" }).VERYFRONT_API_TOKEN,
+      "key-1",
+    );
+    assertEquals(
+      parseHostedAgentServiceConfig({ VERYFRONT_API_TOKEN: "token-1", VERYFRONT_API_KEY: "key-1" })
+        .VERYFRONT_API_TOKEN,
+      "token-1",
+    );
+    // A blank token, empty or whitespace-only, is unset, as the CLI and SDK read it: the key stands in.
+    for (const blank of ["", "   "]) {
+      assertEquals(
+        parseHostedAgentServiceConfig({ VERYFRONT_API_TOKEN: blank, VERYFRONT_API_KEY: "key-1" })
+          .VERYFRONT_API_TOKEN,
+        "key-1",
+      );
+    }
+    // Any token file selector, a blank one included, is the credential: the key never stands in for it.
+    const withTokenFile = parseHostedAgentServiceConfig({
+      VERYFRONT_API_TOKEN_FILE: "",
+      VERYFRONT_API_KEY: "key-1",
+    });
+    assertEquals(withTokenFile.VERYFRONT_API_TOKEN, undefined);
+    // Registration reads the selector to say why the key was not used.
+    assertEquals(withTokenFile.VERYFRONT_API_TOKEN_FILE, "");
+  });
+
+  it("parses optional host-owned model stream budgets", () => {
+    const config = parseAgentServiceConfig({
+      VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS: "90000",
+      VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS: "20000",
+    });
+    assertEquals(config.VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS, 90_000);
+    assertEquals(config.VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS, 20_000);
+  });
+
+  it("rejects invalid host-owned model stream budgets", () => {
+    for (const value of ["0", "-1", "1.5", "300001", "not-a-number"]) {
+      assertThrows(() =>
+        parseAgentServiceConfig({
+          VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS: value,
+        })
+      );
+      assertThrows(() =>
+        parseAgentServiceConfig({
+          VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS: value,
+        })
+      );
+    }
   });
 
   it("normalizes derived URLs, booleans, port, and origins", () => {
@@ -105,6 +171,7 @@ describe("agent/agent-service-config", () => {
       NODE_ENV: "production",
       PORT: "4200",
       OAUTH_PUBLIC_KEY: "public-key",
+      VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT: "true",
       VERYFRONT_STUDIO_MCP_URL: "https://studio.example.com/mcp",
       VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT: "true",
       VERYFRONT_ENABLE_DURABLE_TASK: "true",
@@ -138,6 +205,7 @@ describe("agent/agent-service-config", () => {
     assertEquals(config.NODE_ENV, "production");
     assertEquals(config.PORT, 4200);
     assertEquals(config.OAUTH_PUBLIC_KEY, "public-key");
+    assertEquals(config.VERYFRONT_ALLOW_UNVERIFIED_SERVICE_JWT, true);
     assertEquals(config.VERYFRONT_STUDIO_MCP_URL, "https://studio.example.com/mcp");
     assertEquals(config.VERYFRONT_ENABLE_DURABLE_INVOKE_AGENT, true);
     assertEquals(config.VERYFRONT_ENABLE_DURABLE_TASK, true);

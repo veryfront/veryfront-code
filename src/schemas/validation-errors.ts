@@ -1,7 +1,7 @@
 /**
- * Validation errors reported on a run that fails `INPUT_VALIDATION_FAILED`
- * (veryfront/veryfront-issue-inbox#2091): `{ path, message }` with `path` as a
- * JSON Pointer, the same shape the task path reports.
+ * Validation errors reported on a run that fails `INPUT_VALIDATION_FAILED`:
+ * `{ path, message }` with `path` as a JSON Pointer, the same shape the task
+ * path reports.
  *
  * @module schemas/validation-errors
  */
@@ -42,7 +42,9 @@ export function escapePointerSegment(segment: string | number): string {
   let escaped = "";
   for (let index = 0; index < text.length; index++) {
     const char = text[index]!;
-    escaped += char === "~" ? "~0" : char === "/" ? "~1" : char;
+    if (char === "~") escaped += "~0";
+    else if (char === "/") escaped += "~1";
+    else escaped += char;
   }
   return escaped;
 }

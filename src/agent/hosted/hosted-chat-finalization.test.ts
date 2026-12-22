@@ -3558,7 +3558,7 @@ describe("agent/hosted-chat-finalization", () => {
       },
     ]);
   });
-  // veryfront-issue-inbox#743: once the API has rejected an append with
+  // Once the API has rejected an append with
   // "Cannot append external events to a terminal run", the run is finished
   // server-side and its row may already be gone. Completing it afterwards can only
   // 400, so finalization must be skipped entirely rather than attempted and logged.

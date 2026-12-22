@@ -15,11 +15,23 @@ export const DEFAULT_MAX_STEPS = 20;
  * lookups match that date-stripped, so a snapshot and its undated id resolve identically.
  */
 const MODEL_MAX_OUTPUT_TOKENS: Record<string, number> = {
+  // Claude 5 limits: https://platform.claude.com/docs/en/about-claude/models/overview
+  "anthropic/claude-fable-5-2": 128_000,
+  "anthropic/claude-fable-5-1": 128_000,
+  "anthropic/claude-fable-5": 128_000,
+  "anthropic/claude-opus-5-5": 128_000,
+  "anthropic/claude-opus-5": 128_000,
+  "anthropic/claude-sonnet-5-5": 128_000,
+  "anthropic/claude-sonnet-5": 128_000,
+  "anthropic/claude-haiku-5-5": 128_000,
   "anthropic/claude-opus-4-8": 128_000,
   "anthropic/claude-opus-4-6": 128_000,
   "anthropic/claude-sonnet-4-6": 64_000,
   "anthropic/claude-haiku-4-5-20251001": 64_000,
   "openai/gpt-5.5": 128_000,
+  "openai/gpt-5.6-sol": 128_000,
+  "openai/gpt-5.6-terra": 128_000,
+  "openai/gpt-5.6-luna": 128_000,
   "openai/gpt-6-sol": 128_000,
   "openai/gpt-6-luna": 128_000,
   "openai/gpt-5.4": 128_000,
@@ -43,6 +55,8 @@ const MODEL_MAX_OUTPUT_TOKENS: Record<string, number> = {
 };
 
 const MODEL_MAX_OUTPUT_TOKEN_ALIASES: Record<string, string> = {
+  // OpenAI routes the bare gpt-5.6 alias to GPT-5.6 Sol.
+  "openai/gpt-5.6": "openai/gpt-5.6-sol",
   "google/gemini-3.1-pro": "google-ai-studio/gemini-3.1-pro-preview",
   "google/gemini-3.1-pro-preview": "google-ai-studio/gemini-3.1-pro-preview",
   "google/gemini-3.5-flash": "google-ai-studio/gemini-3.5-flash",
@@ -58,6 +72,14 @@ const MODEL_MAX_OUTPUT_TOKEN_ALIASES: Record<string, string> = {
  * with the actual limit once the model is confirmed.
  */
 export const FALLBACK_MODEL_MAX_OUTPUT_TOKENS = 4_096;
+
+/**
+ * Fallback for an Anthropic Claude id the table does not list yet. Every current
+ * Claude model documents at least 32K max output (Opus 4/4.1 32K, the rest 64K or
+ * 128K), so 32K never exceeds a model's ceiling while 4K would cut long replies.
+ * https://platform.claude.com/docs/en/about-claude/models/overview
+ */
+export const ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS = 32_000;
 
 /** Logged when a model id misses the table and has to take the conservative fallback. */
 export const UNKNOWN_MODEL_MAX_OUTPUT_TOKENS_WARNING =
@@ -160,26 +182,42 @@ export function __resetUnknownModelWarningsForTests(): void {
   warnedUnknownModels.clear();
 }
 
+function fallbackModelMaxOutputTokens(modelString: string): number {
+  const lowered = modelString.toLowerCase();
+  const normalized = lowered.startsWith("veryfront-cloud/")
+    ? lowered.slice("veryfront-cloud/".length)
+    : lowered;
+  return normalized.startsWith("anthropic/claude-")
+    ? ANTHROPIC_FALLBACK_MODEL_MAX_OUTPUT_TOKENS
+    : FALLBACK_MODEL_MAX_OUTPUT_TOKENS;
+}
+
 /**
  * Look up max output tokens for a model, stripping the `veryfront-cloud/` prefix
  * and any trailing snapshot date.
  *
- * An id the table does not cover takes FALLBACK_MODEL_MAX_OUTPUT_TOKENS, which
- * truncates output mid-response. That fallback is loud: it logs the model id so
+ * A table entry wins. An id the table does not cover takes the served catalog's
+ * output limit when the caller has one. Otherwise it takes a fallback, which can
+ * truncate output mid-response. That fallback is loud: it logs the model id so
  * the missing entry is visible in logs and traces instead of surfacing later as
  * a malformed provider stream.
  */
-export function getModelMaxOutputTokens(modelString: string): number {
+export function getModelMaxOutputTokens(
+  modelString: string,
+  servedOutputLimit?: number,
+): number {
   const maxOutputTokens = lookupModelMaxOutputTokens(modelString);
   if (maxOutputTokens !== undefined) return maxOutputTokens;
+  if (servedOutputLimit !== undefined) return servedOutputLimit;
 
+  const fallback = fallbackModelMaxOutputTokens(modelString);
   if (shouldWarnUnknownModel(modelString)) {
     // The log redactor masks any context key containing "token", so the applied
     // limit is reported as `max_output_limit` to stay readable in logs.
     agentLogger.warn(UNKNOWN_MODEL_MAX_OUTPUT_TOKENS_WARNING, {
       model: formatModelIdForLog(modelString),
-      max_output_limit: FALLBACK_MODEL_MAX_OUTPUT_TOKENS,
+      max_output_limit: fallback,
     });
   }
-  return FALLBACK_MODEL_MAX_OUTPUT_TOKENS;
+  return fallback;
 }

@@ -5,6 +5,7 @@ import type {
   AgUiRuntimeStreamEvent,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { parseDataStreamSseEvents } from "#veryfront/agent/streaming/data-stream.ts";
+import { AgUiPassageCitations } from "#veryfront/agent/ag-ui/passage-citation-frames.ts";
 import {
   type AgUiEncoderStateOptions,
   createAgUiEncoderState,
@@ -51,6 +52,9 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       runId: v.string().min(1),
       threadId: v.string().min(1),
       agentId: v.string().min(1),
+      // The agent's identity, as the chat wire contract reads it.
+      agentName: v.string().optional(),
+      agent_avatar_url: v.string().url().optional(),
     }),
     StateSnapshot: withTiming({ snapshot: v.record(v.string(), v.unknown()) }),
     MessagesSnapshot: withTiming({
@@ -274,16 +278,33 @@ export function parseSseJsonEvents(chunk: string): {
   };
 }
 
+/**
+ * The passage citations of each run stream, kept beside its encoder state. Every path
+ * that encodes raw runtime events for a client maps them here, so each one cites the
+ * knowledge search passages its answer quotes without wiring the step itself.
+ */
+const passageCitationsByState = new WeakMap<StreamTransformState, AgUiPassageCitations>();
+
+function passageCitationsOf(state: StreamTransformState): AgUiPassageCitations {
+  let citations = passageCitationsByState.get(state);
+  if (!citations) {
+    citations = new AgUiPassageCitations();
+    passageCitationsByState.set(state, citations);
+  }
+  return citations;
+}
+
 export function mapRuntimeEventToAgUi(
   state: StreamTransformState,
   event: RuntimeDataEvent,
 ): MappedAgUiEvent[] {
-  return mapRuntimeStreamEventToAgUiEvents(state, event);
+  return passageCitationsOf(state).cite(event, mapRuntimeStreamEventToAgUiEvents(state, event));
 }
 
 export function finalizeRunEvents(
   state: StreamTransformState,
   response: Parameters<typeof finalizeAgUiEvents>[1],
 ): MappedAgUiEvent[] {
-  return finalizeAgUiEvents(state, response);
+  // Closing the run closes its open text span, which is where that span is cited.
+  return passageCitationsOf(state).cite(null, finalizeAgUiEvents(state, response));
 }

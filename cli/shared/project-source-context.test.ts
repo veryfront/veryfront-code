@@ -8,7 +8,8 @@ import {
   getHostEnvExcludingEnvFile,
   setHostSecret,
 } from "#cli/process-env";
-import { saveToken } from "../auth/token-store.ts";
+import { rememberAcceptedLogin, saveToken } from "../auth/token-store.ts";
+import { DEFAULT_API_URL } from "./constants.ts";
 import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
@@ -39,6 +40,19 @@ const ENV_KEYS = [
 ] as const;
 
 const originalEnv = new Map(ENV_KEYS.map((key) => [key, getEnv(key)]));
+
+/**
+ * A linked project's stored login is checked before the command runs. A recent
+ * accept is remembered, so a case that seeds one makes no request. The check
+ * itself is covered in the integration tree.
+ */
+async function rememberStoredLoginAccepted(token: string, configHome: string): Promise<void> {
+  await rememberAcceptedLogin(
+    DEFAULT_API_URL,
+    token,
+    createTestEnvironmentConfig({ xdgConfigHome: configHome }),
+  );
+}
 
 function restoreEnv(): void {
   for (const key of ENV_KEYS) {
@@ -143,6 +157,7 @@ describe("project source runtime auth", () => {
       const config = {
         fs: { veryfront: { projectSlug: "configured-fs-project" } },
       } satisfies VeryfrontConfig;
+      await rememberStoredLoginAccepted("stored-token", configHome);
 
       await applyProjectSourceRuntimeAuth(projectDir, config);
 
@@ -173,6 +188,8 @@ describe("project source runtime auth", () => {
         `${projectDir}/veryfront.config.ts`,
         'export default { projectSlug: "configured-source-project" };\n',
       );
+
+      await rememberStoredLoginAccepted("stored-token", configHome);
 
       await withProjectSourceContext(projectDir, async () => {
         assertEquals(getEnv("VERYFRONT_API_TOKEN"), undefined);

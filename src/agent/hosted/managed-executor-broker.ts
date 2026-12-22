@@ -1,3 +1,10 @@
+import { getHostedPersonActionCapability } from "./person-action-capability.ts";
+import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
+import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
+import {
+  getHostedToolApprovalCapability,
+  inheritHostedToolApprovalCapability,
+} from "./tool-approval-capability.ts";
 import {
   type AdmitExecutorToolCall,
   getToolCallAdmissionOwner,
@@ -15,6 +22,7 @@ import {
   inheritTrustedHostToolProvenance,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import {
+  intersectSourceIntegrationPolicies,
   parseSourceIntegrationPolicyManifest,
   type SourceIntegrationPolicyManifest,
 } from "#veryfront/integrations/source-policy.ts";
@@ -28,10 +36,13 @@ import type {
   TrustedManagedRuntime,
   TrustedManagedRuntimeFactory,
 } from "#veryfront/agent/hosted/trusted-managed-runtime-contract.ts";
-import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import {
+  EXECUTOR_PROJECT_TOOL_SOURCE_ID,
   type ExecutorProjectToolInstall,
+  type ExecutorRuntimeInstall,
   getExecutorProjectToolInstallSchema,
+  getExecutorRuntimeInstallSchema,
+  parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import { getRuntimeObservationWriterScope } from "#veryfront/runtime/runtime-observation-carrier.ts";
@@ -51,23 +62,21 @@ import {
 import {
   createHostedExecutorSessionClock,
   type HostedExecutorOwnedWork,
+  type HostedExecutorSession,
   type HostedExecutorSessionCloseResult,
   type HostedExecutorSessionOptions,
 } from "#veryfront/agent/hosted/executor-session.ts";
 import {
   getHostedExecutorAllocationRequestSchema,
+  type HostedExecutorAllocationRequest,
   parseHostedExecutorData,
   sameHostedExecutorOwner,
 } from "#veryfront/agent/hosted/executor-session-schema.ts";
 import { verifyHostedRuntimeSourceBinding } from "#veryfront/agent/hosted/runtime-source-binding.ts";
 import {
-  type ExecutorRuntimeInstall,
-  getExecutorRuntimeInstallSchema,
-  parseExecutorInstallation,
-} from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import {
   ExecutorRuntimePreparationError,
   type ExecutorRuntimePrepareRequest,
+  type ExecutorRuntimePrepareResult,
   getExecutorRuntimePrepareRequestSchema,
   getExecutorRuntimePrepareResultSchema,
   isExecutorRuntimePreparationFailureCode,
@@ -75,11 +84,14 @@ import {
 } from "#veryfront/agent/hosted/executor-runtime-prepare-schema.ts";
 import {
   ExecutorDiscoveryError,
+  executorSourcePolicyOperation,
   getExecutorAgentDescribeResultSchema,
+  getExecutorSourcePolicyResultSchema,
   parseDiscoveryData,
 } from "#veryfront/agent/hosted/executor-discovery-schema.ts";
 import { ExecutorAgentError } from "#veryfront/agent/hosted/executor-agent-schema.ts";
 import { createExecutorHostedChatRuntimeAgent } from "#veryfront/agent/hosted/executor-agent-bridge.ts";
+import { getManagedToolResultFence } from "./managed-tool-result-fence.ts";
 import {
   createEphemeralHostedExecutorModelBroker,
   createHostedExecutorModelBroker,
@@ -98,6 +110,8 @@ import { executorInitialCheckpointsOperation } from "#veryfront/agent/hosted/exe
 import { createExecutorStateBroker } from "#veryfront/agent/hosted/executor-state-bridge.ts";
 import { executorStateOperations } from "#veryfront/agent/hosted/executor-state-schema.ts";
 import type { ExecutorOperation } from "../executor/channel.ts";
+import { getRunIdentity } from "#veryfront/runtime/run-identity.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 type SessionInput = Omit<HostedExecutorSessionOptions, "createOperations">;
 type InstallInput = Omit<ExecutorRuntimeInstall, "binding">;
@@ -107,7 +121,13 @@ type PersistenceInput = Omit<
 >;
 type StateInput = Omit<
   Parameters<typeof createExecutorStateBroker>[0],
-  "expectedBinding" | "capabilityIds" | "agentId" | "projectId" | "branchId" | "allowedToolNames"
+  | "expectedBinding"
+  | "capabilityIds"
+  | "agentId"
+  | "projectId"
+  | "branchId"
+  | "projectSteeringSource"
+  | "allowedToolNames"
 >;
 
 /** Prepared executor handle with broker-owned execution and retirement. */
@@ -117,6 +137,8 @@ export interface ManagedExecutorRuntime {
   readonly runtimeKind: "framework";
   readonly agent: HostedChatRuntimeAgent;
   readonly settled: Promise<void>;
+  /** Session lifetime, including lease expiry and broker shutdown. */
+  readonly signal: AbortSignal;
   readonly accepted: boolean;
   /** Broker-only work; must not await this runtime's close or settled promise. */
   runOwned<T>(operation: () => Promise<T>): Promise<T>;
@@ -124,15 +146,37 @@ export interface ManagedExecutorRuntime {
   close(reason?: "completed" | "canceled"): Promise<HostedExecutorSessionCloseResult>;
 }
 
+declare const preparedSourceBrand: unique symbol;
+/** Broker-private single-use source-session capability. JSON copies carry no authority. */
+export type ManagedExecutorPreparedSource = Readonly<{ [preparedSourceBrand]: true }>;
+
+type PreparedSourceRecord = {
+  session: HostedExecutorSession;
+  request: HostedExecutorAllocationRequest;
+  installation: ExecutorProjectToolInstall;
+  expectedImage: string;
+  expectedBrokerInstanceId: string;
+  clock: NonNullable<SessionInput["clock"]>;
+  definition: RuntimeAgentMarkdownDefinition;
+  sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  owner: { revoke?: () => void };
+  used: boolean;
+};
+
 /**
  * Trusted per-invocation source, model, tool, persistence, and state authority.
  * Broker model limits, provider tools, and tool capabilities must not exceed
- * the corresponding installed grant. Startup rejects mismatches before allocation.
+ * the corresponding installed grant. Direct startup validates before allocation;
+ * prepared sources expose no host capabilities until final validation.
  */
 export interface ManagedExecutorStartInput {
+  /** Consume an authenticated project-only discovery session from this broker exactly once. */
+  preparedSource?: ManagedExecutorPreparedSource;
   /** Trusted ingress configuration; never selected by a project protocol message. */
   trustedRuntime?: {
     projectToolNames: readonly string[];
+    /** Host-admitted API caller tools; never read from a project protocol request. */
+    callerToolNames?: readonly string[];
     sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
     /** Broker-owned token for hosted framework knowledge retrieval. Never sent to the executor. */
     hostedKnowledgeAuthToken?: string;
@@ -185,10 +229,160 @@ export function createManagedExecutorBroker(
     throw new TypeError("Invalid trusted runtime composition");
   }
   const pool = createHostedExecutorSessionPool(options);
+  const preparedSources = new WeakMap<ManagedExecutorPreparedSource, PreparedSourceRecord>();
+
+  async function prepareSource(input: {
+    session: SessionInput;
+    configuration?: CapturedProjectConfiguration;
+    installation: Omit<ExecutorProjectToolInstall, "binding" | "limits"> & {
+      limits?: Partial<ExecutorToolLimits>;
+    };
+  }) {
+    if (!trustedRuntimeFactory) throw new TypeError("Source preparation requires a trusted broker");
+    const request = parseHostedExecutorData(
+      getHostedExecutorAllocationRequestSchema(),
+      input.session.request,
+    );
+    if (request.executionProfile !== "project-tools") {
+      throw new TypeError("Source preparation requires the project-tools execution profile");
+    }
+    const expectedImage = input.session.expectedImage;
+    const expectedBrokerInstanceId = input.session.expectedBrokerInstanceId;
+    const validationBinding = {
+      allocationId: request.allocationId,
+      invocationId: request.invocationId,
+      generation: 1,
+    };
+    const installation = parseExecutorInstallation(getExecutorProjectToolInstallSchema(), {
+      ...input.installation,
+      limits: executorToolLimits(input.installation.limits),
+      binding: validationBinding,
+    });
+    if (
+      !sameHostedExecutorOwner(installation.owner, request.owner) ||
+      verifyHostedRuntimeSourceBinding(request.source, installation.source)
+    ) throw new TypeError("Source preparation does not match its session");
+    let configuration: CapturedProjectConfiguration | undefined;
+    if (installation.projectExecutionConfiguration) {
+      const { snapshotCapturedProjectConfiguration } = await import(
+        "#veryfront/server/project-env/captured-configuration.ts"
+      );
+      configuration = snapshotCapturedProjectConfiguration(
+        input.configuration,
+        installation.projectExecutionConfiguration.reference,
+      );
+    } else if (input.configuration !== undefined) {
+      throw new TypeError("Unbound project execution configuration");
+    }
+    const clock = input.session.clock ?? createHostedExecutorSessionClock(Date.now());
+    const owner: PreparedSourceRecord["owner"] = {};
+    const session = pool.start({
+      ...input.session,
+      request,
+      clock,
+      createOperations: (binding) => ({
+        operations: configuration
+          ? new Map([[
+            "project.configuration",
+            createExecutorConfigurationOperation(
+              binding,
+              configuration.configurationId,
+              configuration,
+            ),
+          ]])
+          : new Map(),
+        revoke: () => owner.revoke?.(),
+      }),
+    });
+    try {
+      const channel = await session.ready;
+      session.signal.throwIfAborted();
+      const binding = session.binding;
+      if (!binding) throw new TypeError("Source preparation is not bound");
+      const installed = parseExecutorInstallation(getExecutorProjectToolInstallSchema(), {
+        ...installation,
+        binding: toChannelBinding(binding),
+      });
+      assertExecutorInstallationAcknowledgement(
+        await channel.request("runtime.install", installed),
+      );
+      const description = parseDiscoveryData(
+        getExecutorAgentDescribeResultSchema(),
+        await channel.request("agent.describe", { agentId: installed.context.agentId }),
+        true,
+      );
+      if (!description.ok) throw new ExecutorDiscoveryError(description.code);
+      if (
+        description.value.definition.id !== installed.context.agentId ||
+        verifyHostedRuntimeSourceBinding(installed.source, description.value.source)
+      ) throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
+      const sourcePolicy = parseDiscoveryData(
+        getExecutorSourcePolicyResultSchema(),
+        await channel.request(executorSourcePolicyOperation, {
+          agentId: installed.context.agentId,
+        }),
+        true,
+      );
+      if (!sourcePolicy.ok) throw new ExecutorDiscoveryError(sourcePolicy.code);
+      if (verifyHostedRuntimeSourceBinding(installed.source, sourcePolicy.value.source)) {
+        throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
+      }
+      session.signal.throwIfAborted();
+      const capability = Object.freeze({}) as ManagedExecutorPreparedSource;
+      preparedSources.set(capability, {
+        session,
+        request,
+        installation: installed,
+        expectedImage,
+        expectedBrokerInstanceId,
+        clock,
+        definition: description.value.definition,
+        sourceIntegrationPolicy: sourcePolicy.value.policy,
+        owner,
+        used: false,
+      });
+      return Object.freeze({
+        capability,
+        definition: structuredClone(description.value.definition),
+        sourceIntegrationPolicy: structuredClone(sourcePolicy.value.policy),
+        signal: session.signal,
+        settled: session.settled,
+        runOwned: session.runOwned.bind(session),
+        close: () => {
+          preparedSources.delete(capability);
+          return session.close("canceled");
+        },
+      });
+    } catch (error) {
+      await session.close("canceled");
+      throw error;
+    }
+  }
 
   async function start(
     input: ManagedExecutorStartInput,
     lifecycle: { onAdmitted?(settled: Promise<void>): void } = {},
+  ) {
+    const prepared = input.preparedSource === undefined
+      ? undefined
+      : preparedSources.get(input.preparedSource);
+    if (input.preparedSource !== undefined && (!prepared || prepared.used)) {
+      throw new TypeError("Source preparation is unavailable");
+    }
+    if (prepared) prepared.used = true;
+    try {
+      prepared?.session.signal.throwIfAborted();
+      return await startPrepared(input, lifecycle, prepared);
+    } catch (error) {
+      if (prepared) await prepared.session.close("canceled");
+      throw error;
+    }
+  }
+
+  async function startPrepared(
+    input: ManagedExecutorStartInput,
+    lifecycle: { onAdmitted?(settled: Promise<void>): void } = {},
+    preparedSource?: PreparedSourceRecord,
   ): Promise<ManagedExecutorRuntime> {
     if (Boolean(trustedRuntimeFactory) !== (input.trustedRuntime !== undefined)) {
       throw new TypeError("Trusted runtime configuration requires its dedicated broker entrypoint");
@@ -197,7 +391,14 @@ export function createManagedExecutorBroker(
       getHostedExecutorAllocationRequestSchema(),
       input.session.request,
     );
-    const clock = input.session.clock ?? createHostedExecutorSessionClock(Date.now());
+    if (
+      preparedSource &&
+      (JSON.stringify(request) !== JSON.stringify(preparedSource.request) ||
+        input.session.expectedImage !== preparedSource.expectedImage ||
+        input.session.expectedBrokerInstanceId !== preparedSource.expectedBrokerInstanceId)
+    ) throw new TypeError("Source preparation ownership cannot change");
+    const clock = preparedSource?.clock ?? input.session.clock ??
+      createHostedExecutorSessionClock(Date.now());
     // Generation one is used only to validate local operation descriptors.
     // Actual authority is rebuilt against the allocator's authenticated binding.
     const validationBinding: ExecutorBinding = {
@@ -214,12 +415,7 @@ export function createManagedExecutorBroker(
       input.prepare,
     );
     const selectedModelId = prepare.modelId ?? installation.grant.defaultModelId;
-    if (
-      !sameHostedExecutorOwner(installation.owner, request.owner) ||
-      verifyHostedRuntimeSourceBinding(request.source, installation.source) !==
-        undefined ||
-      prepare.agentId !== installation.grant.agentId
-    ) throw new TypeError("Managed executor installation does not match its session");
+    assertManagedExecutorSessionInstallation(installation, request, prepare);
     const allowedModelIds = new Set(installation.grant.models.map((model) => model.id));
     const operationInput = snapshotOperationInput(input);
     constrainInstalledOperationGrants(operationInput, installation);
@@ -231,48 +427,11 @@ export function createManagedExecutorBroker(
     const runtimeObservationWriter = getRuntimeObservationWriterScope(
       operationInput.model.runEventSink,
     );
-    if (runtimeObservationWriter) {
-      const execution = installation.grant.execution;
-      if (
-        execution.kind !== "canonical" ||
-        runtimeObservationWriter.runId !== execution.runId ||
-        runtimeObservationWriter.projectId !== execution.projectId?.toLowerCase()
-      ) {
-        throw new TypeError("Runtime observation writer does not match its execution grant");
-      }
-    }
-    if (
-      operationInput.tools.admitToolCall &&
-      (installation.grant.execution.kind !== "canonical" ||
-        installation.grant.execution.projectId === null || trusted)
-    ) {
-      throw new TypeError("Tool-call admissions require a project-bound remote canonical runtime");
-    }
-    if (operationInput.tools.admitToolCall) {
-      const owner = getToolCallAdmissionOwner(operationInput.tools.admitToolCall);
-      const execution = installation.grant.execution;
-      if (
-        !owner || execution.kind !== "canonical" || owner.runId !== execution.runId ||
-        owner.projectId.toLowerCase() !== execution.projectId?.toLowerCase()
-      ) {
-        throw new TypeError("Tool-call admission writer does not match its execution grant");
-      }
-    }
-    if (
-      installation.grant.execution.kind === "ephemeral" &&
-      operationInput.model.runEventSink !== undefined
-    ) {
-      throw new TypeError("Ephemeral executor model dispatch cannot receive a run event sink");
-    }
-    if (
-      installation.grant.execution.kind === "canonical" &&
-      typeof bindSessionOwnedWork !== "function"
-    ) {
-      throw new TypeError("Canonical executor persistence requires session-owned work binding");
-    }
-    if (bindSessionOwnedWork !== undefined && typeof bindSessionOwnedWork !== "function") {
-      throw new TypeError("Invalid executor session-owned work binder");
-    }
+    const canonicalRunId = runtimeObservationWriter?.canonicalRunId ??
+      getRunIdentity(operationInput.model.runEventSink);
+    assertExecutorObservationWriter(installation, runtimeObservationWriter);
+    assertExecutorToolAdmission(installation, operationInput);
+    assertExecutorSessionWorkBinder(installation, operationInput, bindSessionOwnedWork);
     const skillObservation = createExecutorSkillObservation();
     // Validate every trusted capability before reserving pool admission.
     buildBrokerOperations(
@@ -287,7 +446,7 @@ export function createManagedExecutorBroker(
 
     let gate: ExecutorOperationGate | undefined;
     let localRuntime: TrustedManagedRuntime | undefined;
-    const session = pool.start({
+    const session = preparedSource?.session ?? pool.start({
       ...input.session,
       request,
       clock,
@@ -323,7 +482,14 @@ export function createManagedExecutorBroker(
         return { operations: gate.operations, revoke: gate.revoke };
       },
     });
+    if (preparedSource) {
+      preparedSource.owner.revoke = () => {
+        gate?.revoke();
+        void localRuntime?.close().catch(() => {});
+      };
+    }
     try {
+      session.signal.throwIfAborted();
       bindSessionOwnedWork?.(session.runOwned.bind(session));
       lifecycle.onAdmitted?.(session.settled);
       const channel = await session.ready;
@@ -334,42 +500,64 @@ export function createManagedExecutorBroker(
         ...installation,
         binding: channelBinding,
       });
-      const installed = await channel.request(
-        "runtime.install",
-        trusted
-          ? {
-            ...trusted.projectInstallation,
-            binding: channelBinding,
-          }
-          : installRequest,
-      );
-      if (
-        !installed || typeof installed !== "object" || Array.isArray(installed) ||
-        Object.keys(installed).length !== 1 || installed.installed !== true
-      ) throw new Error("Managed executor installation acknowledgement is invalid");
-      const description = parseDiscoveryData(
-        getExecutorAgentDescribeResultSchema(),
-        await channel.request("agent.describe", { agentId: prepare.agentId }),
-        true,
-      );
-      if (!description.ok) throw new ExecutorDiscoveryError(description.code);
-      if (
-        description.value.definition.id !== prepare.agentId ||
-        verifyHostedRuntimeSourceBinding(installation.source, description.value.source) !==
-          undefined
-      ) throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
+      let definition: RuntimeAgentMarkdownDefinition;
+      if (preparedSource) {
+        if (!trusted) throw new TypeError("Prepared source requires a trusted runtime");
+        const expected = parseExecutorInstallation(getExecutorProjectToolInstallSchema(), {
+          ...trusted.projectInstallation,
+          binding: channelBinding,
+        });
+        if (JSON.stringify(expected) !== JSON.stringify(preparedSource.installation)) {
+          throw new TypeError("Prepared project-tool authority cannot change");
+        }
+        trusted.sourceIntegrationPolicy = intersectSourceIntegrationPolicies(
+          preparedSource.sourceIntegrationPolicy,
+          trusted.sourceIntegrationPolicy,
+        );
+        definition = structuredClone(preparedSource.definition);
+      } else {
+        const installed = await channel.request(
+          "runtime.install",
+          trusted
+            ? {
+              ...trusted.projectInstallation,
+              binding: channelBinding,
+            }
+            : installRequest,
+        );
+        assertExecutorInstallationAcknowledgement(installed);
+        const description = parseDiscoveryData(
+          getExecutorAgentDescribeResultSchema(),
+          await channel.request("agent.describe", { agentId: prepare.agentId }),
+          true,
+        );
+        if (!description.ok) throw new ExecutorDiscoveryError(description.code);
+        if (
+          description.value.definition.id !== prepare.agentId ||
+          verifyHostedRuntimeSourceBinding(installation.source, description.value.source) !==
+            undefined
+        ) throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
+        definition = description.value.definition;
+      }
       if (trusted) {
         activateHostedAgentPauseCapability(input, session.signal);
+        // Opened by the broker only for a bound publication run; keyed by its admission writer.
+        const personActions = getHostedPersonActionCapability(operationInput.tools.admitToolCall);
         const runtimeOptions: Parameters<TrustedManagedRuntimeFactory>[0] = {
           binding: channelBinding,
           defaultTimeoutMs: Math.max(1, request.hardDeadlineAt - clock.now()),
           installation: installRequest,
           projectChannel: channel,
           projectToolNames: trusted.projectInstallation.allowedToolNames,
+          callerToolNames: trusted.callerToolNames,
           toolLimits: operationInput.tools.limits,
           sourceIntegrationPolicy: trusted.sourceIntegrationPolicy,
           hostedKnowledgeContext: trusted.hostedKnowledgeContext,
+          ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
+            const approvalGate = installation.grant.execution.kind === "canonical"
+              ? getHostedToolApprovalCapability(input, installation.grant.execution.runId)
+              : undefined;
             const localOperations = buildBrokerOperations(
               channelBinding,
               session.signal,
@@ -386,11 +574,13 @@ export function createManagedExecutorBroker(
                     retired: session.settled,
                     allowedToolNames: new Set(trusted.projectInstallation.allowedToolNames),
                     projectContext: "skill",
-                    context: {
+                    ...(approvalGate ? { toolApproval: true as const } : {}),
+                    context: Object.freeze({
                       ...trusted.projectInstallation.context,
                       projectId: trusted.projectInstallation.context.projectId ?? undefined,
                       runIdBindsToolAuthorization: true,
-                    },
+                      ...(approvalGate ? { requestToolApproval: approvalGate } : {}),
+                    }),
                   }]]),
                 },
               },
@@ -416,6 +606,7 @@ export function createManagedExecutorBroker(
           },
         };
         inheritHostedAgentPauseCapability(runtimeOptions, input);
+        inheritHostedToolApprovalCapability(runtimeOptions, input);
         localRuntime = await session.runOwned(() => trustedRuntimeFactory!(runtimeOptions));
         gate = localRuntime.gate;
       }
@@ -424,12 +615,7 @@ export function createManagedExecutorBroker(
         getExecutorRuntimePrepareResultSchema(),
         await executionChannel.request("runtime.prepare", prepare),
       );
-      if (!prepared.ok) {
-        if (isExecutorRuntimePreparationFailureCode(prepared.code)) {
-          throw new ExecutorRuntimePreparationError(prepared.code);
-        }
-        throw new ExecutorAgentError(prepared.code);
-      }
+      if (!prepared.ok) throwExecutorPreparationFailure(prepared);
       if (
         !allowedModelIds.has(prepared.value.modelId) || prepared.value.modelId !== selectedModelId
       ) {
@@ -441,6 +627,13 @@ export function createManagedExecutorBroker(
         preparedRuntimeHandle: prepared.value.preparedRuntimeHandle,
         ...(operationInput.tools.admitToolCall ? { toolCallAdmissions: true } : {}),
         ...(runtimeObservationWriter ? { runtimeObservations: true } : {}),
+        ...(canonicalRunId ? { canonicalRunId } : {}),
+        ...(operationInput.model.runEventSink &&
+            getManagedToolResultFence(operationInput.model.runEventSink)
+          ? {
+            resultFence: getManagedToolResultFence(operationInput.model.runEventSink),
+          }
+          : {}),
       });
       const agent: HostedChatRuntimeAgent = {
         async stream(streamInput) {
@@ -457,11 +650,12 @@ export function createManagedExecutorBroker(
         () => undefined,
       );
       const runtime = {
-        definition: description.value.definition,
+        definition,
         modelId: prepared.value.modelId,
         runtimeKind: prepared.value.runtimeKind,
         agent,
         settled,
+        signal: session.signal,
         runOwned: session.runOwned.bind(session),
         get accepted() {
           return session.accepted;
@@ -475,6 +669,7 @@ export function createManagedExecutorBroker(
         },
       } as ManagedExecutorRuntime;
       inheritHostedAgentPauseCapability(runtime, input);
+      inheritHostedToolApprovalCapability(runtime, input);
       return runtime;
     } catch (error) {
       gate?.revoke();
@@ -494,8 +689,137 @@ export function createManagedExecutorBroker(
     closed: pool.closed,
     settled: pool.settled,
     start,
+    prepareSource,
     shutdown: pool.shutdown.bind(pool),
   };
+}
+
+function snapshotHostedKnowledgeContext(
+  input: NonNullable<ManagedExecutorStartInput["trustedRuntime"]>,
+  installation: ExecutorRuntimeInstall,
+  execution: Extract<ExecutorRuntimeInstall["grant"]["execution"], { kind: "canonical" }>,
+): HostedKnowledgeExecutionContext | undefined {
+  const projectOwnedSource = installation.owner.scopeKind === "project";
+  const sourceProjectId = installation.owner.scopeKind === "project"
+    ? installation.owner.projectId
+    : execution.projectId;
+  const sameProject = sourceProjectId?.toLowerCase() === execution.projectId?.toLowerCase();
+  const hostedKnowledgeContext = typeof input.hostedKnowledgeAuthToken === "string" &&
+      input.hostedKnowledgeAuthToken
+    ? {
+      authToken: input.hostedKnowledgeAuthToken,
+      ...(typeof input.hostedKnowledgeApiUrl === "string" && input.hostedKnowledgeApiUrl
+        ? { apiUrl: input.hostedKnowledgeApiUrl }
+        : {}),
+      ...(sourceProjectId === null ? {} : { projectId: sourceProjectId }),
+      ...(sameProject && execution.projectSlug !== undefined
+        ? { projectSlug: execution.projectSlug }
+        : {}),
+      ...(!projectOwnedSource && execution.branchId !== undefined
+        ? { branch: execution.branchId }
+        : {}),
+      ...(installation.source.type === "release"
+        ? { productionMode: true, releaseId: installation.source.releaseId }
+        : {
+          productionMode: true,
+          releaseId: installation.source.releaseId,
+          environmentName: installation.source.environmentName,
+        }),
+    }
+    : undefined;
+  return hostedKnowledgeContext;
+}
+
+function assertExecutorInstallationAcknowledgement(value: unknown): void {
+  if (
+    !value || typeof value !== "object" || Array.isArray(value) ||
+    Object.keys(value).length !== 1 || (value as Record<string, unknown>).installed !== true
+  ) throw new Error("Managed executor installation acknowledgement is invalid");
+}
+
+function throwExecutorPreparationFailure(
+  prepared: Extract<ExecutorRuntimePrepareResult, { ok: false }>,
+): never {
+  if (isExecutorRuntimePreparationFailureCode(prepared.code)) {
+    throw new ExecutorRuntimePreparationError(prepared.code);
+  }
+  throw new ExecutorAgentError(prepared.code);
+}
+
+function assertManagedExecutorSessionInstallation(
+  installation: ExecutorRuntimeInstall,
+  request: HostedExecutorAllocationRequest,
+  prepare: ExecutorRuntimePrepareRequest,
+): void {
+  if (
+    !sameHostedExecutorOwner(installation.owner, request.owner) ||
+    verifyHostedRuntimeSourceBinding(request.source, installation.source) !==
+      undefined ||
+    prepare.agentId !== installation.grant.agentId
+  ) throw new TypeError("Managed executor installation does not match its session");
+}
+
+function assertExecutorObservationWriter(
+  installation: ExecutorRuntimeInstall,
+  runtimeObservationWriter: ReturnType<typeof getRuntimeObservationWriterScope>,
+): void {
+  if (runtimeObservationWriter) {
+    const execution = installation.grant.execution;
+    if (
+      execution.kind !== "canonical" ||
+      runtimeObservationWriter.runId !== execution.runId ||
+      runtimeObservationWriter.projectId !== execution.projectId?.toLowerCase()
+    ) {
+      throw new TypeError("Runtime observation writer does not match its execution grant");
+    }
+  }
+}
+
+function assertExecutorToolAdmission(
+  installation: ExecutorRuntimeInstall,
+  operationInput: ManagedExecutorOperationInput,
+): void {
+  // A trusted runtime runs its agent loop in the broker but still dispatches each
+  // tool call through the broker's tool gate, so the same admission applies.
+  if (
+    operationInput.tools.admitToolCall &&
+    (installation.grant.execution.kind !== "canonical" ||
+      installation.grant.execution.projectId === null)
+  ) {
+    throw new TypeError("Tool-call admissions require a project-bound canonical runtime");
+  }
+  if (operationInput.tools.admitToolCall) {
+    const owner = getToolCallAdmissionOwner(operationInput.tools.admitToolCall);
+    const execution = installation.grant.execution;
+    if (
+      !owner || execution.kind !== "canonical" || owner.runId !== execution.runId ||
+      owner.projectId.toLowerCase() !== execution.projectId?.toLowerCase()
+    ) {
+      throw new TypeError("Tool-call admission writer does not match its execution grant");
+    }
+  }
+}
+
+function assertExecutorSessionWorkBinder(
+  installation: ExecutorRuntimeInstall,
+  operationInput: ManagedExecutorOperationInput,
+  bindSessionOwnedWork: ManagedExecutorStartInput["bindSessionOwnedWork"],
+): void {
+  if (
+    installation.grant.execution.kind === "ephemeral" &&
+    operationInput.model.runEventSink !== undefined
+  ) {
+    throw new TypeError("Ephemeral executor model dispatch cannot receive a run event sink");
+  }
+  if (
+    installation.grant.execution.kind === "canonical" &&
+    typeof bindSessionOwnedWork !== "function"
+  ) {
+    throw new TypeError("Canonical executor persistence requires session-owned work binding");
+  }
+  if (bindSessionOwnedWork !== undefined && typeof bindSessionOwnedWork !== "function") {
+    throw new TypeError("Invalid executor session-owned work binder");
+  }
 }
 
 function snapshotTrustedRuntime(
@@ -504,6 +828,7 @@ function snapshotTrustedRuntime(
   operations: ManagedExecutorOperationInput,
 ): {
   projectInstallation: ExecutorProjectToolInstall;
+  callerToolNames: readonly string[];
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   hostedKnowledgeContext?: HostedKnowledgeExecutionContext;
 } {
@@ -528,11 +853,15 @@ function snapshotTrustedRuntime(
     context: {
       agentId: installation.grant.agentId,
       projectId: execution.projectId,
+      ...(execution.branchId === undefined ? {} : { branch: execution.branchId }),
       runId: execution.runId,
       ...(execution.userId === undefined ? {} : { userId: execution.userId }),
       ...(execution.projectSlug === undefined ? {} : { projectSlug: execution.projectSlug }),
     },
     allowedToolNames: input.projectToolNames,
+    ...(installation.agentEntrypoint === undefined
+      ? {}
+      : { agentEntrypoint: installation.agentEntrypoint }),
     maxCalls: operations.tools.maxCalls,
     maxConcurrent: operations.tools.maxConcurrent,
     limits: operations.tools.limits,
@@ -556,27 +885,20 @@ function snapshotTrustedRuntime(
   ) {
     throw new TypeError("Project tool authority exceeds the normalized invocation grant");
   }
-  const hostedKnowledgeContext = typeof input.hostedKnowledgeAuthToken === "string" &&
-      input.hostedKnowledgeAuthToken
-    ? {
-      authToken: input.hostedKnowledgeAuthToken,
-      ...(typeof input.hostedKnowledgeApiUrl === "string" && input.hostedKnowledgeApiUrl
-        ? { apiUrl: input.hostedKnowledgeApiUrl }
-        : {}),
-      ...(execution.projectId === null ? {} : { projectId: execution.projectId }),
-      ...(execution.projectSlug === undefined ? {} : { projectSlug: execution.projectSlug }),
-      ...(execution.branchId === undefined ? {} : { branch: execution.branchId }),
-      ...(installation.source.type === "release"
-        ? { productionMode: true, releaseId: installation.source.releaseId }
-        : {
-          productionMode: true,
-          releaseId: installation.source.releaseId,
-          environmentName: installation.source.environmentName,
-        }),
-    }
-    : undefined;
+  const callerToolNames = snapshotOwnDataRecords(input.callerToolNames ?? []);
+  if (
+    !Array.isArray(callerToolNames) || callerToolNames.length > limits.maxTotalTools ||
+    callerToolNames.some((name) =>
+      typeof name !== "string" || !operations.tools.catalog.has(name) ||
+      ![...operations.tools.sources.values()].some((capability) =>
+        capability.allowedToolNames.has(name)
+      )
+    )
+  ) throw new TypeError("Caller tools exceed admitted remote authority");
+  const hostedKnowledgeContext = snapshotHostedKnowledgeContext(input, installation, execution);
   return {
     projectInstallation,
+    callerToolNames: Object.freeze([...new Set(callerToolNames)]),
     sourceIntegrationPolicy: parseSourceIntegrationPolicyManifest(
       snapshotOwnDataRecords(input.sourceIntegrationPolicy),
     ),
@@ -584,7 +906,7 @@ function snapshotTrustedRuntime(
   };
 }
 
-function constrainInstalledOperationGrants(
+function constrainInstalledModelGrants(
   input: ManagedExecutorOperationInput,
   installation: ExecutorRuntimeInstall,
 ): void {
@@ -603,6 +925,36 @@ function constrainInstalledOperationGrants(
     installed.maxOutputTokens = policy.maxOutputTokens;
     installed.providerToolNames = policy.providerTools.map((tool) => tool.name);
   }
+}
+
+function collectInstalledHostToolAliases(
+  input: ManagedExecutorOperationInput,
+  installation: ExecutorRuntimeInstall,
+): NonNullable<ExecutorRuntimeInstall["hostToolAliases"]> {
+  const hostToolAliases: NonNullable<ExecutorRuntimeInstall["hostToolAliases"]> = [];
+  for (const sourceId of installation.grant.hostToolFacadeIds) {
+    for (const toolName of input.tools.sources.get(sourceId)?.allowedToolNames ?? []) {
+      const metadata = input.tools.catalog.get(toolName);
+      if (
+        metadata?.ownerAgentId === installation.grant.agentId && metadata.shortName !== undefined
+      ) {
+        hostToolAliases.push({
+          sourceId,
+          toolName,
+          ownerAgentId: metadata.ownerAgentId,
+          shortName: metadata.shortName,
+        });
+      }
+    }
+  }
+  return hostToolAliases;
+}
+
+function constrainInstalledOperationGrants(
+  input: ManagedExecutorOperationInput,
+  installation: ExecutorRuntimeInstall,
+): void {
+  constrainInstalledModelGrants(input, installation);
   const allowedTools = installedToolNames(installation, input.tools.catalog);
   const allowedSources = new Set([
     ...installation.grant.hostToolFacadeIds,
@@ -632,22 +984,7 @@ function constrainInstalledOperationGrants(
     ).map((toolName) => ({ sourceId, toolName }));
   });
   // Source listings describe callable tools; only trusted ingress supplies ownership.
-  const hostToolAliases: NonNullable<ExecutorRuntimeInstall["hostToolAliases"]> = [];
-  for (const sourceId of installation.grant.hostToolFacadeIds) {
-    for (const toolName of input.tools.sources.get(sourceId)?.allowedToolNames ?? []) {
-      const metadata = input.tools.catalog.get(toolName);
-      if (
-        metadata?.ownerAgentId === installation.grant.agentId && metadata.shortName !== undefined
-      ) {
-        hostToolAliases.push({
-          sourceId,
-          toolName,
-          ownerAgentId: metadata.ownerAgentId,
-          shortName: metadata.shortName,
-        });
-      }
-    }
-  }
+  const hostToolAliases = collectInstalledHostToolAliases(input, installation);
   if (hostToolAliases.length) installation.hostToolAliases = hostToolAliases;
   else delete installation.hostToolAliases;
 }
@@ -722,6 +1059,12 @@ function buildBrokerOperations(
     projectId: execution.projectId,
     branchId: execution.branchId,
     ...input.state,
+    projectSteeringSource: installation.owner.scopeKind === "project"
+      ? { projectId: installation.owner.projectId, releaseId: installation.source.releaseId }
+      : {
+        projectId: execution.projectId,
+        ...(execution.branchId === undefined ? {} : { branchId: execution.branchId }),
+      },
     allowedToolNames: [
       ...installation.grant.allowedToolNames,
       ...(installation.grant.models.find((model) => model.id === selectedModelId)
@@ -737,6 +1080,52 @@ function buildBrokerOperations(
     }
   }
   return combined;
+}
+
+function snapshotOperationPersistence(
+  input: ManagedExecutorStartInput,
+): ManagedExecutorOperationInput["persistence"] {
+  return {
+    ...(input.persistence.initialToolExposureCheckpoint
+      ? {
+        initialToolExposureCheckpoint: structuredClone(
+          input.persistence.initialToolExposureCheckpoint,
+        ),
+      }
+      : {}),
+    ...(input.persistence.initialProviderReplayCheckpoints
+      ? {
+        initialProviderReplayCheckpoints: structuredClone(
+          input.persistence.initialProviderReplayCheckpoints,
+        ),
+      }
+      : {}),
+    ...(input.persistence.publishParentRunEvents
+      ? { publishParentRunEvents: input.persistence.publishParentRunEvents }
+      : {}),
+    ...(input.persistence.persistToolExposureCheckpoint
+      ? { persistToolExposureCheckpoint: input.persistence.persistToolExposureCheckpoint }
+      : {}),
+    ...(input.persistence.persistProviderReplayCheckpoint
+      ? { persistProviderReplayCheckpoint: input.persistence.persistProviderReplayCheckpoint }
+      : {}),
+  };
+}
+
+function snapshotOperationState(
+  input: ManagedExecutorStartInput,
+): ManagedExecutorOperationInput["state"] {
+  return {
+    ...(input.state.prepareProjectSteering
+      ? { prepareProjectSteering: input.state.prepareProjectSteering }
+      : {}),
+    ...(input.state.refreshProjectSteering
+      ? { refreshProjectSteering: input.state.refreshProjectSteering }
+      : {}),
+    ...(input.state.latestConversationUserText
+      ? { latestConversationUserText: input.state.latestConversationUserText }
+      : {}),
+  };
 }
 
 function snapshotOperationInput(input: ManagedExecutorStartInput): ManagedExecutorOperationInput {
@@ -771,13 +1160,14 @@ function snapshotOperationInput(input: ManagedExecutorStartInput): ManagedExecut
         }),
       ),
       allowedToolNames: new Set(capability.allowedToolNames),
+      ...(capability.toolApproval === true ? { toolApproval: true as const } : {}),
       retired: capability.retired,
-      context: Object.freeze({
+      context: Object.freeze(inheritTerminalRunControl(context, {
         ...context,
         ...(context.publishDataEvent
           ? { publishDataEvent: context.publishDataEvent.bind(context) }
           : {}),
-      }),
+      })),
     });
   }
   return {
@@ -802,42 +1192,8 @@ function snapshotOperationInput(input: ManagedExecutorStartInput): ManagedExecut
       limits: executorToolLimits(input.tools.limits),
       ...(input.tools.admitToolCall ? { admitToolCall: input.tools.admitToolCall } : {}),
     },
-    persistence: {
-      ...(input.persistence.initialToolExposureCheckpoint
-        ? {
-          initialToolExposureCheckpoint: structuredClone(
-            input.persistence.initialToolExposureCheckpoint,
-          ),
-        }
-        : {}),
-      ...(input.persistence.initialProviderReplayCheckpoints
-        ? {
-          initialProviderReplayCheckpoints: structuredClone(
-            input.persistence.initialProviderReplayCheckpoints,
-          ),
-        }
-        : {}),
-      ...(input.persistence.publishParentRunEvents
-        ? { publishParentRunEvents: input.persistence.publishParentRunEvents }
-        : {}),
-      ...(input.persistence.persistToolExposureCheckpoint
-        ? { persistToolExposureCheckpoint: input.persistence.persistToolExposureCheckpoint }
-        : {}),
-      ...(input.persistence.persistProviderReplayCheckpoint
-        ? { persistProviderReplayCheckpoint: input.persistence.persistProviderReplayCheckpoint }
-        : {}),
-    },
-    state: {
-      ...(input.state.prepareProjectSteering
-        ? { prepareProjectSteering: input.state.prepareProjectSteering }
-        : {}),
-      ...(input.state.refreshProjectSteering
-        ? { refreshProjectSteering: input.state.refreshProjectSteering }
-        : {}),
-      ...(input.state.latestConversationUserText
-        ? { latestConversationUserText: input.state.latestConversationUserText }
-        : {}),
-    },
+    persistence: snapshotOperationPersistence(input),
+    state: snapshotOperationState(input),
   };
 }
 

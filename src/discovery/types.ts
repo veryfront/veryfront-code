@@ -32,6 +32,8 @@ export interface FileDiscoveryContext {
   baseDir?: string;
   /** Explicit host-owned capability for trusted local/dedicated runtimes only. */
   allowHostProjectCodeExecution?: boolean;
+  /** Host ownership fence checked immediately before project module evaluation. */
+  assertCurrent?: () => Promise<void>;
   /**
    * Overrides compiled-binary detection for the discovery bundler; defaults to
    * `isDenoCompiled`. A compiled binary's npm package set is frozen at build
@@ -50,6 +52,8 @@ export interface DiscoveryConfig {
   cacheNamespace?: string;
   toolDirs?: string[];
   agentDirs?: string[];
+  /** Select one exact agent file instead of scanning agent directories. */
+  agentEntrypoint?: { path: string };
   skillDirs?: string[];
   resourceDirs?: string[];
   promptDirs?: string[];
@@ -62,6 +66,8 @@ export interface DiscoveryConfig {
   fsAdapter?: FileSystemAdapter;
   /** Explicit host-owned capability required before executable modules are imported. */
   allowHostProjectCodeExecution?: boolean;
+  /** Host ownership fence checked immediately before project module evaluation. */
+  assertCurrent?: () => Promise<void>;
 }
 
 /**
@@ -79,6 +85,8 @@ export interface DiscoveryResult {
   webhooks: Map<string, WebhookDefinition>;
   evals: Map<string, EvalDefinition>;
   errors: Array<{ file: string; error: Error }>;
+  /** Diagnostics from the exact agent source and capabilities discovered within that source. */
+  agentEntrypointErrors?: Array<{ file: string; error: Error }>;
 }
 
 /**

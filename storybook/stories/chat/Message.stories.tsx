@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { Message, useMessageParts } from "veryfront/chat";
+import { type ChatMessage, Message, useMessageParts } from "veryfront/chat";
 import {
   DocsCode,
   DocsComposition,
@@ -41,6 +41,13 @@ function MessageDocsPage() {
         description="`<Message message={msg} />` renders the full turn: header, content, reasoning, tools, and actions. No composition required."
       >
         <DocsExampleAuto of={RenderPair} />
+      </DocsSection>
+
+      <DocsSection
+        title="Combined tool calls"
+        description="Consecutive tool calls fold into one row: what's running and how many have landed, then a sentence of what was done. It opens to each call."
+      >
+        <DocsExampleAuto of={CombinedToolCalls} />
       </DocsSection>
 
       <DocsSection
@@ -152,6 +159,60 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
+const bookAnswer = {
+  id: "assistant-book-answer",
+  role: "assistant",
+  metadata: {},
+  parts: [
+    {
+      type: "dynamic-tool",
+      toolCallId: "tool-search-1",
+      toolName: "veryfront__search_knowledge",
+      state: "output-available",
+      input: { query: "Bildad lay offer Ishmael" },
+      output: { data: [{ path: "knowledge/source-c2b8937d.md" }], total_matches: 1 },
+    },
+    {
+      type: "dynamic-tool",
+      toolCallId: "tool-read-1",
+      toolName: "veryfront__get_file",
+      state: "output-available",
+      input: { path: "knowledge/source-c2b8937d.md", page_from: 86, page_to: 87 },
+      output: { content: "…" },
+    },
+    {
+      type: "dynamic-tool",
+      toolCallId: "tool-search-2",
+      toolName: "veryfront__search_knowledge",
+      state: "output-available",
+      input: { query: "seven hundred and seventy-seventh lay" },
+      output: { data: [{ path: "knowledge/source-c2b8937d.md" }], total_matches: 1 },
+    },
+    {
+      type: "text",
+      text:
+        'Bildad offers Ishmael "the seven hundred and seventy-seventh lay" (p. 87), and Peleg protests that it is far too little.',
+    },
+  ],
+} as ChatMessage;
+
+export const CombinedToolCalls: Story = {
+  tags: ["!dev"],
+  parameters: {
+    docs: {
+      source: {
+        code: `// Consecutive tool calls fold into one row that opens to each call.
+<Message message={assistantMessage} />`,
+      },
+    },
+  },
+  render: () => (
+    <StoryFrame maxWidth="720px">
+      <Message message={bookAnswer} />
+    </StoryFrame>
+  ),
+};
+
 export const RenderPair: Story = {
   tags: ["!dev"],
   parameters: {
@@ -194,7 +255,7 @@ export const CompoundAssistant: Story = {
         : <Message.Part part={part} />}          // default for text / reasoning
   </Message.Content>
   <Message.Sources />
-  <div className="mt-1.5 flex items-center gap-0.5">
+  <div className="mt-1 flex h-6 items-center gap-0.5">
     <Message.Actions />
     <Message.Tokens />
   </div>
@@ -217,7 +278,7 @@ export const CompoundAssistant: Story = {
               : <Message.Part part={part} />}
         </Message.Content>
         <Message.Sources />
-        <div className="mt-1.5 flex items-center gap-0.5">
+        <div className="mt-1 flex h-6 items-center gap-0.5">
           <Message.Actions />
           <Message.Tokens />
         </div>

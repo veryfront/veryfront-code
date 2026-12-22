@@ -105,16 +105,27 @@
  */
 
 export type {
+  AgentRunEmbeddingCallContextEvent,
   AgentRunEvent,
   AgentRunEventSink,
   AgentRunModelCallContextEvent,
   ModelCallMessage,
+  ModelCallRequestProviderOptions,
+  ModelCallRequestProviderOptionValue,
   ModelCallTool,
 } from "../runtime/model-call-context.ts";
 
 export { runWithRunEventSink } from "../runtime/run-event-sink-context.ts";
 
 export type { ToolResultContextLimits } from "./runtime/tool-result-context.ts";
+
+export type {
+  ActsForPeopleDeclaration,
+  ActsForPeopleReadCapability,
+  ActsForPeopleSensitiveCapability,
+  ActsForPeopleWriteCapability,
+  ActsForPersonCapability,
+} from "../tool/acts-for-person.ts";
 
 export type {
   Agent,
@@ -125,6 +136,8 @@ export type {
   AgentMcpHttpTransport,
   AgentMcpServerAuth,
   AgentMcpServerConfig,
+  AgentMcpToolApproval,
+  AgentMcpToolApprovalPolicy,
   AgentMcpToolPolicy,
   AgentOutputSchema,
   AgentResponse,
@@ -991,6 +1004,44 @@ export {
   type PersistConversationUserMessageFailure,
   persistLatestConversationUserMessage,
 } from "./conversation/bootstrap.ts";
+export type {
+  ConversationBranchSelection,
+  ConversationCallOptions,
+  ConversationClientOptions,
+  ConversationDetails,
+  ConversationMessage,
+  ConversationMessagePage,
+  ConversationMessagePart,
+  ConversationMessageRole,
+  ConversationMessageSenderType,
+  ConversationMessageStatus,
+  ConversationMetadata,
+  ConversationPage,
+  ConversationPageInfo,
+  ConversationPageOf,
+  ConversationParticipant,
+  ConversationParticipantPage,
+  ConversationParticipantRole,
+  ConversationParticipantSummary,
+  ConversationParticipantType,
+  ConversationReadState,
+  ConversationSortBy,
+  ConversationSortOrder,
+  ConversationsProblem,
+  ConversationStatus,
+  ConversationType,
+  CreateConversationInitialMessageInput,
+  CreateConversationInput,
+  CreateConversationMessageBranchInput,
+  CreateConversationMessageInput,
+  CreateConversationParticipantInput,
+  ListConversationMessageBranchesParams,
+  ListConversationMessagesParams,
+  ListConversationsParams,
+  UpdateConversationInput,
+  UpdateConversationMessageInput,
+  UpdateConversationReadStateInput,
+} from "#veryfront/conversations/index.ts";
 export {
   buildHostedDurableChildInvokeFailureResult,
   type BuildHostedDurableChildInvokeFailureResultInput,
@@ -1189,6 +1240,7 @@ export {
 export {
   DEFAULT_HOSTED_CHILD_AGENT_ID,
   type HostedChildForkRuntimeConfig,
+  type HostedChildForkToolCallInput,
   type HostedChildForkToolInput,
   hostedChildForkToolInputSchema,
   resolveHostedChildForkRuntimeConfig,
@@ -1216,6 +1268,7 @@ export {
   type DefaultHostedInvokeAgentProjectRefresh,
   type DefaultHostedInvokeAgentProjectRefresh as DefaultAgentServiceInvokeAgentProjectRefresh,
   defaultHostedInvokeAgentSelectionSchema,
+  type DefaultHostedInvokeAgentToolCallInput,
   type DefaultHostedInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolOptions as DefaultAgentServiceInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolResult,
@@ -1907,3 +1960,10 @@ export {
   isHostedServiceAuthError,
   isHostedServiceAuthError as isAgentServiceAuthError,
 } from "./service/auth.ts";
+
+export {
+  type HostedChildTaskInputResolver,
+  withHostedChildTaskInputResolver,
+} from "./hosted/accepted-child-input-scope.ts";
+
+export { getVerifiedHostedTaskInput } from "./hosted/task-input.ts";

@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import { VeryfrontError } from "#veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
@@ -7,15 +8,23 @@ import type { AgentConfig, AgentSystem, Message, ToolResultPart } from "../types
 import type { AgentRuntimeStepState, RuntimeStepToolLoader } from "./agent-runtime-step.ts";
 import {
   prepareAgentRuntimeStep,
+  resolveStepToolChoice,
+  startsUserTurn,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
+import { markRuntimeGeneratedUserMessage } from "./runtime-message-origin.ts";
 import {
   markTrustedPlatformPolicyToolDefinition,
   markTrustedPlatformPolicyToolResultPart,
 } from "./skill-policy-enforcement.ts";
-import { createToolExposureState } from "./tool-exposure.ts";
+import { createToolExposureState, searchToolExposure } from "./tool-exposure.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import {
+  isWorkflowToolStepContext,
+  markWorkflowToolStepContext,
+} from "#veryfront/tool/workflow-step-context.ts";
 import { flattenSystemInstructions } from "./tool-inventory.ts";
+import { createAgentKnowledgeSource, createAgentKnowledgeTool } from "./knowledge-tools.ts";
 
 function systemText(system: AgentSystem): string {
   return typeof system === "string" ? system : flattenSystemInstructions(system);
@@ -53,6 +62,221 @@ function remoteToolSource(id: string): RemoteToolSource {
 }
 
 describe("agent/runtime-step", () => {
+  function bootstrapStepInput(
+    bootstrapTools: string[],
+    overrides: Partial<Parameters<typeof prepareAgentRuntimeStep>[0]> = {},
+  ): Parameters<typeof prepareAgentRuntimeStep>[0] {
+    return {
+      agentId: "agent_1",
+      activeSkillToolAvailability: undefined,
+      allowedRemoteToolNames: undefined,
+      config: {
+        model: "auto",
+        system: "Base",
+        tools: true,
+        skills: false,
+        toolLoading: "deferred",
+        bootstrapTools,
+      } as AgentConfig,
+      forwardedRemoteToolDefinitions: undefined,
+      getAvailableTools: async () => [toolDefinition("read_state"), toolDefinition("write_state")],
+      supportsToolCalling: true,
+      messages: [],
+      mode: "generate",
+      remoteToolSources: undefined,
+      resolveRuntimeState: async () => ({ systemPrompt: "Base" }),
+      runtimeContext: undefined,
+      step: 0,
+      systemPrompt: "Base",
+      toolContextBase: undefined,
+      ...overrides,
+    };
+  }
+
+  it("exposes authored bootstrap tools immediately and keeps the rest deferred", async () => {
+    const prepared = await prepareAgentRuntimeStep(bootstrapStepInput(["read_state"]));
+    assertEquals(prepared.tools.map((tool) => tool.name).sort(), [
+      "read_state",
+      "veryfront__tool_search",
+    ]);
+    assertEquals(prepared.toolExposurePlan.deferred.map((tool) => tool.name), ["write_state"]);
+  });
+
+  it("optional startup schemas intersect the final step catalog and preserve mandatory readers", async () => {
+    for (const writable of [false, true]) {
+      const input = bootstrapStepInput(["read_state"]);
+      const prepared = await prepareAgentRuntimeStep({
+        ...input,
+        config: {
+          ...input.config,
+          optionalBootstrapTools: ["write_state", "missing_tool", "write_state"],
+        },
+        getAvailableTools: async () =>
+          writable
+            ? [toolDefinition("read_state"), toolDefinition("write_state"), toolDefinition("other")]
+            : [toolDefinition("read_state"), toolDefinition("other")],
+      });
+      assertEquals(
+        prepared.tools.map((tool) => tool.name).sort(),
+        writable
+          ? ["read_state", "veryfront__tool_search", "write_state"]
+          : ["read_state", "veryfront__tool_search"],
+      );
+      assertEquals(
+        prepared.toolExposurePlan.authorized.some((tool) => tool.name === "missing_tool"),
+        false,
+      );
+      assertEquals(prepared.configuredBootstrapToolNames, ["read_state"]);
+    }
+  });
+
+  it("optional hints preserve mandatory schemas when no optional capacity remains", async () => {
+    const input = bootstrapStepInput(["read_state", "write_state"]);
+    const prepared = await prepareAgentRuntimeStep({
+      ...input,
+      reservedToolSlots: 126,
+      config: { ...input.config, model: "openai/gpt-4.1", optionalBootstrapTools: ["missing"] },
+    });
+    assertEquals(prepared.tools.map((tool) => tool.name).sort(), ["read_state", "write_state"]);
+  });
+
+  it("optional startup schemas leave capacity for a discovered tool", async () => {
+    const state = createToolExposureState();
+    const input = bootstrapStepInput(["read_state"]);
+    const prepared = await prepareAgentRuntimeStep({
+      ...input,
+      reservedToolSlots: 125,
+      toolExposureState: state,
+      config: { ...input.config, model: "openai/gpt-4.1", optionalBootstrapTools: ["write_state"] },
+      getAvailableTools: async () => [
+        toolDefinition("read_state"),
+        toolDefinition("write_state"),
+        toolDefinition("other"),
+      ],
+    });
+    assertEquals(prepared.tools.map((tool) => tool.name).sort(), [
+      "read_state",
+      "veryfront__tool_search",
+    ]);
+    assertEquals(prepared.toolExposurePlan.maxLoadedTools, 2);
+    const discovered = searchToolExposure({
+      query: "write_state",
+      authorized: prepared.toolExposurePlan.authorized,
+      state,
+      maxLoadedTools: prepared.toolExposurePlan.maxLoadedTools,
+    });
+    assertEquals(discovered.loadedCount > 0, true);
+    assertEquals(state.loadedToolNames.has("write_state"), true);
+  });
+
+  it("optional hints do not load a catalog for a model without tool calling", async () => {
+    const input = bootstrapStepInput([]);
+    let catalogLoads = 0;
+    const prepared = await prepareAgentRuntimeStep({
+      ...input,
+      supportsToolCalling: false,
+      config: { ...input.config, optionalBootstrapTools: ["write_state"] },
+      getAvailableTools: async () => {
+        catalogLoads++;
+        throw new Error("Required MCP server unavailable");
+      },
+    });
+    assertEquals(catalogLoads, 0);
+    assertEquals(prepared.tools, []);
+    assertEquals(prepared.toolExposurePlan.authorized, []);
+  });
+
+  it("required bootstrap validation still loads the catalog without model tool calling", async () => {
+    const input = bootstrapStepInput(["read_state"]);
+    let catalogLoads = 0;
+    const prepared = await prepareAgentRuntimeStep({
+      ...input,
+      supportsToolCalling: false,
+      config: { ...input.config, optionalBootstrapTools: ["write_state"] },
+      getAvailableTools: async () => {
+        catalogLoads++;
+        return [toolDefinition("read_state"), toolDefinition("write_state")];
+      },
+    });
+    assertEquals(catalogLoads, 1);
+    assertEquals(prepared.tools, []);
+    assertEquals(prepared.configuredBootstrapToolNames, ["read_state"]);
+  });
+
+  it("reports host-merged startup tools for provider capping to retain", async () => {
+    const input = bootstrapStepInput([]);
+    const prepared = await prepareAgentRuntimeStep({
+      ...input,
+      config: {
+        ...input.config,
+        bootstrapTools: undefined,
+        __vfRetainedBootstrapToolNames: ["write_state"],
+      } as AgentConfig,
+    });
+    assertEquals(prepared.configuredBootstrapToolNames, ["write_state"]);
+  });
+
+  it("rejects authored bootstrap tools outside the authorized catalog", async () => {
+    const error = await assertRejects(
+      () => prepareAgentRuntimeStep(bootstrapStepInput(["delete_state"])),
+      VeryfrontError,
+      "outside the authorized executable catalog",
+    );
+    assertEquals((error as VeryfrontError).slug, "config-invalid");
+  });
+
+  for (const mode of ["generate", "stream"] as const) {
+    for (const narrowedBy of ["skill", "exclusion"] as const) {
+      it(`keeps ${mode} bootstrap validation separate from ${narrowedBy} restrictions`, async () => {
+        const bootstrapName = "execute_skill_script";
+        const prepared = await prepareAgentRuntimeStep(bootstrapStepInput([bootstrapName], {
+          activeSkillToolAvailability: narrowedBy === "skill"
+            ? { hasActiveSkill: true, scripts: [] }
+            : undefined,
+          excludedToolNames: narrowedBy === "exclusion" ? new Set([bootstrapName]) : undefined,
+          getAvailableTools: async () => [
+            toolDefinition(bootstrapName),
+            toolDefinition("read_state"),
+          ],
+          mode,
+          step: 1,
+        }));
+        assertEquals(prepared.toolExposurePlan.authorized.map((tool) => tool.name), ["read_state"]);
+        assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
+      });
+    }
+  }
+
+  it("accepts an authorized provider-native startup tool", async () => {
+    const prepared = await prepareAgentRuntimeStep(bootstrapStepInput(["web_search"], {
+      config: {
+        model: "anthropic/claude-opus-4-6",
+        system: "Base",
+        tools: true,
+        toolLoading: "deferred",
+        bootstrapTools: ["web_search"],
+      } as AgentConfig,
+      getAvailableTools: async () => [],
+      providerToolNames: ["web_search"],
+    }));
+    assertEquals(prepared.tools.map((tool) => tool.name), ["web_search"]);
+  });
+  it("validates native bootstrap authorization separately from current-step filtering", async () => {
+    const prepared = await prepareAgentRuntimeStep(bootstrapStepInput(["web_search"], {
+      config: {
+        model: "anthropic/claude-opus-4-6",
+        system: "Base",
+        tools: true,
+        toolLoading: "deferred",
+        bootstrapTools: ["web_search"],
+      } as AgentConfig,
+      getAvailableTools: async () => [],
+      providerToolNames: [],
+      authorizedProviderToolNames: ["web_search"],
+      step: 1,
+    }));
+    assertEquals(prepared.tools.some((tool) => tool.name === "web_search"), false);
+  });
   it("passes the configured provider alias to runtime-state cloning", async () => {
     let providerOptionKey: unknown;
     await prepareAgentRuntimeStep({
@@ -108,6 +332,42 @@ describe("agent/runtime-step", () => {
     assertEquals(providerOptionKey, "AWS-Anthropic");
   });
 
+  it("caps loaded schemas by the authenticated wire surface's tool limit", async () => {
+    const names = Array.from({ length: 130 }, (_, index) => `tool_${index}`);
+    const prepare = (wireSurface?: "openai") =>
+      prepareAgentRuntimeStep({
+        agentId: "agent_1",
+        activeSkillToolAvailability: undefined,
+        allowedRemoteToolNames: undefined,
+        config: {
+          model: "veryfront-cloud/google/local-model",
+          system: "Base",
+          toolLoading: "deferred",
+        } as unknown as AgentConfig,
+        effectiveModel: "veryfront-cloud/google/local-model",
+        ...(wireSurface ? { wireSurface } : {}),
+        forwardedRemoteToolDefinitions: undefined,
+        getAvailableTools: async () => names.map(toolDefinition),
+        supportsToolCalling: true,
+        messages: [],
+        mode: "generate",
+        remoteToolSources: undefined,
+        resolveRuntimeState: async () => ({ systemPrompt: "Base" }),
+        runtimeContext: undefined,
+        step: 1,
+        systemPrompt: "Base",
+        toolContextBase: undefined,
+        toolExposureState: createToolExposureState(names),
+      });
+
+    const publisherOnly = await prepare();
+    assertEquals(publisherOnly.tools.length, 130);
+    const openaiWire = await prepare("openai");
+    assertEquals(openaiWire.tools.length <= 128, true);
+    assertEquals(openaiWire.tools.some((tool) => tool.name === "veryfront__tool_search"), true);
+    assertEquals(openaiWire.toolExposurePlan.deferred.length > 0, true);
+  });
+
   it("exposes only bootstrap and loaded schemas in deferred mode", async () => {
     const state = createToolExposureState(["get_release"]);
     const prepared = await prepareAgentRuntimeStep({
@@ -143,7 +403,7 @@ describe("agent/runtime-step", () => {
 
     assertEquals(
       prepared.tools.map((tool) => tool.name),
-      ["get_release", "load_skill", "tool_search"],
+      ["get_release", "load_skill", "veryfront__tool_search"],
     );
     assertEquals(
       prepared.toolExposurePlan.deferred.map((tool) => tool.name),
@@ -184,7 +444,7 @@ describe("agent/runtime-step", () => {
       toolExposureState: createToolExposureState(),
     });
 
-    assertEquals(prepared.tools.map((tool) => tool.name), ["load_skill", "tool_search"]);
+    assertEquals(prepared.tools.map((tool) => tool.name), ["load_skill", "veryfront__tool_search"]);
     assertEquals(
       prepared.toolExposurePlan.deferred.map((tool) => tool.name),
       ["veryfront__load_skill"],
@@ -219,7 +479,7 @@ describe("agent/runtime-step", () => {
       toolExposureState: createToolExposureState(),
     });
 
-    assertEquals(prepared.tools.map((tool) => tool.name), ["tool_search"]);
+    assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
   });
 
   it("bootstraps the host-selected loader instead of the provenance default", async () => {
@@ -257,14 +517,164 @@ describe("agent/runtime-step", () => {
       toolExposureState: createToolExposureState(),
     });
 
-    assertEquals(prepared.tools.map((tool) => tool.name), ["load_skill", "tool_search"]);
+    assertEquals(prepared.tools.map((tool) => tool.name), ["load_skill", "veryfront__tool_search"]);
     assertEquals(
       prepared.toolExposurePlan.deferred.map((tool) => tool.name),
       ["veryfront__load_skill"],
     );
   });
 
-  it("keeps provider-native tools authorized but deferred until tool_search loads them", async () => {
+  describe("direct-run knowledge search in deferred mode", () => {
+    const knowledgeConfig = { knowledge: "knowledge/**" } as AgentConfig;
+
+    function knowledgeStepInput(
+      config: Record<string, unknown>,
+      overrides: Partial<Parameters<typeof prepareAgentRuntimeStep>[0]> = {},
+    ): Parameters<typeof prepareAgentRuntimeStep>[0] {
+      return {
+        agentId: "agent_1",
+        activeSkillToolAvailability: undefined,
+        allowedRemoteToolNames: undefined,
+        config: {
+          model: "auto",
+          system: "Base",
+          toolLoading: "deferred",
+          ...config,
+        } as unknown as AgentConfig,
+        forwardedRemoteToolDefinitions: undefined,
+        getAvailableTools: async () => [
+          toolDefinition("create_file"),
+          toolDefinition("load_skill"),
+          toolDefinition("veryfront__search_knowledge"),
+        ],
+        supportsToolCalling: true,
+        messages: [],
+        mode: "generate",
+        remoteToolSources: undefined,
+        resolveRuntimeState: async () => ({ systemPrompt: "Base" }),
+        runtimeContext: undefined,
+        step: 1,
+        systemPrompt: "Base",
+        toolContextBase: undefined,
+        toolExposureState: createToolExposureState(),
+        ...overrides,
+      };
+    }
+
+    function trustedLoader() {
+      return markTrustedHostToolProvenance({ id: "load_skill", description: "Loader" });
+    }
+
+    it("shows the agent's own knowledge tool on the first step", async () => {
+      const prepared = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools: {
+          load_skill: trustedLoader(),
+          veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+        },
+      }));
+
+      assertEquals(
+        prepared.tools.map((tool) => tool.name),
+        ["load_skill", "veryfront__search_knowledge", "veryfront__tool_search"],
+      );
+      assertEquals(prepared.toolExposurePlan.deferred.map((tool) => tool.name), ["create_file"]);
+    });
+
+    it("shows knowledge search from the framework knowledge source behind tools: true", async () => {
+      const source = createAgentKnowledgeSource({ ...knowledgeConfig, tools: true });
+      if (source === undefined) throw new Error("expected a knowledge source");
+      const prepared = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools: true, skills: false },
+        { remoteToolSources: [source] },
+      ));
+
+      assertEquals(
+        prepared.tools.map((tool) => tool.name),
+        ["veryfront__search_knowledge", "veryfront__tool_search"],
+      );
+      assertEquals(
+        prepared.toolExposurePlan.deferred.map((tool) => tool.name),
+        ["create_file", "load_skill"],
+      );
+    });
+
+    it("keeps a project tool or source with the knowledge name behind tool search", async () => {
+      const projectTool = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools: {
+          load_skill: trustedLoader(),
+          veryfront__search_knowledge: {
+            id: "veryfront__search_knowledge",
+            description: "Project tool",
+          },
+        },
+      }));
+      const projectSource = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools: true, skills: false },
+        { remoteToolSources: [remoteToolSource("framework-knowledge")] },
+      ));
+
+      for (const prepared of [projectTool, projectSource]) {
+        assertEquals(
+          prepared.tools.some((tool) => tool.name === "veryfront__search_knowledge"),
+          false,
+        );
+        assertEquals(
+          prepared.toolExposurePlan.deferred.some((tool) =>
+            tool.name === "veryfront__search_knowledge"
+          ),
+          true,
+        );
+      }
+    });
+
+    it("does not show knowledge search the step excludes, and keeps host-supplied names", async () => {
+      const tools = {
+        load_skill: trustedLoader(),
+        veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+      };
+      const excluded = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools },
+        { excludedToolNames: new Set(["veryfront__search_knowledge"]) },
+      ));
+      const hostSelected = await prepareAgentRuntimeStep(knowledgeStepInput({
+        tools,
+        __vfToolBootstrapNames: ["load_skill"],
+      }));
+
+      assertEquals(excluded.tools.map((tool) => tool.name), [
+        "load_skill",
+        "veryfront__tool_search",
+      ]);
+      assertEquals(
+        hostSelected.tools.map((tool) => tool.name),
+        ["load_skill", "veryfront__tool_search"],
+      );
+    });
+    it("requires the knowledge search on a user turn when the host supplies the names", async () => {
+      const tools = {
+        load_skill: trustedLoader(),
+        veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+      };
+      const userTurn = [{
+        id: "m1",
+        role: "user",
+        parts: [{ type: "text", text: "Q" }],
+      }] as Message[];
+      const hosted = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill", "veryfront__search_knowledge"] },
+        { messages: userTurn },
+      ));
+      const hostedHidden = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill"] },
+        { messages: userTurn },
+      ));
+
+      assertEquals(hosted.requiredToolName, "veryfront__search_knowledge");
+      assertEquals(hostedHidden.requiredToolName, undefined);
+    });
+  });
+
+  it("keeps provider-native tools authorized but deferred until veryfront__tool_search loads them", async () => {
     const state = createToolExposureState();
     const prepared = await prepareAgentRuntimeStep({
       agentId: "agent_1",
@@ -280,7 +690,7 @@ describe("agent/runtime-step", () => {
       remoteToolSources: undefined,
       resolveRuntimeState: async () => ({
         systemPrompt:
-          'Base\n\nCurrent run tool inventory:\n\n- tool_search\n\nOnly treat the tools listed above as actually available in this run.\nIf the list is "- none", say plainly that no tools are available.\nDo NOT infer tool availability from examples, skills, or the base prompt.\nWhen tool_search is listed, additional authorized tools may be deferred. You MUST call tool_search before declaring a requested or required tool unavailable. Query with one exact tool name when known, or one short capability phrase; do not combine alternatives in one query. A loaded match becomes callable on the next model step.',
+          'Base\n\nCurrent run tool inventory:\n\n- veryfront__tool_search\n\nOnly treat the tools listed above as actually available in this run.\nIf the list is "- none", say plainly that no tools are available.\nDo NOT infer tool availability from examples, skills, or the base prompt.\nAdditional authorized tools may be deferred.',
       }),
       runtimeContext: undefined,
       step: 0,
@@ -290,7 +700,23 @@ describe("agent/runtime-step", () => {
     });
 
     assertEquals(systemText(prepared.systemPrompt).includes("- web_search"), true);
-    assertEquals(prepared.tools.map((tool) => tool.name), ["tool_search"]);
+    // The resolved prompt above carries the footer older runtimes wrote. It must
+    // still be replaced, not kept beside a second inventory.
+    assertEquals(
+      systemText(prepared.systemPrompt).split("Current run tool inventory:").length - 1,
+      1,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes("Additional authorized tools may be deferred."),
+      false,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes(
+        "can be loaded by name with veryfront__tool_search before you call it.",
+      ),
+      true,
+    );
+    assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
     assertEquals(
       prepared.toolExposurePlan.authorized.map((tool) => tool.name),
       ["create_release", "web_search"],
@@ -320,7 +746,7 @@ describe("agent/runtime-step", () => {
       toolContextBase: undefined,
       toolExposureState: state,
     });
-    assertEquals(loaded.tools.map((tool) => tool.name), ["tool_search", "web_search"]);
+    assertEquals(loaded.tools.map((tool) => tool.name), ["veryfront__tool_search", "web_search"]);
   });
 
   it("preserves a typed empty integration catalog without adding a warning", async () => {
@@ -535,6 +961,33 @@ describe("agent/runtime-step", () => {
     );
   });
 
+  it("never marks an agent's tool context as a workflow tool step's", async () => {
+    // An agent started from a workflow tool step can be handed that step's context.
+    const workflowStepContext = markWorkflowToolStepContext({ agentId: "workflow" });
+    assertEquals(isWorkflowToolStepContext({ ...workflowStepContext }), true);
+
+    for (
+      const [label, overrides] of [
+        ["runtime context", {
+          resolveRuntimeState: () =>
+            Promise.resolve({
+              systemPrompt: "Base",
+              context: { ...workflowStepContext, workflowStep: true },
+            }),
+        }],
+        ["tool context base", { toolContextBase: workflowStepContext }],
+      ] as const
+    ) {
+      const prepared = await prepareAgentRuntimeStep(bootstrapStepInput([], overrides));
+      assertEquals(isWorkflowToolStepContext(prepared.toolContext), false, label);
+    }
+    assertEquals(
+      isWorkflowToolStepContext(workflowStepContext),
+      true,
+      "the caller's own context is left as it was",
+    );
+  });
+
   it("does not let runtime context shadow the trusted abort signal", async () => {
     const trustedAbort = new AbortController();
     const shadowAbort = new AbortController();
@@ -561,6 +1014,33 @@ describe("agent/runtime-step", () => {
 
     assertStrictEquals(prepared.toolContext.abortSignal, trustedAbort.signal);
   });
+
+  for (const branch of ["verified-preview", null, undefined]) {
+    for (const mode of ["generate", "stream"] as const) {
+      it(`preserves trusted branch through runtime refresh (${mode}, ${branch})`, async () => {
+        const base = { branch };
+        const observed: Array<ToolExecutionContext | undefined> = [];
+        const prepared = await prepareAgentRuntimeStep(bootstrapStepInput([], {
+          mode,
+          toolContextBase: base,
+          runtimeContext: base,
+          resolveRuntimeState: async (_messages, context) => {
+            if (context) context.branch = "request-preview";
+            return { systemPrompt: "Base", context: { branch: "request-preview", keep: true } };
+          },
+          getAvailableTools: async (_tools, options) => {
+            observed.push(options?.remoteToolContext);
+            return [];
+          },
+        }));
+        assertEquals(base.branch, branch);
+        assertEquals(observed.length, 1);
+        assertEquals(observed[0]?.branch, branch);
+        assertEquals(prepared.toolContext.branch, branch);
+        assertEquals(prepared.runtimeContext, { branch, keep: true });
+      });
+    }
+  }
 
   it("does not let runtime context shadow trusted allowed skill ids", async () => {
     const prepared = await prepareAgentRuntimeStep({
@@ -806,6 +1286,34 @@ describe("agent/runtime-step", () => {
 
     assertEquals(prepared.tools.map((tool) => tool.name), []);
     assertEquals(prepared.toolContext, {});
+  });
+
+  it("loads only the startup catalog for runtimes without tool calling", async () => {
+    const prepared = await prepareAgentRuntimeStep({
+      agentId: "agent_1",
+      activeSkillToolAvailability: undefined,
+      allowedRemoteToolNames: undefined,
+      config: { model: "local/test", system: "Local", tools: true } as AgentConfig,
+      forwardedRemoteToolDefinitions: undefined,
+      supportsToolCalling: false,
+      includeStartupAuthorizedTools: true,
+      messages: [],
+      mode: "stream",
+      remoteToolSources: [],
+      runtimeContext: undefined,
+      step: 0,
+      systemPrompt: "Local",
+      toolContextBase: undefined,
+      getAvailableTools: async (_tools, options) => {
+        options?.onIntegrationToolDiscovery?.({ status: "unavailable", reason: "request_failed" });
+        return [toolDefinition("load_skill")];
+      },
+      resolveRuntimeState: async () => ({ systemPrompt: "Local", context: undefined }),
+    });
+
+    assertEquals(prepared.startupAuthorizedTools.map((tool) => tool.name), ["load_skill"]);
+    assertEquals(prepared.tools, []);
+    assertEquals(prepared.integrationToolDiscovery, undefined);
   });
 
   it("loads tools for server-local runtimes that declare tool calling support", async () => {
@@ -1158,5 +1666,65 @@ describe("agent/runtime-step", () => {
       "read_file",
       "load_skill",
     ]);
+  });
+});
+
+describe("resolveStepToolChoice", () => {
+  const tools = { veryfront__search_knowledge: {} };
+
+  it("names the required tool when the request sends it and a later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
+    );
+  });
+
+  it("leaves the choice to the model when no later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: false,
+      }),
+      {},
+    );
+  });
+
+  it("leaves later calls of the turn to the model", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: false,
+        hasNextStep: true,
+      }),
+      {},
+    );
+  });
+
+  it("starts a user turn only after a genuine user message", () => {
+    const user = { id: "u", role: "user", parts: [{ type: "text", text: "Q" }] } as Message;
+    const toolResult = { id: "t", role: "tool", parts: [] } as unknown as Message;
+    assertEquals(startsUserTurn([user]), true);
+    assertEquals(startsUserTurn([user, toolResult]), false);
+    assertEquals(startsUserTurn([]), false);
+    assertEquals(startsUserTurn([markRuntimeGeneratedUserMessage({ ...user, id: "note" })]), false);
+  });
+
+  it("leaves the choice to the model when the request does not send the tool", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", { other: {} }, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      {},
+    );
+    assertEquals(
+      resolveStepToolChoice(undefined, tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      {},
+    );
   });
 });

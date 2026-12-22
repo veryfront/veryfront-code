@@ -7,6 +7,7 @@ import * as pathHelper from "#veryfront/compat/path";
 import { detectEntityType, normalizeFrontmatter } from "../entities.ts";
 import type { Entity, EntityInfo, Frontmatter } from "../entities.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { runWithAmbientAbortSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { logger as baseLogger } from "#veryfront/utils/logger/index.ts";
 import { DEFAULT_MAX_FILE_SIZE_BYTES } from "#veryfront/utils/constants/buffers.ts";
@@ -33,6 +34,7 @@ import {
   INVALID_ROUTE_FILE,
   ROUTE_CONFLICT,
 } from "#veryfront/errors/error-registry/route.ts";
+import { SERVICE_OVERLOADED } from "#veryfront/errors/error-registry/server.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("get-entity-by-slug");
@@ -159,7 +161,8 @@ class ResolutionLane {
       return createOnceRelease(() => this.#release());
     }
     if (this.#waiters.length >= this.maxQueued) {
-      throw DYNAMIC_ROUTE_ERROR.create({
+      // Load shedding, not a routing fault: the client may retry (503).
+      throw SERVICE_OVERLOADED.create({
         detail: `${this.queueLabel} exceeds the ${this.maxQueued}-request limit`,
       });
     }
@@ -224,7 +227,7 @@ class ResolutionCapacity {
     context.throwIfCancelled();
     const maxAdmitted = MAX_ACTIVE_GLOBAL_RESOLUTIONS + MAX_QUEUED_GLOBAL_RESOLUTIONS;
     if (this.#admitted >= maxAdmitted) {
-      throw DYNAMIC_ROUTE_ERROR.create({
+      throw SERVICE_OVERLOADED.create({
         detail:
           `Global route resolution capacity exceeds the ${MAX_ACTIVE_GLOBAL_RESOLUTIONS}-active/${MAX_QUEUED_GLOBAL_RESOLUTIONS}-queued limit`,
       });
@@ -313,6 +316,12 @@ function createResolutionLifecycle(
     if (dateNow() >= deadline) throw createResolutionTimeoutError();
   };
 
+  // Aborted when the caller cancels or the deadline passes, so the API
+  // requests behind an abandoned lookup stop instead of retrying in the background.
+  const operationAbort = new AbortController();
+  const cancelOperations = (reason: unknown): void => {
+    if (!operationAbort.signal.aborted) operationAbort.abort(reason);
+  };
   const trackOperation = <T>(operation: Promise<T>): Promise<T> => {
     pendingOperations.add(operation);
     void operation.then(
@@ -324,7 +333,9 @@ function createResolutionLifecycle(
 
   const awaitOperation = async <T>(operation: () => Promise<T>): Promise<T> => {
     throwIfCancelled();
-    const activeOperation = trackOperation(Promise.resolve().then(operation));
+    const activeOperation = trackOperation(
+      Promise.resolve().then(() => runWithAmbientAbortSignal(operationAbort.signal, operation)),
+    );
 
     let abortListener: (() => void) | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -360,6 +371,9 @@ function createResolutionLifecycle(
       const result = await Promise.race([activeOperation, cancellation]);
       throwIfCancelled();
       return result;
+    } catch (error) {
+      if (signal?.aborted || dateNow() >= deadline) cancelOperations(error);
+      throw error;
     } finally {
       if (deadlineTimer !== undefined) clearTimer(deadlineTimer);
       if (abortListener && signal) {

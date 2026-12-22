@@ -1,3 +1,4 @@
+import { summarizeErrorCausesForLog } from "#veryfront/observability/telemetry-error.ts";
 import {
   assertEquals,
   assertMatch,
@@ -28,6 +29,7 @@ import {
   DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS,
   markVeryfrontGatewayResponse,
   parseRetryAfterMs,
+  ProviderError,
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
@@ -601,7 +603,8 @@ describe("provider-http", () => {
       );
       const expected = {
         code: "GATEWAY_PROJECT_REQUIRED",
-        message: "A project is required to use Veryfront-managed AI inference",
+        message:
+          "Veryfront-managed AI inference refused the project: the request named none, or one that does not exist or that this credential cannot use",
         status: 400,
       };
 
@@ -666,9 +669,11 @@ describe("provider-http", () => {
       );
 
       assertEquals(err.responseBody, undefined);
+      // The rejection is named by status only: "api_error" is not an allowlisted field.
       assertEquals(parseProviderError(err), {
-        code: "EXTERNAL_SERVICE_ERROR",
-        message: "LLM provider service error",
+        code: "PROVIDER_REQUEST_REJECTED",
+        message: "The model provider rejected the request with HTTP 400.",
+        status: 400,
       });
       assertEquals(JSON.stringify(err).includes("<TOKEN>"), false);
     });
@@ -680,6 +685,69 @@ describe("provider-http", () => {
   });
 
   describe("requestJson", () => {
+    const unavailable = () =>
+      new Response(JSON.stringify({ error: { message: "overloaded" } }), {
+        status: 503,
+        headers: { "content-type": "application/json", "retry-after": "0" },
+      });
+
+    it("replays a retryable refusal when the caller opts in", async () => {
+      let attempts = 0;
+      const result = await requestJson({
+        url: "https://provider.test/embeddings",
+        fetchImpl: () => {
+          attempts++;
+          return Promise.resolve(attempts === 1 ? unavailable() : new Response('{"ok":true}'));
+        },
+        init: { method: "POST", body: "{}" },
+        providerLabel: "Test provider",
+        providerKind: "openai",
+        retryRetryableFailures: true,
+      });
+
+      assertEquals(result, { ok: true });
+      assertEquals(attempts, 2);
+    });
+
+    it("surfaces the refusal after two replays", async () => {
+      let attempts = 0;
+      const error = await assertRejects(() =>
+        requestJson({
+          url: "https://provider.test/embeddings",
+          fetchImpl: () => {
+            attempts++;
+            return Promise.resolve(unavailable());
+          },
+          init: { method: "POST", body: "{}" },
+          providerLabel: "Test provider",
+          providerKind: "openai",
+          retryRetryableFailures: true,
+        })
+      ) as ProviderError;
+
+      assertEquals(error.status, 503);
+      assertEquals(attempts, 3);
+    });
+
+    it("sends a retryable refusal once without the opt-in", async () => {
+      let attempts = 0;
+      const error = await assertRejects(() =>
+        requestJson({
+          url: "https://provider.test/runs",
+          fetchImpl: () => {
+            attempts++;
+            return Promise.resolve(unavailable());
+          },
+          init: { method: "POST", body: "{}" },
+          providerLabel: "Test provider",
+          providerKind: "openai",
+        })
+      ) as ProviderError;
+
+      assertEquals(error.status, 503);
+      assertEquals(attempts, 1);
+    });
+
     it("returns a valid JSON response at the configured byte boundary", async () => {
       const body = JSON.stringify({ ok: true });
       const result = await requestJson({
@@ -890,6 +958,13 @@ describe("provider-http", () => {
         /^veryfront-cloud request failed: request timed out after \d+ms waiting for the JSON response \(5ms deadline, model moonshotai\/kimi-k2\.6\)$/,
         "a JSON timeout must name the elapsed time, the deadline, and the model",
       );
+      assertEquals(summarizeErrorCausesForLog(new Error("failed", { cause: error })), [{
+        name: "ProviderRequestError",
+        retryable: true,
+        providerDeadline: "json-response",
+        provider: "moonshotai",
+        messageRedacted: true,
+      }]);
     });
 
     it("preserves caller cancellation when a custom fetch ignores AbortSignal", async () => {
@@ -1446,6 +1521,10 @@ describe("provider-http", () => {
         "request timed out",
       ) as ProviderRequestError;
 
+      assertEquals(
+        summarizeErrorCausesForLog(new Error("failed", { cause: error }))?.[0]?.providerDeadline,
+        "response-headers",
+      );
       assertEquals(attempts, 3, "a persistent timeout must stop after two retries");
       assertEquals(error.retryable, true, "the exhausted timeout remains retryable upstream");
     });
@@ -1686,8 +1765,7 @@ describe("provider-http", () => {
       // A throw from streamWithCleanup (getReader() on an unreadable body)
       // used to skip deadline.dispose(): ownership had already transferred,
       // but no stream existed to exercise it, so the abort listener registered
-      // on the caller's signal stayed attached for the signal's lifetime
-      // (veryfront-issue-inbox#750).
+      // on the caller's signal stayed attached for the signal's lifetime.
       const caller = new AbortController();
       const signal = caller.signal;
       let abortListenersAdded = 0;
@@ -2473,6 +2551,13 @@ describe("provider-http", () => {
         );
         assertEquals(timeout.retryable, true);
         assertEquals(timeout.status, 0);
+        assertEquals(summarizeErrorCausesForLog(new Error("stream failed", { cause: timeout })), [{
+          name: "ProviderRequestError",
+          provider: "openai",
+          retryable: true,
+          providerDeadline: "stream-chunk",
+          messageRedacted: true,
+        }]);
         assertEquals(
           requestSignal?.aborted,
           true,

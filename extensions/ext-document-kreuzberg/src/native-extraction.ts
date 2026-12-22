@@ -17,7 +17,14 @@ import type {
   DocumentExtractionProgressEvent,
   KreuzbergExtractor,
 } from "veryfront/extensions/compat";
-import { extractionConfigForMimeType } from "./extraction-config.ts";
+import {
+  emptyIfOnlyPageMarkers,
+  escapePageMarkerLookalikes,
+  extractionConfigForMimeType,
+  extractionPlanForMimeType,
+  PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
+  pdfPageMarker,
+} from "./extraction-config.ts";
 import { loadKreuzbergNative } from "./kreuzberg.ts";
 
 /** How a native extraction request should be executed. */
@@ -43,16 +50,28 @@ function isPptxMimeType(mimeType: string): boolean {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 }
 
+const capturedTextReplace = String.prototype.replace;
+const applyTextReplace = Reflect.apply;
+
+function decodeNamedEntities(value: string): string {
+  let decoded = value;
+  decoded = applyTextReplace(capturedTextReplace, decoded, [/&quot;/g, '"']) as string;
+  decoded = applyTextReplace(capturedTextReplace, decoded, [/&apos;/g, "'"]) as string;
+  decoded = applyTextReplace(capturedTextReplace, decoded, [/&gt;/g, ">"]) as string;
+  decoded = applyTextReplace(capturedTextReplace, decoded, [/&lt;/g, "<"]) as string;
+  decoded = applyTextReplace(capturedTextReplace, decoded, [/&amp;/g, "&"]) as string;
+  return decoded;
+}
+
 function decodeXmlText(value: string): string {
-  return value.replace(
+  const decoded = value.replace(
     /&#x([0-9a-f]+);/gi,
     (_, hex: string) => String.fromCodePoint(Number.parseInt(hex, 16)),
-  ).replace(/&#(\d+);/g, (_, decimal: string) => String.fromCodePoint(Number.parseInt(decimal, 10)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&gt;/g, ">")
-    .replace(/&lt;/g, "<")
-    .replace(/&amp;/g, "&");
+  ).replace(
+    /&#(\d+);/g,
+    (_, decimal: string) => String.fromCodePoint(Number.parseInt(decimal, 10)),
+  );
+  return decodeNamedEntities(decoded);
 }
 
 function extractPptxSlideText(xml: string): string {
@@ -70,7 +89,7 @@ function normalizePptxText(value: string): string {
 function cleanExtractedMarkdown(value: string): string {
   return value
     .replace(/!\[[^\]\n]*\]\(\s*\)/g, "")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
@@ -143,7 +162,7 @@ function normalizePptxMarkdownHeadings(markdown: string, xml: string): string {
 
   return cleanExtractedMarkdown(
     markdown.split("\n").map((line) => {
-      const heading = line.match(/^#{1,6}\s+(.+?)\s*$/);
+      const heading = line.trimEnd().match(/^#{1,6}\s+(\S.*)$/);
       if (!heading) return line;
 
       const text = heading[1] ?? "";
@@ -288,7 +307,6 @@ async function extractPdfByPage(
   const source = await PDFDocument.load(buffer, { ignoreEncryption: true });
   const total = source.getPageCount();
   const pages: string[] = [];
-  const pdfConfig = extractionConfigForMimeType("application/pdf");
 
   for (let index = 0; index < total; index += 1) {
     const singlePage = await PDFDocument.create();
@@ -298,10 +316,12 @@ async function extractPdfByPage(
     const result = await extractBytes(
       new Uint8Array(bytes),
       "application/pdf",
-      pdfConfig,
+      PDF_SINGLE_PAGE_EXTRACTION_CONFIG,
     );
-    const content = result.content.trim();
-    pages.push(content);
+    // Escape marker-shaped page text first, so only the markers added here count.
+    const content = escapePageMarkerLookalikes(result.content.trim());
+    // Keep the marker for blank pages so N always matches the page's position.
+    pages.push(content ? `${pdfPageMarker(index + 1)}\n\n${content}` : pdfPageMarker(index + 1));
     emitProgress({
       unit: "page",
       current: index + 1,
@@ -310,7 +330,7 @@ async function extractPdfByPage(
     });
   }
 
-  return pages.filter(Boolean).join("\n\n");
+  return emptyIfOnlyPageMarkers(pages.join("\n\n"));
 }
 
 async function extractPptxBySlide(
@@ -377,13 +397,11 @@ async function extractWholeFile(
   emitProgress: NativeExtractionRequest["emitProgress"],
 ): Promise<string> {
   const { extractBytes } = await loadNative();
-  const result = await extractBytes(
-    new Uint8Array(buffer),
-    mimeType,
-    extractionConfigForMimeType(mimeType),
-  );
-  emitProgress({ unit: "file", current: 1, total: 1, characters: result.content.length });
-  return result.content;
+  const plan = extractionPlanForMimeType(mimeType);
+  const result = await extractBytes(new Uint8Array(buffer), mimeType, plan.config);
+  const content = plan.finish(result.content);
+  emitProgress({ unit: "file", current: 1, total: 1, characters: content.length });
+  return content;
 }
 
 /**

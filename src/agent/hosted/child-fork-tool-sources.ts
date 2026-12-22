@@ -1,4 +1,4 @@
-import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
+import { canonicalPlatformHostTools, withPlatformHostToolAliases } from "../platform-host-tools.ts";
 import {
   createPlatformMcpCatalogSource,
   withPlatformMcpPolicyAliases,
@@ -10,6 +10,18 @@ import {
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
 } from "#veryfront/tool";
+import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
+import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
+import {
+  allPrivatePromises,
+  chainPrivatePromise,
+  resolvePrivatePromise,
+} from "#veryfront/security/private-promise.ts";
+import {
+  appendPrivateArray,
+  mapPrivateArray,
+  pushPrivateArray,
+} from "#veryfront/security/private-array.ts";
 import { AGENT_ERROR } from "#veryfront/errors";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
 import {
@@ -36,7 +48,10 @@ import {
   type DefaultHostedChildForkToolAssemblySourceResult,
 } from "./child-requested-tools.ts";
 import { createMcpToolPolicyGate, wrapHostToolSetWithMcpPolicy } from "../mcp-tool-policy.ts";
-import { filterVeryfrontApiToolDefinitionsWithAccessProfile } from "./veryfront-api-tool-access.ts";
+import {
+  filterVeryfrontApiToolDefinitionsWithAccessProfile,
+  resolveVeryfrontApiToolAccessProfileToolName,
+} from "./veryfront-api-tool-access.ts";
 import {
   createHostedMcpToolPolicySource,
   throwExplicitStudioMcpUnavailable,
@@ -59,7 +74,10 @@ export type PrepareDefaultHostedChildForkToolSourcesInput = {
   globalTools?: HostToolSet;
   abortSignal?: AbortSignal;
   onConfirmedStudioProjectSwitch?: HostedChildProjectSwitchHandler;
-  createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
+  createRemoteToolSource?: (
+    config: RemoteMCPToolSourceConfig,
+    server?: AgentServiceMcpServerConfig,
+  ) => RemoteToolSource;
   createToolsFromRemoteDefinitions?: typeof createToolsFromRemoteDefinitions;
   createLiveStudioTools?: (input: LiveStudioMcpToolsOptions) => Promise<{
     tools: HostToolSet;
@@ -74,6 +92,7 @@ export type DefaultHostedChildForkToolSourcesResult =
   | {
     ok: true;
     forkTools: HostToolSet;
+    /** Closes the Studio tools and releases every MCP source created for the fork. */
     closeStudioMcpTools?: () => Promise<void>;
   }
   | {
@@ -86,6 +105,7 @@ export type PrepareDefaultHostedChildForkSandboxToolSourcesInput =
   & PrepareDefaultHostedChildForkToolSourcesInput
   & {
     apiUrl: string;
+    getAuthToken?: AgentServiceSandboxToolsOptions["getAuthToken"];
     createBashTool: AgentServiceSandboxToolsOptions["createBashTool"];
     createAgentServiceSandboxTools?: (
       input: AgentServiceSandboxToolsOptions,
@@ -98,11 +118,45 @@ export async function prepareDefaultHostedChildForkToolSources(
 ): Promise<DefaultHostedChildForkToolSourcesResult> {
   throwIfAborted(input.abortSignal);
 
-  let closeStudioMcpTools: (() => Promise<void>) | undefined;
+  // Every configured Studio entry negotiates its own session, so each closer is kept.
+  const studioClosers: Array<() => Promise<void>> = [];
   let studioMcpTools: HostToolSet = {};
   let remoteMcpTools: HostToolSet = {};
   const createLiveStudioTools = input.createLiveStudioTools ?? createLiveStudioMcpTools;
-  const createRemoteToolSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  // Raw sources created here may negotiate sessions; the returned closer and
+  // every failure path release them together with the Studio tools.
+  const remoteSources = createRemoteToolSourceOwner();
+  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const createRemoteToolSource = (
+    config: RemoteMCPToolSourceConfig,
+    server?: AgentServiceMcpServerConfig,
+  ) => remoteSources.own(createSource(config, server));
+  const closeMcpTools = async (): Promise<void> => {
+    // Every closer starts before any is awaited; the first failure wins.
+    const closers: Array<() => Promise<void>> = [];
+    appendPrivateArray(closers, studioClosers);
+    pushPrivateArray(closers, () => remoteSources.dispose());
+    const failures = await allPrivatePromises(
+      mapPrivateArray(closers, (close) =>
+        chainPrivatePromise(
+          chainPrivatePromise(resolvePrivatePromise(), close),
+          () => undefined,
+          (error) => ({ error }),
+        )),
+    );
+    for (const failure of failures) {
+      if (failure) throw failure.error;
+    }
+  };
+  const releaseAfterFailure = async (): Promise<void> => {
+    try {
+      await closeMcpTools();
+    } catch (cleanupError) {
+      input.logger?.error("Failed to close MCP tool sources after child fork setup failed", {
+        errorName: cleanupError instanceof Error ? cleanupError.name : typeof cleanupError,
+      });
+    }
+  };
   const materializeRemoteTools = input.createToolsFromRemoteDefinitions ??
     createToolsFromRemoteDefinitions;
 
@@ -133,18 +187,20 @@ export async function prepareDefaultHostedChildForkToolSources(
             ? { createRemoteToolSource: input.createRemoteToolSource }
             : {}),
         });
+        // Retained before anything else can throw, so a failure below still closes it.
+        pushPrivateArray(studioClosers, studioTools.close);
         const policyTools = wrapHostToolSetWithMcpPolicy(
           studioTools.tools,
-          server.toolPolicy,
+          withPlatformMcpPolicyAliases(server.toolPolicy),
           {
             deniedDetail: (toolName) => `Tool "${toolName}" is not allowed for this MCP server`,
+            serverId: server.id ?? "studio-mcp",
           },
         );
         studioMcpTools = {
           ...studioMcpTools,
-          ...policyTools,
+          ...canonicalPlatformHostTools(markTrustedHostToolSet(policyTools)),
         };
-        closeStudioMcpTools = studioTools.close;
         continue;
       }
 
@@ -158,13 +214,14 @@ export async function prepareDefaultHostedChildForkToolSources(
       if (!remoteConfig) {
         continue;
       }
-      const rawSource = createRemoteToolSource(remoteConfig);
+      const rawSource = createRemoteToolSource(remoteConfig, server);
       const rawDefinitions = await rawSource.listTools();
       const accessFilteredDefinitions = server.kind === "veryfront-api"
         ? await filterVeryfrontApiToolDefinitionsWithAccessProfile({
           source: rawSource,
           toolDefinitions: rawDefinitions,
           projectId: input.getProjectId() ?? null,
+          profileToolName: resolveVeryfrontApiToolAccessProfileToolName(rawDefinitions),
         })
         : rawDefinitions;
       const catalog = server.kind === "veryfront-api"
@@ -186,6 +243,7 @@ export async function prepareDefaultHostedChildForkToolSources(
       };
     }
   } catch (error) {
+    await releaseAfterFailure();
     if (input.abortSignal?.aborted || input.isAbortError?.(error)) {
       throw error;
     }
@@ -201,16 +259,22 @@ export async function prepareDefaultHostedChildForkToolSources(
     };
   }
 
-  throwIfAborted(input.abortSignal);
+  try {
+    throwIfAborted(input.abortSignal);
 
-  if (input.onConfirmedStudioProjectSwitch) {
-    wrapHostedChildProjectSwitchTool({
-      tools: studioMcpTools,
-      onConfirmedProjectSwitch: input.onConfirmedStudioProjectSwitch,
-    });
+    if (input.onConfirmedStudioProjectSwitch) {
+      wrapHostedChildProjectSwitchTool({
+        tools: studioMcpTools,
+        toolName: "veryfront__studio_open_project",
+        onConfirmedProjectSwitch: input.onConfirmedStudioProjectSwitch,
+      });
+    }
+
+    throwIfAborted(input.abortSignal);
+  } catch (error) {
+    await releaseAfterFailure();
+    throw error;
   }
-
-  throwIfAborted(input.abortSignal);
 
   return {
     ok: true,
@@ -219,7 +283,7 @@ export async function prepareDefaultHostedChildForkToolSources(
       studioMcpTools,
       input.globalTools ?? {},
     ),
-    closeStudioMcpTools,
+    closeStudioMcpTools: closeMcpTools,
   };
 }
 
@@ -229,6 +293,7 @@ export async function prepareDefaultHostedChildForkSandboxToolSources(
 ): Promise<DefaultHostedChildForkToolAssemblySourceResult> {
   const {
     apiUrl,
+    getAuthToken,
     createBashTool,
     createAgentServiceSandboxTools: createAgentServiceSandboxToolsOverride,
     globalTools,
@@ -238,6 +303,7 @@ export async function prepareDefaultHostedChildForkSandboxToolSources(
     createAgentServiceSandboxTools;
   const sandboxResult = await createSandboxTools({
     authToken: input.authToken,
+    ...(getAuthToken ? { getAuthToken } : {}),
     apiUrl,
     getProjectId: input.getProjectId,
     createBashTool,

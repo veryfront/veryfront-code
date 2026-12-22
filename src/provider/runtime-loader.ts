@@ -25,6 +25,13 @@ import {
   withToolInputStatusTransitions,
 } from "./runtime-loader/tool-input-status.ts";
 import { snapshotProviderJsonValue } from "./runtime-loader/json-snapshot.ts";
+import {
+  isImageFileInput,
+  readInlineFileData,
+  readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
+  unsupportedFileInputError,
+} from "./runtime-loader/inline-file.ts";
 
 export {
   jsonValuesEqual,
@@ -39,6 +46,7 @@ export {
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
 } from "./runtime-loader/provider-http.ts";
 export {
@@ -215,8 +223,18 @@ export function readTextParts(
 
 function toOpenAICompatibleUserContent(
   parts: RuntimePromptUserContent,
+  fileUrlPolicy?: RemoteFileUrlPolicy,
 ): OpenAICompatibleUserContent {
-  if (!parts.some((part) => part.type !== "text" && part.mediaType.startsWith("image/"))) {
+  for (const part of parts) {
+    if (part.type !== "text" && !isImageFileInput(part)) {
+      throw unsupportedFileInputError(
+        "Chat Completions",
+        part,
+        'Use openAITransport: "responses" for OpenAI, or a provider with document input support, such as Anthropic or Google.',
+      );
+    }
+  }
+  if (!parts.some((part) => part.type !== "text")) {
     return readTextParts(parts);
   }
 
@@ -229,9 +247,11 @@ function toOpenAICompatibleUserContent(
       }
       continue;
     }
-    if (part.type === "image" || part.mediaType.startsWith("image/")) {
-      content.push({ type: "image_url", image_url: { url: part.url } });
-    }
+    // Inline data is validated; any other image URL must be remote.
+    const url = readInlineFileData(part) === undefined
+      ? readRemoteFileUrl("Chat Completions", part, fileUrlPolicy)
+      : part.url;
+    content.push({ type: "image_url", image_url: { url } });
   }
 
   return content.length > 0 ? content : readTextParts(parts);
@@ -256,7 +276,10 @@ function incompatibleProviderReplayError(subject: "calls" | "results"): TypeErro
  */
 export function toOpenAICompatibleMessages(
   prompt: readonly ModelRuntimePromptMessage[],
-  options: { readonly preserveSystemMessages?: boolean } = {},
+  options: {
+    readonly preserveSystemMessages?: boolean;
+    readonly fileUrlPolicy?: RemoteFileUrlPolicy;
+  } = {},
 ): OpenAICompatibleChatMessage[] {
   const messages: OpenAICompatibleChatMessage[] = [];
 
@@ -275,7 +298,10 @@ export function toOpenAICompatibleMessages(
         break;
       }
       case "user":
-        messages.push({ role: "user", content: toOpenAICompatibleUserContent(message.content) });
+        messages.push({
+          role: "user",
+          content: toOpenAICompatibleUserContent(message.content, options.fileUrlPolicy),
+        });
         break;
       case "assistant": {
         let text = "";

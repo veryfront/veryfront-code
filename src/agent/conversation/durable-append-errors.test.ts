@@ -90,7 +90,7 @@ describe("agent/durable-append-errors", () => {
     assertEquals(isCursorMismatchConversationRunAppendError(terminal), false);
   });
 
-  // veryfront-issue-inbox#757: the api registers a distinct slug for the
+  // The api registers a distinct slug for the
   // terminal-run rejection, so the runtime prefers it over the English detail --
   // the string stays as a fallback for api versions that still emit only
   // `validation-failed`.
@@ -114,7 +114,7 @@ describe("agent/durable-append-errors", () => {
     assertEquals(isIgnorableConversationRunAppendError(rewordedWithoutSlug), false);
   });
 
-  // veryfront-issue-inbox#743: a terminal-run rejection means the run is already
+  // A terminal-run rejection means the run is already
   // finished server-side, so the runtime must stop cleanly instead of completing a
   // run that no longer accepts a terminal transition. Every other rejection --
   // including the other `validation-failed` details -- must stay outside this branch.

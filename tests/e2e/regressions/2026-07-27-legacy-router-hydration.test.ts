@@ -7,9 +7,7 @@
  *      Existing releases without that export failed during browser module
  *      linking before hydration could run.
  * Fixed: 2026-07-27
- * Related: https://github.com/veryfront/veryfront-issue-inbox/issues/264
  * Hotfix: https://github.com/veryfront/veryfront-code/pull/3124
- * Artifact selection: https://github.com/veryfront/veryfront-issue-inbox/issues/277
  *
  * Root Cause:
  *   The shared hydration runtime and project release assets are versioned
@@ -142,7 +140,7 @@ function javascript(source: string): Response {
 }
 
 async function waitForHydration(
-  page: import("npm:playwright@1.60.0").Page,
+  page: import("npm:playwright@1.61.1").Page,
   diagnostics: ReturnType<typeof captureBrowserDiagnostics>,
 ): Promise<void> {
   try {
@@ -247,6 +245,7 @@ describe(
         const renderer = new PageRenderer({
           projectDir,
           mode: "production",
+          environment: "production",
           config: {},
           adapter,
           componentRegistry: {} as never,

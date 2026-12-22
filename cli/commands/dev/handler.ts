@@ -14,13 +14,19 @@ import { createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import { ensureCliBundlerContracts } from "#cli/shared/default-contracts";
 import { isValidPortEnv, parsePortEnv, resolveEnvironmentPort } from "#cli/shared/port-env";
 import type { ParsedArgs } from "#cli/shared/types";
+import { refreshEnvironmentConfig } from "#cli/environment-config";
+import { loadAdditionalEnv, supportsEnvFiles } from "veryfront/utils/env-loader";
+import { INVALID_ARGUMENT } from "veryfront/errors";
+import { isTruthyEnvValue } from "veryfront/utils";
 
 const getDevArgsSchema = defineSchema((v) =>
   v.object({
     port: v.number().int().min(0).max(65535).default(DEFAULT_DEV_SERVER_PORT),
     project: v.string().optional(),
+    env: v.string().min(1).optional(),
     hmr: v.boolean().default(true),
     noHmr: v.boolean().default(false),
+    noSync: v.boolean().default(false),
     open: v.boolean().default(false),
     debug: v.boolean().default(false),
   })
@@ -31,15 +37,21 @@ const DevArgsSchema = lazySchema(getDevArgsSchema);
 const parseDevArgsBase = createArgParser(DevArgsSchema, {
   port: { keys: ["port", "p"], type: "number" },
   project: { keys: ["project"], type: "string" },
+  env: { keys: ["env"], type: "string" },
   hmr: { keys: ["hmr"], type: "boolean" },
   noHmr: { keys: ["no-hmr"], type: "boolean" },
+  noSync: { keys: ["no-sync"], type: "boolean" },
   open: { keys: ["open"], type: "boolean" },
   debug: { keys: ["debug", "d"], type: "boolean" },
 }, { rejectUnknown: true });
 
+/** Environment equivalent of `--no-sync`, for CI and scripted local runs. */
+export const DEV_NO_SYNC_ENV = "VERYFRONT_DEV_NO_SYNC";
+
 /**
  * Parses dev command arguments, honouring `PORT` / `VERYFRONT_PORT` as
- * lower-precedence defaults when no explicit `--port` / `-p` is given.
+ * lower-precedence defaults when no explicit `--port` / `-p` is given, and
+ * `VERYFRONT_DEV_NO_SYNC` as the environment form of `--no-sync`.
  */
 export function parseDevArgs(
   args: ParsedArgs,
@@ -55,6 +67,7 @@ export function parseDevArgs(
       port: args.port === undefined && args.p === undefined
         ? resolveEnvironmentPort(host, DEFAULT_DEV_SERVER_PORT)
         : result.data.port,
+      noSync: result.data.noSync || isTruthyEnvValue(host.env.get(DEV_NO_SYNC_ENV)),
     },
   };
 }
@@ -81,8 +94,53 @@ async function resolveProjectDir(projectArg: string | undefined): Promise<string
   return projectDir;
 }
 
+/** Read `--project`, rejecting a flag given without a directory. */
+function devProjectArg(args: ParsedArgs): string | undefined {
+  const project = args.project;
+  if (project === undefined) return undefined;
+  if (typeof project === "string" && project.trim() !== "") return project;
+  throw INVALID_ARGUMENT.create({
+    detail: "Invalid dev arguments: --project requires a directory",
+    context: { command: "dev", issues: [] },
+  });
+}
+
+/** Env loading steps, replaceable in tests. */
+export interface DevProjectEnvDeps {
+  supportsEnvFiles: () => boolean;
+  loadAdditionalEnv: (options: { cwd: string }) => Promise<void>;
+  refreshEnvironmentConfig: () => void;
+}
+
+const liveDevProjectEnvDeps: DevProjectEnvDeps = {
+  supportsEnvFiles,
+  loadAdditionalEnv,
+  refreshEnvironmentConfig,
+};
+
+/**
+ * Resolve the project directory and load its env files when it is not the cwd.
+ *
+ * CLI startup loads the cwd's env files before the project is known, and
+ * server bootstrap skips loading once that happened. Runs before parsing, so
+ * project values such as `PORT` count as env defaults. Values already set, from
+ * the shell or the cwd, still win. The cwd itself is never read twice.
+ */
+export async function loadDevProjectEnv(
+  args: ParsedArgs,
+  deps: DevProjectEnvDeps = liveDevProjectEnvDeps,
+): Promise<string> {
+  const projectDir = await resolveProjectDir(devProjectArg(args));
+  if (deps.supportsEnvFiles()) {
+    await deps.loadAdditionalEnv({ cwd: projectDir });
+    deps.refreshEnvironmentConfig();
+  }
+  return projectDir;
+}
+
 export async function handleDevCommand(args: ParsedArgs): Promise<void> {
   const host = liveHostRuntime();
+  const projectDir = await loadDevProjectEnv(args);
   const opts = parseArgsOrThrow(parseDevArgs, "dev", args);
   showHeader();
 
@@ -110,7 +168,6 @@ export async function handleDevCommand(args: ParsedArgs): Promise<void> {
   }
 
   await ensureCliBundlerContracts();
-  const projectDir = await resolveProjectDir(opts.project);
 
   // Enable verbose logging when --debug flag is passed
   if (opts.debug) {
@@ -124,8 +181,10 @@ export async function handleDevCommand(args: ParsedArgs): Promise<void> {
     port: opts.port,
     portExplicit,
     projectDir,
+    environment: opts.env,
     hmr: opts.hmr && !opts.noHmr,
     open: opts.open,
+    noSync: opts.noSync,
     // Clear stale ESM caches to prevent module resolution issues from previous
     // runs. devCommand does this only once it has resolved the dev port and
     // found it free. The caches are shared with any dev server already running

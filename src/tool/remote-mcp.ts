@@ -1,13 +1,35 @@
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import { VERSION } from "#veryfront/utils/version-constant.ts";
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
+import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import { mapPrivateArray } from "#veryfront/security/private-array.ts";
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import {
+  privateTextEndsWith,
+  privateTextStartsWith,
+  privateTextTrim,
+} from "#veryfront/security/private-text.ts";
+import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { NETWORK_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import { readMcpToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/types.ts";
-import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import {
+  snapshotBoundedJsonValue,
+  snapshotBoundedParsedJsonValue,
+} from "#veryfront/schemas/json-value.ts";
 import type { JsonSchema } from "./schema/json-schema.ts";
 import { hasToolExecutionErrorMarker } from "./result.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { getHostedToolCallAdmissionRequestFetch } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
+import {
+  isDeploymentPlatformSourceConstruction,
+  takePlatformSourceFactoryClaim,
+} from "./platform-source-claim.ts";
 import {
   assertNativeRequestProcessing,
   copyNativeHeaders,
@@ -42,6 +64,28 @@ const NativeURL = URL;
 // The resolved headers can carry a bearer (the platform source's run token, a
 // user source's OAuth token), so they are only touched through members
 // captured before project code loaded.
+const NativeMap = Map;
+const NativeUint8Array = Uint8Array;
+const MapPrototypeGet = Map.prototype.get;
+const MapPrototypeSet = Map.prototype.set;
+const MapPrototypeHas = Map.prototype.has;
+const MapPrototypeDelete = Map.prototype.delete;
+const MapPrototypeClear = Map.prototype.clear;
+const MapPrototypeValues = Map.prototype.values;
+const MapPrototypeIterator = Map.prototype[Symbol.iterator];
+const MapIteratorNext = Object.getPrototypeOf(new Map().entries()).next;
+const HeadersPrototypeForEach = Headers.prototype.forEach;
+const digest = crypto.subtle.digest.bind(crypto.subtle);
+const encodeUtf8 = TextEncoder.prototype.encode.bind(UTF8_ENCODER);
+const nativeBtoa = btoa;
+const nativeFromCodePoint = String.fromCodePoint;
+const nativeIsSafeInteger = Number.isSafeInteger;
+const objectHasOwn = Object.hasOwn;
+const nativeIsArray = Array.isArray;
+const typedArrayLengthGetter = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  "length",
+)!.get!;
 const HeadersPrototypeSet = Headers.prototype.set;
 const HeadersPrototypeGet = Headers.prototype.get;
 const HeadersPrototypeDelete = Headers.prototype.delete;
@@ -81,9 +125,21 @@ const urlPathnameGetter = Object.getOwnPropertyDescriptor(
 )?.get;
 
 class RemoteMCPHttpError extends Error {
-  constructor(status: number) {
+  constructor(
+    readonly status: number,
+    readonly modernError = false,
+    readonly unsupportedVersion = false,
+  ) {
     super(`Remote MCP request failed (${status})`);
     this.name = "RemoteMCPHttpError";
+  }
+}
+
+/** Internal signal: a session was (re)negotiated mid-pagination, so discovery restarts. */
+class RemoteMCPDiscoveryRestart extends Error {
+  constructor() {
+    super("Remote MCP tools/list must restart in the renewed session");
+    this.name = "RemoteMCPDiscoveryRestart";
   }
 }
 
@@ -129,7 +185,7 @@ interface SseEvent {
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !nativeIsArray(value);
 }
 
 function isJsonRpcErrorObject(
@@ -154,26 +210,45 @@ function isResolver<T>(
   return typeof value === "function";
 }
 
-function isToolAnnotations(value: unknown): value is ToolAnnotations {
-  if (!isRecord(value)) return false;
+const REMOTE_TOOL_ANNOTATION_HINTS = [
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+] as const;
 
-  for (const key of Object.keys(value)) {
-    if (
-      key !== "readOnlyHint" &&
-      key !== "destructiveHint" &&
-      key !== "idempotentHint" &&
-      key !== "openWorldHint"
-    ) {
-      return false;
-    }
+function isRemoteToolTitle(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    isUtf8LengthWithin(value, MAX_REMOTE_MCP_TOOL_TITLE_BYTES);
+}
 
-    const entry = value[key];
-    if (entry !== undefined && typeof entry !== "boolean") {
-      return false;
-    }
+interface RemoteToolAnnotations {
+  hints: ToolAnnotations;
+  title: string | undefined;
+}
+
+/**
+ * Snapshot the annotations a remote server sent for one tool. A server may send keys this
+ * client does not know (the MCP specification adds them over time), so only the behavior
+ * hints and the display title are read and every other key is left out of the snapshot. A
+ * hint or title of the wrong type is malformed: the hints guide approval, so a tool that
+ * sends unusable ones is not offered.
+ */
+function snapshotRemoteToolAnnotations(value: unknown): RemoteToolAnnotations | undefined {
+  const snapshot = snapshotBoundedJsonValue(value);
+  if (!snapshot.success || !isRecord(snapshot.value)) return undefined;
+
+  const hints: ToolAnnotations = {};
+  for (const key of REMOTE_TOOL_ANNOTATION_HINTS) {
+    if (!objectHasOwn(snapshot.value, key)) continue;
+    const hint = snapshot.value[key];
+    if (typeof hint !== "boolean") return undefined;
+    hints[key] = hint;
   }
 
-  return true;
+  if (!objectHasOwn(snapshot.value, "title")) return { hints, title: undefined };
+  const title = snapshot.value.title;
+  return isRemoteToolTitle(title) ? { hints, title } : undefined;
 }
 
 function protocolError(detail: string): Error {
@@ -215,8 +290,8 @@ function isJsonStructureWithin(
   return true;
 }
 
-function normalizeParameters(inputSchema: unknown, toolName: string): JsonSchema {
-  const snapshot = snapshotBoundedJsonValue(inputSchema);
+function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefined {
+  const snapshot = snapshotBoundedJsonValue(schema);
   if (
     !snapshot.success ||
     !isRecord(snapshot.value) ||
@@ -227,19 +302,39 @@ function normalizeParameters(inputSchema: unknown, toolName: string): JsonSchema
     ) ||
     serializedByteLength(snapshot.value) > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES
   ) {
+    return undefined;
+  }
+  return snapshot.value;
+}
+
+function normalizeParameters(schema: unknown, toolName: string): JsonSchema {
+  const snapshot = snapshotToolSchema(schema);
+  if (!snapshot) {
     throw protocolError(
       `Remote MCP tools/list returned a malformed input schema for tool "${toolName}"`,
     );
   }
 
-  if (Object.keys(snapshot.value).length === 0) {
+  if (Object.keys(snapshot).length === 0) {
     return { type: "object", properties: {} };
   }
 
-  return snapshot.value;
+  return snapshot;
 }
 
-function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition {
+// Output schemas are disclosure metadata, so one that cannot be kept must not reject the catalog.
+function normalizeOutputSchema(schema: unknown, toolName: string): JsonSchema | undefined {
+  const snapshot = snapshotToolSchema(schema);
+  if (!snapshot) {
+    agentLogger.warn("Ignoring a remote MCP tool output schema that cannot be disclosed", {
+      toolName,
+    });
+  }
+  return snapshot;
+}
+
+/** Returns `undefined` for a tool left out of the catalog because its annotations are malformed. */
+function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition | undefined {
   if (!isRecord(entry)) {
     throw protocolError(
       `Remote MCP tools/list returned a malformed tool definition at index ${index}`,
@@ -257,18 +352,30 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     );
   }
 
+  const outputSchema = entry.outputSchema === undefined
+    ? undefined
+    : normalizeOutputSchema(entry.outputSchema, entry.name);
+  const registeredMcpServer = readRegisteredMcpServer(entry);
   const definition: ToolDefinition = {
+    ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
     parameters: normalizeParameters(entry.inputSchema, entry.name),
+    ...(outputSchema === undefined ? {} : { outputSchema }),
   };
 
+  // Navigation hints only. Invalid metadata is ignored rather than rejecting the tool.
+  const discovery = readMcpToolDiscoveryMetadata(entry);
+  if (discovery) {
+    defineOwnDataProperty(definition, "discovery", discovery, {
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+
   if (entry.title !== undefined) {
-    if (
-      typeof entry.title !== "string" ||
-      entry.title.length === 0 ||
-      !isUtf8LengthWithin(entry.title, MAX_REMOTE_MCP_TOOL_TITLE_BYTES)
-    ) {
+    if (!isRemoteToolTitle(entry.title)) {
       throw protocolError(
         `Remote MCP tools/list returned a malformed title for tool "${entry.name}"`,
       );
@@ -276,16 +383,19 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     definition.title = entry.title;
   }
   if (entry.annotations !== undefined) {
-    const annotationsSnapshot = snapshotBoundedJsonValue(entry.annotations);
-    if (
-      !annotationsSnapshot.success ||
-      !isToolAnnotations(annotationsSnapshot.value)
-    ) {
-      throw protocolError(
-        `Remote MCP tools/list returned malformed annotations for tool "${entry.name}"`,
-      );
+    const annotations = snapshotRemoteToolAnnotations(entry.annotations);
+    // Annotations are per-tool metadata, so malformed ones cost that tool, not the catalog.
+    if (!annotations) {
+      agentLogger.warn("Omitting a remote MCP tool whose annotations are malformed", {
+        toolName: entry.name,
+      });
+      return undefined;
     }
-    definition.annotations = annotationsSnapshot.value;
+    definition.annotations = annotations.hints;
+    // MCP display precedence: the tool's own title, then the annotations title.
+    if (definition.title === undefined && annotations.title !== undefined) {
+      definition.title = annotations.title;
+    }
   }
 
   return definition;
@@ -310,7 +420,11 @@ function normalizeToolListPage(result: unknown): NormalizedToolListPage {
     );
   }
 
-  const definitions = rawTools.map(normalizeToolDefinition);
+  const definitions: ToolDefinition[] = [];
+  for (let index = 0; index < rawTools.length; index++) {
+    const definition = normalizeToolDefinition(rawTools[index], index);
+    if (definition) definitions.push(definition);
+  }
   const rawNextCursor = result.nextCursor;
   let nextCursor: string | undefined;
   if (rawNextCursor !== undefined && rawNextCursor !== null) {
@@ -342,10 +456,13 @@ function parseJsonValue(text: string): unknown | undefined {
   }
 }
 
-function parseJsonText(text: string): unknown | undefined {
+/** A byte-bounded source may pass `maxSourceBytes` so one string can use all of it. */
+function parseJsonText(text: string, maxSourceBytes?: number): unknown | undefined {
   const value = parseJsonValue(text);
   if (value === undefined) return undefined;
-  const snapshot = snapshotBoundedJsonValue(value);
+  const snapshot = maxSourceBytes === undefined
+    ? snapshotBoundedJsonValue(value)
+    : snapshotBoundedParsedJsonValue(value, maxSourceBytes);
   return snapshot.success ? snapshot.value : undefined;
 }
 
@@ -357,7 +474,7 @@ function parseCallToolErrorText(
   context?: ToolExecutionContext,
   fallbackCode?: string,
 ): unknown {
-  const parsed = parseJsonText(text);
+  const parsed = parseJsonText(text, MAX_REMOTE_MCP_CALL_RESPONSE_BYTES);
   if (parsed !== undefined) return parsed;
 
   const code = fallbackCode && MCP_ERROR_CODE.test(fallbackCode)
@@ -376,7 +493,13 @@ function parseCallToolErrorText(
 }
 
 function isOauthExpiredMessage(value: unknown): boolean {
-  const snapshot = snapshotBoundedJsonValue(value);
+  // Error values come from a byte-bounded call response, so one string may use all of it.
+  // Detection only reads the value, so leave room for the error wrapper added around the text.
+  const snapshot = snapshotBoundedJsonValue(
+    value,
+    MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+    2 * MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+  );
   const safeValue = snapshot.success ? snapshot.value : undefined;
 
   // Check structured OAuth error field first (RFC 6749 / RFC 6750 error codes).
@@ -523,7 +646,7 @@ function extractJsonRpcErrorMessage(payload: Record<string, unknown>): string {
 
 function extractJsonRpcToolError(payload: Record<string, unknown>): Record<string, unknown> {
   const rawError = isRecord(payload.error) ? payload.error as JsonRpcErrorObject : {};
-  const dataSnapshot = snapshotBoundedJsonValue(rawError.data);
+  const dataSnapshot = snapshotBoundedJsonValue(rawError.data, MAX_REMOTE_MCP_CALL_RESPONSE_BYTES);
   const data = dataSnapshot.success ? dataSnapshot.value : undefined;
   const dataRecord = isRecord(data) ? data : undefined;
   const dataCode = typeof dataRecord?.code === "string" && MCP_ERROR_CODE.test(dataRecord.code)
@@ -764,7 +887,7 @@ function createRequestSignalScope(
 }
 
 function serializeJsonRpcRequest(body: Record<string, unknown>): string {
-  const snapshot = snapshotBoundedJsonValue(body);
+  const snapshot = snapshotBoundedJsonValue(body, MAX_REMOTE_MCP_REQUEST_BYTES);
   if (!snapshot.success || !isRecord(snapshot.value)) {
     throw new TypeError("Remote MCP JSON-RPC request must be a bounded JSON object");
   }
@@ -778,7 +901,8 @@ function serializeJsonRpcRequest(body: Record<string, unknown>): string {
   return serialized;
 }
 
-function validateEndpoint(endpoint: unknown): string {
+/** @internal Validate and normalize an MCP URL without opening a connection or granting egress. */
+export function validateRemoteMcpEndpoint(endpoint: unknown): string {
   if (typeof endpoint !== "string" || endpoint.trim().length === 0) {
     throw new TypeError("Remote MCP endpoint must be a non-empty absolute HTTP(S) URL");
   }
@@ -814,9 +938,10 @@ async function postJsonRpc(
   requestFetch: typeof fetch,
   callerSignal: AbortSignal | undefined,
   maxResponseBytes: number,
+  onResponse?: (response: Response) => void,
 ): Promise<unknown> {
   const expectedId = body.id;
-  if (typeof expectedId !== "string" || expectedId.length === 0) {
+  if (expectedId !== undefined && (typeof expectedId !== "string" || expectedId.length === 0)) {
     throw new TypeError("Remote MCP JSON-RPC request id must be a non-empty string");
   }
   const serializedBody = serializeJsonRpcRequest(body);
@@ -847,12 +972,36 @@ async function postJsonRpc(
       if (isOauthExpiredMessage(detail)) {
         throw new RemoteMCPOAuthExpiredHttpError(response.status);
       }
-      throw new RemoteMCPHttpError(response.status);
+      let modernError = false;
+      let unsupportedVersion = false;
+      try {
+        const payload = JSON.parse(text);
+        modernError = isRecord(payload) && isRecord(payload.error) &&
+          (payload.error.code === -32020 || payload.error.code === -32021 ||
+            payload.error.code === -32022 || payload.error.code === -32601);
+        // The MCP SDK transport rejects an unknown MCP-Protocol-Version with
+        // this exact envelope before it dispatches the message, so the request
+        // never ran. Anything looser could be a failure after a side effect.
+        const sentVersion = reflectApply(HeadersPrototypeGet, headers, ["MCP-Protocol-Version"]);
+        unsupportedVersion = response.status === 400 && typeof sentVersion === "string" &&
+          isRecord(payload) && payload.id === null && isRecord(payload.error) &&
+          payload.error.code === -32000 && typeof payload.error.message === "string" &&
+          privateTextStartsWith(
+            payload.error.message,
+            `Bad Request: Unsupported protocol version: ${sentVersion} `,
+          );
+      } catch { /* Legacy servers can return plain text errors. */ }
+      throw new RemoteMCPHttpError(response.status, modernError, unsupportedVersion);
     }
 
+    onResponse?.(response);
+    if (expectedId === undefined) {
+      discardResponseBody(response);
+      return undefined;
+    }
     return await parseJsonRpcResponse(
       response,
-      expectedId,
+      expectedId as string,
       maxResponseBytes,
       requestScope.signal,
     );
@@ -963,7 +1112,7 @@ function normalizeCallToolResult(input: {
       return result.structuredContent;
     }
 
-    return parseJsonText(text) ?? text;
+    return parseJsonText(text, MAX_REMOTE_MCP_CALL_RESPONSE_BYTES) ?? text;
   }
 
   if (isError) {
@@ -992,7 +1141,7 @@ function endpointBindsToolAuthorization(endpoint: string): boolean {
   const apiBase = parseMcpRequestEndpoint(apiBaseUrl);
   if (!endpointUrl || !apiBase || endpointUrl.origin !== apiBase.origin) return false;
 
-  const basePath = apiBase.pathname.replace(/\/+$/, "");
+  const basePath = apiBase.pathname.replace(/(?<!\/)\/+$/, "");
   const controlPlanePath = `${basePath}/mcp`;
   if (endpointUrl.pathname === controlPlanePath) return true;
 
@@ -1023,150 +1172,888 @@ function buildRunContextMeta(
   return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
-function createRemoteMCPToolSourceWithFetch(
-  config: RemoteMCPToolSourceConfig,
-  getRequestFetch: (endpoint: string) => typeof fetch,
-): RemoteToolSource {
-  const id = config.id ?? "remote-mcp";
-  const listMethod = config.listMethod ?? "tools/list";
-  const callMethod = config.callMethod ?? "tools/call";
+const MODERN_MCP_VERSION = "2026-07-28";
+const LEGACY_MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const MCP_CLIENT_INFO = { name: "veryfront", version: VERSION };
+interface RemoteMcpSession {
+  version: string;
+  sessionId?: string;
+}
 
+/** Validate a minted session identifier without consulting mutable RegExp methods. */
+function isValidMcpSessionId(sessionId: string | undefined): sessionId is string {
+  return !!sessionId && sessionId.length <= 4096 && testPrivateRegExp(/^[\x21-\x7e]+$/, sessionId);
+}
+
+function encodeMcpHeader(value: string): string {
+  if (
+    testPrivateRegExp(/^[\x20-\x7e]*$/, value) && privateTextTrim(value) === value &&
+    !(privateTextStartsWith(value, "=?base64?") && privateTextEndsWith(value, "?="))
+  ) return value;
+  const bytes = encodeUtf8(value);
+  let binary = "";
+  const length = reflectApply(typedArrayLengthGetter, bytes, []) as number;
+  for (let index = 0; index < length; index++) {
+    binary += nativeFromCodePoint(bytes[index]!);
+  }
+  return `=?base64?${nativeBtoa(binary)}?=`;
+}
+
+/** Build the headers and body for one JSON-RPC request in a modern or legacy session. */
+function buildMcpRequest(
+  headers: Headers,
+  body: Record<string, unknown>,
+  session: RemoteMcpSession | undefined,
+  annotations: Map<string, McpParameterHeader[]> | undefined,
+): { headers: Headers; body: Record<string, unknown> } {
+  const finalHeaders = copyNativeHeaders(headers);
+  const version = session?.version ?? MODERN_MCP_VERSION;
+  reflectApply(HeadersPrototypeSet, finalHeaders, ["MCP-Protocol-Version", version]);
+  reflectApply(HeadersPrototypeSet, finalHeaders, ["Mcp-Method", body.method]);
+  const params = isRecord(body.params) ? body.params : {};
+  reflectApply(HeadersPrototypeDelete, finalHeaders, ["Mcp-Name"]);
+  if (typeof params.name === "string") {
+    if (!session && isRecord(params.arguments)) {
+      addMcpParameterHeaders(finalHeaders, annotations?.get(params.name) ?? [], params.arguments);
+    }
+    reflectApply(HeadersPrototypeSet, finalHeaders, ["Mcp-Name", encodeMcpHeader(params.name)]);
+  }
+  if (session?.sessionId) {
+    reflectApply(HeadersPrototypeSet, finalHeaders, ["Mcp-Session-Id", session.sessionId]);
+  }
+  if (session) return { headers: finalHeaders, body };
   return {
-    id,
-    async listTools(context) {
-      const endpoint = validateEndpoint(await resolveValue(config.endpoint, context));
-      const headers = await resolveHeaders(config.headers, context);
-      const listMeta = config.listMeta === undefined ? undefined : Object.fromEntries(
-        Object.entries(config.listMeta).filter(([key]) => key !== "tool_call_admission"),
-      );
-
-      const definitions: ToolDefinition[] = [];
-      const definitionNames = new Set<string>();
-      const seenCursors = new Set<string>();
-      let cursor: string | undefined;
-      for (let page = 0; page < MAX_REMOTE_MCP_TOOL_LIST_PAGES; page += 1) {
-        const requestId = `${id}:tools:list`;
-        const payload = await postJsonRpc(
-          endpoint,
-          headers,
-          {
-            jsonrpc: "2.0",
-            id: requestId,
-            method: listMethod,
-            ...(cursor !== undefined || listMeta !== undefined
-              ? {
-                params: {
-                  ...(cursor !== undefined ? { cursor } : {}),
-                  ...(listMeta !== undefined ? { _meta: listMeta } : {}),
-                },
-              }
-              : {}),
-          },
-          getRequestFetch(endpoint),
-          context?.abortSignal,
-          MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
-        );
-
-        const result = getJsonRpcResult(payload, requestId);
-        const { definitions: pageDefinitions, nextCursor } = normalizeToolListPage(result);
-        if (
-          definitions.length + pageDefinitions.length >
-            MAX_REMOTE_MCP_TOOL_DEFINITIONS
-        ) {
-          throw protocolError(
-            `Remote MCP tools/list cannot contain more than ${MAX_REMOTE_MCP_TOOL_DEFINITIONS} tools`,
-          );
-        }
-        for (const definition of pageDefinitions) {
-          if (definitionNames.has(definition.name)) {
-            throw protocolError(
-              `Remote MCP tools/list returned duplicate tool name "${definition.name}"`,
-            );
-          }
-          definitionNames.add(definition.name);
-          definitions.push(definition);
-        }
-
-        if (nextCursor === undefined) {
-          return definitions;
-        }
-        if (seenCursors.has(nextCursor)) {
-          throw protocolError(
-            `Remote MCP tools/list returned repeated pagination cursor "${nextCursor}"`,
-          );
-        }
-        seenCursors.add(nextCursor);
-        cursor = nextCursor;
-
-        if (page === MAX_REMOTE_MCP_TOOL_LIST_PAGES - 1) {
-          throw protocolError(
-            `Remote MCP tools/list exceeded ${MAX_REMOTE_MCP_TOOL_LIST_PAGES} pages`,
-          );
-        }
-      }
-
-      throw protocolError(
-        `Remote MCP tools/list exceeded ${MAX_REMOTE_MCP_TOOL_LIST_PAGES} pages`,
-      );
-    },
-
-    async executeTool(toolName, args, context) {
-      const endpoint = validateEndpoint(await resolveValue(config.endpoint, context));
-      const headers = await resolveHeaders(config.headers, context);
-      const meta = buildRunContextMeta(context, endpoint);
-      const requestId = `${id}:tools:call:${toolName}`;
-
-      try {
-        const payload = await postJsonRpc(
-          endpoint,
-          headers,
-          {
-            jsonrpc: "2.0",
-            id: requestId,
-            method: callMethod,
-            params: {
-              name: toolName,
-              arguments: args,
-              ...(meta ? { _meta: meta } : {}),
-            },
-          },
-          getHostedToolCallAdmissionRequestFetch(endpoint) ?? getRequestFetch(endpoint),
-          context?.abortSignal,
-          MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
-        );
-
-        const result = getJsonRpcResult(payload, requestId, true);
-        if (isJsonRpcToolErrorResult(result)) {
-          return preserveToolExecutionErrorMarker(
-            normalizeKnownToolError(result.result, toolName, endpoint, context),
-          );
-        }
-        const resultSnapshot = snapshotBoundedJsonValue(result);
-        if (!resultSnapshot.success) {
-          throw protocolError("Remote MCP tools/call returned an unbounded JSON result");
-        }
-        return normalizeCallToolResult({
-          result: resultSnapshot.value,
-          toolName,
-          endpoint,
-          context,
-        });
-      } catch (error) {
-        const normalizedError = normalizeKnownToolException(error, toolName, endpoint, context);
-        if (normalizedError) {
-          return normalizedError;
-        }
-        throw error;
-      }
+    headers: finalHeaders,
+    body: {
+      ...body,
+      params: {
+        ...params,
+        _meta: {
+          ...(isRecord(params._meta) ? params._meta : {}),
+          "io.modelcontextprotocol/protocolVersion": version,
+          "io.modelcontextprotocol/clientInfo": MCP_CLIENT_INFO,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
     },
   };
 }
 
-/** Create a remote MCP source with the framework's guarded outbound transport. */
+interface McpRequestOptions {
+  endpoint: string;
+  headers: Headers;
+  body: Record<string, unknown>;
+  requestFetch: typeof fetch;
+  signal: AbortSignal | undefined;
+  maxBytes: number;
+  operation: "discovery" | "discovery-page" | "execution";
+  runId?: string;
+}
+
+/** Whether a failed request may negotiate or renew a legacy session. */
+function shouldNegotiateSession(
+  error: unknown,
+  session: RemoteMcpSession | undefined,
+  operation: McpRequestOptions["operation"],
+): boolean {
+  if (
+    !(error instanceof RemoteMCPHttpError) ||
+    error instanceof RemoteMCPOAuthExpiredHttpError || error.modernError
+  ) return false;
+  // Only discovery may treat an unrecognized 400 as a legacy server; a tool
+  // call could have taken effect before failing, so it is replayed only when
+  // the server says it rejected the protocol version and so never ran it.
+  if (!session) {
+    return error.status === 400 && (operation !== "execution" || error.unsupportedVersion);
+  }
+  return !!session.sessionId && error.status === 404;
+}
+
+/** Accumulate paginated tools/list results under the aggregate catalog bounds. */
+function createToolListAccumulator() {
+  const annotations = new Map<string, McpParameterHeader[]>();
+  const definitions: ToolDefinition[] = [];
+  // Every returned definition counts toward the bound, including tools
+  // excluded below for invalid header annotations.
+  const names = new Set<string>();
+  const seenCursors = new Set<string>();
+  return {
+    annotations,
+    definitions,
+    accept(page: ToolDefinition[]): void {
+      if (names.size + page.length > MAX_REMOTE_MCP_TOOL_DEFINITIONS) {
+        throw protocolError(
+          `Remote MCP tools/list cannot contain more than ${MAX_REMOTE_MCP_TOOL_DEFINITIONS} tools`,
+        );
+      }
+      for (const definition of page) {
+        if (names.has(definition.name)) {
+          throw protocolError(
+            `Remote MCP tools/list returned duplicate tool name "${definition.name}"`,
+          );
+        }
+        names.add(definition.name);
+        const headers = readMcpParameterHeaders(definition.parameters);
+        if (!headers) continue;
+        annotations.set(definition.name, headers);
+        definitions.push(definition);
+      }
+    },
+    advance(cursor: string): string {
+      if (seenCursors.has(cursor)) {
+        throw protocolError(
+          `Remote MCP tools/list returned repeated pagination cursor "${cursor}"`,
+        );
+      }
+      seenCursors.add(cursor);
+      return cursor;
+    },
+  };
+}
+
+/** Best-effort session cleanup is bounded in aggregate so teardown cannot stall a run. */
+const REMOTE_MCP_SESSION_CLEANUP_BUDGET_MS = 5_000;
+
+/** Send one session DELETE; resolves with the failure instead of rejecting. */
+async function deleteMcpSession(
+  cleanup: { endpoint: string; headers: Headers },
+  getRequestFetch: (endpoint: string) => typeof fetch,
+  budget: AbortSignal,
+): Promise<unknown> {
+  const scope = createRequestSignalScope(budget);
+  try {
+    const headers = copyNativeHeaders(cleanup.headers);
+    reflectApply(HeadersPrototypeDelete, headers, ["Mcp-Method"]);
+    const requestFetch = getRequestFetch(cleanup.endpoint);
+    const init = createNativeRequestInit(undefined, {
+      method: "DELETE",
+      headers,
+      signal: scope.signal,
+      redirect: "error",
+    });
+    // The retained Authorization and Mcp-Session-Id must not reach replaced
+    // Request or Headers members, exactly as for the POST dispatch.
+    assertNativeRequestProcessing();
+    const response = await requestFetch(cleanup.endpoint, init);
+    discardResponseBody(response);
+    if (!response.ok && response.status !== 404 && response.status !== 405) {
+      return new RemoteMCPHttpError(response.status);
+    }
+    return undefined;
+  } catch (error) {
+    return error ?? new Error("Remote MCP session cleanup failed");
+  } finally {
+    scope.dispose();
+  }
+}
+
+/**
+ * Send DELETE for every retained session concurrently under one aggregate
+ * budget. Returns the first failure, if any, after all attempts settle.
+ */
+async function terminateMcpSessions(
+  cleanups: ReadonlyArray<{ endpoint: string; headers: Headers }>,
+  getRequestFetch: (endpoint: string) => typeof fetch,
+): Promise<unknown> {
+  if (cleanups.length === 0) return undefined;
+  const budget = new AbortController();
+  const timer = setTimeout(
+    () =>
+      budget.abort(
+        new DOMException(
+          `Remote MCP session cleanup exceeded ${REMOTE_MCP_SESSION_CLEANUP_BUDGET_MS}ms`,
+          "TimeoutError",
+        ),
+      ),
+    REMOTE_MCP_SESSION_CLEANUP_BUDGET_MS,
+  );
+  let outcomes: unknown[];
+  try {
+    outcomes = await allPrivatePromises(
+      mapPrivateArray(
+        cleanups,
+        (cleanup) => deleteMcpSession(cleanup, getRequestFetch, budget.signal),
+      ),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  for (const outcome of outcomes) {
+    if (outcome !== undefined) return outcome;
+  }
+  return undefined;
+}
+
+interface McpParameterHeader {
+  path: string[];
+  name: string;
+  type: "string" | "integer" | "boolean";
+}
+
+/** Validate one schema-declared header annotation, or return undefined if invalid. */
+function readHeaderAnnotation(
+  value: Record<string, unknown>,
+  path: string[],
+  reachable: boolean,
+  names: ReadonlySet<string>,
+): McpParameterHeader | undefined {
+  const name = value["x-mcp-header"];
+  if (!reachable || typeof name !== "string") return undefined;
+  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || names.has(name.toLowerCase())) {
+    return undefined;
+  }
+  const type = value.type;
+  if (type !== "string" && type !== "integer" && type !== "boolean") return undefined;
+  return { path, name, type };
+}
+
+/** Inspect only bounded, normalized JSON schemas, never application objects. */
+function readMcpParameterHeaders(schema: JsonSchema): McpParameterHeader[] | undefined {
+  const result: McpParameterHeader[] = [];
+  const names = new Set<string>();
+  let valid = true;
+  function visit(value: unknown, path: string[], reachable: boolean) {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, path, false);
+      return;
+    }
+    if (!isRecord(value)) return;
+    if (Object.hasOwn(value, "x-mcp-header")) {
+      const annotation = readHeaderAnnotation(value, path, reachable, names);
+      if (annotation) {
+        names.add(annotation.name.toLowerCase());
+        result.push(annotation);
+      } else {
+        valid = false;
+      }
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === "properties" && isRecord(child)) visitProperties(child, path, reachable);
+      else if (key !== "x-mcp-header") visit(child, path, false);
+    }
+  }
+  function visitProperties(
+    properties: Record<string, unknown>,
+    path: string[],
+    reachable: boolean,
+  ) {
+    for (const [name, property] of Object.entries(properties)) {
+      visit(property, [...path, name], reachable);
+    }
+  }
+  if (Object.hasOwn(schema, "x-mcp-header")) return undefined;
+  // The root is an object container. Only its properties can carry annotations.
+  if (isRecord(schema.properties)) {
+    for (const [name, property] of Object.entries(schema.properties)) visit(property, [name], true);
+    for (const [name, value] of Object.entries(schema)) {
+      if (name !== "properties") visit(value, [], false);
+    }
+  } else {
+    for (const value of Object.values(schema)) visit(value, [], false);
+  }
+  return valid ? result : undefined;
+}
+
+function addMcpParameterHeaders(
+  headers: Headers,
+  annotations: McpParameterHeader[],
+  args: Record<string, unknown>,
+): void {
+  for (const annotation of annotations) {
+    let value: unknown = args;
+    for (const segment of annotation.path) {
+      value = isRecord(value) && objectHasOwn(value, segment) ? value[segment] : undefined;
+    }
+    if (value === undefined || value === null) continue;
+    if (
+      (annotation.type === "integer" && !nativeIsSafeInteger(value)) ||
+      (annotation.type !== "integer" && typeof value !== annotation.type)
+    ) {
+      throw protocolError("Remote MCP tool header parameter has an invalid type");
+    }
+    reflectApply(HeadersPrototypeSet, headers, [
+      `Mcp-Param-${annotation.name}`,
+      // A template literal converts these primitives without calling project code.
+      encodeMcpHeader(`${value as string | number | boolean}`),
+    ]);
+  }
+}
+
+async function remoteMcpSessionKey(
+  endpoint: string,
+  headers: Headers,
+  runId?: string,
+): Promise<string> {
+  // Native Headers iteration is sorted. Length prefixes prevent collisions;
+  // raw credentials never enter mutable Array/JSON hooks or cache keys.
+  let identity = `${endpoint.length}:${endpoint}${runId?.length ?? 0}:${runId ?? ""}`;
+  reflectApply(HeadersPrototypeForEach, headers, [(value: string, name: string) => {
+    identity += `${name.length}:${name}${value.length}:${value}`;
+  }]);
+  const hash = await digest("SHA-256", encodeUtf8(identity));
+  const bytes = new NativeUint8Array(hash);
+  const hex = "0123456789abcdef";
+  let key = "";
+  for (let index = 0; index < 32; index++) {
+    const byte = bytes[index]!;
+    key += hex[byte >>> 4]! + hex[byte & 15]!;
+  }
+  return key;
+}
+
+/** Keep retained session credentials away from project-patched Map methods. */
+function createPrivateMcpMap<K, V>(): Map<K, V> {
+  const map = new NativeMap<K, V>();
+  defineOwnDataProperty(map, "get", (key: K) => reflectApply(MapPrototypeGet, map, [key]));
+  defineOwnDataProperty(
+    map,
+    "set",
+    (key: K, value: V) => reflectApply(MapPrototypeSet, map, [key, value]),
+  );
+  defineOwnDataProperty(map, "has", (key: K) => reflectApply(MapPrototypeHas, map, [key]));
+  defineOwnDataProperty(map, "delete", (key: K) => reflectApply(MapPrototypeDelete, map, [key]));
+  defineOwnDataProperty(map, "clear", () => reflectApply(MapPrototypeClear, map, []));
+  defineOwnDataProperty(map, "values", () => reflectApply(MapPrototypeValues, map, []));
+  defineOwnDataProperty(map, Symbol.iterator, () => {
+    const iterator = reflectApply(MapPrototypeIterator, map, []);
+    return { next: () => reflectApply(MapIteratorNext, iterator, []) };
+  });
+  return map;
+}
+
+type McpProtocol = "legacy" | "modern";
+
+/** One observed protocol; a higher sequence is a more recent observation. */
+interface McpProtocolProof {
+  protocol: McpProtocol;
+  sequence: number;
+}
+
+let mcpProtocolProofSequence = 0;
+
+function proveMcpProtocol(protocol: McpProtocol): McpProtocolProof {
+  return { protocol, sequence: ++mcpProtocolProofSequence };
+}
+
+/** Endpoint protocol knowledge shared by sources that serve one tool catalog. */
+interface SharedMcpProtocolState {
+  protocols: Map<string, McpProtocolProof>;
+  parameterHeaders: Map<string, Map<string, McpParameterHeader[]>>;
+}
+
+const SHARED_MCP_PROTOCOL_STATE = Symbol("veryfront.remote-mcp.shared-protocol-state");
+const sharedMcpProtocolStates = createPrivateWeakStore<object, SharedMcpProtocolState>();
+
+/**
+ * Share endpoint protocol knowledge across sources derived from this config.
+ *
+ * A composite that routes some calls through a source with extra credentials
+ * (terminal or mutation authority) discovers tools only through its ordinary
+ * source. Sources created from configs spread from the returned value fall back
+ * to the protocol and header annotations that discovery recorded for the same
+ * endpoint, so their first call neither probes a legacy server with a call that
+ * cannot be replayed nor omits schema-declared headers.
+ */
+export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>(config: T): T {
+  const token = Object.freeze({});
+  sharedMcpProtocolStates.set(token, {
+    protocols: createPrivateMcpMap(),
+    parameterHeaders: createPrivateMcpMap(),
+  });
+  return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
+}
+
+/** Return an opaque identity shared by credential variants, without exposing protocol or header state. */
+export function getRemoteMCPSharedDiscoveryScope(
+  config: RemoteMCPToolSourceConfig,
+): object | undefined {
+  if (!objectHasOwn(config, SHARED_MCP_PROTOCOL_STATE) || !(SHARED_MCP_PROTOCOL_STATE in config)) {
+    return undefined;
+  }
+  const token = config[SHARED_MCP_PROTOCOL_STATE];
+  return typeof token === "object" && token !== null &&
+      sharedMcpProtocolStates.get(token) !== undefined
+    ? token
+    : undefined;
+}
+
+function readSharedMcpProtocolState(
+  config: RemoteMCPToolSourceConfig,
+): SharedMcpProtocolState | undefined {
+  if (!objectHasOwn(config, SHARED_MCP_PROTOCOL_STATE)) return undefined;
+  const token = (config as { [SHARED_MCP_PROTOCOL_STATE]?: unknown })[SHARED_MCP_PROTOCOL_STATE];
+  return typeof token === "object" && token !== null
+    ? sharedMcpProtocolStates.get(token)
+    : undefined;
+}
+
+/**
+ * One in-flight listTools or executeTool operation, held from before its
+ * endpoint and headers resolve until it settles; disposal marks it closed so
+ * it cannot mint a session afterwards.
+ */
+interface McpRequestLease {
+  runId?: string;
+  closed: boolean;
+}
+
+function createRemoteMCPToolSourceWithFetch(
+  config: RemoteMCPToolSourceConfig,
+  getRequestFetch: (endpoint: string) => typeof fetch,
+  platformAdmission: boolean,
+): RemoteToolSource {
+  const id = config.id ?? "remote-mcp";
+  const listMethod = config.listMethod ?? "tools/list";
+  const callMethod = config.callMethod ?? "tools/call";
+  const sessions = createPrivateMcpMap<string, RemoteMcpSession>();
+  let nextCleanupId = 0;
+  const cleanupRequests = createPrivateMcpMap<number, {
+    sourceKey: string;
+    endpoint: string;
+    headers: Headers;
+    sessionId: string;
+    runId?: string;
+  }>();
+  const initializing = createPrivateMcpMap<string, Promise<RemoteMcpSession>>();
+  const parameterHeaders = createPrivateMcpMap<string, Map<string, McpParameterHeader[]>>();
+  // The protocol each endpoint+credential identity last proved: "legacy" after
+  // a negotiated session, "modern" after a sessionless request succeeded. A
+  // tool call for a new run of a legacy identity initializes first instead of
+  // probing with a modern request, because an ambiguous call failure is never
+  // replayed.
+  const protocols = createPrivateMcpMap<string, McpProtocolProof>();
+  const shared = readSharedMcpProtocolState(config);
+  const leases = createPrivateSet<McpRequestLease>();
+
+  function recordProtocol(identityKey: string, endpoint: string, protocol: McpProtocol): void {
+    const proof = proveMcpProtocol(protocol);
+    protocols.set(identityKey, proof);
+    shared?.protocols.set(endpoint, proof);
+  }
+
+  /**
+   * The most recent proof for this identity or, through a shared config, for
+   * the endpoint. A legacy session negotiated before a later modern proof is
+   * stale: the server accepts sessionless requests and may have dropped it.
+   */
+  function currentProtocol(identityKey: string, endpoint: string): McpProtocol | undefined {
+    const own = protocols.get(identityKey);
+    const other = shared?.protocols.get(endpoint);
+    if (!own) return other?.protocol;
+    if (!other) return own.protocol;
+    return other.sequence > own.sequence ? other.protocol : own.protocol;
+  }
+
+  async function withLease<T>(
+    runId: string | undefined,
+    operation: (lease: McpRequestLease) => Promise<T>,
+  ): Promise<T> {
+    const lease: McpRequestLease = { runId, closed: false };
+    leases.add(lease);
+    try {
+      return await operation(lease);
+    } finally {
+      leases.delete(lease);
+    }
+  }
+
+  async function initialize(
+    key: string,
+    endpoint: string,
+    headers: Headers,
+    requestFetch: typeof fetch,
+    signal: AbortSignal | undefined,
+    runId: string | undefined,
+    identityKey: string,
+  ): Promise<RemoteMcpSession> {
+    const pending = initializing.get(key);
+    if (pending) return await pending;
+    const promise = (async () => {
+      const initHeaders = copyNativeHeaders(headers);
+      reflectApply(HeadersPrototypeDelete, initHeaders, ["Mcp-Session-Id"]);
+      reflectApply(HeadersPrototypeDelete, initHeaders, ["MCP-Protocol-Version"]);
+      reflectApply(HeadersPrototypeSet, initHeaders, ["Mcp-Method", "initialize"]);
+      reflectApply(HeadersPrototypeDelete, initHeaders, ["Mcp-Name"]);
+      let sessionId: string | undefined;
+      let cleanupHeaders: Headers | undefined;
+      const requestId = `${id}:initialize`;
+      const payload = await postJsonRpc(
+        endpoint,
+        initHeaders,
+        {
+          jsonrpc: "2.0",
+          id: requestId,
+          method: "initialize",
+          params: {
+            protocolVersion: LEGACY_MCP_VERSIONS[0],
+            capabilities: {},
+            clientInfo: MCP_CLIENT_INFO,
+          },
+        },
+        requestFetch,
+        signal,
+        MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+        (response) => {
+          sessionId = reflectApply(HeadersPrototypeGet, response.headers, ["Mcp-Session-Id"]) ??
+            undefined;
+          if (isValidMcpSessionId(sessionId)) {
+            // The server has minted a session even if parsing or validation fails.
+            cleanupHeaders = copyNativeHeaders(initHeaders);
+            reflectApply(HeadersPrototypeSet, cleanupHeaders, ["Mcp-Session-Id", sessionId]);
+            reflectApply(HeadersPrototypeSet, cleanupHeaders, [
+              "MCP-Protocol-Version",
+              LEGACY_MCP_VERSIONS[0],
+            ]);
+            cleanupRequests.set(++nextCleanupId, {
+              sourceKey: key,
+              endpoint,
+              headers: cleanupHeaders,
+              sessionId,
+              runId,
+            });
+          }
+        },
+      );
+      const result = getJsonRpcResult(payload, requestId);
+      if (
+        !isRecord(result) || typeof result.protocolVersion !== "string" ||
+        !LEGACY_MCP_VERSIONS.includes(result.protocolVersion)
+      ) {
+        throw protocolError("Remote MCP initialize returned an unsupported protocol version");
+      }
+      if (
+        sessionId !== undefined && !isValidMcpSessionId(sessionId)
+      ) {
+        throw protocolError("Remote MCP initialize returned an invalid session identifier");
+      }
+      const session = { version: result.protocolVersion, sessionId };
+      reflectApply(HeadersPrototypeSet, initHeaders, ["MCP-Protocol-Version", session.version]);
+      if (cleanupHeaders) {
+        reflectApply(HeadersPrototypeSet, cleanupHeaders, [
+          "MCP-Protocol-Version",
+          session.version,
+        ]);
+      }
+      if (sessionId) reflectApply(HeadersPrototypeSet, initHeaders, ["Mcp-Session-Id", sessionId]);
+      reflectApply(HeadersPrototypeSet, initHeaders, ["Mcp-Method", "notifications/initialized"]);
+      await postJsonRpc(
+        endpoint,
+        initHeaders,
+        {
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        },
+        requestFetch,
+        signal,
+        MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+      );
+      sessions.set(key, session);
+      recordProtocol(identityKey, endpoint, "legacy");
+      return session;
+    })();
+    initializing.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      initializing.delete(key);
+    }
+  }
+
+  async function request(options: McpRequestOptions, lease: McpRequestLease): Promise<unknown> {
+    const { endpoint, headers, requestFetch, signal, maxBytes, operation, runId } = options;
+    const snapshot = snapshotBoundedJsonValue(options.body, MAX_REMOTE_MCP_REQUEST_BYTES);
+    if (!snapshot.success || !isRecord(snapshot.value)) {
+      throw new TypeError("Remote MCP JSON-RPC request must be a bounded JSON object");
+    }
+    const body = snapshot.value;
+    const key = await remoteMcpSessionKey(endpoint, headers, runId);
+    // Schema annotations and protocol support describe the endpoint and
+    // credentials, not a run, so they hold for calls under any run.
+    const identityKey = await remoteMcpSessionKey(endpoint, headers);
+    // Session setup never uses a call-only transport such as hosted admission.
+    const sessionFetch = getRequestFetch(endpoint);
+    const establish = () => {
+      // Disposal may have run while this request awaited the server. A session
+      // minted now would outlive the cleanup that already finished.
+      if (lease.closed) throw new Error("Remote MCP source was disposed during the request");
+      return initialize(key, endpoint, headers, sessionFetch, signal, runId, identityKey);
+    };
+    const send = (session?: RemoteMcpSession) => {
+      const annotations = parameterHeaders.get(identityKey) ??
+        shared?.parameterHeaders.get(endpoint);
+      const built = buildMcpRequest(headers, body, session, annotations);
+      return postJsonRpc(endpoint, built.headers, built.body, requestFetch, signal, maxBytes);
+    };
+    if (initializing.has(key)) await initializing.get(key);
+    let session = sessions.get(key);
+    const protocol = currentProtocol(identityKey, endpoint);
+    if (session && protocol === "modern") {
+      // Negotiated before a later sessionless success; the server may have dropped it.
+      sessions.delete(key);
+      session = undefined;
+    }
+    if (!session && operation === "execution" && protocol === "legacy") {
+      // Initialization happens before the call is sent, so a failure here never
+      // leaves a side-effecting request to replay.
+      session = await establish();
+    }
+    try {
+      const result = await send(session);
+      if (!session) {
+        // A sessionless success proves the modern protocol, so a later call
+        // must not initialize a session the server may no longer accept.
+        recordProtocol(identityKey, endpoint, "modern");
+      }
+      return result;
+    } catch (error) {
+      if (!shouldNegotiateSession(error, session, operation)) throw error;
+      if (session && sessions.get(key) === session) sessions.delete(key);
+      if (session && currentProtocol(identityKey, endpoint) === "modern") {
+        // A concurrent request proved sessionless support while this one used
+        // its rejected session; a new legacy handshake would fail there.
+        if (operation === "discovery-page") throw new RemoteMCPDiscoveryRestart();
+        return await send();
+      }
+      const renewed = sessions.get(key) ?? await establish();
+      // A pagination cursor belongs to the session that issued it.
+      if (operation === "discovery-page") throw new RemoteMCPDiscoveryRestart();
+      return await send(renewed);
+    }
+  }
+
+  async function listPages(
+    endpoint: string,
+    headers: Headers,
+    listMeta: Record<string, unknown> | undefined,
+    context: ToolExecutionContext | undefined,
+    lease: McpRequestLease,
+  ): Promise<ToolDefinition[]> {
+    const catalog = createToolListAccumulator();
+    let cursor: string | undefined;
+    for (let page = 0; page < MAX_REMOTE_MCP_TOOL_LIST_PAGES; page += 1) {
+      const requestId = `${id}:tools:list`;
+      const params = {
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(listMeta !== undefined ? { _meta: listMeta } : {}),
+      };
+      const payload = await request({
+        endpoint,
+        headers,
+        body: {
+          jsonrpc: "2.0",
+          id: requestId,
+          method: listMethod,
+          ...(Object.keys(params).length > 0 ? { params } : {}),
+        },
+        requestFetch: getRequestFetch(endpoint),
+        signal: context?.abortSignal,
+        maxBytes: MAX_REMOTE_MCP_TOOL_LIST_RESPONSE_BYTES,
+        operation: cursor === undefined ? "discovery" : "discovery-page",
+        runId: context?.runId,
+      }, lease);
+      const { definitions, nextCursor } = normalizeToolListPage(
+        getJsonRpcResult(payload, requestId),
+      );
+      catalog.accept(definitions);
+      if (nextCursor === undefined) {
+        parameterHeaders.set(await remoteMcpSessionKey(endpoint, headers), catalog.annotations);
+        shared?.parameterHeaders.set(endpoint, catalog.annotations);
+        return catalog.definitions;
+      }
+      cursor = catalog.advance(nextCursor);
+    }
+    throw protocolError(
+      `Remote MCP tools/list exceeded ${MAX_REMOTE_MCP_TOOL_LIST_PAGES} pages`,
+    );
+  }
+
+  async function executeWithLease(
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+    lease: McpRequestLease,
+  ): Promise<unknown> {
+    const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
+    const headers = await resolveHeaders(config.headers, context);
+    const meta = buildRunContextMeta(context, endpoint);
+    const requestId = `${id}:tools:call:${toolName}`;
+
+    try {
+      const payload = await request({
+        endpoint,
+        headers,
+        body: {
+          jsonrpc: "2.0",
+          id: requestId,
+          method: callMethod,
+          params: {
+            name: toolName,
+            arguments: args,
+            ...(meta ? { _meta: meta } : {}),
+          },
+        },
+        // Only a platform source may carry the run's writer token and the
+        // call's admission receipt. Any other source sends the plain request.
+        requestFetch:
+          (platformAdmission ? getHostedToolCallAdmissionRequestFetch(endpoint) : undefined) ??
+            getRequestFetch(endpoint),
+        signal: context?.abortSignal,
+        maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+        operation: "execution",
+        runId: context?.runId,
+      }, lease);
+
+      const result = getJsonRpcResult(payload, requestId, true);
+      if (isJsonRpcToolErrorResult(result)) {
+        return preserveToolExecutionErrorMarker(
+          normalizeKnownToolError(result.result, toolName, endpoint, context),
+        );
+      }
+      // The response text is already bounded, so one string may use the whole response.
+      const resultSnapshot = snapshotBoundedParsedJsonValue(
+        result,
+        MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
+      );
+      if (!resultSnapshot.success) {
+        throw protocolError("Remote MCP tools/call returned an unbounded JSON result");
+      }
+      return normalizeCallToolResult({
+        result: resultSnapshot.value,
+        toolName,
+        endpoint,
+        context,
+      });
+    } catch (error) {
+      const normalizedError = normalizeKnownToolException(error, toolName, endpoint, context);
+      if (normalizedError) {
+        return normalizedError;
+      }
+      throw error;
+    }
+  }
+
+  return {
+    id,
+    async dispose(context) {
+      // Requests still waiting on the server may not negotiate a session after
+      // this point; handshakes already running are awaited and terminated.
+      for (const lease of leases) {
+        if (!context || lease.runId === context.runId) lease.closed = true;
+      }
+      const handshakes: Array<{ settled: Promise<RemoteMcpSession> }> = [];
+      for (const entry of initializing) {
+        defineOwnDataProperty(handshakes, handshakes.length, { settled: entry[1] });
+      }
+      await allPrivatePromises(
+        mapPrivateArray(
+          handshakes,
+          (handshake) => chainPrivatePromise(handshake.settled, () => undefined, () => undefined),
+        ),
+      );
+      const selected: Array<{ endpoint: string; headers: Headers }> = [];
+      // Native iterator entries are indexed directly. Destructuring would call
+      // a project-patched Array iterator with the retained session credentials.
+      for (const entry of cleanupRequests) {
+        const cleanup = entry[1];
+        if (context && cleanup.runId !== context.runId) continue;
+        sessions.delete(cleanup.sourceKey);
+        cleanupRequests.delete(entry[0]);
+        defineOwnDataProperty(selected, selected.length, cleanup);
+      }
+      const firstError = await terminateMcpSessions(selected, getRequestFetch);
+      if (!context) {
+        sessions.clear();
+        parameterHeaders.clear();
+        protocols.clear();
+      }
+      if (firstError !== undefined) throw firstError;
+    },
+    listTools(context) {
+      // The lease spans configuration resolution and every page, so disposal
+      // during any of those awaits closes it.
+      return withLease(context?.runId, async (lease) => {
+        const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
+        const headers = await resolveHeaders(config.headers, context);
+        const listMeta = config.listMeta === undefined ? undefined : Object.fromEntries(
+          Object.entries(config.listMeta).filter(([key]) => key !== "tool_call_admission"),
+        );
+
+        // A session renewed mid-pagination invalidates earlier cursors, so the
+        // catalog is rebuilt from the first page, at most once.
+        try {
+          return await listPages(endpoint, headers, listMeta, context, lease);
+        } catch (error) {
+          if (!(error instanceof RemoteMCPDiscoveryRestart)) throw error;
+        }
+        try {
+          return await listPages(endpoint, headers, listMeta, context, lease);
+        } catch (error) {
+          if (!(error instanceof RemoteMCPDiscoveryRestart)) throw error;
+          throw protocolError("Remote MCP session was renewed again during tools/list pagination");
+        }
+      });
+    },
+
+    executeTool(toolName, args, context) {
+      return withLease(context?.runId, (lease) => executeWithLease(toolName, args, context, lease));
+    },
+  };
+}
+
+/**
+ * Create a remote MCP source with the framework's guarded outbound transport.
+ *
+ * The source does not attach the hosted run's writer token or the tool call's
+ * admission receipt. Use {@link claimPlatformRemoteMCPToolSourceFactory} for
+ * the deployment's platform sources. For compatibility, a cloud agent service
+ * whose `createRemoteToolSource` builds sources with this function, and that
+ * has not claimed the platform factory, keeps platform behavior for the
+ * servers the service configures.
+ */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
-  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch);
+  return createRemoteMCPToolSourceWithFetch(
+    config,
+    () => guardedOutboundFetch,
+    isDeploymentPlatformSourceConstruction(),
+  );
+}
+
+/**
+ * Create a host-owned platform MCP source. Inside a hosted tool call it sends
+ * the run's writer token and the call's admission receipt to the owning API
+ * MCP endpoint.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSource(
+  config: RemoteMCPToolSourceConfig,
+): RemoteToolSource {
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, true);
+}
+
+/**
+ * Claim the factory for this deployment's platform MCP sources.
+ *
+ * Inside a hosted tool call, sources from this factory send the run's writer
+ * token and the call's admission receipt to the owning Veryfront API MCP
+ * endpoint. You must call it once, at process startup, before you start the
+ * Veryfront service and before any project code loads. A second call, or a
+ * call after the service has started, throws.
+ *
+ * @example
+ * ```ts
+ * import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+ *
+ * const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
+ * ```
+ */
+export function claimPlatformRemoteMCPToolSourceFactory(): (
+  config: RemoteMCPToolSourceConfig,
+) => RemoteToolSource {
+  takePlatformSourceFactoryClaim();
+  return (config) => createPlatformRemoteMCPToolSource(config);
 }
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
@@ -1252,6 +2139,25 @@ function normalizeMcpRequestEndpoint(value: string): string | undefined {
 export function createRemoteMCPToolSourceFactoryWithTransport(
   options: RemoteMCPToolSourceTransportOptions,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, false);
+}
+
+/**
+ * Host-owned variant of {@link createRemoteMCPToolSourceFactoryWithTransport}
+ * whose sources are platform sources.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSourceFactoryWithTransport(
+  options: RemoteMCPToolSourceTransportOptions,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, true);
+}
+
+function createTransportSourceFactory(
+  options: RemoteMCPToolSourceTransportOptions,
+  platformAdmission: boolean,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -1270,6 +2176,7 @@ export function createRemoteMCPToolSourceFactoryWithTransport(
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
           ? options.requestFetch
           : guardedOutboundFetch,
+      platformAdmission,
     );
 }
 
@@ -1288,7 +2195,7 @@ function isTrustedDeploymentMcpEndpoint(
   for (const trustedUrl of trustedEndpointUrls) {
     if (endpointUrl.origin !== trustedUrl.origin) continue;
 
-    const trustedPath = trustedUrl.pathname.replace(/\/+$/, "");
+    const trustedPath = trustedUrl.pathname.replace(/(?<!\/)\/+$/, "");
     if (!trustedPath.endsWith("/mcp")) continue;
     const projectPathPrefix = `${trustedPath.slice(0, -4)}/projects/`;
     if (!endpointUrl.pathname.startsWith(projectPathPrefix)) continue;

@@ -23,6 +23,7 @@ import { type CacheBackend, CacheBackends, MemoryCacheBackend } from "#veryfront
 import {
   getCachedWithBatching,
   getRequestCacheContext,
+  invalidateRequestCacheByPrefix,
   parseRequestCachedValue,
   setInRequestCache,
 } from "#veryfront/cache/request-cache-batcher.ts";
@@ -617,9 +618,15 @@ export class FileCache {
     );
   }
 
-  /** Clears only the in-memory fallback cache entries by prefix. Does NOT touch the backend. */
+  /**
+   * Clears the in-memory fallback cache entries by prefix, and this request's
+   * view of them. Does NOT touch the backend.
+   */
   private clearLocalByPrefix(prefix: string): number {
     immutableL1?.dropPrefix(prefix);
+    // Like `deleteAsync`, a deletion must also reach what this request already
+    // read or is still reading, or the request keeps answering from it.
+    invalidateRequestCacheByPrefix(prefix);
     let count = 0;
     for (const key of this.fallbackCache.keys()) {
       if (!key.startsWith(prefix)) continue;
@@ -631,9 +638,13 @@ export class FileCache {
     return count;
   }
 
-  /** Clears only the in-memory fallback cache entries by prefix+suffix. Does NOT touch the backend. */
+  /**
+   * Clears the in-memory fallback cache entries by prefix+suffix, and this
+   * request's view of them. Does NOT touch the backend.
+   */
   private clearLocalByPrefixAndSuffix(prefix: string, suffix: string): number {
     immutableL1?.dropPrefix(prefix);
+    invalidateRequestCacheByPrefix(prefix, suffix);
     let count = 0;
     const suffixWithColon = `:${suffix}`;
     for (const key of this.fallbackCache.keys()) {
@@ -656,8 +667,10 @@ export class FileCache {
       logger.warn("Backend invalidation failed", { prefix, error });
     }).finally(() => {
       // Dropped again after the backend deletion settles, so a read that
-      // raced it cannot leave a just-invalidated value behind in the tier.
+      // raced it cannot leave a just-invalidated value behind in the tier
+      // or in this request's view.
       immutableL1?.dropPrefix(prefix);
+      invalidateRequestCacheByPrefix(prefix);
     });
 
     return count;
@@ -679,8 +692,10 @@ export class FileCache {
             await cacheBackend.delByPattern(`${prefix}*`);
           } finally {
             // Dropped again after the backend deletion settles, so a read that
-            // raced it cannot leave a just-invalidated value behind in the tier.
+            // raced it cannot leave a just-invalidated value behind in the tier
+            // or in this request's view.
             immutableL1?.dropPrefix(prefix);
+            invalidateRequestCacheByPrefix(prefix);
           }
         }
 
@@ -700,8 +715,10 @@ export class FileCache {
       logger.warn("Backend invalidation failed", { prefix, suffix, error });
     }).finally(() => {
       // Dropped again after the backend deletion settles; dropping the whole
-      // prefix over-invalidates, which fails toward extra backend reads.
+      // prefix over-invalidates, which fails toward extra backend reads. The
+      // request's view is invalidated again for the same reason.
       immutableL1?.dropPrefix(prefix);
+      invalidateRequestCacheByPrefix(prefix, suffix);
     });
 
     return count;
@@ -726,6 +743,7 @@ export class FileCache {
             // whole prefix over-invalidates, which fails toward extra backend
             // reads.
             immutableL1?.dropPrefix(prefix);
+            invalidateRequestCacheByPrefix(prefix, suffix);
           }
         }
 
@@ -733,6 +751,31 @@ export class FileCache {
       },
       { "cache.prefix": prefix, "cache.suffix": suffix },
     );
+  }
+
+  /** Delete the keys that start with `prefix` and later contain `infix`. */
+  async deleteByPrefixAndInfixAsync(prefix: string, infix: string): Promise<number> {
+    const dropViews = () => {
+      immutableL1?.dropPrefix(prefix);
+      // Coarser than the deletion; it fails toward extra backend reads.
+      invalidateRequestCacheByPrefix(prefix);
+    };
+    dropViews();
+    let count = 0;
+    for (const [key, entry] of this.fallbackCache) {
+      if (!key.startsWith(prefix) || !key.includes(infix, prefix.length)) continue;
+      this.fallbackMemoryUsed -= entry.size;
+      this.fallbackCache.delete(key);
+      count++;
+    }
+    if (cacheBackend?.delByPattern) {
+      try {
+        await cacheBackend.delByPattern(`${prefix}*${infix}*`);
+      } finally {
+        dropViews();
+      }
+    }
+    return count;
   }
 
   clear(): void {

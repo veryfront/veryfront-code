@@ -27,8 +27,10 @@ import {
   normalizeAgentModelConfig,
   resolveConfiguredAgentModel,
   resolveModelProviderOptionKey,
+  resolveProviderToolSchemaTarget,
   resolveRuntimeModel,
 } from "./model-resolution.ts";
+import { selectProviderCompatibleToolNames } from "./provider-tool-compat.ts";
 
 /** Every model the served catalog fixtures list. */
 const CATALOG_MODELS = [...SERVED_MODEL_ROWS, ...UNSERVED_MODEL_ROWS];
@@ -99,7 +101,7 @@ describe("agent/runtime/model-resolution", () => {
   it("keeps self-hosted auto provider precedence when OpenAI and Mistral keys exist", () => {
     setEnv("OPENAI_API_KEY", "sk-test");
     setEnv("MISTRAL_API_KEY", "mistral-test");
-    assertEquals(resolveRuntimeModel("auto"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("auto"), "openai/gpt-5.4-mini");
   });
 
   it("falls back to the direct Mistral default for auto resolution when only a Mistral key exists", () => {
@@ -132,11 +134,9 @@ describe("agent/runtime/model-resolution", () => {
   });
 
   it("resolves the direct OpenAI BYOK default without hitting the gateway's retired-model guard", () => {
-    // Same shape as the Mistral case above, for the OpenAI BYOK default.
-    // gpt-5-nano is not on the gateway retirement list, and OpenAI's own API
-    // still serves it (https://developers.openai.com/api/docs/models/gpt-5-nano,
-    // default snapshot gpt-5-nano-2025-08-07), so this is a same-behavior
-    // check rather than a regression for a currently-broken path.
+    // Same shape as the Mistral case above. The OpenAI BYOK default follows
+    // DIRECT_AUTO_MODEL_DEFAULTS and must not hit the gateway retired-model
+    // guard.
     setEnv("OPENAI_API_KEY", "sk-test");
     let result: string | undefined;
     try {
@@ -146,7 +146,15 @@ describe("agent/runtime/model-resolution", () => {
         `expected the direct OpenAI BYOK default to resolve without throwing, got: ${error}`,
       );
     }
-    assertEquals(result, "openai/gpt-5-nano");
+    assertEquals(result, "openai/gpt-5.4-mini");
+  });
+
+  it("keeps an explicit gpt-5-nano selection on that model", () => {
+    // The bare alias still names openai/gpt-5-nano. See LEGACY_MODEL_ALIASES.
+    setEnv("OPENAI_API_KEY", "sk-test");
+    assertEquals(resolveConfiguredAgentModel("gpt-5-nano"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("gpt-5-nano"), "openai/gpt-5-nano");
+    assertEquals(resolveRuntimeModel("openai/gpt-5-nano"), "openai/gpt-5-nano");
   });
 
   it("reports a default-model mismatch when only another provider has a key", () => {
@@ -213,7 +221,7 @@ describe("agent/runtime/model-resolution", () => {
   it("resolves omitted and auto model config separately", () => {
     assertEquals(
       resolveConfiguredAgentModel(),
-      "openai/gpt-5-nano",
+      "openai/gpt-5.4-mini",
     );
     assertEquals(
       resolveConfiguredAgentModel("auto"),
@@ -251,6 +259,10 @@ describe("agent/runtime/model-resolution", () => {
     assertEquals(
       resolveConfiguredAgentModel("gpt-5.4-mini"),
       "openai/gpt-5.4-mini",
+    );
+    assertEquals(
+      resolveConfiguredAgentModel("gpt-5-nano"),
+      "openai/gpt-5-nano",
     );
     assertEquals(
       resolveConfiguredAgentModel("gemini-3.5-flash"),
@@ -378,7 +390,7 @@ describe("agent/runtime/model-resolution", () => {
 
     assertEquals(
       resolveRuntimeModel(),
-      "openai/gpt-5-nano",
+      "openai/gpt-5.4-mini",
     );
   });
 
@@ -745,5 +757,65 @@ describe("agent/runtime/model-resolution hosted candidates", () => {
       resolveRuntimeModel("openai/gpt-unlisted"),
       "veryfront-cloud/openai/gpt-unlisted",
     );
+  });
+});
+
+describe("agent/runtime/model-resolution tool schema target", () => {
+  beforeEach(() => {
+    __resetVeryfrontCloudCatalogForTests();
+    setEnv("VERYFRONT_API_TOKEN", "vf_test_runtime");
+    setEnv("VERYFRONT_PROJECT_SLUG", "demo-project");
+  });
+  afterEach(__resetVeryfrontCloudCatalogForTests);
+  afterEach(() => {
+    clearModelEnv();
+  });
+
+  it("names the served wire surface so preselection applies the converter's tool limit", () => {
+    __setVeryfrontCloudCatalogForTests({
+      models: [{
+        id: "local-model",
+        modelId: "google/local-model",
+        provider: "google",
+        surface: "openai",
+        operations: ["chat-completions"],
+        aliases: [],
+        capabilities: {},
+      }],
+    });
+
+    const target = resolveProviderToolSchemaTarget("google/local-model");
+
+    assertEquals(target, { model: "veryfront-cloud/google/local-model", wireSurface: "openai" });
+    const names = Array.from({ length: 130 }, (_, index) => `tool_${index}`);
+    const selected = selectProviderCompatibleToolNames(names, {
+      ...target,
+      requiredToolNames: ["tool_129"],
+    });
+    assertEquals(selected.length, 128);
+    assertEquals(selected.includes("tool_129"), true);
+  });
+
+  it("assumes the strictest wire limit before the run's catalog settles", () => {
+    __setVeryfrontCloudCatalogForTests({
+      models: [{
+        id: "local-model",
+        modelId: "google/local-model",
+        provider: "google",
+        surface: "google",
+        operations: ["chat-completions"],
+        aliases: [],
+        capabilities: {},
+      }],
+    });
+
+    assertEquals(resolveProviderToolSchemaTarget("google/local-model"), {
+      model: "veryfront-cloud/google/local-model",
+      wireSurface: "google",
+    });
+    assertEquals(resolveProviderToolSchemaTarget("google/local-model", { catalogSettled: false }), {
+      model: "veryfront-cloud/google/local-model",
+      wireSurface: "openai",
+    });
   });
 });

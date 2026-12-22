@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { CONFIG_INVALID, CONFIG_PARSE_ERROR, CONFIG_VALIDATION_FAILED } from "#veryfront/errors";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { agent } from "../factory.ts";
-import type { Agent } from "../types.ts";
+import type { Agent, AgentVeryfrontMcpServerConfig } from "../types.ts";
 import type { ProjectAgentRuntimeDiscovery } from "#veryfront/agent/project/agent-runtime.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "../runtime/agent-markdown-adapter.ts";
 import { createExecutorDiscovery, type ExecutorDiscoveryBackend } from "./executor-discovery.ts";
@@ -49,6 +49,7 @@ function fixture(
     agents?: Agent[];
     agentSource?: "auto" | "code" | "markdown";
     defaultAgentId?: string;
+    agentEntrypoint?: { path: string };
     backend?: ExecutorDiscoveryBackend;
   } = {},
 ) {
@@ -62,6 +63,7 @@ function fixture(
     projectDir: "/synthetic-project",
     agentSource: input.agentSource,
     defaultAgentId: input.defaultAgentId,
+    agentEntrypoint: input.agentEntrypoint,
     signal: controller.signal,
     backend: input.backend ?? {
       load: () => {
@@ -109,6 +111,50 @@ describe("executor discovery operations", () => {
     assertEquals(definition.mcpServers, [{ kind: "veryfront-studio", required: false }]);
   });
 
+  it("accepts MCP tool approval settings at the strict executor definition boundary", () => {
+    const mcpServers: AgentVeryfrontMcpServerConfig[] = [
+      {
+        kind: "veryfront-api",
+        toolPolicy: {
+          deny: ["promote"],
+          approval: { tools: ["delete_file"] },
+          approvalPolicy: { approvers: [{ kind: "list", name: "release-managers" }] },
+        },
+      },
+      { kind: "veryfront-studio", toolPolicy: { approval: "always" } },
+      { kind: "veryfront-studio", id: "studio-b", toolPolicy: { approval: "never" } },
+    ];
+    const definition = parseDiscoveryData(getExecutorAgentDefinitionSchema(), {
+      id: "approval-agent",
+      name: "Approval agent",
+      description: "Use available tools",
+      instructions: "Use available tools",
+      mcpServers,
+    }, true);
+    assertEquals(definition.mcpServers, mcpServers);
+  });
+
+  it("rejects invalid MCP tool approval settings at the strict executor definition boundary", () => {
+    for (
+      const toolPolicy of [
+        { approval: "sometimes" },
+        { approval: { tools: ["a"], extra: true } },
+        { approval: "always", approvalPolicy: { summary: "x" } },
+        { approval: "always", approvalPolicy: { expiresInSeconds: 8 * 86_400 } },
+      ]
+    ) {
+      assertThrows(() =>
+        parseDiscoveryData(getExecutorAgentDefinitionSchema(), {
+          id: "approval-agent",
+          name: "Approval agent",
+          description: "Use available tools",
+          instructions: "Use available tools",
+          mcpServers: [{ kind: "veryfront-api", toolPolicy }],
+        }, true)
+      );
+    }
+  });
+
   it("rejects required on API MCP at the strict executor definition boundary", () => {
     assertThrows(
       () =>
@@ -138,6 +184,40 @@ describe("executor discovery operations", () => {
     const parsed = parseDiscoveryData(getExecutorAgentDefinitionSchema(), definition, true);
     assertEquals(reads, 0);
     assertEquals(parsed.tools, undefined);
+  });
+
+  it("accepts the closed tools selector at the executor boundary", () => {
+    const parsed = parseDiscoveryData(getExecutorAgentDefinitionSchema(), {
+      id: "no-tools",
+      name: "No Tools",
+      description: "Synthetic",
+      instructions: "Synthetic instructions",
+      tools: false,
+    }, true);
+    assertEquals(parsed.tools, false);
+  });
+
+  it("describes a code agent with tools false instead of closing discovery", async () => {
+    const f = fixture({
+      agents: [
+        agent({ id: "no-tools", system: "Synthetic", model: "openai/synthetic", tools: false }),
+      ],
+    });
+    try {
+      const result = await call(f.owner, "discovery.describe");
+      assert(getExecutorDiscoveryResultSchema().parse(result).ok);
+      assert(
+        result !== null && typeof result === "object" && !Array.isArray(result) &&
+          result.ok === true,
+      );
+      const value = result.value;
+      assert(value !== null && typeof value === "object" && !Array.isArray(value));
+      const definition = value.definition;
+      assert(definition !== null && typeof definition === "object" && !Array.isArray(definition));
+      assertEquals(definition.tools, false);
+    } finally {
+      await f.owner.close();
+    }
   });
 
   it("accepts hosted skill selector forms at the executor boundary", () => {
@@ -170,7 +250,11 @@ describe("executor discovery operations", () => {
     const f = fixture();
     try {
       assertEquals(f.loads, 0);
-      assertEquals([...f.owner.operations.keys()], ["discovery.describe", "agent.describe"]);
+      assertEquals([...f.owner.operations.keys()], [
+        "discovery.describe",
+        "project.source-policy",
+        "agent.describe",
+      ]);
       assertThrows(() => f.owner.getRuntime(), ExecutorDiscoveryError);
       const result = await call(f.owner, "discovery.describe");
       assert(getExecutorDiscoveryResultSchema().parse(result).ok);
@@ -618,5 +702,75 @@ describe("executor discovery operations", () => {
         await f.owner.close();
       }
     }
+  });
+});
+
+describe("selected executor agent source", () => {
+  it("requires an explicit agent and refuses unnormalized source paths before discovery", () => {
+    assertThrows(() => fixture({ agentEntrypoint: { path: "agents/selected.ts" } }));
+    for (
+      const path of [
+        "../selected.ts",
+        "agents/../other.ts",
+        "agents//selected.ts",
+        "/agents/selected.ts",
+      ]
+    ) {
+      assertThrows(() => fixture({ defaultAgentId: "coder", agentEntrypoint: { path } }));
+    }
+  });
+
+  it("does not expose another export or load discovery for another requested ID", async () => {
+    const f = fixture({
+      agents: [codeAgent(), codeAgent("internal")],
+      defaultAgentId: "coder",
+      agentEntrypoint: { path: "agents/selected.ts" },
+    });
+    try {
+      assertEquals(await call(f.owner, "agent.describe", { agentId: "internal" }), {
+        ok: false,
+        code: "AGENT_NOT_FOUND",
+      });
+      assertEquals(f.loads, 0);
+      const response = getExecutorDiscoveryResultSchema().parse(
+        await call(f.owner, "discovery.describe"),
+      );
+      assert(response.ok);
+      assertEquals(response.value.candidates, { codeAgentIds: ["coder"], markdownAgentIds: [] });
+      assertEquals(response.value.definition.id, "coder");
+      assertEquals(f.loads, 1);
+    } finally {
+      await f.owner.close();
+    }
+  });
+
+  it("never falls back to the conventional Markdown location when the selected file omits the ID", async () => {
+    const f = fixture({
+      agents: [],
+      defaultAgentId: "coder",
+      agentEntrypoint: { path: "agents/selected.ts" },
+    });
+    try {
+      assertEquals(await call(f.owner, "agent.describe", { agentId: "coder" }), {
+        ok: false,
+        code: "AGENT_NOT_FOUND",
+      });
+    } finally {
+      await f.owner.close();
+    }
+  });
+
+  it("fails closed and retires partial discovery when the selected source has errors", async () => {
+    const f = fixture({ defaultAgentId: "coder", agentEntrypoint: { path: "agents/selected.ts" } });
+    f.state.agentEntrypointErrors = [{
+      file: "agents/selected.ts",
+      error: new Error("Synthetic selected source failure"),
+    }];
+    assertEquals(await call(f.owner, "discovery.describe"), {
+      ok: false,
+      code: "EXECUTOR_DISCOVERY_FAILED",
+    });
+    await f.owner.settled;
+    assertEquals(f.cleanups, 1);
   });
 });

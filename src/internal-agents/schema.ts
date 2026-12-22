@@ -1,3 +1,4 @@
+import { getRecoveryAdmissionSchema } from "./recovery-admission-schema.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import {
@@ -16,10 +17,13 @@ import { stripLeadingEmptyObjectPlaceholder } from "#veryfront/agent/streaming/d
 import { getRuntimeAgentMarkdownDefinitionSchema } from "#veryfront/agent/runtime/agent-definition.ts";
 import {
   getRuntimeAgentCredentialsSchema,
+  getRuntimeAgentDeadlineSchema,
+  getRuntimeAgentEntrypointSchema,
   getRuntimeAgentProjectContextSchema,
   getRuntimeAgentSourceContextSchema,
   getRuntimeAgentTargetKindSchema,
   getRuntimeAgentTaskIdSchema,
+  ownField,
   type RuntimeAgentSourceContext,
   validateRuntimeAgentSourceTargetBinding,
   validateRuntimeAgentTargetSelection,
@@ -83,6 +87,7 @@ export const getInternalAgentControlPlaneStreamRequestSchema = defineSchema((v) 
     messageId: v.string().uuid().optional(),
     taskId: getRuntimeAgentTaskIdSchema().optional(),
     parentRunId: getRunIdSchema().optional(),
+    effectiveDeadlineAt: getRuntimeAgentDeadlineSchema().optional(),
     state: v.unknown().optional(),
     messages: v.array(
       v.union([getRuntimeMessageSchema(), getInternalAgentCompatibilityMessageSchema()]),
@@ -97,7 +102,10 @@ export const getInternalAgentControlPlaneStreamRequestSchema = defineSchema((v) 
     runtimeTargetEnvironmentId: v.string().uuid().nullable().optional(),
     executionEnvironmentId: v.string().uuid().optional(),
     runtimeTargetBranchId: v.string().uuid().nullable().optional(),
+    sourceTargetEnvironmentId: v.string().uuid().nullable().optional(),
+    sourceTargetBranchId: v.string().uuid().nullable().optional(),
     agentSource: getRuntimeAgentSourceContextSchema(),
+    agentEntrypoint: getRuntimeAgentEntrypointSchema().optional(),
     sourceProject: getRuntimeAgentProjectContextSchema().optional(),
     executionProject: getRuntimeAgentProjectContextSchema().optional(),
     agentConfig: getRuntimeAgentMarkdownDefinitionSchema().optional().refine(
@@ -109,12 +117,23 @@ export const getInternalAgentControlPlaneStreamRequestSchema = defineSchema((v) 
       (value) => value === undefined || isWithinJsonSizeLimit(value, MAX_FORWARDED_PROPS_BYTES),
       { message: "forwardedProps must be less than 192 KB" },
     ),
+    managedRecoveryAdmission: getRecoveryAdmissionSchema().optional(),
     serverResolvedProviderReplayCheckpoints: v.unknown().optional(),
     serverResolvedTrustedHostedHistoryMessageIds: v.array(v.string()).optional(),
     resumeToolCall: getRuntimeResumeToolCallSchema().optional(),
   }).strict().superRefine((input, ctx) => {
-    if (input.sourceProject || input.executionProject) {
-      if (!input.sourceProject || !input.executionProject || !input.credentials?.sourceAuthToken) {
+    // Optional fields are read as own properties: one the request leaves out
+    // is undefined here too.
+    const sourceProject = ownField(input, "sourceProject");
+    const executionProject = ownField(input, "executionProject");
+    const credentials = ownField(input, "credentials");
+    const agentConfig = ownField(input, "agentConfig");
+    const forwardedProps = ownField(input, "forwardedProps");
+    if (sourceProject || executionProject) {
+      if (
+        !sourceProject || !executionProject || !credentials ||
+        !ownField(credentials, "sourceAuthToken")
+      ) {
         ctx.addIssue({
           code: "custom",
           message:
@@ -133,18 +152,27 @@ export const getInternalAgentControlPlaneStreamRequestSchema = defineSchema((v) 
     validateRuntimeAgentTargetSelection(input, ctx);
     validateRuntimeAgentSourceTargetBinding(input, ctx);
 
-    if (input.agentConfig && input.agentConfig.id !== input.agentId) {
+    if (agentConfig && agentConfig.id !== input.agentId) {
       ctx.addIssue({
         code: "custom",
         message: "agentConfig.id must match agentId",
         path: ["agentConfig", "id"],
       });
     }
+    // Control-plane requests are built from a normalized invocation, where the
+    // closed selector is already `tools: []` plus generated allowlists.
+    if (agentConfig && ownField(agentConfig, "tools") === false) {
+      ctx.addIssue({
+        code: "custom",
+        message: "agentConfig.tools: false must be normalized before the control-plane request",
+        path: ["agentConfig", "tools"],
+      });
+    }
 
-    const maxOutputTokens = input.forwardedProps?.maxOutputTokens;
+    const maxOutputTokens = forwardedProps && ownField(forwardedProps, "maxOutputTokens");
     if (
-      input.forwardedProps &&
-      Object.hasOwn(input.forwardedProps, "maxOutputTokens") &&
+      forwardedProps &&
+      Object.hasOwn(forwardedProps, "maxOutputTokens") &&
       (
         typeof maxOutputTokens !== "number" ||
         !Number.isSafeInteger(maxOutputTokens) ||
@@ -440,6 +468,7 @@ export function toRuntimeRunAgentInput(
     ...(input.messageId ? { messageId: input.messageId } : {}),
     ...(input.taskId ? { taskId: input.taskId } : {}),
     ...(input.parentRunId ? { parentRunId: input.parentRunId } : {}),
+    ...(input.effectiveDeadlineAt ? { effectiveDeadlineAt: input.effectiveDeadlineAt } : {}),
     ...(input.state !== undefined ? { state: input.state } : {}),
     ...(input.allowDelegation !== undefined ? { allowDelegation: input.allowDelegation } : {}),
     messages: input.messages.map(toRuntimeMessage),
@@ -480,6 +509,7 @@ export type { RuntimeAgentSourceContext };
 export type RuntimeInjectedTool = InferSchema<ReturnType<typeof getRuntimeInjectedToolSchema>>;
 export type RuntimeContextItem = AgUiRuntimeContextItem;
 export type RuntimeRunAgentInput = AgUiRuntimeRequest & {
+  effectiveDeadlineAt?: string;
   taskId?: string;
   allowDelegation?: boolean;
   messageId?: string;

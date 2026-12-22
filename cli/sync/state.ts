@@ -11,8 +11,15 @@ const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 export const SYNC_STATE_RELATIVE_PATH = `${SYNC_STATE_DIRECTORY}/${SYNC_STATE_FILENAME}`;
 
 export interface SyncFileSnapshot {
+  /** Digest of the remote copy at the last sync; push conflict checks compare against it. */
   digest: string;
   versionId?: string;
+  /**
+   * Digest of the file as the CLI left it on disk, recorded only when that
+   * differs from the remote copy (pull bootstrap adds the resolved apiUrl to
+   * veryfront.json). A local file matching it holds no user edit.
+   */
+  localDigest?: string;
 }
 
 export interface SyncTargetScope {
@@ -112,7 +119,9 @@ function isSyncFileSnapshot(value: unknown): value is SyncFileSnapshot {
   if (!value || typeof value !== "object") return false;
   const snapshot = value as Record<string, unknown>;
   return typeof snapshot.digest === "string" && DIGEST_PATTERN.test(snapshot.digest) &&
-    (snapshot.versionId === undefined || isNonEmptyString(snapshot.versionId));
+    (snapshot.versionId === undefined || isNonEmptyString(snapshot.versionId)) &&
+    (snapshot.localDigest === undefined ||
+      (typeof snapshot.localDigest === "string" && DIGEST_PATTERN.test(snapshot.localDigest)));
 }
 
 function isSyncTarget(value: unknown): value is SyncTarget {

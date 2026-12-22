@@ -49,6 +49,7 @@ import {
   cloneOwnedCheckpointForPersistence,
 } from "../checkpoint-retention.ts";
 import {
+  MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES,
   MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES,
   MAX_WORKFLOW_PENDING_APPROVAL_ENTRIES,
 } from "../../limits.ts";
@@ -65,6 +66,19 @@ const jsonRawSupport = JSON as typeof JSON & {
   rawJSON(source: string): unknown;
 };
 
+/** Mirror of the Lua byte trim: drop the oldest entries, always keep the newest. */
+function trimListToNewestBytes(list: string[], maxBytes: number): void {
+  const encoder = new TextEncoder();
+  let total = 0;
+  for (let index = list.length - 1; index >= 0; index--) {
+    total += encoder.encode(list[index]!).byteLength;
+    if (total > maxBytes && index < list.length - 1) {
+      list.splice(0, index + 1);
+      return;
+    }
+  }
+}
+
 class MockRedisAdapter implements RedisAdapter {
   store = new Map<string, string>();
   hashes = new Map<string, Map<string, string>>();
@@ -80,6 +94,8 @@ class MockRedisAdapter implements RedisAdapter {
   groups = new Map<string, Set<string>>();
   deliveredStreamIds = new Set<string>();
   pendingStreamIds = new Set<string>();
+  /** Idle time XPENDING reports per pending delivery; unlisted deliveries were just read. */
+  pendingIdleMs = new Map<string, number>();
   nextStreamSequence = 1;
   hgetallCallCount = 0;
   keysCallCount = 0;
@@ -87,11 +103,15 @@ class MockRedisAdapter implements RedisAdapter {
   queueConsumerGroupMissing = false;
   queueConsumerGroupMissingAckAttempts = 0;
   scanPageSize?: number;
+  // INFO server run_id; a new value models a failover or restart to another process.
+  serverRunId = "mock-server";
   scanGate?: Promise<void>;
   onScan?: () => void;
   scanCalls: Array<{
     cursor: number;
     options?: { MATCH?: string; COUNT?: number };
+    /** Set key of an SSCAN; absent for a keyspace SCAN. */
+    key?: string;
   }> = [];
 
   private applyRunPatchField(
@@ -515,7 +535,14 @@ class MockRedisAdapter implements RedisAdapter {
         const live = !this.deliveredStreamIds.has(entry.id) || pending;
         let liveId = entry.id;
         let liveMessageIds = this.sets.get(liveIndexKey);
-        if (pending && !localPending.has(entry.id)) {
+        const minIdleMs = Number(args[8]);
+        const runBusy = this.store.has(`${args[9]}${entry.data.runId}`) ||
+          this.store.has(`${args[10]}${entry.data.runId}`);
+        const runStatus = this.hashes.get(`${args[4]}${entry.data.runId}`)?.get("status");
+        const abandoned = !localPending.has(entry.id) &&
+          (this.pendingIdleMs.get(entry.id) ?? 0) >= minIdleMs && !runBusy &&
+          runStatus !== "running" && runStatus !== "waiting";
+        if (pending && abandoned) {
           liveId = `${this.nextStreamSequence++}-0`;
           const stream = this.streams.get(key) ?? [];
           this.streams.set(
@@ -560,6 +587,22 @@ class MockRedisAdapter implements RedisAdapter {
       ]);
     }
 
+    if (script.includes("read-terminal-retention-repair")) {
+      const progress = this.hashes.get(key);
+      return Promise.resolve(args.map((field) => progress?.get(field) ?? null));
+    }
+
+    if (script.includes("commit-terminal-retention-repair")) {
+      if (this.store.get(keys[1]!) !== args[0]) return Promise.resolve(0);
+      const progress = this.hashes.get(key) ?? new Map<string, string>();
+      for (let index = 1; index < args.length; index += 2) {
+        progress.set(args[index]!, args[index + 1]!);
+      }
+      this.hashes.set(key, progress);
+      this.store.delete(keys[1]!);
+      return Promise.resolve(1);
+    }
+
     if (script.includes("read-workflow-queue-high-water")) {
       return Promise.resolve(this.streams.get(key)?.at(-1)?.id ?? "0-0");
     }
@@ -582,11 +625,10 @@ class MockRedisAdapter implements RedisAdapter {
       );
     }
 
-    if (script.includes("scan-terminal-retention-run-keys")) {
-      return this.scan(Number(args[0]), {
-        MATCH: args[1],
-        COUNT: Number(args[2]),
-      }).then((page) => [String(page.cursor), page.keys]);
+    if (script.includes("scan-terminal-retention-run-ids")) {
+      const cursor = args[2] === this.serverRunId ? Number(args[0]) : 0;
+      return this.sscan(key, cursor, Number(args[1]))
+        .then((page) => [String(page.cursor), page.members, this.serverRunId]);
     }
 
     if (script.includes("read-terminal-retention-fields")) {
@@ -823,6 +865,7 @@ class MockRedisAdapter implements RedisAdapter {
       list.push(args[0]!);
       const maxEntries = Number(args[1]);
       if (list.length > maxEntries) list.splice(0, list.length - maxEntries);
+      trimListToNewestBytes(list, Number(args[3]));
       this.advanceRunRetentionRevision(keys[1]!, keys[2]!, keys[3]!, args[2]!);
       return Promise.resolve(list.length);
     }
@@ -874,6 +917,8 @@ class MockRedisAdapter implements RedisAdapter {
       if (Number.isSafeInteger(maxEntries) && maxEntries > 0 && list.length > maxEntries) {
         list.splice(0, list.length - maxEntries);
       }
+      const maxBytes = args[expectedCount + 6];
+      if (maxBytes) trimListToNewestBytes(list, Number(maxBytes));
       this.advanceRunRetentionRevision(
         keys[1]!,
         keys[2]!,
@@ -1535,6 +1580,20 @@ class MockRedisAdapter implements RedisAdapter {
     const pageSize = Math.max(1, this.scanPageSize ?? options?.COUNT ?? keys.length);
     const nextCursor = cursor + pageSize < keys.length ? cursor + pageSize : 0;
     return { cursor: nextCursor, keys: keys.slice(cursor, cursor + pageSize) };
+  }
+
+  async sscan(
+    key: string,
+    cursor: number,
+    count: number,
+  ): Promise<{ cursor: number; members: string[] }> {
+    this.scanCalls.push({ cursor, options: { COUNT: count }, key });
+    this.onScan?.();
+    await this.scanGate;
+    const members = [...(this.sets.get(key) ?? [])].sort();
+    const pageSize = Math.max(1, this.scanPageSize ?? count);
+    const nextCursor = cursor + pageSize < members.length ? cursor + pageSize : 0;
+    return { cursor: nextCursor, members: members.slice(cursor, cursor + pageSize) };
   }
 
   quit(): Promise<void> {
@@ -5062,6 +5121,7 @@ describe("RedisBackend", () => {
       });
       mockRedis.deliveredStreamIds.add(pendingId);
       mockRedis.pendingStreamIds.add(pendingId);
+      mockRedis.pendingIdleMs.set(pendingId, 60 * 60 * 1000);
 
       let batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 2);
       for (let page = 0; page < 10 && batch.hasMore; page++) {
@@ -5127,6 +5187,7 @@ describe("RedisBackend", () => {
       });
       const abandoned = await backend.dequeue();
       assertExists(abandoned);
+      mockRedis.pendingIdleMs.set(abandoned.deliveryId!, 60 * 60 * 1000);
 
       const restarted = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
@@ -5149,6 +5210,216 @@ describe("RedisBackend", () => {
       await restarted.acknowledge(runId, replacement.deliveryId);
       batch = await restarted.listTerminalRunRetentionCandidates(new Date(10), 2);
       assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+    });
+
+    it("does not requeue a delivery pending on another live worker", async () => {
+      const runId = "run-retention-live-worker";
+      await backend.initialize();
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "failed",
+        completedAt: new Date(2),
+      });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const live = await backend.dequeue();
+      assertExists(live);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(batch.candidates, []);
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [live.deliveryId],
+      );
+      assertEquals(mockRedis.pendingStreamIds.has(live.deliveryId!), true);
+    });
+
+    it("does not requeue an idle delivery while its run is locked", async () => {
+      const runId = "run-retention-locked-worker";
+      await backend.initialize();
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "failed",
+        completedAt: new Date(2),
+      });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const live = await backend.dequeue();
+      assertExists(live);
+      assertExists(await backend.acquireLock(runId, 30_000));
+      mockRedis.pendingIdleMs.set(live.deliveryId!, 60 * 60 * 1000);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [live.deliveryId],
+      );
+      const repairCall = mockRedis.scriptCalls.find(({ script }) =>
+        script.includes("backfill-workflow-queue-message-index")
+      );
+      assertExists(repairCall);
+      assertEquals(repairCall.args.slice(8), [
+        "120000",
+        "test:schema-v1:lock:",
+        "test:schema-v1:claim:",
+      ]);
+    });
+
+    it("repairs a store once across backend instances", async () => {
+      const runId = "run-retention-repair-shared";
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "completed",
+        completedAt: new Date(2),
+      });
+      await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      const repairCalls = () =>
+        mockRedis.scriptCalls.filter(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index")
+        ).length;
+      const repairsBefore = repairCalls();
+
+      const second = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+      });
+      const batch = await second.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+      assertEquals(repairCalls(), repairsBefore);
+    });
+
+    it("stops without repairing while another process holds the repair lock", async () => {
+      mockRedis.store.set("test:schema-v1:index:terminal-retention-repair-lock", "other");
+
+      const batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(batch, { candidates: [], hasMore: false });
+      assertEquals(
+        mockRedis.scriptCalls.some(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index")
+        ),
+        false,
+      );
+    });
+
+    it("does not requeue an idle delivery whose run is waiting", async () => {
+      const runId = "run-retention-waiting-holder";
+      await backend.initialize();
+      await backend.createRun({ ...createTestRun(runId), status: "waiting" });
+      await backend.enqueue({ runId, workflowId: "wf-1", input: {}, createdAt: new Date(3) });
+      const held = await backend.dequeue();
+      assertExists(held);
+      mockRedis.pendingIdleMs.set(held.deliveryId!, 60 * 60 * 1000);
+
+      const sweeper = new RedisBackend({
+        client: mockRedis as unknown as RedisAdapter,
+        prefix: "test:",
+        streamKey: "test:stream",
+        groupName: "test:group",
+        consumerName: "retention-sweeper",
+      });
+      let batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await sweeper.listTerminalRunRetentionCandidates(new Date(10), 2);
+      }
+
+      assertEquals(
+        mockRedis.streams.get("test:stream:schema-v1")?.map(({ id }) => id),
+        [held.deliveryId],
+      );
+      assertEquals(mockRedis.pendingStreamIds.has(held.deliveryId!), true);
+    });
+
+    it("restarts the run-key scan when the saved cursor came from another server", async () => {
+      const runId = "run-retention-after-failover";
+      await backend.createRun({
+        ...createTestRun(runId),
+        status: "completed",
+        completedAt: new Date(2),
+      });
+      mockRedis.sortedSets.delete("test:schema-v1:index:terminal-completed-at");
+      mockRedis.hashes.delete("test:schema-v1:index:terminal-completed-at-members");
+      // A cursor saved by the old primary points past every key on the new one.
+      mockRedis.hashes.set(
+        "test:schema-v1:index:terminal-retention-repair",
+        new Map([
+          ["runCursor", "1000"],
+          ["runCursorServer", "old-primary"],
+          ["runDone", "0"],
+        ]),
+      );
+      mockRedis.serverRunId = "new-primary";
+
+      let batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      for (let page = 0; page < 10 && batch.hasMore; page++) {
+        batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+      }
+
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), [runId]);
+      assertEquals(mockRedis.scanCalls[0]?.cursor, 0);
+      assertEquals(
+        mockRedis.hashes.get("test:schema-v1:index:terminal-retention-repair")?.get(
+          "runCursorServer",
+        ),
+        "new-primary",
+      );
+    });
+
+    it("re-reads repair progress after taking the repair lock", async () => {
+      const progressKey = "test:schema-v1:index:terminal-retention-repair";
+      const lockKey = "test:schema-v1:index:terminal-retention-repair-lock";
+      const set = mockRedis.set.bind(mockRedis);
+      // Another process finishes the repair between this sweep's first read and its lock.
+      mockRedis.set = (key, value, options) => {
+        if (key === lockKey) {
+          mockRedis.hashes.set(
+            progressKey,
+            new Map([
+              ["runCursor", "0"],
+              ["runCursorServer", "mock-server"],
+              ["runDone", "1"],
+              ["queueHighWater", "0-0"],
+              ["queueCursor", "-"],
+              ["queueDone", "1"],
+            ]),
+          );
+        }
+        return set(key, value, options);
+      };
+
+      await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+
+      assertEquals(mockRedis.hashes.get(progressKey)?.get("runDone"), "1");
+      assertEquals(mockRedis.hashes.get(progressKey)?.get("queueDone"), "1");
+      assertEquals(
+        mockRedis.scriptCalls.some(({ script }) =>
+          script.includes("backfill-workflow-queue-message-index") ||
+          script.includes("scan-terminal-retention-run-keys")
+        ),
+        false,
+      );
+      assertEquals(mockRedis.store.has(lockKey), false);
     });
 
     it("excludes orphan retention metadata while new work is live", async () => {
@@ -5929,29 +6200,34 @@ describe("RedisBackend", () => {
       assertEquals(mockRedis.scanCalls.length, scanCount);
     });
 
-    it("escapes configured Redis glob characters during run repair", async () => {
-      const prefix = "tenant[1]?*\\:";
+    it("repairs from the store's run index without scanning the keyspace", async () => {
       const writer = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
-        prefix,
+        prefix: "other-store:",
       });
-      await writer.createRun({
-        ...createTestRun("retention-glob-prefix"),
+      await writer.createRun(createTestRun("retention-other-store"));
+      await backend.createRun({
+        ...createTestRun("retention-own-store"),
         status: "completed",
         completedAt: new Date(2),
       });
       mockRedis.sortedSets.clear();
-      mockRedis.hashes.delete(`${prefix}schema-v1:index:terminal-completed-at-members`);
+      mockRedis.hashes.delete("test:schema-v1:index:terminal-completed-at-members");
       const reader = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
-        prefix,
+        prefix: "test:",
       });
 
-      await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      let batch = await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      for (let page = 0; page < 10 && batch.candidates.length === 0; page++) {
+        batch = await reader.listTerminalRunRetentionCandidates(new Date(10), 1);
+      }
 
+      assertEquals(batch.candidates.map((candidate) => candidate.runId), ["retention-own-store"]);
+      assertEquals(mockRedis.scanCalls.length > 0, true);
       assertEquals(
-        mockRedis.scanCalls.at(-1)?.options?.MATCH,
-        String.raw`tenant\[1\]\?\*\\:schema-v1:run:*`,
+        mockRedis.scanCalls.every((call) => call.key === "test:schema-v1:index:runs"),
+        true,
       );
     });
 
@@ -6644,6 +6920,36 @@ describe("RedisBackend", () => {
 
       const all = await backend.getCheckpoints("run-cp2");
       assertEquals(all.length, 2);
+    });
+
+    it("passes the checkpoint byte bound to both append scripts", async () => {
+      await backend.createRun(createTestRun("run-cp-bytes", {
+        status: "running",
+        workerId: "worker-current",
+      }));
+      const transcript = "x".repeat(MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES / 4);
+      for (let index = 0; index < 10; index++) {
+        const checkpoint = {
+          id: `cp-${index}`,
+          nodeId: `step-${index}`,
+          timestamp: new Date(index),
+          context: { input: {}, transcript },
+          nodeStates: {},
+        };
+        if (index % 2 === 0) await backend.saveCheckpoint("run-cp-bytes", checkpoint);
+        else {
+          await backend.saveCheckpointIfStatusAndWorker(
+            "run-cp-bytes",
+            "run-cp-bytes",
+            ["running"],
+            "worker-current",
+            checkpoint,
+          );
+        }
+      }
+
+      const ids = (await backend.getCheckpoints("run-cp-bytes")).map(({ id }) => id);
+      assertEquals(ids, ["cp-7", "cp-8", "cp-9"]);
     });
 
     it("bounds unconditional checkpoint history at the shared limit", async () => {

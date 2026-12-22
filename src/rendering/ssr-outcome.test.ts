@@ -1,5 +1,6 @@
 import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   API_CLIENT_ERROR,
@@ -503,6 +504,36 @@ describe("ssr-outcome.ts", () => {
         status: 503,
         error: overloaded,
       });
+    });
+
+    it("classifies a shared worker pool refusal as an overload", () => {
+      const limit = new WorkerPoolLimitError("pool_queue_full", "pool queue is full");
+
+      const outcome = resolveSSRFailure(limit, { isLocalProject: false });
+
+      assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 503, error: limit });
+    });
+
+    it("classifies the request that overran its wall-time budget as a 504 refusal", () => {
+      const overran = new WorkerPoolLimitError(
+        "wall_time_budget",
+        "Request exceeded its wall-time budget",
+        "overran",
+      );
+
+      const outcome = resolveSSRFailure(overran, { isLocalProject: false });
+
+      assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 504, error: overran });
+    });
+
+    it("classifies a replaced project worker as a retryable 503 refusal", () => {
+      for (const reason of ["wall_time_budget", "memory_budget", "cpu_budget"] as const) {
+        const restarted = new WorkerPoolLimitError(reason, "the worker was replaced");
+
+        const outcome = resolveSSRFailure(restarted, { isLocalProject: true });
+
+        assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 503, error: restarted });
+      }
     });
 
     it("prefers app-router boundary HTML over a wrapped branded control result", () => {

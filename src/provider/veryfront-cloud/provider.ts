@@ -21,10 +21,14 @@ import {
   createVeryfrontCloudOpenAIResponsesModel,
 } from "./openai.ts";
 import {
+  forwardVeryfrontCloudModelFacts,
+  isVeryfrontCloudCatalogLoadedForScope,
+  readServedVeryfrontCloudCatalogModel,
   registerVeryfrontCloudModelFacts,
   requireVeryfrontCloudWireSurface,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
   resolveVeryfrontCloudOpenAIChatSystemMessages,
+  resolveVeryfrontCloudOpenAIDefaultReasoning,
   resolveVeryfrontCloudOpenAITransport,
   resolveVeryfrontCloudOpenAITransportPlan,
   resolveVeryfrontCloudProviderRouting,
@@ -66,6 +70,10 @@ function wrapVeryfrontCloudModel(
   const wrapped = ObjectCreate(model, {
     _generateViaStream: { enumerable: true, value: true },
     modelProvider: { enumerable: true, value: modelProvider },
+    runtimeCapabilities: {
+      enumerable: true,
+      get: () => ({ ...model.runtimeCapabilities, streamRequiresFinish: true }),
+    },
   });
 
   ObjectDefineProperties(wrapped, {
@@ -215,7 +223,9 @@ function withServedCatalog(
 }
 
 type VeryfrontCloudModelOptions = {
+  getInferenceCredential?: () => string;
   apiBaseUrl?: string;
+  projectSlug?: string;
   assertInferenceCredentialActive?: () => void;
   credentialSource?: "application";
   providerSelection?: "first-party";
@@ -242,7 +252,7 @@ function createVeryfrontCloudModelInternal(
   assertCredentialActive();
   const { apiBaseUrl, apiToken, projectSlug } = options.credentialSource === "application"
     ? requireApplicationBootstrap()
-    : requireVeryfrontCloudBootstrap(inferenceCredential, options.apiBaseUrl);
+    : requireVeryfrontCloudBootstrap(inferenceCredential, options.apiBaseUrl, options.projectSlug);
   const usesHostPrivateCredential = inferenceCredential === undefined &&
     options.credentialSource !== "application" && getHostSecret("VERYFRONT_API_TOKEN") === apiToken;
   const usesPrivateCredential = inferenceCredential !== undefined || usesHostPrivateCredential ||
@@ -262,6 +272,9 @@ function createVeryfrontCloudModelInternal(
   const catalogScope = { apiBaseUrl, apiToken, ...(projectSlug ? { projectSlug } : {}) };
   const catalogScopeKey = veryfrontCloudCatalogScopeKey(catalogScope);
 
+  // The served limit last read from a loaded catalog. An evicted scope reads
+  // no catalog, so it keeps this value rather than dropping the limit.
+  let servedLimit: VeryfrontCloudModelFacts["servedLimit"];
   // The catalog facts a build reads, from this model's own credentials and
   // project. A model built before the catalog loaded is rebuilt at its first
   // async step when these differ.
@@ -280,6 +293,10 @@ function createVeryfrontCloudModelInternal(
         catalogModelId,
       );
       const openAITransport = resolveVeryfrontCloudOpenAITransport(catalogModelId);
+      if (isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey)) {
+        servedLimit = readServedVeryfrontCloudCatalogModel(catalogScopeKey, catalogModelId)?.limit;
+      }
+      const openAIDefaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
       return Object.freeze({
         catalogScopeKey,
         provider,
@@ -293,6 +310,8 @@ function createVeryfrontCloudModelInternal(
         ...(openAIChatPreserveSystemMessages === undefined
           ? {}
           : { openAIChatPreserveSystemMessages }),
+        ...(openAIDefaultReasoning === undefined ? {} : { openAIDefaultReasoning }),
+        ...(servedLimit === undefined ? {} : { servedLimit }),
       });
     });
   }
@@ -306,6 +325,7 @@ function createVeryfrontCloudModelInternal(
       String(value.openAITransport),
       String(value.openAIChatReasoningWithFunctionTools),
       String(value.openAIChatPreserveSystemMessages),
+      String(value.openAIDefaultReasoning),
     ].join("\n");
 
   const build = (): ModelRuntime =>
@@ -413,6 +433,9 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
   );
   const fetch = createVeryfrontCloudFetch(apiToken, baseURL, projectSlug, {
     inferenceCredential: inferenceCredential !== undefined,
+    ...(options.getInferenceCredential
+      ? { getInferenceCredential: options.getInferenceCredential }
+      : {}),
     ...(neutral ? { neutralRoute: true } : {}),
     ...(wireModelProvider ? { wireModelProvider } : {}),
     ...(options.assertCredentialActive || options.assertInferenceCredentialActive
@@ -433,6 +456,13 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
     const openAIChatPreserveSystemMessages = resolveVeryfrontCloudOpenAIChatSystemMessages(
       `${provider}/${upstreamModelId}`,
     );
+    // The Chat-only wire still rejects reasoning beside function tools for the
+    // models the catalog (or the native OpenAI pattern) marks that way.
+    const openAIChatReasoningWithFunctionTools =
+      resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(`${provider}/${upstreamModelId}`);
+    // A vendor other than OpenAI gets no default reasoning on any path, so a
+    // reasoning-style model ID does not add a reasoning_effort it never asked for.
+    const openAIDefaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
     const chatCompletionsOnlyReason =
       `Veryfront Cloud provider "${provider}" speaks the OpenAI chat completions surface, ` +
       "which carries no hosted tools. Use a provider that implements the OpenAI surface " +
@@ -445,6 +475,8 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           baseURL,
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
+          openAIChatReasoningWithFunctionTools,
+          ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -458,9 +490,12 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
           credential: providerCredential,
           baseURL,
           name: "veryfront-cloud",
-          providerName: "openai-compatible",
+          // One public option bucket on every construction path.
+          providerName: "veryfront-cloud",
           openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
           openAIChatPreserveSystemMessages,
+          openAIChatReasoningWithFunctionTools,
+          ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
           openAITransport: "chat-completions",
           fetch,
         }),
@@ -473,7 +508,104 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
         baseURL,
         openAIChatCompletionsOnlyReason: chatCompletionsOnlyReason,
         openAIChatPreserveSystemMessages,
+        openAIChatReasoningWithFunctionTools,
+        ...(openAIDefaultReasoning === false ? { openAIDefaultReasoning } : {}),
         openAITransport: "chat-completions",
+        fetch,
+      }),
+      provider,
+    );
+  }
+
+  function createNativeOpenAIModel(): ModelRuntime {
+    const catalogModelId = `${provider}/${upstreamModelId}`;
+    // One plan decides the transport here and in the durable model-call
+    // context, so what a call records cannot drift from what it sends. An
+    // adaptive plan stays unset, leaving the runtime free to move to the
+    // Responses surface for a request that carries a hosted tool.
+    const transportPlan = resolveVeryfrontCloudOpenAITransportPlan(provider, upstreamModelId);
+    const openAITransport = transportPlan.pinned ? transportPlan.transport : undefined;
+    const openAIChatReasoningWithFunctionTools =
+      resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(catalogModelId);
+    // A catalog can serve a vendor other than OpenAI natively; it still gets no
+    // default reasoning on either surface.
+    const defaultReasoning = resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
+    const defaultReasoningConfig = defaultReasoning === false
+      ? { openAIDefaultReasoning: defaultReasoning }
+      : {};
+    if (transportPlan.pinned && transportPlan.transport === "responses") {
+      if (useFirstPartyTransport) {
+        return wrapVeryfrontCloudModel(
+          createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
+            apiToken: providerCredential,
+            baseURL,
+            ...defaultReasoningConfig,
+            fetch,
+          }),
+          provider,
+        );
+      }
+      const openai = registry?.get("openai");
+      if (openai?.createResponses) {
+        return wrapVeryfrontCloudModel(
+          openai.createResponses(upstreamModelId, {
+            credential: providerCredential,
+            baseURL,
+            name: "veryfront-cloud",
+            providerName: "veryfront-cloud",
+            ...defaultReasoningConfig,
+            fetch,
+          }),
+          provider,
+        );
+      }
+      return wrapVeryfrontCloudModel(
+        createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
+          apiToken: providerCredential,
+          baseURL,
+          ...defaultReasoningConfig,
+          fetch,
+        }),
+        provider,
+      );
+    }
+
+    if (useFirstPartyTransport) {
+      return wrapVeryfrontCloudModel(
+        createVeryfrontCloudOpenAIModel(upstreamModelId, {
+          apiToken: providerCredential,
+          baseURL,
+          openAIChatReasoningWithFunctionTools,
+          openAITransport,
+          ...defaultReasoningConfig,
+          fetch,
+        }),
+        provider,
+      );
+    }
+    const openai = registry?.get("openai");
+    if (openai) {
+      return wrapVeryfrontCloudModel(
+        openai.createModel(upstreamModelId, {
+          credential: providerCredential,
+          baseURL,
+          name: "veryfront-cloud",
+          providerName: "veryfront-cloud",
+          openAIChatReasoningWithFunctionTools,
+          openAITransport,
+          ...defaultReasoningConfig,
+          fetch,
+        }),
+        provider,
+      );
+    }
+    return wrapVeryfrontCloudModel(
+      createVeryfrontCloudOpenAIModel(upstreamModelId, {
+        apiToken: providerCredential,
+        baseURL,
+        openAIChatReasoningWithFunctionTools,
+        openAITransport,
+        ...defaultReasoningConfig,
         fetch,
       }),
       provider,
@@ -539,90 +671,11 @@ function buildVeryfrontCloudModel(build: VeryfrontCloudModelBuild): ModelRuntime
 
     case "openai": {
       // A provider that only speaks the OpenAI wire format keeps to Chat
-      // Completions under the shared "openai-compatible" runtime name, which is
-      // also what a provider this package does not list resolves to.
+      // Completions, which is also what a provider this package does not list
+      // resolves to. Its options are read from the "veryfront-cloud" bucket.
       if (!routing.native) return createOpenAICompatibleModel();
 
-      const catalogModelId = `${provider}/${upstreamModelId}`;
-      // One plan decides the transport here and in the durable model-call
-      // context, so what a call records cannot drift from what it sends. An
-      // adaptive plan stays unset, leaving the runtime free to move to the
-      // Responses surface for a request that carries a hosted tool.
-      const transportPlan = resolveVeryfrontCloudOpenAITransportPlan(provider, upstreamModelId);
-      const openAITransport = transportPlan.pinned ? transportPlan.transport : undefined;
-      const openAIChatReasoningWithFunctionTools =
-        resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(catalogModelId);
-      if (transportPlan.pinned && transportPlan.transport === "responses") {
-        if (useFirstPartyTransport) {
-          return wrapVeryfrontCloudModel(
-            createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
-              apiToken: providerCredential,
-              baseURL,
-              fetch,
-            }),
-            provider,
-          );
-        }
-        const openai = registry?.get("openai");
-        if (openai?.createResponses) {
-          return wrapVeryfrontCloudModel(
-            openai.createResponses(upstreamModelId, {
-              credential: providerCredential,
-              baseURL,
-              name: "veryfront-cloud",
-              providerName: "veryfront-cloud",
-              fetch,
-            }),
-            provider,
-          );
-        }
-        return wrapVeryfrontCloudModel(
-          createVeryfrontCloudOpenAIResponsesModel(upstreamModelId, {
-            apiToken: providerCredential,
-            baseURL,
-            fetch,
-          }),
-          provider,
-        );
-      }
-
-      if (useFirstPartyTransport) {
-        return wrapVeryfrontCloudModel(
-          createVeryfrontCloudOpenAIModel(upstreamModelId, {
-            apiToken: providerCredential,
-            baseURL,
-            openAIChatReasoningWithFunctionTools,
-            openAITransport,
-            fetch,
-          }),
-          provider,
-        );
-      }
-      const openai = registry?.get("openai");
-      if (openai) {
-        return wrapVeryfrontCloudModel(
-          openai.createModel(upstreamModelId, {
-            credential: providerCredential,
-            baseURL,
-            name: "veryfront-cloud",
-            providerName: "veryfront-cloud",
-            openAIChatReasoningWithFunctionTools,
-            openAITransport,
-            fetch,
-          }),
-          provider,
-        );
-      }
-      return wrapVeryfrontCloudModel(
-        createVeryfrontCloudOpenAIModel(upstreamModelId, {
-          apiToken: providerCredential,
-          baseURL,
-          openAIChatReasoningWithFunctionTools,
-          openAITransport,
-          fetch,
-        }),
-        provider,
-      );
+      return createNativeOpenAIModel();
     }
   }
 
@@ -673,8 +726,44 @@ export function createVeryfrontCloudModel(
 /** @internal Build a first-party gateway model with explicit run-scoped authority. */
 export function createVeryfrontCloudInferenceModel(
   modelId: string,
-  inferenceCredential: string,
-  options: { apiBaseUrl?: string; assertInferenceCredentialActive?: () => void } = {},
+  inferenceCredential: string | (() => string),
+  options: {
+    apiBaseUrl?: string;
+    projectSlug?: string;
+    assertInferenceCredentialActive?: () => void;
+  } = {},
 ): ModelRuntime {
-  return createVeryfrontCloudModelInternal(modelId, inferenceCredential, options);
+  if (typeof inferenceCredential === "string") {
+    return createVeryfrontCloudModelInternal(modelId, inferenceCredential, options);
+  }
+  const getInferenceCredential = inferenceCredential;
+  let credential = getInferenceCredential();
+  let model = createVeryfrontCloudModelInternal(modelId, credential, {
+    ...options,
+    getInferenceCredential,
+  });
+  const current = (): ModelRuntime => {
+    options.assertInferenceCredentialActive?.();
+    const next = getInferenceCredential();
+    if (next !== credential) {
+      model = createVeryfrontCloudModelInternal(modelId, next, {
+        ...options,
+        getInferenceCredential,
+      });
+      credential = next;
+      forwardVeryfrontCloudModelFacts(model, wrapped);
+    }
+    return model;
+  };
+  const wrapped = withServedCatalog(
+    model,
+    current,
+    current,
+    () => Promise.resolve(current()),
+    () => {
+      current();
+    },
+  );
+  forwardVeryfrontCloudModelFacts(model, wrapped);
+  return wrapped;
 }

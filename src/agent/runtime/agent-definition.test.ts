@@ -1,7 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  applyClosedRuntimeToolSelector,
   createRuntimeAgentSystemMessages,
   getRuntimeAgentMarkdownDefinitionSchema,
   parseRuntimeAgentMarkdownDefinition,
@@ -122,20 +123,16 @@ it("runtime agent definitions preserve structured system metadata", () => {
   assertEquals(definition.system, instructions);
 });
 
-it("parseRuntimeAgentMarkdownDefinition rejects disabled tools", () => {
-  assertThrows(
-    () =>
-      parseRuntimeAgentMarkdownDefinition({
-        id: "specialist",
-        content: `---
+it("parseRuntimeAgentMarkdownDefinition preserves explicit no-tools selection", () => {
+  const definition = parseRuntimeAgentMarkdownDefinition({
+    id: "specialist",
+    content: `---
 tools: false
 ---
 Use only the authored instructions.
 `,
-      }),
-    Error,
-    'Agent frontmatter "tools" must be an array of non-empty strings.',
-  );
+  });
+  assertEquals(definition.tools, false);
 });
 
 it("parseRuntimeAgentMarkdownDefinition parses denied tool aliases", () => {
@@ -269,7 +266,7 @@ describe("createRuntimeAgentSystemMessages", () => {
     assertEquals(result[1]?.providerOptions, undefined);
   });
 
-  it("points skill inventory discovery at the bootstrapped loader alias", () => {
+  it("reports bounded skill inventory without embedding loader recipes", () => {
     const largeCatalog = Array.from(
       { length: 1_000 },
       (_, index) => ({
@@ -292,16 +289,19 @@ describe("createRuntimeAgentSystemMessages", () => {
       }).map((message) => message.content).join("\n\n");
 
     const both = render(["load_skill", "veryfront__load_skill"]);
-    assertEquals(both.includes("Call veryfront__load_skill({ inventory:"), true);
-    assertEquals(both.includes("Call load_skill({ inventory:"), false);
+    assertStringIncludes(both, "additional authorized skill IDs");
+    assertStringIncludes(both, "available through the skill inventory");
+    assertEquals(both.includes("Call veryfront__load_skill("), false);
+    assertEquals(both.includes("Call load_skill("), false);
 
     const unavailable = render(["web_search"]);
     assertEquals(unavailable.includes("load_skill"), false);
     assertEquals(unavailable.includes("skill-0"), false);
 
     const legacy = render(["load_skill"]);
-    assertEquals(legacy.includes("Call load_skill({ inventory:"), true);
-    assertEquals(legacy.includes("Call veryfront__load_skill({ inventory:"), false);
+    assertStringIncludes(legacy, "available through the skill inventory");
+    assertEquals(legacy.includes("Call load_skill("), false);
+    assertEquals(legacy.includes("Call veryfront__load_skill("), false);
   });
 });
 
@@ -350,6 +350,70 @@ Read project evidence.
     kind: "veryfront-api",
     toolPolicy: { allow: ["get_file", "list_files"] },
   }]);
+});
+
+it("parseRuntimeAgentMarkdownDefinition parses MCP tool approval settings", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "project-editor",
+    content: `---
+name: Project editor
+mcp-servers:
+  - kind: veryfront-api
+    toolPolicy:
+      approval:
+        tools: [delete_file]
+      approvalPolicy:
+        approvers:
+          - kind: role
+            role: admin
+        stepUpSeconds: 300
+        expiresInSeconds: 3600
+  - kind: veryfront-studio
+    toolPolicy:
+      approval: always
+---
+Edit project files.
+`,
+  });
+
+  assertEquals(result.mcpServers, [{
+    kind: "veryfront-api",
+    toolPolicy: {
+      approval: { tools: ["delete_file"] },
+      approvalPolicy: {
+        approvers: [{ kind: "role", role: "admin" }],
+        stepUpSeconds: 300,
+        expiresInSeconds: 3600,
+      },
+    },
+  }, { kind: "veryfront-studio", toolPolicy: { approval: "always" } }]);
+});
+
+it("runtime agent definitions reject invalid MCP tool approval settings", () => {
+  for (
+    const toolPolicy of [
+      { approval: "sometimes" },
+      { approval: { tools: "delete_file" } },
+      { approval: { tools: [""] } },
+      { approval: { tools: ["a"], extra: true } },
+      { approval: "always", approvalPolicy: { stepUpSeconds: 0 } },
+      { approval: "always", approvalPolicy: { approvers: [] } },
+      { approval: "always", approvalPolicy: { approvers: [{ kind: "team", name: "x" }] } },
+      { approval: "always", approvalPolicy: { summary: "Delete {path}" } },
+    ]
+  ) {
+    assertEquals(
+      getRuntimeAgentMarkdownDefinitionSchema().safeParse({
+        id: "editor",
+        name: "Editor",
+        description: "",
+        instructions: "Edit.",
+        mcpServers: [{ kind: "veryfront-api", toolPolicy }],
+      }).success,
+      false,
+      JSON.stringify(toolPolicy),
+    );
+  }
 });
 
 it("parseRuntimeAgentMarkdownDefinition preserves an explicit empty delegate selector", () => {
@@ -450,7 +514,11 @@ it("runtime definitions retain structured discovery and access settings", () => 
   const settings = {
     skills: { "support-*": true, "support-internal": false },
     knowledge: { "support/**": true, "support/private/**": false },
+    knowledgeSearchFirst: false,
     toolLoading: "deferred" as const,
+    bootstrapTools: ["get_run"],
+    optionalBootstrapTools: ["create_file"],
+    bootstrapSkill: "support",
     toolResultContext: { maxInlineBytes: 8192, previewBytes: 2048 },
   };
   const result = getRuntimeAgentMarkdownDefinitionSchema().parse({
@@ -475,7 +543,13 @@ skills:
 knowledge:
   support/**: true
   support/private/**: false
+knowledge-search-first: false
 tool-loading: deferred
+bootstrap-tools:
+  - get_run
+optional-bootstrap-tools:
+  - create_file
+bootstrap-skill: support
 tool-result-context:
   maxInlineBytes: 8192
 ---
@@ -483,8 +557,52 @@ Help users.`,
   });
   assertEquals(result.skills, { "support-*": true, "support-internal": false });
   assertEquals(result.knowledge, { "support/**": true, "support/private/**": false });
+  assertEquals(result.knowledgeSearchFirst, false);
   assertEquals(result.toolLoading, "deferred");
+  assertEquals(result.bootstrapTools, ["get_run"]);
+  assertEquals(result.optionalBootstrapTools, ["create_file"]);
+  assertEquals(result.bootstrapSkill, "support");
   assertEquals(result.toolResultContext, { maxInlineBytes: 8192 });
+});
+
+it("markdown eager keys resolve to the startup fields of the definition", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "support",
+    content: `---
+tool-loading: deferred
+eager-tools:
+  - get_run
+optionalEagerTools:
+  - create_file
+eager-skills:
+  - support
+---
+Help users.`,
+  });
+  assertEquals(result.bootstrapTools, ["get_run"]);
+  assertEquals(result.optionalBootstrapTools, ["create_file"]);
+  assertEquals(result.bootstrapSkill, "support");
+  assertEquals(Object.hasOwn(result, "eagerSkills"), false);
+});
+
+it("markdown rejects an eager key that disagrees with its deprecated key", () => {
+  for (
+    const frontmatter of [
+      "eager-skills:\n  - support\nbootstrap-skill: billing",
+      "eager-tools:\n  - get_run\nbootstrap-tools:\n  - create_file",
+      "eager-skills:\n  - support\n  - billing",
+      "eager-skills:\n  - support\neagerSkills:\n  - support",
+    ]
+  ) {
+    assertThrows(
+      () =>
+        parseRuntimeAgentMarkdownDefinition({
+          id: "support",
+          content: `---\n${frontmatter}\n---\nHelp users.`,
+        }),
+      Error,
+    );
+  }
 });
 
 it("legacy markdown boolean tool maps retain positive bindings and explicit denials", () => {
@@ -531,4 +649,53 @@ Use available project tools.
 `,
       }),
   );
+});
+
+it("runtime definitions reject excessive or malformed startup schema selections", () => {
+  const base = { id: "startup", name: "Startup", description: "Startup", instructions: "Help." };
+  for (const bootstrapTools of [Array(17).fill("get_run"), [""], ["x".repeat(513)], "get_run"]) {
+    assertThrows(() =>
+      getRuntimeAgentMarkdownDefinitionSchema().parse({ ...base, bootstrapTools })
+    );
+  }
+});
+
+it("applyClosedRuntimeToolSelector strips every helper source for tools false", () => {
+  const definition = getRuntimeAgentMarkdownDefinitionSchema().parse({
+    id: "text-only",
+    name: "Text only",
+    description: "",
+    instructions: "Answer directly.",
+    tools: false,
+    providerTools: ["web_search"],
+    deniedTools: ["web_fetch"],
+    skills: ["support"],
+    toolLoading: "deferred",
+    bootstrapTools: ["load_skill"],
+    optionalBootstrapTools: ["tool_search"],
+    bootstrapSkill: "support",
+    toolResultContext: true,
+    knowledge: true,
+    delegates: ["helper"],
+    mcpServers: [{ kind: "veryfront-api" }],
+  });
+  const closed = applyClosedRuntimeToolSelector(definition);
+  assertEquals(closed, {
+    id: "text-only",
+    name: "Text only",
+    description: "",
+    instructions: "Answer directly.",
+    tools: false,
+    providerTools: ["web_search"],
+    deniedTools: ["web_fetch"],
+    skills: false,
+    toolLoading: "eager",
+    toolResultContext: false,
+    mcpServers: [],
+  });
+  // The closed definition still validates against the shared schema.
+  getRuntimeAgentMarkdownDefinitionSchema().parse(closed);
+
+  const open = { ...definition, tools: ["lookup"] };
+  assertEquals(applyClosedRuntimeToolSelector(open), open);
 });

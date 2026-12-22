@@ -318,6 +318,31 @@ describe("ragStore", () => {
     });
   });
 
+  it("adds page markers to mid-page chunks of PDF documents only", async () => {
+    await withTempDir(async (tempDir) => {
+      const storagePath = join(tempDir, "data", "index.json");
+      const store = ragStore({
+        model: "local/test-model",
+        storagePath,
+        chunkOptions: { maxChars: 200, overlap: 0 },
+      });
+      const words = Array.from({ length: 120 }, (_, i) => `w${i}`).join(" ");
+      const text = `<!-- page 1 -->\n\n${words}`;
+
+      const pdfId = await store.ingest("Paper", text, { type: "pdf" });
+      const txtId = await store.ingest("Notes", text, { type: "txt" });
+
+      const chunks = (JSON.parse(await readTextFile(storagePath)) as {
+        chunks: Array<{ documentId: string; text: string }>;
+      }).chunks;
+      const pdfChunks = chunks.filter((item) => item.documentId === pdfId);
+      const txtChunks = chunks.filter((item) => item.documentId === txtId);
+      assert(pdfChunks.length > 1 && txtChunks.length > 1);
+      assert(pdfChunks.every((item) => item.text.startsWith("<!-- page 1 -->")));
+      assert(txtChunks.slice(1).every((item) => !item.text.startsWith("<!-- page 1 -->")));
+    });
+  });
+
   it("persists ingest with atomic temp+rename workflow", async () => {
     await withTempDir(async (tempDir) => {
       const storagePath = join(tempDir, "data", "index.json");
@@ -469,6 +494,23 @@ describe("ragStore", () => {
     });
   });
 
+  it("keeps writer failures visible when Deno dependency diagnostics are quiet", async () => {
+    const result = await new Deno.Command(Deno.execPath(), {
+      args: [
+        "eval",
+        "--quiet",
+        'console.error("writer runtime diagnostic"); throw new Error("writer runtime failure");',
+      ],
+      cwd: Deno.cwd(),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const stderr = new TextDecoder().decode(result.stderr);
+    assertEquals(result.success, false);
+    assert(stderr.includes("writer runtime diagnostic"));
+    assert(stderr.includes("writer runtime failure"));
+  });
+
   it("serializes concurrent local-index writers in separate processes", async () => {
     await withTempDir(async (tempDir) => {
       const storagePath = join(tempDir, "data", "index.json");
@@ -478,6 +520,7 @@ describe("ragStore", () => {
         new Deno.Command(Deno.execPath(), {
           args: [
             "eval",
+            "--quiet",
             `import { ragStore } from ${JSON.stringify(moduleUrl)};` +
             `while (Date.now() < ${startAtMs}) await new Promise((resolve) => setTimeout(resolve, 5));` +
             `await ragStore({backend:"local-json",model:"local/test-model",storagePath:${
@@ -1574,6 +1617,162 @@ describe("ragStore", () => {
     assertEquals(fetchCalls, 0);
   });
 
+  const RETRIEVAL_DOCUMENT_ROUTE = /^\/projects\/[^/]+\/knowledge\/retrieval-documents(?:\/(.+))?$/;
+  const FILE_CHUNKS_ROUTE = /^\/projects\/[^/]+\/branches\/[^/]+\/files\/(.+)\/chunks$/;
+
+  it("selects the active branch on the cloud retrieval-document routes", async () => {
+    setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
+    setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
+    registerTestEmbeddingProvider();
+
+    const runDocumentLifecycle = async (branch?: string): Promise<string[]> => {
+      const selectors: string[] = [];
+      const fileChunks = new Map<string, Array<{ id: string; index: number; content: string }>>();
+      const ragDocuments = new Map<string, { id: string; title: string; created_at: string }>();
+
+      const serveRetrievalDocument = async (
+        request: Request,
+        documentId: string | null,
+      ): Promise<Response> => {
+        if (request.method === "GET") {
+          return Response.json({
+            data: [...ragDocuments.values()].map((document) => ({
+              ...document,
+              source: "",
+              type: "txt",
+              metadata: {},
+              updated_at: document.created_at,
+              revision: "a".repeat(64),
+            })),
+            page_info: { next: null },
+          });
+        }
+        if (request.method === "POST") {
+          const body = await request.json() as { id: string; title: string };
+          ragDocuments.set(body.id, {
+            id: body.id,
+            title: body.title,
+            created_at: new Date().toISOString(),
+          });
+          return Response.json({ id: body.id }, { status: 201 });
+        }
+        if (request.method === "DELETE" && documentId) {
+          ragDocuments.delete(documentId);
+          return Response.json({ id: documentId, status: "deleted" });
+        }
+        // PUT keeps the record as it stands: only the selector it carried matters.
+        return Response.json({ id: documentId });
+      };
+
+      const serveFileChunks = async (request: Request, filePath: string): Promise<Response> => {
+        if (request.method === "DELETE") {
+          fileChunks.delete(filePath);
+          return Response.json({ deleted: 1 });
+        }
+        if (request.method === "POST") {
+          const body = await request.json() as {
+            chunks: Array<{ chunk_index: number; content: string }>;
+          };
+          const stored = body.chunks.map((chunk) => ({
+            id: `${filePath}:${chunk.chunk_index}`,
+            index: chunk.chunk_index,
+            content: chunk.content,
+          }));
+          fileChunks.set(filePath, stored);
+          return Response.json({ chunks: stored.map(({ id, index }) => ({ id, index })) });
+        }
+        const chunks = fileChunks.get(filePath);
+        return chunks
+          ? Response.json({ data: chunks, page_info: { next: null } })
+          : new Response("Not found", { status: 404 });
+      };
+
+      await withMockFetch(
+        (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          const path = url.pathname;
+
+          const documentMatch = RETRIEVAL_DOCUMENT_ROUTE.exec(path);
+          if (documentMatch) {
+            // Record the selector every route carried, so a missing one is as
+            // visible as a wrong one.
+            selectors.push(`${request.method} branch=${url.searchParams.get("branch") ?? ""}`);
+            return serveRetrievalDocument(
+              request,
+              documentMatch[1] ? decodeURIComponent(documentMatch[1]) : null,
+            );
+          }
+
+          const chunkMatch = FILE_CHUNKS_ROUTE.exec(path);
+          if (chunkMatch) {
+            return serveFileChunks(request, decodeURIComponent(chunkMatch[1]!));
+          }
+
+          if (path.endsWith("/files")) {
+            return Promise.resolve(Response.json({
+              data: [...fileChunks.keys()].map((filePath) => ({ path: filePath })),
+              page_info: { next: null },
+            }));
+          }
+
+          if (path.endsWith("/embeddings")) {
+            return Promise.resolve(Response.json({ created: 0, updated: 0 }));
+          }
+
+          return Promise.resolve(
+            new Response(`Unhandled ${request.method} ${path}`, { status: 404 }),
+          );
+        },
+        async () => {
+          const store = createVeryfrontCloudRagStore({ model: "test/demo", branch });
+
+          const id = await store.ingest("Branch Doc", "Hello branch world", { type: "txt" });
+          assertEquals((await store.listDocuments()).map((document) => document.id), [id]);
+          await store.refreshDocument!(id, "Hello refreshed branch world");
+          await store.removeDocument(id);
+          assertEquals(await store.listDocuments(), []);
+        },
+      );
+
+      return selectors;
+    };
+
+    // The lifecycle walks create, list, update and delete in that order: the
+    // create, the listing, refresh's read and write, removal's read and delete,
+    // then the closing listing.
+    const lifecycleSelectors = (selector: string): string[] =>
+      ["POST", "GET", "GET", "PUT", "GET", "DELETE", "GET"].map((method) =>
+        `${method} branch=${selector}`
+      );
+
+    assertEquals(await runDocumentLifecycle("preview"), lifecycleSelectors("preview"));
+
+    // Main carries no selector, so a project that never branches keeps the
+    // project-wide scope it has today.
+    for (const mainBranch of [undefined, "main"]) {
+      assertEquals(await runDocumentLifecycle(mainBranch), lifecycleSelectors(""));
+    }
+
+    // An empty branch addresses main on the file routes, so it must address the
+    // project-wide records here too. Only the listing is exercised: the chunk
+    // routes interpolate the branch raw and cannot serve an empty segment.
+    const emptyBranchSelectors: Array<string | null> = [];
+    await withMockFetch(
+      (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const url = new URL(request.url);
+        emptyBranchSelectors.push(url.searchParams.get("branch"));
+        return Promise.resolve(Response.json({ data: [], page_info: { next: null } }));
+      },
+      async () => {
+        const store = createVeryfrontCloudRagStore({ model: "test/demo", branch: "" });
+        assertEquals(await store.listDocuments(), []);
+      },
+    );
+    assertEquals(emptyBranchSelectors, [null]);
+  });
+
   it("auto-upgrades to the veryfront-cloud backend when cloud bootstrap is present", async () => {
     setEnv("VERYFRONT_API_TOKEN", "vf_test_cloud");
     setEnv("VERYFRONT_PROJECT_SLUG", "cloud-project");
@@ -1872,6 +2071,9 @@ describe("ragStore", () => {
             },
           });
 
+          assertEquals(await knowledge.search("secret", { topK: 0 }), []);
+          await knowledge.search("secret", { topK: 8, threshold: 0 });
+          await knowledge.search("secret", { topK: 101, threshold: 0 });
           const result = await knowledge.retrieve("secret", { topK: 1, threshold: 0 });
           assertEquals(result.matches.map((match) => match.source), ["knowledge/allowed/topic.md"]);
         },
@@ -1879,7 +2081,8 @@ describe("ragStore", () => {
 
       const observedBody = observedBodies.at(-1);
       assert(observedBody !== undefined);
-      assertEquals(observedBody.limit, 75);
+      assertEquals(observedBodies.map((body) => body.limit), [8, 100, 1]);
+      assertEquals(observedBody.model, { name: "demo", provider: "test" });
       const documentScope = observedBody.document_scope as Record<string, unknown> | undefined;
       assertEquals(documentScope?.version, 1);
       assertEquals(documentScope?.path_flavor, "posix");

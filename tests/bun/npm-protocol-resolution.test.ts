@@ -1,4 +1,4 @@
-import { BasicTracerProvider } from "npm:@opentelemetry/sdk-trace-base@2.10.0";
+import { BasicTracerProvider } from "npm:@opentelemetry/sdk-trace-base@2.12.1";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -11,6 +11,14 @@ describe("Bun npm protocol resolution", () => {
 
     assertEquals(document.querySelector("p")?.textContent, "ready");
     assertEquals(typeof BasicTracerProvider, "function");
+  });
+
+  it("leaves dependency modules to Bun's native loader", () => {
+    assertEquals(bunPreloadRewriteFilter.test("/repo/node_modules/pkg/src/index.js"), false);
+    assertEquals(
+      bunPreloadRewriteFilter.test(String.raw`C:\repo\node_modules\pkg\src\index.js`),
+      false,
+    );
   });
 
   it("leaves import-looking fixture text and comments unchanged", () => {
@@ -36,7 +44,7 @@ describe("Bun npm protocol resolution", () => {
     const extensionSource =
       'import { defineExtension } from "veryfront/extensions";\nexport const marker = "kept";\n';
     const testSource =
-      'import { BasicTracerProvider } from "npm:@opentelemetry/sdk-trace-base@2.10.0";\nexport const marker = "kept";\n';
+      'import { BasicTracerProvider } from "npm:@opentelemetry/sdk-trace-base@2.12.1";\nexport const marker = "kept";\n';
 
     for (
       const extensionPath of [
@@ -57,6 +65,9 @@ describe("Bun npm protocol resolution", () => {
 
     for (
       const testPath of [
+        "/repo/scripts/lint/client-bundle-graph.ts",
+        String.raw`C:\repo\scripts\lint\client-bundle-graph.ts`,
+        "/repo/tests/integration/parser-helper.ts",
         "/repo/tests/bun/npm-protocol-resolution.test.ts",
         String.raw`C:\repo\tests\bun\npm-protocol-resolution.test.ts`,
         "/repo/extensions/fixtures/npm-protocol-resolution.test.ts",

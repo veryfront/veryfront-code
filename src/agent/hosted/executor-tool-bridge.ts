@@ -1,3 +1,5 @@
+import { markProjectToolApprovalRequest } from "./project-tool-approval.ts";
+import { markProjectPersonActionRequest } from "./project-person-action.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -46,6 +48,7 @@ import {
   isExecutorToolSettledFailure,
   parseExecutorToolData,
 } from "#veryfront/agent/hosted/executor-tool-schema.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const isArray = Array.isArray;
@@ -62,6 +65,10 @@ export interface ExecutorToolCapability {
 
   /** Explicit permission for caller-supplied skill context; ordinary host capabilities reject it. */
   readonly projectContext?: "skill";
+  /** Project-only request/decision handshake; contains no host credential or approval authority. */
+  readonly toolApproval?: true;
+  /** Project-only person action handshake; the host keeps every credential. */
+  readonly personActions?: true;
 }
 
 /**
@@ -112,6 +119,8 @@ export function createExecutorToolBroker(options: {
     retired?: Promise<void>;
 
     projectContext: "skill" | undefined;
+    toolApproval: boolean;
+    personActions: boolean;
   }>();
   let allowedTools = 0;
   let sourceCount = 0;
@@ -130,6 +139,20 @@ export function createExecutorToolBroker(options: {
       throw new TypeError("Invalid executor tool capability");
     }
     const projectContext = contextGrant?.value;
+    const approvalGrant = getOwnPropertyDescriptor(capability, "toolApproval");
+    if (
+      approvalGrant && (!hasOwn(approvalGrant, "value") ||
+        (approvalGrant.value !== undefined && approvalGrant.value !== true))
+    ) {
+      throw new TypeError("Invalid executor project approval capability");
+    }
+    const personActionGrant = getOwnPropertyDescriptor(capability, "personActions");
+    if (
+      personActionGrant && (!hasOwn(personActionGrant, "value") ||
+        (personActionGrant.value !== undefined && personActionGrant.value !== true))
+    ) {
+      throw new TypeError("Invalid executor project person action capability");
+    }
     if (
       ++sourceCount > limits.maxSources || sources.has(id) || !capability.context ||
       capability.source.id !== id || typeof capability.source.listTools !== "function" ||
@@ -151,12 +174,14 @@ export function createExecutorToolBroker(options: {
       list: capability.source.listTools,
       execute: capability.source.executeTool,
       allowed,
-      context: { ...capability.context },
+      context: inheritTerminalRunControl(capability.context, { ...capability.context }),
       publisher: capability.context.publishDataEvent,
       publisherReceiver: capability.context,
       retired: capability.retired,
 
       projectContext,
+      toolApproval: approvalGrant?.value === true,
+      personActions: personActionGrant?.value === true,
     });
   }
   let calls = 0;
@@ -182,6 +207,18 @@ export function createExecutorToolBroker(options: {
   ): AsyncGenerator<JsonValue> {
     let admitted = false;
     let remoteRetirement: Promise<void> | undefined;
+    const releaseAdmission = () => {
+      if (admitted) {
+        if (remoteRetirement !== undefined) {
+          // A canceled or failed channel response does not prove remote work stopped.
+          // Do not join retirement here: session cleanup also joins this handler.
+          const release = () => {
+            active--;
+          };
+          void chainPrivatePromise(remoteRetirement, release, release);
+        } else active--;
+      }
+    };
     try {
       assertScope(operation);
       if (calls >= maxCalls || active >= maxConcurrent) {
@@ -202,29 +239,52 @@ export function createExecutorToolBroker(options: {
         yield { type: "complete" };
         return;
       }
-      const call = mode === "execute"
-        ? parseExecutorToolData(getExecutorToolCallSchema(), value)
-        : undefined;
-      const request = call ?? parseExecutorToolData(getExecutorToolListSchema(), value);
-      const capability = sources.get(request.sourceId);
-      if (!capability) throw new TypeError("Executor tool source is not allowed");
-      if (call?.projectContext !== undefined && capability.projectContext !== "skill") {
-        throw new TypeError("Executor project context is not granted");
-      }
+      const parseRequest = () => {
+        const call = mode === "execute"
+          ? parseExecutorToolData(getExecutorToolCallSchema(), value)
+          : undefined;
+        const request = call ?? parseExecutorToolData(getExecutorToolListSchema(), value);
+        return { call, request };
+      };
+      const { call, request } = parseRequest();
+      const resolveCapability = () => {
+        const capability = sources.get(request.sourceId);
+        if (!capability) throw new TypeError("Executor tool source is not allowed");
+        if (call?.projectContext !== undefined && capability.projectContext !== "skill") {
+          throw new TypeError("Executor project context is not granted");
+        }
+        if (call?.toolApproval !== undefined && !capability.toolApproval) {
+          throw new TypeError("Executor project approval protocol is unavailable");
+        }
+        if (call?.personActions !== undefined && !capability.personActions) {
+          throw new TypeError("Executor project person action protocol is unavailable");
+        }
+        return capability;
+      };
+      const capability = resolveCapability();
       const assertCall = () => {
         assertScope(operation);
         capability.context.abortSignal?.throwIfAborted();
       };
-      if (call) {
-        if (!capability.allowed.has(call.toolName)) {
-          throw new TypeError("Executor tool is not allowed");
+      const assertAllowedCall = () => {
+        if (call) {
+          if (!capability.allowed.has(call.toolName)) {
+            throw new TypeError("Executor tool is not allowed");
+          }
+          executorToolJson(call.args, limits.maxArgumentBytes);
         }
-        executorToolJson(call.args, limits.maxArgumentBytes);
-      }
+      };
+      assertAllowedCall();
       const result = yield* callWithProgress({
         async invoke(context) {
           remoteRetirement = capability.retired;
           try {
+            if (call?.toolApproval === 1 && capability.toolApproval) {
+              markProjectToolApprovalRequest(context);
+            }
+            if (call?.personActions === 1 && capability.personActions) {
+              markProjectPersonActionRequest(context);
+            }
             let receipt;
             if (call && admitToolCall) {
               if (!call.occurrenceId || !call.toolCallId) {
@@ -264,12 +324,12 @@ export function createExecutorToolBroker(options: {
           }
         },
         context: capability.projectContext === "skill"
-          ? {
+          ? inheritTerminalRunControl(capability.context, {
             ...capability.context,
             activeSkillId: undefined,
             activeSkillToolAvailability: undefined,
             ...call?.projectContext,
-          }
+          })
           : capability.context,
         observedSkillBodies: skillObservation?.observedSkillBodies() ?? [],
         publisher: capability.publisher,
@@ -293,26 +353,32 @@ export function createExecutorToolBroker(options: {
         // Resuming after yield means the channel drained the validated result frame.
         if (call) skillObservation?.recordToolResult(call.toolName, call.toolCallId, delivered);
       } else {
-        if (
-          !isArray(result) || result.length > limits.maxToolsPerSource ||
-          metadataTools + result.length > limits.maxTotalTools
-        ) {
-          throw createExecutorModelFailure("RESOURCE_LIMIT_EXCEEDED");
-        }
-        metadataTools += result.length;
-        const names = createPrivateSet<string>();
-        const frames: JsonValue[] = [];
-        // Snapshot the bounded catalog before the first yield. A stateful
-        // source may reuse or mutate its array while the consumer is paused.
-        for (let index = 0; index < result.length; index++) {
-          const raw = result[index];
-          const definition = executorToolDefinition(raw, limits);
-          if (names.has(definition.name)) throw new TypeError("Duplicate executor tool definition");
-          names.add(definition.name);
-          const frame = executorToolJson({ type: "tool", definition });
-          accountMetadata(frame);
-          if (capability.allowed.has(definition.name)) pushPrivateArray(frames, frame);
-        }
+        const snapshotCatalogFrames = (): JsonValue[] => {
+          if (
+            !isArray(result) || result.length > limits.maxToolsPerSource ||
+            metadataTools + result.length > limits.maxTotalTools
+          ) {
+            throw createExecutorModelFailure("RESOURCE_LIMIT_EXCEEDED");
+          }
+          metadataTools += result.length;
+          const names = createPrivateSet<string>();
+          const frames: JsonValue[] = [];
+          // Snapshot the bounded catalog before the first yield. A stateful
+          // source may reuse or mutate its array while the consumer is paused.
+          for (let index = 0; index < result.length; index++) {
+            const raw = result[index];
+            const definition = executorToolDefinition(raw, limits);
+            if (names.has(definition.name)) {
+              throw new TypeError("Duplicate executor tool definition");
+            }
+            names.add(definition.name);
+            const frame = executorToolJson({ type: "tool", definition });
+            accountMetadata(frame);
+            if (capability.allowed.has(definition.name)) pushPrivateArray(frames, frame);
+          }
+          return frames;
+        };
+        const frames = snapshotCatalogFrames();
         for (let index = 0; index < frames.length; index++) {
           const frame = frames[index]!;
           assertCall();
@@ -326,16 +392,7 @@ export function createExecutorToolBroker(options: {
       assertScope(operation);
       yield executorToolJson(executorToolFailure(error));
     } finally {
-      if (admitted) {
-        if (remoteRetirement) {
-          // A canceled or failed channel response does not prove remote work stopped.
-          // Do not join retirement here: session cleanup also joins this handler.
-          const release = () => {
-            active--;
-          };
-          void chainPrivatePromise(remoteRetirement, release, release);
-        } else active--;
-      }
+      releaseAdmission();
     }
   }
 
@@ -413,7 +470,10 @@ async function* callWithProgress(options: {
     wake?.();
   };
   signal.addEventListener("abort", notifyAbort, { once: true });
-  const context: ToolExecutionContext = {
+  const assertPublicationHealthy = () => {
+    if (failed) throw failure;
+  };
+  const context: ToolExecutionContext = inheritTerminalRunControl(options.context, {
     ...options.context,
     toolCallId: options.correlation.toolCallId,
     progressToken: options.correlation.progressToken,
@@ -478,7 +538,7 @@ async function* callWithProgress(options: {
         throw error;
       }
     },
-  };
+  });
   // Only host-verified observations count; executor-side state never crosses the channel.
   setProviderObservedSkillBodies(context, options.observedSkillBodies);
   const started = chainPrivatePromise(resolvePrivatePromise(), () => {
@@ -499,13 +559,13 @@ async function* callWithProgress(options: {
   });
   try {
     while (true) {
-      if (failed) throw failure;
+      assertPublicationHealthy();
       check();
       const next = hasOwn(queue, queueHead) ? queue[queueHead] : undefined;
       if (next) {
         delete queue[queueHead++];
         await next.work;
-        if (failed) throw failure;
+        assertPublicationHealthy();
         check();
         yield next.frame;
         check();

@@ -1,4 +1,6 @@
 export interface SSROptions {
+  /** Request-owned physical peers shared with module transforms. */
+  reactPeers?: import("#veryfront/platform/compat/react-paths.ts").LocalReactPeerSnapshot;
   /** React version used to select an isolated server renderer module. */
   reactVersion?: string;
   /**
@@ -7,6 +9,11 @@ export interface SSROptions {
    * The version cache remains the default when this field is omitted.
    */
   reactRuntime?: import("./server-loader.ts").ReactServerRuntime;
+  /**
+   * Cancels the render. A buffered render stops and rejects with the abort
+   * reason. A returned stream is owned by its consumer, which cancels it.
+   */
+  signal?: AbortSignal;
   onError?: (error: Error) => void;
   bootstrapScripts?: string[];
   bootstrapModules?: string[];

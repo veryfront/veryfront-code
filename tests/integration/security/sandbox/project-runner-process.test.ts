@@ -1,0 +1,355 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
+import {
+  PROJECT_RUNNER_LAUNCHER_ENV,
+  ProjectRunnerProcess,
+} from "#veryfront/security/sandbox/project-runner-process.ts";
+import { buildWorkerPermissions } from "#veryfront/security/sandbox/worker-permissions.ts";
+import type {
+  ExecuteAppRouteRequest,
+  WorkerResponse,
+} from "#veryfront/security/sandbox/worker-types.ts";
+
+function runnerIt(name: string, fn: () => void | Promise<void>): void {
+  // Runner processes are started with the Deno executable.
+  bddIt(name, { ignore: !isDeno }, fn);
+}
+
+async function sha256(source: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function routeRequest(id: string, source: string): Promise<ExecuteAppRouteRequest> {
+  return {
+    type: "execute-app-route",
+    id,
+    module: { source, sha256: await sha256(source) },
+    modulePath: "app/api/echo/route.ts",
+    method: "POST",
+    request: {
+      url: "https://project.example/api/echo",
+      method: "POST",
+      headers: [["content-type", "text/plain"]],
+      body: new TextEncoder().encode("hello runner"),
+    },
+    params: {},
+    projectDir: "/project",
+    sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+    applicationIdentity: null,
+  };
+}
+
+function startRunnerWorker(): ProjectWorker {
+  const worker = new ProjectWorker({
+    projectId: "runner-test",
+    permissions: buildWorkerPermissions([]),
+    requestTimeoutMs: 30_000,
+    allowInternalEgress: false,
+    runner: "process",
+  });
+  worker.start();
+  return worker;
+}
+
+const ECHO_ROUTE = `
+  export async function POST(request) {
+    const text = await request.text();
+    return new Response(JSON.stringify({ text, pid: Deno.pid }), {
+      status: 201,
+      headers: { "content-type": "application/json", "x-runner": "process" },
+    });
+  }
+`;
+
+describe("project runner process", () => {
+  runnerIt("runs an API route in a process of its own", async () => {
+    const worker = startRunnerWorker();
+    try {
+      const response = await worker.execute(await routeRequest("r1", ECHO_ROUTE)) as WorkerResponse;
+
+      assertEquals(response.type, "result");
+      const result = (response as { response: { status: number; body: Uint8Array } }).response;
+      assertEquals(result.status, 201);
+      const body = JSON.parse(new TextDecoder().decode(result.body));
+      assertEquals(body.text, "hello runner");
+      assert(Number.isInteger(body.pid) && body.pid !== Deno.pid);
+    } finally {
+      await worker.shutdown();
+    }
+  });
+
+  runnerIt("fails the request and the worker when the runner dies", async () => {
+    const worker = startRunnerWorker();
+    try {
+      const first = await worker.execute(await routeRequest("r2", ECHO_ROUTE));
+      const body = (first as { response: { body: Uint8Array } }).response.body;
+      const { pid } = JSON.parse(new TextDecoder().decode(body)) as { pid: number };
+      const pending = worker.execute(
+        await routeRequest("r3", "export const POST = () => new Promise(() => {});"),
+      );
+
+      const memory = worker.readRunnerMemoryBytes();
+      assert(memory !== undefined && memory > 1024 * 1024);
+      const cpuMs = worker.readRunnerCpuMs();
+      assert(cpuMs !== undefined && cpuMs > 0);
+
+      Deno.kill(pid, "SIGKILL");
+
+      await assertRejects(() => pending, Error, "Worker crashed");
+      assertEquals(worker.status, "crashed");
+    } finally {
+      await worker.shutdown();
+    }
+  });
+
+  runnerIt("fails when the runner does not connect", async () => {
+    const failed = Promise.withResolvers<void>();
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "await new Promise((r) => setTimeout(r, 60000))"],
+      startTimeoutMs: 300,
+    });
+    runner.onerror = () => failed.resolve();
+    const channel = new MessageChannel();
+    try {
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+
+      await failed.promise;
+      assertEquals(runner.failureReason, "Project runner failed: did not connect in time");
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  });
+
+  runnerIt("fails when the runner connects but never presents a token", async () => {
+    const failed = Promise.withResolvers<void>();
+    const silent = `
+      await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+      await new Promise((r) => setTimeout(r, 60000));
+    `;
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "--allow-all", silent],
+      startTimeoutMs: 1_500,
+    });
+    runner.onerror = () => failed.resolve();
+    const channel = new MessageChannel();
+    try {
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+
+      await failed.promise;
+      assertEquals(runner.failureReason, "Project runner failed: did not connect in time");
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  });
+
+  runnerIt("stops trusting a connected runner that never reports its memory", async () => {
+    const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+    const quiet = `
+      import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+      const token = await new Response(Deno.stdin.readable).text();
+      const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+      await connection.write(encodeRunnerFrame({ type: "hello", token }));
+      await new Promise((r) => setTimeout(r, 60000));
+    `;
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "--allow-all", quiet],
+      memoryReportTimeoutMs: 300,
+    });
+    const channel = new MessageChannel();
+    try {
+      assertEquals(runner.readMemoryBytes(), undefined);
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+
+      const deadline = Date.now() + 10_000;
+      let stale = false;
+      while (!stale && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        try {
+          runner.readMemoryBytes();
+        } catch {
+          stale = true;
+        }
+      }
+      assert(stale);
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  });
+
+  for (
+    const [name, reports, reason] of [
+      [
+        "a usage report whose CPU time goes down",
+        "[1048576, 5000], [1048576, 4000]",
+        "usage report",
+      ],
+      ["a usage report with a missing value", "[1048576]", "usage report"],
+      ["a message that is not a record", "1048576", "not a record"],
+    ] as const
+  ) {
+    runnerIt(`stops a runner that sends ${name}`, async () => {
+      const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+      const source = `
+        import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+        const token = await new Response(Deno.stdin.readable).text();
+        const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+        await connection.write(encodeRunnerFrame({ type: "hello", token }));
+        for (const report of [${reports}]) await connection.write(encodeRunnerFrame(report));
+        await new Promise((r) => setTimeout(r, 60000));
+      `;
+      const failed = Promise.withResolvers<void>();
+      const runner = new ProjectRunnerProcess({
+        permissions: buildWorkerPermissions([]),
+        command: [Deno.execPath(), "eval", "--allow-all", source],
+      });
+      runner.onerror = () => failed.resolve();
+      const channel = new MessageChannel();
+      try {
+        runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+          channel.port2,
+        ]);
+        await failed.promise;
+        assert(runner.failureReason?.includes(reason));
+        assertEquals(runner.readCpuMs(), undefined);
+      } finally {
+        runner.terminate();
+        await runner.closed;
+        channel.port1.close();
+      }
+    });
+  }
+
+  runnerIt("refuses a runner that presents the wrong token", async () => {
+    const failed = Promise.withResolvers<void>();
+    const impostor = `
+      const path = Deno.args.at(-1);
+      const connection = await Deno.connect({ transport: "unix", path });
+      const json = new TextEncoder().encode(JSON.stringify({ type: "hello", token: "guess" }));
+      const frame = new Uint8Array(8 + json.byteLength);
+      const view = new DataView(frame.buffer);
+      view.setUint32(0, 4 + json.byteLength);
+      view.setUint32(4, json.byteLength);
+      frame.set(json, 8);
+      await connection.write(frame);
+      await new Promise((r) => setTimeout(r, 60000));
+    `;
+    const runner = new ProjectRunnerProcess({
+      permissions: buildWorkerPermissions([]),
+      command: [Deno.execPath(), "eval", "--allow-all", impostor],
+    });
+    runner.onerror = () => failed.resolve();
+    const channel = new MessageChannel();
+    let delivered = false;
+    channel.port1.onmessage = () => delivered = true;
+    try {
+      runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+        channel.port2,
+      ]);
+
+      await failed.promise;
+      assertEquals(runner.failureReason, "Project runner failed: did not present its token");
+      assertEquals(delivered, false);
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  });
+  async function withLauncher(launcher: string, fn: () => Promise<void>): Promise<void> {
+    const previous = Deno.env.get(PROJECT_RUNNER_LAUNCHER_ENV);
+    Deno.env.set(PROJECT_RUNNER_LAUNCHER_ENV, launcher);
+    try {
+      await fn();
+    } finally {
+      if (previous === undefined) Deno.env.delete(PROJECT_RUNNER_LAUNCHER_ENV);
+      else Deno.env.set(PROJECT_RUNNER_LAUNCHER_ENV, previous);
+    }
+  }
+
+  async function launcherFailure(launcher: string): Promise<string | null> {
+    const failed = Promise.withResolvers<void>();
+    const runner = new ProjectRunnerProcess({ permissions: buildWorkerPermissions([]) });
+    runner.onerror = () => failed.resolve();
+    const channel = new MessageChannel();
+    try {
+      await withLauncher(launcher, async () => {
+        runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+          channel.port2,
+        ]);
+        await failed.promise;
+      });
+      return runner.failureReason;
+    } finally {
+      runner.terminate();
+      await runner.closed;
+      channel.port1.close();
+    }
+  }
+
+  runnerIt("starts the runner through the configured launcher", async () => {
+    const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
+    const launcher = `${directory}/launcher.sh`;
+    const record = `${directory}/started`;
+    await Deno.writeTextFile(
+      launcher,
+      `#!/bin/sh\nprintf '%s\\n' "$@" > '${record}'\nexec "$@"\n`,
+      { mode: 0o700 },
+    );
+    try {
+      await withLauncher(launcher, async () => {
+        const worker = startRunnerWorker();
+        try {
+          const response = await worker.execute(await routeRequest("l1", ECHO_ROUTE));
+          assertEquals((response as WorkerResponse).type, "result");
+        } finally {
+          await worker.shutdown();
+        }
+      });
+
+      const started = (await Deno.readTextFile(record)).trim().split("\n");
+      assertEquals(started[0], Deno.execPath());
+      assert(started.at(-1)!.endsWith("/control.sock"));
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  runnerIt("starts no runner when the configured launcher is missing", async () => {
+    const directory = await makeTempDir({ prefix: "vf-launcher-test-" });
+    try {
+      assertEquals(
+        await launcherFailure(`${directory}/absent`),
+        "Project runner failed: start-up or protocol error",
+      );
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
+  runnerIt("starts no runner when the configured launcher is not an absolute path", async () => {
+    assertEquals(
+      await launcherFailure("launcher"),
+      "Project runner failed: the configured launcher is not an absolute path",
+    );
+  });
+});

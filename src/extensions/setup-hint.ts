@@ -51,7 +51,7 @@ const DEFAULT_CONFIG_FILE: VeryfrontConfigFileName = "veryfront.config.ts";
  * Veryfront Cloud evaluates a project's configuration file as data and never
  * imports it, so the import this hint asks for activates nothing there: the
  * hosted evaluator accepts a first-party declaration but ignores it with a
- * warning (veryfront-issue-inbox#688). Saying so here is the earliest the
+ * warning. Saying so here is the earliest the
  * reader can learn the extension only runs where they run the project.
  */
 const HOSTED_CAVEAT =

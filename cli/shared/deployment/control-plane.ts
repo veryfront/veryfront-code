@@ -1,3 +1,4 @@
+import { pushedBranchDigest } from "./branch-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
@@ -6,6 +7,8 @@ import {
   type ProjectTarget,
 } from "../deployment-provenance.ts";
 import { DEPLOYMENT_ERROR } from "veryfront/errors";
+import { computeSourceSnapshotHeaderValue, VeryfrontApiClient } from "veryfront/platform";
+import { lookupSignedInAccountWith, type SignedInAccount } from "../signed-in-account.ts";
 
 export interface DeployProjectRecord {
   id: string;
@@ -89,6 +92,24 @@ export interface DeployControlPlane {
   createEnvironmentAccessToken(
     target: EnvironmentAccessTarget,
   ): Promise<EnvironmentAccessToken>;
+  /**
+   * The account the credential signs in as, or null when it is unknown. Best
+   * effort: it only adds context to messages and project links.
+   */
+  getSignedInAccount?(): Promise<SignedInAccount | null>;
+  /**
+   * `branch` as the API lists it now. `snapshot` is the
+   * `x-veryfront-source-snapshot` value Preview serves once it renders that
+   * list, from the renderer's own fingerprint function; `undefined` when the
+   * list has no fingerprint. `sourceDigest` covers the same list, reversing
+   * only API-proven dependency pins against `uploadedPackageJson` when given.
+   */
+  getBranchSourceSnapshot?(
+    project: DeployProjectRecord,
+    branch: string,
+    signal?: AbortSignal,
+    uploadedPackageJson?: string,
+  ): Promise<{ snapshot: string | undefined; sourceDigest: string }>;
 }
 
 export interface EnvironmentAccessTarget {
@@ -119,8 +140,6 @@ interface WireEnvironment {
   name: string;
   protected: boolean;
   project_id?: string;
-  project?: string | { id: string };
-  projectId?: string;
   deployment?: WireEnvironmentDeployment | null;
   domains?: string[];
 }
@@ -159,7 +178,7 @@ interface ReleaseFileVersion {
   data?: unknown;
 }
 
-interface ListReleaseVersionsResponse {
+interface ListReleaseFilesResponse {
   data: ReleaseFileVersion[];
   page_info?: {
     next?: string;
@@ -175,8 +194,7 @@ function normalizeProject(project: ProjectTarget): DeployProjectRecord {
 }
 
 function normalizeEnvironment(environment: WireEnvironment): DeployEnvironment {
-  const projectId = environment.project_id ?? environment.projectId ??
-    referenceId(environment.project);
+  const projectId = environment.project_id;
   return {
     id: environment.id,
     name: environment.name,
@@ -261,6 +279,45 @@ export function createHttpDeployControlPlane(
   return {
     controlPlane: normalizeControlPlane(config.apiUrl),
 
+    getSignedInAccount() {
+      return lookupSignedInAccountWith(client, config.apiToken);
+    },
+
+    async getBranchSourceSnapshot(project, branch, signal, uploadedPackageJson) {
+      // The renderer lists a branch through this client; reading it the same
+      // way keeps the expected value computed from the very records it hashes.
+      const sourceClient = new VeryfrontApiClient({
+        apiBaseUrl: config.apiUrl,
+        ...(config.apiToken ? { apiToken: config.apiToken } : {}),
+        projectSlug: project.slug,
+        projectId: project.id,
+      });
+      await sourceClient.initialize();
+      signal?.throwIfAborted();
+      const files = await sourceClient.listAllFiles(
+        signal ? { signal } : {},
+        { type: "branch", name: branch },
+      );
+      const sourceFiles = files.map((file) => ({
+        path: file.path,
+        content: getReleaseFileContent(file),
+      }));
+      const manifest = sourceFiles.find((file) => file.path === "package.json");
+      const history = uploadedPackageJson !== undefined && manifest &&
+          manifest.content !== uploadedPackageJson
+        ? await sourceClient.dependencies.getHistory({ branch, signal })
+        : undefined;
+      return {
+        snapshot: await computeSourceSnapshotHeaderValue(files),
+        sourceDigest: await pushedBranchDigest(
+          sourceFiles,
+          uploadedPackageJson,
+          history?.entries.filter((entry) => entry.expiresAt > Date.now())
+            .map((entry) => ({ ...entry.dependencies })),
+        ),
+      };
+    },
+
     async getProject(reference) {
       return normalizeProject(await getProjectTarget(client, reference));
     },
@@ -307,8 +364,8 @@ export function createHttpDeployControlPlane(
       do {
         const params: Record<string, string> = { limit: "100" };
         if (cursor) params.cursor = cursor;
-        const response = await client.get<ListReleaseVersionsResponse>(
-          `/projects/${reference}/releases/${releaseId}/versions`,
+        const response = await client.get<ListReleaseFilesResponse>(
+          `/projects/${reference}/releases/${releaseId}/files`,
           params,
         );
         for (const file of response.data) {

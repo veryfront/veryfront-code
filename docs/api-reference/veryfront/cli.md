@@ -16,22 +16,23 @@ The CLI groups commands by category. Each command supports `--help` for its full
 
 ### Development
 
-| Command                    | Description                                          |
-| -------------------------- | ---------------------------------------------------- |
-| `veryfront analyze-chunks` | Analyze bundle chunks and sizes                      |
-| `veryfront build`          | Build your application for production                |
-| `veryfront clean`          | Clean build artifacts and caches                     |
-| `veryfront completions`    | Generate shell completion scripts                    |
-| `veryfront dev`            | Start development server with hot module replacement |
-| `veryfront doctor`         | Check system requirements and project health         |
-| `veryfront extension`      | Scaffold and validate veryfront extensions           |
-| `veryfront generate`       | Generate code scaffolds                              |
-| `veryfront lint`           | Run linter with optional structured JSON output      |
-| `veryfront routes`         | List all discovered routes in your application       |
-| `veryfront schema`         | Show CLI command schema for agent discovery          |
-| `veryfront serve`          | Run the production HTTP server (headless)            |
-| `veryfront styles`         | Build project CSS artifacts                          |
-| `veryfront test`           | Run tests with optional structured JSON output       |
+| Command                    | Description                                                           |
+| -------------------------- | --------------------------------------------------------------------- |
+| `veryfront analyze-chunks` | Analyze bundle chunks and sizes                                       |
+| `veryfront build`          | Build your application for production                                 |
+| `veryfront clean`          | Clean build artifacts and caches                                      |
+| `veryfront completions`    | Generate shell completion scripts                                     |
+| `veryfront dev`            | Start local development with HMR; sync source when connected to Cloud |
+| `veryfront docs`           | Open the public Veryfront Code documentation                          |
+| `veryfront doctor`         | Check system requirements and project health                          |
+| `veryfront extension`      | Scaffold and validate veryfront extensions                            |
+| `veryfront generate`       | Generate code scaffolds                                               |
+| `veryfront lint`           | Run linter with optional structured JSON output                       |
+| `veryfront routes`         | List all discovered routes in your application                        |
+| `veryfront schema`         | Show CLI command schema for agent discovery                           |
+| `veryfront serve`          | Run the production HTTP server (headless)                             |
+| `veryfront styles`         | Build project CSS artifacts                                           |
+| `veryfront test`           | Run tests with optional structured JSON output                        |
 
 ### Deploy & Sync
 
@@ -54,11 +55,13 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront demo`      | Interactive guided tour of Veryfront CLI                      |
 | `veryfront init`      | Initialize a new Veryfront project                            |
 | `veryfront install`   | Install AI assistant integrations (Cursor, Claude Code, etc.) |
+| `veryfront link`      | Link this directory to an existing cloud project              |
 | `veryfront open`      | Open the Cloud dashboard, or the deployed site with --site    |
 | `veryfront project`   | Manage cloud projects and SDK-backed runs                     |
 | `veryfront start`     | Run the production dashboard with proxy and TUI               |
 | `veryfront studio`    | Open Veryfront Studio in browser                              |
 | `veryfront uninstall` | Remove AI assistant integrations                              |
+| `veryfront unlink`    | Remove this directory's link to a cloud project               |
 
 ### Files & Data
 
@@ -75,7 +78,7 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront eval`      | List, run, and export discovered eval definitions |
 | `veryfront issues`    | File-based issue tracking (SDLC conventions)      |
 | `veryfront mcp`       | Start MCP server for coding agents                |
-| `veryfront schedule`  | List or run source-defined schedules              |
+| `veryfront schedule`  | List, run, or activate source-defined schedules   |
 | `veryfront schedules` | List source-defined schedules                     |
 | `veryfront skills`    | List and inspect available agent skills           |
 | `veryfront task`      | Run a task from the tasks/ directory              |
@@ -91,3 +94,5 @@ The CLI groups commands by category. Each command supports `--help` for its full
 | `veryfront login`  | Authenticate with Veryfront             |
 | `veryfront logout` | Clear stored authentication credentials |
 | `veryfront whoami` | Show the current authenticated identity |
+
+`veryfront whoami` validates an API key by listing projects (`GET /projects`), because the current user endpoint (`GET /me`) accepts only sign-in sessions. For an API key, `whoami` reports the credential type, not a user.

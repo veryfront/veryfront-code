@@ -10,10 +10,12 @@
 
 import type { LLMProvider, LLMProviderConfig } from "veryfront/extensions/llm";
 import type {
+  DecisionRuntime,
   EmbeddingRuntime,
   ModelRuntime,
   RuntimeAssistantContentPart,
 } from "veryfront/provider/types";
+import { createOpenAIDecisionsRuntime } from "./openai-decisions.ts";
 import {
   buildProviderError,
   createOpenAIRequestInit,
@@ -27,6 +29,7 @@ import {
   mergeUsage,
   notifyProviderRequestRetry,
   parseRetryAfterMs,
+  promptHasDocumentInput,
   ProviderError,
   ProviderOverloadedError,
   ProviderQuotaError,
@@ -35,8 +38,10 @@ import {
   readGatewayBillingMode,
   readGatewayUsageCosts,
   readRecord,
+  readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
+  routesOpenAIDocumentInputToResponses,
   type RuntimeUsage,
   stringifyJsonValue,
   TOOL_INPUT_PENDING_THRESHOLD_MS,
@@ -48,7 +53,10 @@ import {
   type OpenAICompatibleLanguageOptions,
 } from "./openai-chat-request-builder.ts";
 import { MAX_OPENAI_STREAM_TOOL_CALLS, streamOpenAICompatibleParts } from "./openai-chat-stream.ts";
-import { buildOpenAIResponsesRequest } from "./openai-responses-request-builder.ts";
+import {
+  buildOpenAIResponsesRequest,
+  type OpenAIResponsesRequestCapabilities,
+} from "./openai-responses-request-builder.ts";
 import { isOpenAIReasoningModel } from "./openai-reasoning-models.ts";
 import {
   isBoundedOpenAIStreamString,
@@ -98,6 +106,13 @@ export interface OpenAIRuntimeConfig {
   /** Provider identity for OpenAI request defaults. Defaults to `name` in low-level factories. */
   providerName?: string;
   chatRequestCapabilities?: OpenAIChatRequestCapabilities;
+  responsesRequestCapabilities?: OpenAIResponsesRequestCapabilities;
+  /**
+   * Send document and image URLs on private-network or loopback hosts to the
+   * provider. Off by default; set `true` only when the provider endpoint runs
+   * on the network that serves those URLs.
+   */
+  allowPrivateNetworkFileUrls?: boolean;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -1072,6 +1087,7 @@ export function createOpenAIModelRuntime(
         false,
         warnings,
         config.chatRequestCapabilities,
+        readRemoteFileUrlPolicy(config),
       );
       return requestJson({
         url,
@@ -1103,6 +1119,7 @@ export function createOpenAIModelRuntime(
         true,
         warnings,
         config.chatRequestCapabilities,
+        readRemoteFileUrlPolicy(config),
       );
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
       try {
@@ -1139,6 +1156,15 @@ export function createOpenAIModelRuntime(
 const MAX_OPENAI_RESPONSES_STREAM_REPLAYS = 2;
 const OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS = 1_000;
 const OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS = 10_000;
+/** Replays after a retryable rate limit that arrived before any output. */
+export const MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS = 4;
+/** First rate-limit backoff when the provider gave no hint; doubles per replay. */
+export const OPENAI_RESPONSES_RATE_LIMIT_REPLAY_DELAY_MS = 2_000;
+/**
+ * Total wait for rate-limit replays of one model call. Kept under the agent
+ * stream's 60 s first-progress deadline, so the run's own retry still applies.
+ */
+export const OPENAI_RESPONSES_RATE_LIMIT_WAIT_BUDGET_MS = 45_000;
 
 export function createOpenAIResponsesRuntime(
   config: OpenAIRuntimeConfig,
@@ -1166,6 +1192,8 @@ export function createOpenAIResponsesRuntime(
         options,
         false,
         warnings,
+        readRemoteFileUrlPolicy(config),
+        config.responsesRequestCapabilities,
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       return requestJson({
@@ -1201,6 +1229,8 @@ export function createOpenAIResponsesRuntime(
         options,
         true,
         warnings,
+        readRemoteFileUrlPolicy(config),
+        config.responsesRequestCapabilities,
       );
       const webSearchToolName = resolveOpenAIWebSearchDescriptor(options.tools)?.name;
       const providerAbortScope = createOpenAIProviderAbortScope(options.abortSignal);
@@ -1217,8 +1247,10 @@ export function createOpenAIResponsesRuntime(
           DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS -
             (Math.floor(performance.now()) - headersBudgetStartedAt),
         );
-      const issueStream = (replay = false) => {
-        const budget = Math.min(
+      const issueStream = (replay = false, ownBudget = false) => {
+        // A rate-limit replay has already waited out the provider's window, so
+        // it gets its own header budget instead of what the first request left.
+        const budget = ownBudget ? OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS : Math.min(
           replay
             ? OPENAI_RESPONSES_STREAM_REPLAY_HEADERS_BUDGET_MS
             : DEFAULT_PROVIDER_STREAM_TOTAL_HEADERS_BUDGET_MS,
@@ -1246,11 +1278,23 @@ export function createOpenAIResponsesRuntime(
         // Match the existing provider retry bound/backoff within one header
         // budget. A single yielded part permanently forbids replay, including
         // tool and reasoning metadata; no consumer-visible work is duplicated.
+        //
+        // A retryable rate limit gets its own, longer schedule: the provider's
+        // token window takes seconds to refill, so the 1 s / 2 s overload
+        // backoff inside the header budget replays straight into the same
+        // limit and ends the agent run. It honors the provider's retry hint,
+        // and a replay that is itself rate limited before any output (HTTP 429
+        // or another in-stream limit) continues the same schedule.
         const replayTransientStream = async function* (): AsyncIterable<unknown> {
-          let currentStream = responseStream;
-          for (let replayCount = 0;; replayCount++) {
+          let currentStream: ReadableStream<Uint8Array> | undefined = responseStream;
+          let nextIssueHasOwnBudget = false;
+          let overloadReplays = 0;
+          let rateLimitReplays = 0;
+          let rateLimitWaitedMs = 0;
+          while (true) {
             let yielded = false;
             try {
+              currentStream ??= await issueStream(true, nextIssueHasOwnBudget);
               for await (
                 const part of streamOpenAIResponsesParts(currentStream, {
                   ...responseContext,
@@ -1263,26 +1307,50 @@ export function createOpenAIResponsesRuntime(
               }
               return;
             } catch (error) {
-              const transient = (error instanceof ProviderOverloadedError ||
-                error instanceof ProviderRateLimitError) && error.retryable;
-              if (yielded || replayCount >= MAX_OPENAI_RESPONSES_STREAM_REPLAYS || !transient) {
+              currentStream = undefined;
+              if (yielded) throw error;
+              providerAbortScope.controller.signal.throwIfAborted();
+              if (error instanceof ProviderRateLimitError && error.retryable) {
+                if (rateLimitReplays >= MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS) throw error;
+                const delayMs = error.retryAfterMs ??
+                  OPENAI_RESPONSES_RATE_LIMIT_REPLAY_DELAY_MS * 2 ** rateLimitReplays;
+                if (rateLimitWaitedMs + delayMs > OPENAI_RESPONSES_RATE_LIMIT_WAIT_BUDGET_MS) {
+                  throw error;
+                }
+                rateLimitReplays++;
+                rateLimitWaitedMs += delayMs;
+                notifyProviderRequestRetry({
+                  providerLabel,
+                  modelId,
+                  reason: "rate limited",
+                  attempt: rateLimitReplays + 1,
+                  maxAttempts: MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS + 1,
+                  delayMs,
+                });
+                await waitForProviderStreamRetry(delayMs, providerAbortScope.controller.signal);
+                providerAbortScope.controller.signal.throwIfAborted();
+                nextIssueHasOwnBudget = true;
+                continue;
+              }
+              const transient = error instanceof ProviderOverloadedError && error.retryable;
+              if (overloadReplays >= MAX_OPENAI_RESPONSES_STREAM_REPLAYS || !transient) {
                 throw error;
               }
-              providerAbortScope.controller.signal.throwIfAborted();
-              const delayMs = OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS * 2 ** replayCount;
+              const delayMs = OPENAI_RESPONSES_STREAM_REPLAY_DELAY_MS * 2 ** overloadReplays;
               if (delayMs >= remainingHeadersBudgetMs()) throw error;
               notifyProviderRequestRetry({
                 providerLabel,
                 modelId,
                 reason: "stream interrupted",
-                attempt: replayCount + 2,
+                attempt: overloadReplays + 2,
                 maxAttempts: MAX_OPENAI_RESPONSES_STREAM_REPLAYS + 1,
                 delayMs,
               });
+              overloadReplays++;
               await waitForProviderStreamRetry(delayMs, providerAbortScope.controller.signal);
               providerAbortScope.controller.signal.throwIfAborted();
               if (remainingHeadersBudgetMs() <= 0) throw error;
-              currentStream = await issueStream(true);
+              nextIssueHasOwnBudget = false;
             }
           }
         };
@@ -1314,6 +1382,19 @@ function requestUsesOpenAIHostedTool(optionsForRuntime: OpenAICompatibleLanguage
   ) !== undefined;
 }
 
+/**
+ * Non-image files need Responses; Chat Completions only carries images. Only
+ * providers that serve Responses documents move there; the rest keep Chat
+ * Completions, which rejects the file before inference.
+ */
+function requiresOpenAIResponses(
+  options: OpenAICompatibleLanguageOptions,
+  documentsOnResponses: boolean,
+): boolean {
+  return requestUsesOpenAIHostedTool(options) ||
+    (documentsOnResponses && promptHasDocumentInput(options.prompt));
+}
+
 function createOpenAIChatCompletionsOnlyRuntime(
   chatRuntime: ModelRuntime<OpenAICompatibleLanguageOptions, RuntimeAssistantContentPart>,
   hostedToolReason?: string,
@@ -1343,19 +1424,22 @@ function createOpenAIChatCompletionsOnlyRuntime(
 function createOpenAIAdaptiveModelRuntime(
   chatRuntime: ModelRuntime<OpenAICompatibleLanguageOptions, RuntimeAssistantContentPart>,
   responsesRuntime: ModelRuntime<OpenAICompatibleLanguageOptions, RuntimeAssistantContentPart>,
+  documentsOnResponses: boolean,
 ): ModelRuntime<OpenAICompatibleLanguageOptions, RuntimeAssistantContentPart> {
   return {
     ...chatRuntime,
     openAITransport: "auto",
-    doGenerate(optionsForRuntime: OpenAICompatibleLanguageOptions) {
-      return requestUsesOpenAIHostedTool(optionsForRuntime)
+    openAIResponsesDocumentInput: documentsOnResponses,
+    // Async, so a request the selected runtime rejects up front still rejects.
+    async doGenerate(optionsForRuntime: OpenAICompatibleLanguageOptions) {
+      return await (requiresOpenAIResponses(optionsForRuntime, documentsOnResponses)
         ? responsesRuntime.doGenerate(optionsForRuntime)
-        : chatRuntime.doGenerate(optionsForRuntime);
+        : chatRuntime.doGenerate(optionsForRuntime));
     },
-    doStream(optionsForRuntime: OpenAICompatibleLanguageOptions) {
-      return requestUsesOpenAIHostedTool(optionsForRuntime)
+    async doStream(optionsForRuntime: OpenAICompatibleLanguageOptions) {
+      return await (requiresOpenAIResponses(optionsForRuntime, documentsOnResponses)
         ? responsesRuntime.doStream(optionsForRuntime)
-        : chatRuntime.doStream(optionsForRuntime);
+        : chatRuntime.doStream(optionsForRuntime));
     },
   };
 }
@@ -1388,6 +1472,8 @@ export function createOpenAIEmbeddingRuntime(
         providerLabel,
         providerKind,
         modelId,
+        // An embedding call is safe to repeat; a transient 503 should not fail the file.
+        retryRetryableFailures: true,
         init: createOpenAIRequestInit({
           apiKey: config.apiKey,
           body: JSON.stringify({
@@ -1409,8 +1495,27 @@ export function createOpenAIEmbeddingRuntime(
   };
 }
 
+function getOpenAIResponsesRequestCapabilities(
+  config: LLMProviderConfig,
+): OpenAIResponsesRequestCapabilities {
+  return config.openAIDefaultReasoning === false ? { defaultReasoning: false } : {};
+}
+
 export class OpenAIProvider implements LLMProvider {
   readonly id = "openai";
+
+  /**
+   * Create a Decisions runtime with bounded payload sizes.
+   * Shared input snapshots allow 64 MiB and 65,536 JSON values; the complete
+   * question set allows 512 MiB and 1,000,000 values. Both have maximum depth 64.
+   * Each JSON part allows 256 KiB, 10,000 values, and depth 32; responses allow
+   * 256 MiB. Snapshot sizes count canonical JSON UTF-8, including escapes.
+   * These bounds also apply to inline images and combinations of otherwise
+   * valid fields. See the extension README for per-field limits.
+   */
+  createDecisions(modelId: string, config: LLMProviderConfig): DecisionRuntime {
+    return createOpenAIDecisionsRuntime(modelId, config);
+  }
 
   createModel(
     modelId: string,
@@ -1428,7 +1533,10 @@ export class OpenAIProvider implements LLMProvider {
           ? { reasoningWithFunctionTools: config.openAIChatReasoningWithFunctionTools }
           : {}),
         preserveSystemMessages: config.openAIChatPreserveSystemMessages === true,
+        ...(config.openAIDefaultReasoning === false ? { defaultReasoning: false } : {}),
       },
+      responsesRequestCapabilities: getOpenAIResponsesRequestCapabilities(config),
+      allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
       fetch: config.fetch,
     };
     const responsesRuntime = createOpenAIResponsesRuntime(
@@ -1453,6 +1561,7 @@ export class OpenAIProvider implements LLMProvider {
     return createOpenAIAdaptiveModelRuntime(
       chatRuntime,
       responsesRuntime,
+      routesOpenAIDocumentInputToResponses(providerName, config.baseURL),
     );
   }
 
@@ -1479,6 +1588,8 @@ export class OpenAIProvider implements LLMProvider {
         baseURL: config.baseURL,
         name: getOpenAIProviderLabel(config),
         providerName: getLLMOpenAIProviderName(config),
+        responsesRequestCapabilities: getOpenAIResponsesRequestCapabilities(config),
+        allowPrivateNetworkFileUrls: config.allowPrivateNetworkFileUrls === true,
         fetch: config.fetch,
       },
       modelId,

@@ -1,3 +1,5 @@
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
+import type { ManagedAgentBrokerIngressOptions } from "#veryfront/agent/service/managed-broker-ingress.ts";
 import type { HostedHttpIngressOptions } from "./isolated-http/hosted-http-ingress.ts";
 import {
   HOSTED_HTTP_ISOLATION_ENV,
@@ -8,7 +10,7 @@ import { installUnhandledRejectionGuard } from "#veryfront/server/unhandled-reje
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
-import { createVeryfrontHandler } from "./runtime-handler/index.ts";
+import { createVeryfrontHandler, type RuntimeHandlerOptions } from "./runtime-handler/index.ts";
 import { bootstrapProd, type BootstrapResult, isLocalCliProxyMode } from "./bootstrap.ts";
 import { cwd, exit, getEnv, onGlobalError, onSignal } from "#veryfront/platform/compat/process.ts";
 import { isDebugEnabled } from "#veryfront/utils/constants/env.ts";
@@ -19,6 +21,8 @@ import {
   startConfiguredMemoryMonitoring,
   stopMemoryMonitoring,
 } from "#veryfront/utils/memory/index.ts";
+import { startProcessEventLoopStallDetector } from "#veryfront/observability/event-loop-stall-detector.ts";
+import { requestTracker } from "./runtime-handler/request-tracker.ts";
 import { initializeDistributedCaches } from "#veryfront/cache/distributed-cache-init.ts";
 import { defaultDistributedCacheInitializers } from "#veryfront/server/distributed-cache-initializers.ts";
 import { getConfig } from "#veryfront/config";
@@ -43,8 +47,12 @@ import {
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
+  HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
+  HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
+  readHostDedicatedProjectId,
+  resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -55,6 +63,10 @@ import {
   runProductionProcessOwner,
 } from "./production-shutdown-coordinator.ts";
 import { isServerShuttingDown } from "./shutdown-state.ts";
+import {
+  hostedWorkflowRetentionRedisUrl,
+  startWorkflowRetentionTimer,
+} from "./handlers/request/workflow-run-retention.ts";
 import {
   sealIngressCredentials,
   sealInterceptedRequest,
@@ -179,6 +191,10 @@ export interface ServerHandle {
 
 /** Options accepted by start production server. */
 export interface StartProductionServerOptions extends ServerOptions {
+  /** Host-owned signed project-run broker; runtime shutdown owns its close hook. */
+  projectRuns?: RuntimeHandlerOptions["projectRuns"];
+  /** Host-owned managed agent routes. Requires proxy isolation; caller owns broker shutdown. */
+  managedAgents?: ManagedAgentBrokerIngressOptions;
   /** Host-owned immutable-release ingress. Requires proxy mode without a shared host-execution grant; the caller owns broker shutdown. */
   hostedHttp?: HostedHttpIngressOptions;
   debug?: boolean;
@@ -238,11 +254,13 @@ export function startProductionServerWithDependencies(
   options: StartProductionServerOptions,
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const suppliedBootstrap = options.bootstrapResult;
-  const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
-  const suppliedNodeWebSocketServerProvider = suppliedProviderSource === undefined
-    ? undefined
-    : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+  let runtimeOwnsProjectRuns = false;
+  let projectRunRetirement: Promise<void> | undefined;
+  const retireUnownedProjectRuns = () =>
+    projectRunRetirement ??= Promise.resolve().then(() => options.projectRuns?.close());
   let ownedBootstrap: BootstrapResult | undefined;
   let ownedBootstrapDisposal: Promise<void> | undefined;
   const disposeOwnedBootstrap = (): Promise<void> => {
@@ -254,6 +272,11 @@ export function startProductionServerWithDependencies(
   return withSpan(
     "server.startProductionServer",
     async () => {
+      const suppliedProviderSource = suppliedBootstrap?.nodeWebSocketServerProvider;
+      const suppliedNodeWebSocketServerProvider = suppliedProviderSource == null
+        ? suppliedProviderSource
+        : snapshotNodeWebSocketServerProvider(suppliedProviderSource);
+
       const {
         projectDir,
         port,
@@ -312,6 +335,14 @@ export function startProductionServerWithDependencies(
         onRecycle: initialOnRecycle,
       });
       let ownsMemoryMonitoring = memoryMonitoringConfig.enabled;
+      // Probe timeouts and hard request timeouts on a blocked loop look like
+      // network faults. Name the block and the requests that were running.
+      const eventLoopStallDetector = startProcessEventLoopStallDetector({
+        getInFlightRequests: (sinceMs) => [
+          ...requestTracker.getInFlightRequests(),
+          ...requestTracker.getRecentlyCompletedRequests(sinceMs),
+        ],
+      });
       // Installed before bootstrap so a rejection during startup is contained
       // too. This process serves every project on the pod, so one dropped
       // promise must not take the others down with it. Embedders that own the
@@ -320,6 +351,7 @@ export function startProductionServerWithDependencies(
         ? undefined
         : installUnhandledRejectionGuard();
 
+      let closeRuntimeHandler: (() => Promise<void>) | undefined;
       try {
         // Use pre-computed bootstrap result if provided, otherwise bootstrap here
         const bootstrap = suppliedBootstrap ??
@@ -346,7 +378,7 @@ export function startProductionServerWithDependencies(
         }
 
         if (
-          options.hostedHttp && (
+          (options.hostedHttp || options.managedAgents || options.projectRuns) && (
             bootstrap.config.fs?.veryfront?.proxyMode !== true ||
             isHostProjectExecutionOverrideEnabled() || options.localProjects !== undefined ||
             options.discoveryConfig !== undefined
@@ -357,7 +389,7 @@ export function startProductionServerWithDependencies(
           );
         }
 
-        if (!options.hostedHttp) {
+        if (!options.hostedHttp && !options.managedAgents && !options.projectRuns) {
           await prewarmLocalProductionCSSArtifacts(bootstrap.adapter, {
             projectDir,
             defaultProjectSlug,
@@ -382,12 +414,19 @@ export function startProductionServerWithDependencies(
         // operator, deliberately and visibly.
         //
         // Computed before discovery so startup and request handling share one
-        // value. They disagreed before issue-inbox#363: discovery hardcoded a
+        // value. They once disagreed: discovery hardcoded a
         // grant while the handler computed the real posture.
         const isolatedRuntimeGrant = bootstrap.config.fs?.veryfront?.proxyMode !== true &&
           !isSharedProjectRuntime({ adapter });
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
+        // Read before discovery can run project code, then fixed for the process.
+        const dedicatedProjectId = readHostDedicatedProjectId();
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
+        const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
+          allowHostProjectCodeExecution,
+          !isolatedRuntimeGrant,
+        );
+        const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -429,6 +468,26 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (sharedAccountAgents) {
+          logger.warn("Shared runtime is opted in to account agent publications", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        } else if (sharedAccountAgentsPosture !== "off") {
+          logger.warn("Ignoring the shared account agents opt-in", {
+            sharedAccountAgentsEnv: HOST_SHARED_ACCOUNT_AGENTS_ENV,
+            reason: sharedAccountAgentsPosture,
+          });
+        }
+
+        if (dedicatedProjectId) {
+          logger.info("Runtime is pinned to one tenant project", {
+            dedicatedProjectId,
+            dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
+            proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
+          });
+        }
+
         const baseHandler = createVeryfrontHandler(projectDir, adapter, {
           projectDir,
           debug,
@@ -439,10 +498,16 @@ export function startProductionServerWithDependencies(
           defaultEnvironment,
           localProjects,
           allowHostProjectCodeExecution,
+          dedicatedProjectId,
+          sharedAccountAgents,
           hostedHttp: options.hostedHttp,
+          managedAgents: options.managedAgents,
+          projectRuns: options.projectRuns,
         });
 
         const coreHandler = baseHandler;
+        closeRuntimeHandler = coreHandler.close.bind(coreHandler);
+        runtimeOwnsProjectRuns = true;
 
         // Wrap handler with interceptor if provided (for combined mode)
         // WebSocket upgrade requests MUST NOT be intercepted because the interceptor
@@ -498,22 +563,56 @@ export function startProductionServerWithDependencies(
           },
         });
 
-        const stop = async (): Promise<void> => {
-          setServerInitialized(false);
-          if (ownsMemoryMonitoring) stopMemoryMonitoring();
-          rejectionGuard?.dispose();
+        // Idle servers must still delete finished workflow runs from the shared store.
+        const retentionRedisUrl = hostedWorkflowRetentionRedisUrl(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
+        const workflowRetention = retentionRedisUrl
+          ? startWorkflowRetentionTimer(retentionRedisUrl)
+          : undefined;
 
-          try {
-            await server.stop();
-          } catch (error) {
-            logger.debug("Server stop failed", { error });
-          }
-          await disposeOwnedBootstrap();
-        };
+        let stopping: Promise<void> | undefined;
+        const stop = (): Promise<void> =>
+          stopping ??= (async () => {
+            setServerInitialized(false);
+            if (ownsMemoryMonitoring) stopMemoryMonitoring();
+            eventLoopStallDetector.stop();
+            workflowRetention?.stop();
+            rejectionGuard?.dispose();
+            // Stop managed admission and join detached work as well as HTTP requests.
+            const results = await Promise.allSettled([
+              Promise.resolve().then(() => server.stop()),
+              coreHandler.close(),
+            ]);
+            const errors = results.flatMap((result) =>
+              result.status === "rejected" ? [result.reason] : []
+            );
+            try {
+              await disposeOwnedBootstrap();
+            } catch (error) {
+              errors.push(error);
+            }
+            if (errors.length === 1) throw errors[0];
+            if (errors.length > 1) {
+              throw new AggregateError(errors, "Production server retirement failed");
+            }
+          })();
 
         return { ready, stop };
       } catch (error) {
+        try {
+          await awaitBeforeDeadline(
+            closeRuntimeHandler ? closeRuntimeHandler() : retireUnownedProjectRuns(),
+            Date.now() +
+              parseShutdownCleanupTimeoutMs(baseAdapter.env.get("SHUTDOWN_CLEANUP_TIMEOUT_MS")),
+          );
+        } catch (closeError) {
+          logger.warn("Failed to retire managed handlers after startup error", {
+            error: closeError,
+          });
+        }
         if (ownsMemoryMonitoring) stopMemoryMonitoring();
+        eventLoopStallDetector.stop();
         rejectionGuard?.dispose();
         try {
           await awaitBeforeDeadline(
@@ -531,7 +630,21 @@ export function startProductionServerWithDependencies(
       }
     },
     { "server.port": options.port, "server.bindAddress": options.bindAddress ?? "0.0.0.0" },
-  );
+  ).catch(async (error) => {
+    if (!runtimeOwnsProjectRuns && projectRunRetirement === undefined) {
+      try {
+        await awaitBeforeDeadline(
+          retireUnownedProjectRuns(),
+          Date.now() + parseShutdownCleanupTimeoutMs(undefined),
+        );
+      } catch (closeError) {
+        logger.warn("Failed to retire project broker before startup ownership", {
+          error: closeError,
+        });
+      }
+    }
+    throw error;
+  });
 }
 
 /** Own the direct production entry from initialization through process exit. */

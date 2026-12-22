@@ -21,6 +21,26 @@ describe("Knowledge Handler", () => {
     it("accepts a single ParsedArgs parameter", () => {
       assertEquals(handleKnowledgeCommand.length, 1);
     });
+
+    it("trusts the operator-configured API origin before running the command", async () => {
+      const calls: string[] = [];
+      const args = { _: ["knowledge", "ingest"] } as ParsedArgs;
+      let received: ParsedArgs | undefined;
+
+      await handleKnowledgeCommand(args, {
+        trustOperatorOrigins: () => {
+          calls.push("trust");
+        },
+        runKnowledgeCommand: (commandArgs) => {
+          calls.push("run");
+          received = commandArgs;
+          return Promise.resolve();
+        },
+      });
+
+      assertEquals(calls, ["trust", "run"]);
+      assertEquals(received, args);
+    });
   });
 
   describe("parseKnowledgeIngestArgs", () => {

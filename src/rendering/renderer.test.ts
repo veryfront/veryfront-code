@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { ContextAwareCacheCoordinator } from "./shared/context-aware-cache.ts";
 import {
   assertEquals,
   assertRejects,
@@ -7,7 +8,7 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { buildRenderCacheKey, buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
+import { buildRenderCachePrefix } from "#veryfront/cache/keys.ts";
 import {
   DEPENDENCY_PINNING_ENV_FLAG,
   RELEASE_ASSET_MANIFEST_ENV_FLAG,
@@ -480,6 +481,90 @@ describe("Renderer response metadata", () => {
     const [leaderResult, followerResult] = await Promise.all([leader, follower]);
     assertEquals(leaderResult.headers, { "x-page-state": "leader" });
     assertEquals(followerResult.headers, { "x-page-state": "follower" });
+    assertEquals(renderCalls, 2);
+    assertEquals(store.data.size, 0);
+  });
+
+  it("renders a getServerData page on every request without caching it", async () => {
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    let renderCalls = 0;
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: { renderPage: () => Promise<RenderResult> };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: () => {
+          renderCalls++;
+          return Promise.resolve({
+            html: `<html>run ${renderCalls}</html>`,
+            frontmatter: {},
+            stream: null,
+            serverData: true,
+          });
+        },
+      },
+    });
+    const options = {
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    const first = await renderer.renderPage("/server-data", makeRenderContext(), options);
+    const second = await renderer.renderPage("/server-data", makeRenderContext(), options);
+
+    assertEquals(first.html, "<html>run 1</html>");
+    assertEquals(second.html, "<html>run 2</html>");
+    assertEquals(second.serverData, true);
+    assertEquals(renderCalls, 2);
+    assertEquals(store.data.size, 0);
+  });
+
+  it("rerenders singleflight followers when the leader ran getServerData", async () => {
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let renderCalls = 0;
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: { renderPage: () => Promise<RenderResult> };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: async () => {
+          const call = ++renderCalls;
+          if (call === 1) {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+          }
+          return {
+            html: `<html>run ${call}</html>`,
+            frontmatter: {},
+            stream: null,
+            serverData: true,
+          };
+        },
+      },
+    });
+    const options = {
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    const leader = renderer.renderPage("/server-data-concurrent", makeRenderContext(), options);
+    await firstStarted.promise;
+    const follower = renderer.renderPage("/server-data-concurrent", makeRenderContext(), options);
+    releaseFirst.resolve();
+
+    const [leaderResult, followerResult] = await Promise.all([leader, follower]);
+    assertEquals(leaderResult.html, "<html>run 1</html>");
+    assertEquals(followerResult.html, "<html>run 2</html>");
     assertEquals(renderCalls, 2);
     assertEquals(store.data.size, 0);
   });
@@ -1369,7 +1454,12 @@ describe("Renderer release asset cache isolation", () => {
       signal: requestAbort.signal,
     });
     const requestCacheKey = "/data?filter=recent";
-    const cacheKey = buildRenderCacheKey(ctx.cachePrefix, `page:${requestCacheKey}`);
+    const cacheKey = (await new ContextAwareCacheCoordinator({ store }).checkCache(
+      "/data",
+      ctx,
+      undefined,
+      requestCacheKey,
+    )).cacheKey;
     store.data.set(cacheKey, {
       result: {
         html: "<html>stale data render</html>",
@@ -2642,6 +2732,93 @@ describe("Renderer release asset cache isolation", () => {
     const result = await followerRender;
     assertEquals(result.html, "<html>/shared</html>");
     assertEquals(renderCalls, 1);
+  });
+
+  it("cancels an abandoned cacheable render before a later caller can inherit its deadline", async () => {
+    using time = new FakeTime();
+    const store = createInMemoryStore();
+    const renderer = new Renderer({ cache: { store } });
+    (renderer as unknown as { initialized: boolean }).initialized = true;
+    const caller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const gates = [Promise.withResolvers<RenderResult>(), Promise.withResolvers<RenderResult>()];
+    const signals: AbortSignal[] = [];
+    const requestSignals: AbortSignal[] = [];
+    const availableBefore = renderSemaphore.available;
+    const ctx = makeRenderContext();
+    const activeBefore = projectRenderCounts.get(ctx.projectId) ?? 0;
+    const options = {
+      cacheKey: "abandoned-render",
+      environment: "production" as const,
+      releaseId: "rel-1",
+      releaseAssetManifest: null,
+    };
+
+    (renderer as unknown as {
+      createServicesForContext: () => {
+        pipeline: {
+          renderPage: (slug: string, options?: RenderOptions) => Promise<RenderResult>;
+        };
+      };
+    }).createServicesForContext = () => ({
+      pipeline: {
+        renderPage: (_slug, options) => {
+          const gate = gates[signals.length]!;
+          signals.push(options!.abortSignal!);
+          requestSignals.push(options!.request!.signal);
+          options!.abortSignal!.addEventListener("abort", () => {
+            gate.reject(options!.abortSignal!.reason);
+          }, { once: true });
+          started.resolve();
+          return gate.promise;
+        },
+      },
+    });
+
+    const abandoned = renderer.renderPage("/abandoned", ctx, {
+      ...options,
+      request: new Request("https://example.com/abandoned", { signal: caller.signal }),
+    });
+    const reason = new Error("original caller disconnected");
+    const rejected = assertRejects(() => abandoned, Error, reason.message);
+    try {
+      await started.promise;
+      await time.tickAsync(40_000);
+      caller.abort(reason);
+      await rejected;
+      await time.tickAsync(0);
+
+      assertEquals(signals[0]?.aborted, true);
+      assertEquals(signals[0]?.reason, reason);
+      assertEquals(requestSignals[0]?.aborted, true);
+      assertEquals(projectRenderCounts.get(ctx.projectId) ?? 0, activeBefore);
+      assertEquals(renderSemaphore.available, availableBefore);
+
+      const later = renderer.renderPage("/abandoned", ctx, {
+        ...options,
+        request: new Request("https://example.com/abandoned"),
+      });
+      await time.tickAsync(0);
+      assertEquals(signals.length, 2);
+      // Cross the abandoned operation's deadline while the replacement is still live.
+      await time.tickAsync(20_001);
+      assertEquals(signals[1]?.aborted, false);
+      gates[1]!.resolve({
+        html: "<html>replacement</html>",
+        frontmatter: {},
+        headings: [],
+        stream: null,
+      });
+      assertEquals((await later).html, "<html>replacement</html>");
+      assertEquals(projectRenderCounts.get(ctx.projectId) ?? 0, activeBefore);
+      assertEquals(renderSemaphore.available, availableBefore);
+    } finally {
+      for (const gate of gates) {
+        gate.resolve({ html: "", frontmatter: {}, headings: [], stream: null });
+      }
+      await time.tickAsync(0);
+      await abandoned.catch(() => {});
+    }
   });
 
   it("rebinds the sealed cache nonce to each caller's own response nonce", async () => {

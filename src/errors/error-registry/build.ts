@@ -80,6 +80,15 @@ export const COMPILATION_ERROR = defineError({
   suggestion: "Review compiler output for specific errors",
 });
 
+export const RELEASE_DEPENDENCY_VENDOR_MISSING = defineError({
+  slug: "release-dependency-vendor-missing",
+  category: "BUILD",
+  status: 503,
+  title: "Immutable release dependencies have no vendor",
+  suggestion:
+    "Register a ReleaseAssetHttpDependencyVendor extension or turn off hosted dependency vendoring",
+});
+
 /** Registry fragment for BUILD errors (slug → definition). */
 export const BUILD_REGISTRY = {
   "build-failed": BUILD_FAILED,
@@ -92,4 +101,5 @@ export const BUILD_REGISTRY = {
   "ssg-generation-error": SSG_GENERATION_ERROR,
   "sourcemap-error": SOURCEMAP_ERROR,
   "compilation-error": COMPILATION_ERROR,
+  "release-dependency-vendor-missing": RELEASE_DEPENDENCY_VENDOR_MISSING,
 } as const;

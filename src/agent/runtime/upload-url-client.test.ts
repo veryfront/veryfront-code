@@ -40,34 +40,41 @@ Deno.test("getRuntimeUploadUrl fetches project-scoped signed upload URLs", async
   );
 });
 
-Deno.test("getRuntimeUploadUrl fetches global signed upload URLs", async () => {
-  const requestedUrls: string[] = [];
-  const inits: RequestInit[] = [];
-  const fetchUploadUrl = (url: string, init: RequestInit): Promise<Response> => {
-    requestedUrls.push(url);
-    inits.push(init);
-    return Promise.resolve(
-      new Response(JSON.stringify({ signed_url: "https://signed.example.com/global.txt" }), {
-        status: 200,
-      }),
-    );
-  };
+// veryfront-api serves a signed upload URL only under a project
+// (`GET /projects/{project}/uploads/{upload}/url`). The runtime used to fall
+// back to `GET /uploads/{upload}/url`, which the API does not have, so the
+// request always answered 404.
+for (const projectId of [undefined, null, ""]) {
+  Deno.test(
+    `getRuntimeUploadUrl refuses an upload without a project and sends no request (projectId: ${
+      JSON.stringify(projectId)
+    })`,
+    async () => {
+      const requestedUrls: string[] = [];
+      const fetchUploadUrl = (url: string, _init: RequestInit): Promise<Response> => {
+        requestedUrls.push(url);
+        return Promise.resolve(new Response("Not Found", { status: 404 }));
+      };
 
-  const signedUrl = await getRuntimeUploadUrl({
-    apiUrl: "https://api.example.com",
-    authToken: "token-1",
-    uploadId: "upload-1",
-    fetch: fetchUploadUrl,
-  });
+      const err = await assertRejects(
+        () =>
+          getRuntimeUploadUrl({
+            apiUrl: "https://api.example.com",
+            authToken: "token-1",
+            uploadId: "upload-1",
+            ...(projectId === undefined ? {} : { projectId }),
+            fetch: fetchUploadUrl,
+          }),
+        VeryfrontError,
+        "upload-1",
+      );
 
-  assertEquals(signedUrl, "https://signed.example.com/global.txt");
-  assertEquals(requestedUrls, ["https://api.example.com/uploads/upload-1/url"]);
-  assertEquals(
-    new Headers(inits[0]?.headers).get("Authorization"),
-    "Bearer token-1",
-    "the global signed upload URL request must carry the caller's bearer credential",
+      assertEquals(requestedUrls, [], "no request may be sent to a route the API does not serve");
+      assertInstanceOf(err, VeryfrontError, "a projectless upload must be a VeryfrontError");
+      assertEquals(err.slug, "invalid-argument", err.message);
+    },
   );
-});
+}
 
 Deno.test("getRuntimeUploadUrl reports API errors", async () => {
   const fetchUploadUrl = (_url: string, _init: RequestInit): Promise<Response> =>
@@ -82,6 +89,7 @@ Deno.test("getRuntimeUploadUrl reports API errors", async () => {
       getRuntimeUploadUrl({
         apiUrl: "https://api.example.com",
         authToken: "token-1",
+        projectId: "project-1",
         uploadId: "upload-1",
         fetch: fetchUploadUrl,
       }),
@@ -106,6 +114,7 @@ Deno.test("getRuntimeUploadUrl rejects invalid responses", async () => {
       getRuntimeUploadUrl({
         apiUrl: "https://api.example.com",
         authToken: "token-1",
+        projectId: "project-1",
         uploadId: "upload-1",
         fetch: fetchUploadUrl,
       }),

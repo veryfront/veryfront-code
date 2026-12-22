@@ -56,8 +56,53 @@ function encryptedAdmission(body: Record<string, unknown>, token = INFERENCE_TOK
   };
 }
 
+const RUN_EVENT_TOKEN = "synthetic-run-event-token";
+
+function sealedRunEventToken(body: Record<string, unknown>, use?: "run_event") {
+  assert(typeof body.inferencePublicKey === "string");
+  return encryptApplicationInferenceToken({
+    publicKey: body.inferencePublicKey,
+    runId: RUN_ID,
+    expiresAt: EXPIRES_AT,
+    inferenceToken: RUN_EVENT_TOKEN,
+    ...(use ? { use } : {}),
+  });
+}
+
+function admitWith(respond: (request: Request) => Promise<Response>) {
+  const admit = createHostApplicationInferenceAdmission(
+    new Request("https://synthetic.example.test/api/ag-ui"),
+    context(),
+    {
+      getHostEnv: hostEnv(HOST_ENV),
+      createOriginBoundFetch: () => (input, init) => respond(new Request(input, init)),
+    },
+  );
+  if (!admit) throw new Error("Expected hosted admission");
+  return admit;
+}
+
 function tamperBase64(value: string): string {
   return `${value.slice(0, -1)}${value.endsWith("A") ? "B" : "A"}`;
+}
+
+function problemResponse(status: number, onCancel: () => void): Response {
+  const body = new TextEncoder().encode(JSON.stringify({
+    type: "https://veryfront.com/problems/synthetic",
+    title: "Synthetic problem",
+    status,
+    detail: "synthetic problem detail",
+  }));
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(body);
+        controller.close();
+      },
+      cancel: onCancel,
+    }, { highWaterMark: 0 }),
+    { status, headers: { "content-type": "application/problem+json" } },
+  );
 }
 
 describe("host application inference admission", () => {
@@ -136,6 +181,7 @@ describe("host application inference admission", () => {
       requestId: "dynamic-request-id",
       agentId: "assistant",
       inferencePublicKey: admissionBody.inferencePublicKey,
+      runEventToken: true,
     });
     assert(typeof admissionBody.inferencePublicKey === "string");
     assertEquals(admissionBody.inferencePublicKey.length > 0, true);
@@ -155,6 +201,51 @@ describe("host application inference admission", () => {
     });
   });
 
+  it("opens the run event token the API sealed for this run", async () => {
+    const admission = await admitWith(async (request) => {
+      const body = await readJsonBody(request);
+      assertEquals(body.runEventToken, true);
+      return Response.json({
+        ...encryptedAdmission(body),
+        encryptedRunEventToken: sealedRunEventToken(body, "run_event"),
+      });
+    })("assistant");
+
+    assertEquals(admission.inferenceToken, INFERENCE_TOKEN);
+    assertEquals(admission.runEventToken, RUN_EVENT_TOKEN);
+  });
+
+  it("refuses a run event token sealed as an inference token", async () => {
+    await assertRejects(
+      () =>
+        admitWith(async (request) => {
+          const body = await readJsonBody(request);
+          return Response.json({
+            ...encryptedAdmission(body),
+            encryptedRunEventToken: sealedRunEventToken(body),
+          });
+        })("assistant"),
+      Error,
+    );
+  });
+
+  it("asks once more without the event token when the API refuses the field", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const admission = await admitWith(async (request) => {
+      const body = await readJsonBody(request);
+      bodies.push(body);
+      if (body.runEventToken === true) {
+        return Response.json({ detail: "Unrecognized key: runEventToken" }, { status: 400 });
+      }
+      return Response.json(encryptedAdmission(body));
+    })("assistant");
+
+    assertEquals(bodies.map((body) => body.runEventToken), [true, undefined]);
+    assertEquals(bodies[0]!.requestId === bodies[1]!.requestId, false);
+    assertEquals(admission.inferenceToken, INFERENCE_TOKEN);
+    assertEquals(admission.runEventToken, undefined);
+  });
+
   it("rejects a refused admission without parsing the response body", async () => {
     const admit = createHostApplicationInferenceAdmission(
       new Request("https://synthetic.example.test/api/ag-ui"),
@@ -169,6 +260,58 @@ describe("host application inference admission", () => {
 
     await assertRejects(() => admit("assistant"), Error, "admission failed");
   });
+
+  for (const status of [400, 403, 409, 429, 500, 503]) {
+    it(`discards a Problem body on a ${status} admission without reading it`, async () => {
+      let cancelled = false;
+      const admit = createHostApplicationInferenceAdmission(
+        new Request("https://synthetic.example.test/api/ag-ui"),
+        context(),
+        {
+          getHostEnv: hostEnv(HOST_ENV),
+          createOriginBoundFetch: () => () =>
+            Promise.resolve(problemResponse(status, () => {
+              cancelled = true;
+            })),
+        },
+      );
+      if (!admit) throw new Error("Expected hosted admission");
+
+      const error = await assertRejects(() => admit("assistant"), Error);
+      assertEquals((error as Error).message, "Application inference admission failed");
+      assertEquals(cancelled, true);
+    });
+
+    it(`discards a Problem body on a ${status} finalization without reading it`, async () => {
+      let cancelled = false;
+      const admit = createHostApplicationInferenceAdmission(
+        new Request("https://synthetic.example.test/api/ag-ui"),
+        context(),
+        {
+          getHostEnv: hostEnv(HOST_ENV),
+          createOriginBoundFetch: () => async (input, init) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            if (path === "/internal/application-agui-inference/admissions") {
+              return Response.json(encryptedAdmission(await readJsonBody(request.clone())));
+            }
+            if (path === `/internal/application-agui-inference/runs/${RUN_ID}/finalize`) {
+              return problemResponse(status, () => {
+                cancelled = true;
+              });
+            }
+            throw new Error(`Unexpected request path ${path}`);
+          },
+        },
+      );
+      if (!admit) throw new Error("Expected hosted admission");
+      const admission = await admit("assistant");
+
+      const error = await assertRejects(() => admission.finalize("completed"), Error);
+      assertEquals((error as Error).message, "Application inference finalization failed");
+      assertEquals(cancelled, true);
+    });
+  }
 
   it("rejects malformed successful admission responses", async () => {
     const admit = createHostApplicationInferenceAdmission(

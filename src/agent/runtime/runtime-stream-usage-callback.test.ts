@@ -8,7 +8,7 @@ import type { RuntimeUsageTraceInput } from "./trace-usage.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
 
 /**
- * Wiring coverage for veryfront/veryfront-issue-inbox#1500.
+ * Wiring coverage for token usage reporting on runs that end mid-stream.
  *
  * A run that dies mid-stream never delivers a final response, so callers that
  * report spend cannot wait for `onFinish`. The streaming loop therefore hands

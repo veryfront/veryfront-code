@@ -84,25 +84,77 @@ the existing release-scoped JIT path.
 
 ## Feature flags
 
-Both flags are host deployment settings and default to off.
+All three flags are host deployment settings and default to off. Each is on
+only when set to exactly `1`.
 
-| Constant                                       | Environment variable                            | Effect                                                                             |
-| ---------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `RELEASE_ASSET_MANIFEST_ENV_FLAG`              | `VERYFRONT_RELEASE_ASSET_MANIFEST`              | Enables manifest reads for production HTML, hydration, and cache versioning.       |
-| `RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG` | `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` | Enables immutable dependency consumption and requests local dependency generation. |
+| Constant                                             | Environment variable                                  | Effect                                                                             |
+| ---------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `RELEASE_ASSET_MANIFEST_ENV_FLAG`                    | `VERYFRONT_RELEASE_ASSET_MANIFEST`                    | Enables manifest reads for production HTML, hydration, and cache versioning.       |
+| `RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG`       | `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP`       | Enables immutable dependency consumption and requests local dependency generation. |
+| `RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG` | `VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING` | Makes hosted release asset builds use immutable dependency mode.                   |
 
 Dependency rewrites require an available manifest body with
 `dependencyMode: "immutable"`. Source-mode or missing dependency entries preserve
 the verified source/JIT URL and prevent an unsafe immutable module response
 cache entry.
 
-The dependency flag is a consumer and local-build setting; it does not select a
-hosted build mode. Hosted builders pass `dependencyMode` explicitly. Source mode
+The dependency import-map flag is a consumer and local-build setting; it does
+not select a hosted build mode. Hosted builders pass `dependencyMode`
+explicitly. Source mode
 forbids a vendor argument. Immutable mode requires an explicitly composed,
 policy-enforced `ReleaseAssetHttpDependencyVendor` implementation before the
 build begins. That implementation belongs in an extension; the framework does
 not silently select the legacy HTTP cache because it is not an adequate
 network-policy boundary.
+
+## Hosted dependency vendoring rollout
+
+Hosted release builds run through `runHostedReleaseAssetBuild()` in
+`hosted-dependency-vendoring.ts`, which picks the dependency mode from
+`VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING`. This gate is independent
+of `VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP` and of dependency pinning.
+
+- **Gate off (default):** source mode. No vendor is resolved or passed, and the
+  build output is the same as a direct source-mode `runReleaseAssetBuild()`.
+- **Gate on:** immutable mode. The vendor is the implementation registered
+  under the `ReleaseAssetHttpDependencyVendor` extension contract
+  (`RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT`). If none is registered, the build
+  fails with the typed `release-dependency-vendor-missing` error before it
+  begins: nothing is uploaded and no manifest is written. A vendor failure
+  during the build fails the whole build, so a partial dependency graph is
+  never published.
+
+The hosted server registers the `hosted-release-dependency-vendor` built-in
+in `src/server/runtime-extensions.ts`. Local servers and local CLI proxies
+omit it. Its provider, `vendorHostedHttpImports` in
+`dependency-artifact-builder.ts`, uses the strict artifact graph builder.
+Only HTTPS requests to `esm.sh` on the default port without credentials are
+allowed, including redirects and nested imports. Bare React imports resolve
+to the release's React URLs. Each call shares the builder's byte, module,
+depth and time limits across its roots. A denied request, incomplete graph,
+unsupported reference or limit violation stops publication.
+
+Before turning the gate on, deploy the provider to hosted builders and set
+`VERYFRONT_RELEASE_ASSET_MANIFEST=1` and
+`VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP=1` on serving renderers so
+they read the immutable dependency entries.
+
+Rollback: unset the gate. New releases build in source mode again. Manifests
+already built in immutable mode stay valid; turning off the import-map flag
+makes renderers keep source URLs for them too.
+
+Metrics, labelled with `dependency_mode`, `outcome` and, on failure,
+`failure_code` (`release-dependency-vendor-missing`,
+`release-asset-build-failed` or `release-asset-build-error`):
+
+| Instrument                                  | Records                                    |
+| ------------------------------------------- | ------------------------------------------ |
+| `<prefix>.release_asset.builds`             | One count per hosted build                 |
+| `<prefix>.release_asset.build.duration`     | Build duration in milliseconds             |
+| `<prefix>.release_asset.build.dependencies` | Dependency entries in a published manifest |
+
+The staging and production ramp is tracked separately in
+veryfront/veryfront-issue-inbox#5798.
 
 ## Manifest limits
 

@@ -1,7 +1,7 @@
 ---
 title: "Configuration"
 description: "Override Veryfront conventions with config and environment variables."
-order: 9
+order: 20
 ---
 
 Veryfront follows convention over configuration. Start with the default
@@ -250,7 +250,7 @@ defineConfig({
   ai: {
     providers: {
       openai: {
-        defaultModel: "gpt-5-nano",
+        defaultModel: "gpt-5.4-nano",
       },
     },
     mcp: {
@@ -269,14 +269,16 @@ platform. Keep stable project structure in `veryfront.config.ts`.
 
 Common groups:
 
-- **Cloud bootstrap**: `VERYFRONT_API_TOKEN`, `VERYFRONT_PROJECT_ID`,
+- **Cloud bootstrap**: `VERYFRONT_API_KEY`, `VERYFRONT_PROJECT_ID`,
   `VERYFRONT_PROJECT_SLUG`, `VERYFRONT_API_URL`, and
   `VERYFRONT_PUBLIC_API_BASE_URL` for HTTPS inference gateway traffic when the
   control-plane URL is an internal HTTP service.
 - **Agent services**: `VERYFRONT_AGENT_SERVICE_NAME`,
   `VERYFRONT_AGENT_SERVICE_URL`, `VERYFRONT_AGENT_SERVICE_KEY`,
   `VERYFRONT_AGENT_SERVICE_REGISTRATION`, and
-  `VERYFRONT_AGENT_SERVICE_REGION`.
+  `VERYFRONT_AGENT_SERVICE_REGION`. Set `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` together to let the service obtain and
+  renew its own registration token.
 - **Provider keys**: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`,
   and provider-specific base URLs.
 - **Runtime**: `PORT`, `NODE_ENV`, `REDIS_URL` (backs the SSR transform cache,
@@ -308,35 +310,63 @@ host. Veryfront never sends a credential you supplied yourself to a host the
 repository chose: commands such as `pull`, `merge`, `deploy`, `login`, and
 `whoami` refuse instead of authenticating.
 
-To reach a self-hosted API host, pair the host and the credential from one
-source:
+`veryfront.json` is committed, so it never holds a credential. Remove any
+`apiToken` from it and keep its other fields. To reach a self-hosted API host:
 
-- Put both `apiUrl` and `apiToken` in `veryfront.json`.
-- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_TOKEN` in the same project
-  `.env` file. A token that `$NAME` expansion copied out of your shell does not
-  count as coming from the file, because the secret is still yours.
-- Or confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
+- Confirm the host yourself: set `VERYFRONT_API_URL` in your shell for
   GraphQL commands, or set `VERYFRONT_API_BASE_URL` for REST consumers such as
   `dev`, `start`, `eval`, `styles build-artifact`, and the `vf_remote_*` tools.
   Set the variable in the CI job environment to the API endpoint, including any base path it needs.
   Any credential then applies, including a CI secret and a `veryfront login`
   session.
+- Or set both `VERYFRONT_API_URL` and `VERYFRONT_API_KEY` in the same ignored
+  project `.env` file. A key that `$NAME` expansion copied out of your shell does
+  not count as coming from the file, because the secret is still yours.
 
 Naming the default `https://api.veryfront.com` needs no confirmation, in any
 equivalent spelling.
 
-Veryfront blocks private network destinations by default. CLI API transports
-permit the exact API origin configured by the operator. Hosted runtimes and
-`veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
+Veryfront blocks private network destinations by default. The interactive
+shell and the `dev`, `eval`, `init`, `integration`, `schedule`, and `webhook`
+commands permit the exact API origin set through `VERYFRONT_API_URL` or
+`VERYFRONT_API_BASE_URL` in your shell. The `task` and `workflow` commands do
+not trust a private HTTPS origin this way, because hosted runs execute them
+too.
+Hosted runtimes and `veryfront serve` also permit an HTTP API origin set through `VERYFRONT_API_URL`
 or `VERYFRONT_API_BASE_URL` before startup. Project `.env` files and later writes
-cannot authorize HTTP origins. Origin-bound API transports reject redirects;
-other outbound requests keep their existing policies. Use HTTPS unless the API
+cannot authorize HTTP origins. Canonical file mutation tools use the same
+host-configured origin policy and require the exact API `/mcp` endpoint.
+Origin-bound API transports reject redirects; other outbound requests keep their existing policies. Use HTTPS unless the API
 is on a private network you control.
 
 In CI, set the API URL variable used by the command next to
-`VERYFRONT_API_TOKEN` in the job environment whenever the project uses a
+`VERYFRONT_API_KEY` in the job environment whenever the project uses a
 self-hosted API host, so a non-interactive run has a confirmed host. See
 [Deploy from CI](./deploy-from-ci.md) for the surrounding workflow.
+
+Set `VERYFRONT_API_KEY` to an API key in CI. See
+[API keys](https://veryfront.com/docs/cloud/apis/identity-and-access#api-keys) to create one.
+
+#### Reach a private-network API over HTTPS (staging, VPN, self-hosted)
+
+A command that fails with `Outbound network egress blocked for host` for your
+API host reached it through the egress guard, because the host resolves to a
+private address. Trust the exact API origin in the shell, CI job, or Deployment
+environment that runs the command:
+
+```bash
+export VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="https://api.example.com"
+```
+
+Use the exact origin: scheme, host, and port, with no path, credentials, query
+string, or fragment. Separate several origins with commas. A project `.env`
+file cannot set this variable. An HTTP API origin set through
+`VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` before startup is already
+trusted and needs no entry.
+
+The `vf_remote_*` MCP file tools check a separate list for HTTPS API hosts:
+add the API's DNS hostname, such as `api.example.com`, to
+`VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`.
 
 ### Provider stream idle deadline
 
@@ -368,6 +398,45 @@ Set this one in the host environment, not in a project `.env` file. It is an
 operator safety bound, so a value that came from a project `.env` file is
 ignored and the host's own setting stands.
 
+### Model stream progress budgets
+
+Hosted agent services can bound how long each streamed agent model call waits
+for semantic progress. Semantic progress is text, reasoning, or tool output, so
+these budgets fire even when a provider keeps the connection busy with
+keepalive frames. Context compaction summaries use a separate whole-response
+request, so these budgets do not apply to them; the request abort signal and
+the provider transport deadlines bound that request.
+
+| Variable                                           | Default | What it bounds                                                     |
+| -------------------------------------------------- | ------- | ------------------------------------------------------------------ |
+| `VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS` | `60000` | How long a model call waits for its first semantic output.         |
+| `VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS`  | `15000` | How long a model call waits between outputs after progress begins. |
+
+Each value must be a positive integer of at most `300000`. When the
+first-progress budget fires before any output, the run fails with the fixed
+`FIRST_PROGRESS_TIMEOUT` code.
+
+Both budgets must stay below the hosted chat stream idle watchdog
+(`VERYFRONT_CHAT_STREAM_IDLE_TIMEOUT_MS`, default `150000`). Otherwise the
+watchdog fires first and reports a generic stall, so the agent service rejects
+an explicitly set budget that does not fit when it creates the runtime. The
+first-progress budget counts twice because a stream that times out before any
+output can be replayed once: twice its value must stay below the watchdog.
+
+Upgrade note: the default watchdog moved from `120000` to `150000` so that two
+`60000` first-progress attempts fit. When a budget variable is unset and its
+default does not fit under a pinned watchdog (such as
+`VERYFRONT_CHAT_STREAM_IDLE_TIMEOUT_MS=120000`), the service derives the largest
+budget that fits while leaving at least 1 second or 10% of the watchdog spare
+(`54000`), and logs a one-time warning instead of rejecting requests. Raise the watchdog or set the budget explicitly to silence it.
+
+Delegated child agents inherit a budget only when its window (twice the value
+for first progress) is shorter than the child stream watchdog (`45000`). A
+longer budget leaves the child on the framework default.
+
+Set these in the host environment of the agent service. See
+[Agent service runtime](./agent-service-runtime.md#bound-model-stream-progress).
+
 ### Veryfront Cloud model routes
 
 `veryfront-cloud/*` models call the platform's vendor-neutral endpoints under
@@ -382,9 +451,12 @@ a `NOT_SUPPORTED` error, because that route names only the model and could not
 tell it apart from a Google model with the same id.
 
 The SDK no longer supports `VERYFRONT_CLOUD_GATEWAY_ROUTES=vendor`; the
-variable is ignored. The API announced the vendor-scoped routes with a
+variable is ignored.
+
+The API announced the vendor-scoped routes with a
 `Sunset: 2026-12-31` deprecation contract. An API deployment may still serve
 the routes during its deprecation window, but this SDK will not select them.
+
 An API deployment that has removed the vendor-scoped inference paths returns
 `410 Gone` and names the neutral replacement. The separate
 `/ai/gateway/billing/finalize` endpoint is not a vendor inference route and
@@ -485,9 +557,7 @@ The framework reads `veryfront.config.ts` automatically. Your config values are 
 
 ## Verify it worked
 
-After editing `veryfront.config.ts`, restart `veryfront dev`. The dev banner
-prints the resolved `title`, output directory, and router mode. Set a
-distinctive `title` and check that the document title in the browser matches.
+After editing `veryfront.config.ts`, restart `veryfront dev`. Verify the setting through the behavior it controls: request a route after changing router configuration, or inspect the output directory after a build. Resolve startup or configuration errors before checking application behavior.
 
 For environment variables, set a temporary non-secret value such as
 `VERYFRONT_CONFIG_CHECK=enabled` and read that value from a temporary API route.

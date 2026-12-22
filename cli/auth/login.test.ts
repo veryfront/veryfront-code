@@ -6,6 +6,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
   assertExists,
+  assertInstanceOf,
   assertRejects,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
@@ -18,6 +19,7 @@ import {
   it,
 } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
+import { VeryfrontError } from "veryfront/errors";
 import { deleteToken, readToken, saveToken } from "./token-store.ts";
 import { makeTempDir, remove } from "#veryfront/platform/compat/fs.ts";
 import {
@@ -25,7 +27,8 @@ import {
   type EnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import type { UserInfo } from "./login.ts";
+import { __setOAuthBrowserLauncherForTests, login, type UserInfo } from "./login.ts";
+import { setJsonMode } from "../shared/json-output.ts";
 import { resetInteractiveMode, setNonInteractive } from "../shared/interactive.ts";
 
 const STORED_CREDENTIAL_OUTAGES: ReadonlyArray<{
@@ -427,6 +430,28 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       });
     }
 
+    it("reports API unavailability instead of asking to log in during connected dev", async () => {
+      try {
+        setNonInteractive(true);
+        await withMockFetch(
+          (() => Promise.reject(new TypeError("connection refused"))) as typeof fetch,
+          async () => {
+            const { ensureAuthenticated } = await import("./login.ts");
+            await assertRejects(
+              () =>
+                ensureAuthenticated({ ...testEnv, apiToken: "vf_test_secret" }, undefined, {
+                  throwOnCredentialValidationUnavailable: true,
+                }),
+              Error,
+              "API is unavailable",
+            );
+          },
+        );
+      } finally {
+        resetInteractiveMode();
+      }
+    });
+
     it("retains a stored session and propagates unexpected validation failures", async () => {
       const originalFetch = globalThis.fetch;
       await saveToken("stored-unexpected-token", testEnv);
@@ -468,6 +493,82 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
         globalThis.fetch = originalFetch;
         resetInteractiveMode();
         await safeDeleteToken();
+      }
+    });
+
+    it("keeps a stored login that a different API host rejects", async () => {
+      // A login saved for one API (production) must survive a check against
+      // another (staging) that does not recognise it.
+      const originalLog = console.log;
+      const projectDir = await makeTempDir({ prefix: "login-other-host-" });
+      const savedEnv = { ...testEnv, apiUrl: "https://api.prod.example.test/api" };
+      const otherEnv = { ...testEnv, apiUrl: "https://api.staging.example.test/api" };
+
+      try {
+        setNonInteractive(true);
+        console.log = () => {};
+        const { withCwd } = await import("#veryfront/testing/cwd.ts");
+        const { ensureAuthenticated, whoami } = await import("./login.ts");
+        const checks: Array<[string, () => Promise<unknown>]> = [
+          ["whoami", () => whoami(otherEnv)],
+          ["ensureAuthenticated", () => ensureAuthenticated(otherEnv, projectDir)],
+          ["login", () => login(undefined, otherEnv, projectDir)],
+        ];
+
+        await withMockFetch(
+          () => Promise.resolve(new Response(null, { status: 401 })),
+          async () => {
+            for (const [name, check] of checks) {
+              await saveToken("stored-prod-token", savedEnv);
+              assertEquals(await withCwd(projectDir, check), null, name);
+              assertEquals(await readToken(testEnv), "stored-prod-token", name);
+            }
+
+            // The host the login was saved for still removes it when it rejects it.
+            assertEquals(await withCwd(projectDir, () => whoami(savedEnv)), null);
+            assertEquals(await readToken(testEnv), null);
+          },
+        );
+      } finally {
+        console.log = originalLog;
+        resetInteractiveMode();
+        await safeDeleteToken();
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("keeps a login saved while the rejected one was being checked", async () => {
+      // Another process logs in again while this one is still waiting for the
+      // API to answer about the old token: the rejection is about the old
+      // token only, so the new login has to survive it.
+      const originalLog = console.log;
+      const projectDir = await makeTempDir({ prefix: "login-replaced-in-flight-" });
+
+      try {
+        setNonInteractive(true);
+        console.log = () => {};
+        const { withCwd } = await import("#veryfront/testing/cwd.ts");
+        const { ensureAuthenticated, whoami } = await import("./login.ts");
+        const checks: Array<[string, () => Promise<unknown>]> = [
+          ["whoami", () => whoami(testEnv)],
+          ["ensureAuthenticated", () => ensureAuthenticated(testEnv, projectDir)],
+          ["login", () => login(undefined, testEnv, projectDir)],
+        ];
+
+        for (const [name, check] of checks) {
+          await saveToken("old-token", testEnv);
+          await withMockFetch(async (_input, init) => {
+            const auth = String(new Headers(init?.headers).get("authorization") ?? "");
+            if (auth === "Bearer old-token") await saveToken("new-token", testEnv);
+            return new Response(null, { status: 401 });
+          }, () => withCwd(projectDir, check));
+          assertEquals(await readToken(testEnv), "new-token", name);
+        }
+      } finally {
+        console.log = originalLog;
+        resetInteractiveMode();
+        await safeDeleteToken();
+        await remove(projectDir, { recursive: true });
       }
     });
 
@@ -526,50 +627,71 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    it("uses a valid veryfront.json API key without executing module config", async () => {
-      const originalFetch = globalThis.fetch;
-      const projectDir = await makeTempDir({ prefix: "ensure-config-token-" });
-      const markerPath = `${projectDir}/executed-module-config`;
-      let requestedUrl = "";
-      let requestedAuth = "";
+    it("authenticates and resolves with the project dotenv token, not a stored login saved for another API", async () => {
+      // A production login must not stay the preferred credential for a staging
+      // API: `up` authenticates first and then resolves its config again, and
+      // both have to settle on the same credential.
+      const originalToken = getEnv("VERYFRONT_API_TOKEN");
+      const projectDir = await makeTempDir({ prefix: "ensure-dotenv-other-host-" });
+      const requestedAuth: string[] = [];
+      const stagingEnv = {
+        ...testEnv,
+        apiUrl: "https://api.staging.example.test/api",
+        apiToken: "env-file-staging-token",
+      };
+      await saveToken("stored-prod-token", {
+        ...testEnv,
+        apiUrl: "https://api.prod.example.test/api",
+      });
 
       try {
+        deleteEnv("VERYFRONT_API_TOKEN");
         await Deno.writeTextFile(
-          `${projectDir}/veryfront.config.ts`,
-          `await Deno.writeTextFile(${
-            JSON.stringify(markerPath)
-          }, "executed");\nexport default { projectSlug: "module-project" };\n`,
+          `${projectDir}/.env`,
+          "VERYFRONT_API_TOKEN=env-file-staging-token\n",
         );
         await Deno.writeTextFile(
           `${projectDir}/veryfront.json`,
-          JSON.stringify({
-            apiToken: "vf_config_secret",
-            apiUrl: "https://config-auth.example.test",
-            projectSlug: "json-project",
-          }) + "\n",
+          JSON.stringify({ projectSlug: "staging-project" }) + "\n",
         );
-        globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-          requestedUrl = String(input);
-          requestedAuth = String(new Headers(init?.headers).get("Authorization"));
-          return Promise.resolve(
-            new Response(JSON.stringify({ data: [], page_info: {} }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }) as typeof fetch;
+        const { __resetEnvLoaderForTests, loadEnv } = await import(
+          "veryfront/utils/env-loader"
+        );
+        __resetEnvLoaderForTests();
+        await loadEnv({ cwd: projectDir });
+        setNonInteractive(true);
 
         const { ensureAuthenticated } = await import("./login.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const credential = await withCwd(projectDir, () => ensureAuthenticated(testEnv));
+        const { resolveConfigWithAuth } = await import("../shared/config.ts");
+        const [credential, config] = await withMockFetch(
+          (_input, init) => {
+            const auth = String(new Headers(init?.headers).get("authorization") ?? "");
+            requestedAuth.push(auth);
+            if (auth !== "Bearer env-file-staging-token") {
+              return Promise.resolve(new Response(null, { status: 401 }));
+            }
+            return Promise.resolve(Response.json({ id: "env-user", email: "env@example.com" }));
+          },
+          async () =>
+            [
+              await ensureAuthenticated(stagingEnv, projectDir),
+              await resolveConfigWithAuth(projectDir, stagingEnv),
+            ] as const,
+        );
 
-        assertEquals(credential, { authenticated: true, type: "apiKey" });
-        assertEquals(requestedUrl, "https://config-auth.example.test/projects?limit=1");
-        assertEquals(requestedAuth, "Bearer vf_config_secret");
-        assertEquals(await Deno.stat(markerPath).then(() => true).catch(() => false), false);
+        assertEquals(credential, { id: "env-user", email: "env@example.com" });
+        assertEquals(config.apiToken, "env-file-staging-token");
+        assertEquals(config.apiTokenSource, "env-file");
+        assertEquals(requestedAuth, ["Bearer env-file-staging-token"]);
+        assertEquals(await readToken(testEnv), "stored-prod-token");
       } finally {
-        globalThis.fetch = originalFetch;
-        await Deno.remove(projectDir, { recursive: true });
+        const { __resetEnvLoaderForTests } = await import("veryfront/utils/env-loader");
+        __resetEnvLoaderForTests();
+        if (originalToken) setEnv("VERYFRONT_API_TOKEN", originalToken);
+        else deleteEnv("VERYFRONT_API_TOKEN");
+        resetInteractiveMode();
+        await safeDeleteToken();
+        await remove(projectDir, { recursive: true });
       }
     });
 
@@ -643,14 +765,20 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
           return Promise.resolve(Response.json({ data: [], page_info: {} }));
         }) as typeof fetch;
 
-        const { resolveConfigWithAuth } = await import("../shared/config.ts");
+        const { MISSING_API_CREDENTIAL_MESSAGE, resolveConfigWithAuth } = await import(
+          "../shared/config.ts"
+        );
         const { withCwd } = await import("#veryfront/testing/cwd.ts");
 
-        await assertRejects(
+        // The cwd's veryfront.json token must not stand in for the target
+        // directory, so the target fails as a classified missing credential.
+        const error = await assertRejects(
           () => withCwd(cwdDir, () => resolveConfigWithAuth(targetDir, testEnv)),
-          Error,
-          "Authentication required",
+          VeryfrontError,
+          MISSING_API_CREDENTIAL_MESSAGE,
         );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "authentication-required");
         assertEquals(requests, 0);
       } finally {
         globalThis.fetch = originalFetch;
@@ -747,47 +875,6 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    it("explains account switching for an existing config-file login in human mode", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const output: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-config-human-" });
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({ apiToken: "config-valid-token", projectSlug: "test-project" }) + "\n",
-        );
-
-        globalThis.fetch = (() =>
-          Promise.resolve(
-            Response.json({ id: "config-user", email: "config@example.com" }),
-          )) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-
-        const result = await withCwd(projectDir, () => login(undefined, testEnv));
-        const printed = output.join("\n");
-
-        assertEquals(result, { id: "config-user", email: "config@example.com" });
-        assertStringIncludes(printed, "Already logged in as config@example.com");
-        assertStringIncludes(printed, "Using apiToken from veryfront.json");
-        assertStringIncludes(
-          printed,
-          "Remove or replace apiToken in veryfront.json before signing in with another method.",
-        );
-        assertEquals(printed.includes("config-valid-token"), false);
-      } finally {
-        console.log = originalLog;
-        globalThis.fetch = originalFetch;
-        resetInteractiveMode();
-        await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
-      }
-    });
-
     it("reports missing credentials as login JSON without prompting", async () => {
       const originalLog = console.log;
       const originalError = console.error;
@@ -813,7 +900,7 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
             code: "AUTHENTICATION_ERROR",
             slug: "authentication-required",
             registrySlug: "authentication-required",
-            message: "Not logged in. Set VERYFRONT_API_TOKEN or run in interactive mode.",
+            message: "Not logged in. Set VERYFRONT_API_KEY or run in interactive mode.",
           },
         });
         assertEquals(output.join("\n").includes("Enter your API token"), false);
@@ -1179,7 +1266,7 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
           code: "AUTHENTICATION_ERROR",
           slug: "authentication-required",
           registrySlug: "authentication-required",
-          message: "Not logged in. Set VERYFRONT_API_TOKEN or run in interactive mode.",
+          message: "Not logged in. Set VERYFRONT_API_KEY or run in interactive mode.",
         });
         assertEquals(requestedAuth, ["Bearer env-invalid-token"]);
         assertEquals(output.join("\n").includes("stored@example.com"), false);
@@ -1421,194 +1508,6 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    it("does not accept a stored login after a rejected veryfront.json token in JSON mode", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const originalError = console.error;
-      const output: string[] = [];
-      const errors: string[] = [];
-      const requestedAuth: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-config-token-" });
-      await saveToken("stored-valid-token", testEnv);
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({ apiToken: "config-invalid-token", projectSlug: "test-project" }) +
-            "\n",
-        );
-
-        globalThis.fetch = ((_: string | URL | Request, init?: RequestInit) => {
-          const auth = String(new Headers(init?.headers).get("authorization") ?? "");
-          requestedAuth.push(auth);
-          if (auth === "Bearer config-invalid-token") {
-            return Promise.resolve(new Response(null, { status: 401 }));
-          }
-          return Promise.resolve(
-            Response.json({ id: "stored-user", email: "stored@example.com" }),
-          );
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-        console.error = (message?: unknown) => errors.push(String(message));
-
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-        setJsonMode(true);
-
-        const result = await withCwd(projectDir, () => login(undefined, testEnv));
-        const envelope = JSON.parse(output.join("\n"));
-
-        assertEquals(result, null);
-        assertEquals(envelope.error, {
-          code: "AUTHENTICATION_ERROR",
-          slug: "authentication-required",
-          registrySlug: "authentication-required",
-          message: "Not logged in. Set VERYFRONT_API_TOKEN or run in interactive mode.",
-        });
-        assertEquals(requestedAuth, ["Bearer config-invalid-token"]);
-        assertEquals(output.join("\n").includes("stored@example.com"), false);
-        assertEquals(output.join("\n").includes("config-invalid-token"), false);
-        assertEquals(output.join("\n").includes("stored-valid-token"), false);
-        assertEquals(errors, []);
-      } finally {
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        setJsonMode(false);
-        console.log = originalLog;
-        console.error = originalError;
-        globalThis.fetch = originalFetch;
-        resetInteractiveMode();
-        await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
-      }
-    });
-
-    it("validates a veryfront.json token against the configured API URL in JSON mode", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const originalError = console.error;
-      const output: string[] = [];
-      const errors: string[] = [];
-      const requestedUrls: string[] = [];
-      const requestedAuth: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-config-api-url-" });
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({
-            apiToken: "config-valid-token",
-            apiUrl: "https://control.example.test/api",
-            projectSlug: "test-project",
-          }) + "\n",
-        );
-
-        globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-          requestedUrls.push(String(input));
-          requestedAuth.push(String(new Headers(init?.headers).get("authorization") ?? ""));
-          if (String(input) === "https://control.example.test/api/me") {
-            return Promise.resolve(
-              Response.json({ id: "config-user", email: "config@example.com" }),
-            );
-          }
-          return Promise.resolve(new Response(null, { status: 401 }));
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-        console.error = (message?: unknown) => errors.push(String(message));
-
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-        setJsonMode(true);
-
-        const result = await withCwd(projectDir, () => login(undefined, testEnv));
-        const envelope = JSON.parse(output.join("\n"));
-
-        assertEquals(result, { id: "config-user", email: "config@example.com" });
-        assertEquals(envelope.data, {
-          id: "config-user",
-          email: "config@example.com",
-          source: "config-file",
-        });
-        assertEquals(requestedUrls, ["https://control.example.test/api/me"]);
-        assertEquals(requestedAuth, ["Bearer config-valid-token"]);
-        assertEquals(output.join("\n").includes("config-valid-token"), false);
-        assertEquals(errors, []);
-      } finally {
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        setJsonMode(false);
-        console.log = originalLog;
-        console.error = originalError;
-        globalThis.fetch = originalFetch;
-        resetInteractiveMode();
-        await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
-      }
-    });
-
-    it("does not execute module config while reading veryfront.json preflight settings", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const originalError = console.error;
-      const output: string[] = [];
-      const errors: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-json-only-config-" });
-      const sideEffectPath = `${projectDir}/module-executed.txt`;
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.config.ts`,
-          [
-            'await Deno.writeTextFile(new URL("./module-executed.txt", import.meta.url), "yes");',
-            'export default { projectSlug: "module-project" };',
-          ].join("\n"),
-        );
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({
-            apiToken: "config-valid-token",
-            apiUrl: "https://control.example.test/api",
-            projectSlug: "json-project",
-          }) + "\n",
-        );
-
-        globalThis.fetch = (() =>
-          Promise.resolve(
-            Response.json({ id: "config-user", email: "config@example.com" }),
-          )) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-        console.error = (message?: unknown) => errors.push(String(message));
-
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-        setJsonMode(true);
-
-        const result = await withCwd(projectDir, () => login(undefined, testEnv));
-        const envelope = JSON.parse(output.join("\n"));
-        const moduleWasExecuted = await Deno.stat(sideEffectPath).then(() => true, () => false);
-
-        assertEquals(result, { id: "config-user", email: "config@example.com" });
-        assertEquals(envelope.data, {
-          id: "config-user",
-          email: "config@example.com",
-          source: "config-file",
-        });
-        assertEquals(moduleWasExecuted, false);
-        assertEquals(output.join("\n").includes("config-valid-token"), false);
-        assertEquals(errors, []);
-      } finally {
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        setJsonMode(false);
-        console.log = originalLog;
-        console.error = originalError;
-        globalThis.fetch = originalFetch;
-        resetInteractiveMode();
-        await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
-      }
-    });
-
     it("validates an environment token against a shell-confirmed API URL in JSON mode", async () => {
       const originalFetch = globalThis.fetch;
       const originalLog = console.log;
@@ -1843,7 +1742,7 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
                     }, projectDir),
                 ),
               Error,
-              "sets VERYFRONT_API_URL to a repository-configured API endpoint",
+              "sets VERYFRONT_API_URL to a different API, so your login isn't sent there",
             ),
         );
 
@@ -2217,59 +2116,77 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    it("does not sign in again under a rejected config-file token in human mode", async () => {
-      const originalFetch = globalThis.fetch;
+    it("tells you to unset VERYFRONT_API_KEY when the key supplied the credential", async () => {
       const originalLog = console.log;
       const originalPrompt = globalThis.prompt;
-      const output: string[] = [];
-      const requestedAuth: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-rejected-config-human-" });
+      const savedToken = getEnv("VERYFRONT_API_TOKEN");
+      const savedKey = getEnv("VERYFRONT_API_KEY");
+      const { __resetEnvLoaderForTests, loadEnv } = await import("veryfront/utils/env-loader");
+      const envDir = await makeTempDir({ prefix: "login-api-key-hints-" });
+      const rejectedKey = () => Promise.resolve(new Response(null, { status: 401 }));
+      const responses: Array<() => Promise<Response>> = [
+        rejectedKey,
+        () => Promise.reject(new DOMException("deadline exceeded", "TimeoutError")),
+        () => Promise.resolve(Response.json({ id: "key-user", email: "key-user@example.com" })),
+        rejectedKey,
+      ];
+      const printedByCase: string[] = [];
 
       try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({ apiToken: "config-invalid-token", projectSlug: "test-project" }) +
-            "\n",
-        );
+        for (const [index, respond] of responses.entries()) {
+          const output: string[] = [];
+          deleteEnv("VERYFRONT_API_TOKEN");
+          setEnv("VERYFRONT_API_KEY", "vf_test_key_credential");
+          __resetEnvLoaderForTests();
+          await loadEnv({ cwd: envDir });
+          console.log = (message?: unknown) => output.push(String(message));
+          globalThis.prompt = (() => "replacement-token") as typeof prompt;
 
-        globalThis.fetch = ((_: string | URL | Request, init?: RequestInit) => {
-          const auth = String(new Headers(init?.headers).get("authorization") ?? "");
-          requestedAuth.push(auth);
-          if (auth === "Bearer config-invalid-token") {
-            return Promise.resolve(new Response(null, { status: 401 }));
-          }
-          return Promise.resolve(
-            Response.json({ id: "replacement-user", email: "replacement@example.com" }),
-          );
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-        globalThis.prompt = (() => "replacement-token") as typeof prompt;
-
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-        const result = await withCwd(projectDir, () => login(undefined, testEnv));
-
-        assertEquals(result, null);
-        assertEquals(requestedAuth, ["Bearer config-invalid-token"]);
-        const printed = output.join("\n");
-        assertStringIncludes(
-          printed,
-          "apiToken from veryfront.json was rejected by the Veryfront API.",
-        );
-        assertStringIncludes(
-          printed,
-          "Remove or replace apiToken in veryfront.json before signing in with another method.",
-        );
-        assertEquals(printed.includes("Enter your API token"), false);
-        assertEquals(printed.includes("replacement@example.com"), false);
-        assertEquals(await readToken(testEnv), null);
+          const { ensureAuthenticated, login } = await import("./login.ts");
+          const env = { ...testEnv, apiToken: getEnv("VERYFRONT_API_TOKEN") };
+          await withMockFetch(() => respond(), async () => {
+            // The last case runs the silent-validation path, which warns instead of prompting.
+            if (index === responses.length - 1) await ensureAuthenticated(env, envDir);
+            else await login(undefined, env);
+          });
+          printedByCase.push(output.join("\n"));
+        }
       } finally {
         globalThis.prompt = originalPrompt;
         console.log = originalLog;
-        globalThis.fetch = originalFetch;
+        __resetEnvLoaderForTests();
+        if (savedToken === undefined) deleteEnv("VERYFRONT_API_TOKEN");
+        else setEnv("VERYFRONT_API_TOKEN", savedToken);
+        if (savedKey === undefined) deleteEnv("VERYFRONT_API_KEY");
+        else setEnv("VERYFRONT_API_KEY", savedKey);
         resetInteractiveMode();
         await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
+        await remove(envDir, { recursive: true });
+      }
+
+      const [rejected, unavailable, existing, warned] = printedByCase;
+      assertStringIncludes(rejected!, "VERYFRONT_API_KEY was rejected by the Veryfront API.");
+      assertStringIncludes(
+        rejected!,
+        "Unset VERYFRONT_API_KEY or replace the variable before signing in with another method.",
+      );
+      assertStringIncludes(
+        unavailable!,
+        "Timed out while checking VERYFRONT_API_KEY with the Veryfront API.",
+      );
+      assertStringIncludes(
+        unavailable!,
+        "Unset VERYFRONT_API_KEY before signing in with another method.",
+      );
+      assertStringIncludes(existing!, "Using VERYFRONT_API_KEY; no stored login was created.");
+      assertStringIncludes(
+        existing!,
+        "Unset VERYFRONT_API_KEY before using another login method, or replace the variable to switch tokens.",
+      );
+      assertStringIncludes(warned!, "Warning: VERYFRONT_API_KEY is invalid");
+      for (const printed of printedByCase) {
+        assertEquals(printed.includes("VERYFRONT_API_TOKEN"), false, "the user set only the key");
+        assertEquals(printed.includes("vf_test_key_credential"), false, "the key is never printed");
       }
     });
 
@@ -2379,62 +2296,6 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       }
     });
 
-    for (const status of [429, 503]) {
-      it(`stops under a ${status} config-file token validation response in human mode`, async () => {
-        const originalFetch = globalThis.fetch;
-        const originalLog = console.log;
-        const originalPrompt = globalThis.prompt;
-        const output: string[] = [];
-        const requestedAuth: string[] = [];
-        const projectDir = await makeTempDir({ prefix: "login-unavailable-config-human-" });
-
-        try {
-          await Deno.writeTextFile(
-            `${projectDir}/veryfront.json`,
-            JSON.stringify({ apiToken: "config-unavailable-token", projectSlug: "test-project" }) +
-              "\n",
-          );
-
-          globalThis.fetch = ((_: string | URL | Request, init?: RequestInit) => {
-            requestedAuth.push(String(new Headers(init?.headers).get("authorization") ?? ""));
-            return Promise.resolve(new Response(null, { status }));
-          }) as typeof fetch;
-          console.log = (message?: unknown) => output.push(String(message));
-          globalThis.prompt = (() => "replacement-token") as typeof prompt;
-
-          const { withCwd } = await import("#veryfront/testing/cwd.ts");
-          const { login } = await import("./login.ts");
-          const result = await withCwd(projectDir, () => login(undefined, testEnv));
-
-          assertEquals(result, null);
-          assertEquals(requestedAuth, ["Bearer config-unavailable-token"]);
-          const printed = output.join("\n");
-          assertStringIncludes(
-            printed,
-            `Veryfront API could not validate apiToken from veryfront.json (${status}).`,
-          );
-          assertStringIncludes(
-            printed,
-            "Try again before signing in with another method.",
-          );
-          assertStringIncludes(
-            printed,
-            "Remove or replace apiToken in veryfront.json before signing in with another method.",
-          );
-          assertEquals(printed.includes("Enter your API token"), false);
-          assertEquals(printed.includes("replacement-token"), false);
-          assertEquals(await readToken(testEnv), null);
-        } finally {
-          globalThis.prompt = originalPrompt;
-          console.log = originalLog;
-          globalThis.fetch = originalFetch;
-          resetInteractiveMode();
-          await safeDeleteToken();
-          await remove(projectDir, { recursive: true });
-        }
-      });
-    }
-
     it("says an environment session came from the environment, since nothing is stored", async () => {
       // The variable is commonly set by a `.env` in the working directory the
       // developer has forgotten about — the case `whoami` now names. Reporting a
@@ -2474,60 +2335,6 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
         globalThis.fetch = originalFetch;
         resetInteractiveMode();
         await safeDeleteToken();
-      }
-    });
-
-    it("mentions config-file credentials when explaining environment account switching", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const output: string[] = [];
-      const requestedAuth: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "login-env-config-guidance-" });
-
-      try {
-        setNonInteractive(true);
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({ apiToken: "config-valid-token", projectSlug: "test-project" }) +
-            "\n",
-        );
-        globalThis.fetch = ((_: string | URL | Request, init?: RequestInit) => {
-          requestedAuth.push(String(new Headers(init?.headers).get("authorization") ?? ""));
-          return Promise.resolve(
-            new Response(JSON.stringify({ data: [], page_info: {} }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const { login } = await import("./login.ts");
-        const result = await withCwd(
-          projectDir,
-          () => login(undefined, { ...testEnv, apiToken: "vf_env_only" }),
-        );
-
-        assertEquals(result, { authenticated: true, type: "apiKey" });
-        assertEquals(requestedAuth, ["Bearer vf_env_only"]);
-        const printed = output.join("\n");
-        assertStringIncludes(
-          printed,
-          "Unset VERYFRONT_API_TOKEN before using another login method",
-        );
-        assertStringIncludes(
-          printed,
-          "Remove or replace apiToken in veryfront.json after unsetting VERYFRONT_API_TOKEN.",
-        );
-        assertEquals(printed.includes("vf_env_only"), false);
-        assertEquals(printed.includes("config-valid-token"), false);
-      } finally {
-        console.log = originalLog;
-        globalThis.fetch = originalFetch;
-        resetInteractiveMode();
-        await safeDeleteToken();
-        await remove(projectDir, { recursive: true });
       }
     });
 
@@ -2698,7 +2505,7 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
           })) as typeof fetch;
 
         const { login } = await import("./login.ts");
-        let timer: number | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const outcome = await Promise.race([
             login(undefined, testEnv),
@@ -3125,7 +2932,8 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
               code: "AUTHENTICATION_ERROR",
               slug: "authentication-required",
               registrySlug: "authentication-required",
-              message: "Not logged in. Run 'veryfront login' to authenticate.",
+              message:
+                "Not logged in. Run 'veryfront login', or set VERYFRONT_API_KEY to an API key.",
               context: { authenticated: false },
             },
           });
@@ -3146,167 +2954,6 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
         }
       });
     }
-
-    it("reports a veryfront.json API key in human mode without exposing it", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const output: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "whoami-config-human-" });
-      const markerPath = `${projectDir}/executed-module-config`;
-      let requestedUrl = "";
-      let requestedAuth = "";
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.config.ts`,
-          `await Deno.writeTextFile(${
-            JSON.stringify(markerPath)
-          }, "executed");\nexport default { projectSlug: "module-project" };\n`,
-        );
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({
-            apiToken: "vf_config_human_secret",
-            apiUrl: "https://config-whoami.example.test",
-            projectSlug: "json-project",
-          }) + "\n",
-        );
-        globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
-          requestedUrl = String(input);
-          requestedAuth = String(new Headers(init?.headers).get("Authorization"));
-          return Promise.resolve(
-            new Response(JSON.stringify({ data: [], page_info: {} }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-
-        const { whoami } = await import("./login.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        const result = await withCwd(projectDir, () => whoami(testEnv));
-
-        assertEquals(result, { authenticated: true, type: "apiKey" });
-        assertEquals(requestedUrl, "https://config-whoami.example.test/projects?limit=1");
-        assertEquals(requestedAuth, "Bearer vf_config_human_secret");
-        const printed = output.join("\n");
-        assertStringIncludes(printed, "Authenticated with an API key");
-        assertStringIncludes(printed, "apiToken from veryfront.json");
-        assertEquals(printed.includes("vf_config_human_secret"), false);
-        assertEquals(await Deno.stat(markerPath).then(() => true).catch(() => false), false);
-      } finally {
-        console.log = originalLog;
-        globalThis.fetch = originalFetch;
-        await Deno.remove(projectDir, { recursive: true });
-      }
-    });
-
-    it("reports a veryfront.json API key in JSON mode with config-file source", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const output: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "whoami-config-json-" });
-      let requestedAuth = "";
-
-      try {
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({
-            apiToken: "vf_config_json_secret",
-            apiUrl: "https://config-whoami-json.example.test",
-            projectSlug: "json-project",
-          }) + "\n",
-        );
-        globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
-          requestedAuth = String(new Headers(init?.headers).get("Authorization"));
-          return Promise.resolve(
-            new Response(JSON.stringify({ data: [], page_info: {} }), {
-              status: 200,
-              headers: { "content-type": "application/json" },
-            }),
-          );
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        const { whoami } = await import("./login.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        setJsonMode(true);
-        const result = await withCwd(projectDir, () => whoami(testEnv));
-
-        assertEquals(result, { authenticated: true, type: "apiKey" });
-        assertEquals(requestedAuth, "Bearer vf_config_json_secret");
-        const envelope = JSON.parse(output.join("\n"));
-        assertEquals(envelope.command, "whoami");
-        assertEquals(envelope.data, {
-          authenticated: true,
-          credential_type: "api_key",
-          source: "config-file",
-        });
-        assertEquals(output.join("\n").includes("vf_config_json_secret"), false);
-      } finally {
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        setJsonMode(false);
-        console.log = originalLog;
-        globalThis.fetch = originalFetch;
-        await Deno.remove(projectDir, { recursive: true });
-      }
-    });
-
-    it("uses veryfront.json before a stored credential and does not fall through when rejected", async () => {
-      const originalFetch = globalThis.fetch;
-      const originalLog = console.log;
-      const output: string[] = [];
-      const projectDir = await makeTempDir({ prefix: "whoami-config-precedence-" });
-      const requestedAuth: string[] = [];
-
-      try {
-        await saveToken("stored-valid-token", testEnv);
-        await Deno.writeTextFile(
-          `${projectDir}/veryfront.json`,
-          JSON.stringify({ apiToken: "config-invalid-token", projectSlug: "json-project" }) +
-            "\n",
-        );
-        globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => {
-          const auth = String(new Headers(init?.headers).get("Authorization"));
-          requestedAuth.push(auth);
-          if (auth === "Bearer stored-valid-token") {
-            return Promise.resolve(Response.json({ id: "stored-user", email: "stored@test" }));
-          }
-          return Promise.resolve(new Response(null, { status: 401 }));
-        }) as typeof fetch;
-        console.log = (message?: unknown) => output.push(String(message));
-
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        const { whoami } = await import("./login.ts");
-        const { withCwd } = await import("#veryfront/testing/cwd.ts");
-        setJsonMode(true);
-        const result = await withCwd(projectDir, () => whoami(testEnv));
-
-        assertEquals(result, null);
-        assertEquals(requestedAuth, ["Bearer config-invalid-token"]);
-        assertEquals(JSON.parse(output.join("\n")), {
-          success: false,
-          command: "whoami",
-          error: {
-            code: "AUTHENTICATION_ERROR",
-            slug: "authentication-required",
-            registrySlug: "authentication-required",
-            message: "Not logged in. Run 'veryfront login' to authenticate.",
-            context: { authenticated: false },
-          },
-        });
-        assertEquals(output.join("\n").includes("config-invalid-token"), false);
-      } finally {
-        const { setJsonMode } = await import("../shared/json-output.ts");
-        setJsonMode(false);
-        console.log = originalLog;
-        globalThis.fetch = originalFetch;
-        await Deno.remove(projectDir, { recursive: true });
-        await safeDeleteToken();
-      }
-    });
 
     it("names the .env file when the token came from one, not just the variable", async () => {
       // A token loaded from a `.env` in the working directory silently overrides
@@ -3429,6 +3076,100 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       );
     });
 
+    it("names VERYFRONT_API_KEY when the key supplied the credential", async () => {
+      const originalLog = console.log;
+      const output: string[] = [];
+      const { __resetEnvLoaderForTests, loadEnv } = await import("veryfront/utils/env-loader");
+      const envDir = await makeTempDir({ prefix: "whoami-api-key-" });
+      const savedKey = getEnv("VERYFRONT_API_KEY");
+
+      try {
+        deleteEnv("VERYFRONT_API_TOKEN");
+        deleteEnv("VERYFRONT_API_KEY");
+        __resetEnvLoaderForTests();
+        await Deno.writeTextFile(`${envDir}/.env`, "VERYFRONT_API_KEY=vf_test_file_key\n");
+        await loadEnv({ cwd: envDir });
+        console.log = (message?: unknown) => output.push(String(message));
+
+        await withMockFetch(
+          () =>
+            Promise.resolve(
+              new Response(JSON.stringify({ data: [], page_info: {} }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            ),
+          async () => {
+            const { whoami } = await import("./login.ts");
+            await whoami({
+              ...testEnv,
+              apiBaseUrl: "https://auth.example.test",
+              apiUrl: undefined,
+              apiToken: getEnv("VERYFRONT_API_TOKEN"),
+            });
+          },
+        );
+
+        const printed = output.join("\n");
+        assertStringIncludes(printed, "(via VERYFRONT_API_KEY from .env)");
+        assertEquals(printed.includes("VERYFRONT_API_TOKEN"), false, "the user set only the key");
+        assertEquals(printed.includes("vf_test_file_key"), false, "the key is never printed");
+      } finally {
+        console.log = originalLog;
+        __resetEnvLoaderForTests();
+        deleteEnv("VERYFRONT_API_TOKEN");
+        if (savedKey === undefined) deleteEnv("VERYFRONT_API_KEY");
+        else setEnv("VERYFRONT_API_KEY", savedKey);
+        await remove(envDir, { recursive: true });
+      }
+    });
+
+    it("names VERYFRONT_API_KEY for an exported key", async () => {
+      const originalLog = console.log;
+      const output: string[] = [];
+      const { __resetEnvLoaderForTests, loadEnv } = await import("veryfront/utils/env-loader");
+      const envDir = await makeTempDir({ prefix: "whoami-api-key-shell-" });
+      const savedKey = getEnv("VERYFRONT_API_KEY");
+
+      try {
+        deleteEnv("VERYFRONT_API_TOKEN");
+        setEnv("VERYFRONT_API_KEY", "vf_test_shell_key");
+        __resetEnvLoaderForTests();
+        await loadEnv({ cwd: envDir });
+        console.log = (message?: unknown) => output.push(String(message));
+
+        await withMockFetch(
+          () =>
+            Promise.resolve(
+              new Response(JSON.stringify({ data: [], page_info: {} }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            ),
+          async () => {
+            const { whoami } = await import("./login.ts");
+            await whoami({
+              ...testEnv,
+              apiBaseUrl: "https://auth.example.test",
+              apiUrl: undefined,
+              apiToken: getEnv("VERYFRONT_API_TOKEN"),
+            });
+          },
+        );
+
+        const printed = output.join("\n");
+        assertStringIncludes(printed, "(via VERYFRONT_API_KEY)");
+        assertEquals(printed.includes("vf_test_shell_key"), false, "the key is never printed");
+      } finally {
+        console.log = originalLog;
+        __resetEnvLoaderForTests();
+        deleteEnv("VERYFRONT_API_TOKEN");
+        if (savedKey === undefined) deleteEnv("VERYFRONT_API_KEY");
+        else setEnv("VERYFRONT_API_KEY", savedKey);
+        await remove(envDir, { recursive: true });
+      }
+    });
+
     it("does not attribute an injected API token to a different loaded .env token", async () => {
       const originalFetch = globalThis.fetch;
       const originalLog = console.log;
@@ -3526,5 +3267,173 @@ describe("Login Module", { sanitizeOps: false, sanitizeResources: false }, () =>
       assertEquals(typeof userInfo.id, "string");
       assertEquals(typeof userInfo.email, "string");
     });
+  });
+});
+
+Deno.test("authentication preflight does not use project-mutated fetch when given host transport", async () => {
+  await withMockFetch(() => {
+    throw new Error("project fetch must not receive credentials");
+  }, async () => {
+    const { ensureAuthenticated, login } = await import("./login.ts");
+    const credential = await ensureAuthenticated(
+      {
+        ...createTestEnvironmentConfig(),
+        apiUrl: "https://api.veryfront.com",
+        apiBaseUrl: "https://api.veryfront.com",
+        apiToken: "vf_private_test",
+      },
+      undefined,
+      {
+        transport: ((_input: unknown, init?: RequestInit) => {
+          assertEquals(new Headers(init?.headers).get("Authorization"), "Bearer vf_private_test");
+          return Promise.resolve(Response.json({ data: [], page_info: {} }));
+        }) as typeof fetch,
+      },
+    );
+    assertEquals(credential, { authenticated: true, type: "apiKey" });
+    const loggedIn = await login(
+      undefined,
+      {
+        ...createTestEnvironmentConfig(),
+        apiUrl: "https://api.veryfront.com",
+        apiBaseUrl: "https://api.veryfront.com",
+        apiToken: "vf_private_test",
+      },
+      undefined,
+      {
+        transport: ((_input: unknown, init?: RequestInit) => {
+          assertEquals(new Headers(init?.headers).get("Authorization"), "Bearer vf_private_test");
+          return Promise.resolve(Response.json({ data: [], page_info: {} }));
+        }) as typeof fetch,
+      },
+    );
+    assertEquals(loggedIn, { authenticated: true, type: "apiKey" });
+  });
+});
+
+const user = { id: "sign-in-user", email: "sign-in@example.test" };
+const unexpectedFailure = new Error("unexpected validation failure");
+const cases = [
+  {
+    name: "a user token",
+    token: "sign-in-user-token",
+    response: () => Response.json(user),
+    identity: user,
+    message: "Logged in as",
+  },
+  {
+    name: "an API key",
+    token: "vf_sign_in_test_key",
+    response: () => Response.json({}),
+    identity: { authenticated: true, type: "apiKey" },
+    message: "Authenticated with an API key",
+  },
+  {
+    name: "a rejected token",
+    token: "rejected-sign-in-token",
+    response: () => new Response(null, { status: 401 }),
+    identity: null,
+    message: "Invalid token",
+  },
+  {
+    name: "a network failure",
+    token: "unreachable-sign-in-token",
+    response: (): Response => {
+      throw new TypeError("network unavailable");
+    },
+    identity: null,
+    message: "Could not reach the Veryfront API",
+  },
+  {
+    name: "an unexpected failure",
+    token: "unexpected-sign-in-token",
+    response: (): Response => {
+      throw unexpectedFailure;
+    },
+    identity: null,
+    message: "Invalid token",
+  },
+] as const;
+
+describe("Interactive sign-in completion", () => {
+  for (const method of ["token", "github"] as const) {
+    for (const scenario of cases) {
+      it(`${method} handles ${scenario.name} and only stores validated credentials`, async () => {
+        const dir = await makeTempDir({ prefix: "sign-in-test-" });
+        const env = createTestEnvironmentConfig({
+          homeDir: dir,
+          xdgConfigHome: dir,
+          ci: false,
+          continuousIntegration: false,
+          sshClient: undefined,
+          sshTty: undefined,
+          display: ":test",
+        });
+        const originalPrompt = globalThis.prompt;
+        const originalLog = console.log;
+        const realFetch = globalThis.fetch;
+        const output: string[] = [];
+        const requested: string[] = [];
+        resetInteractiveMode();
+        setJsonMode(false);
+        globalThis.prompt = () => scenario.token;
+        console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+        __setOAuthBrowserLauncherForTests(async (url) => {
+          const authUrl = new URL(url);
+          assertEquals(authUrl.pathname, "/auth/github");
+          const callback = new URL(authUrl.searchParams.get("redirect_uri")!);
+          assertEquals(callback.searchParams.get("state"), authUrl.searchParams.get("state"));
+          callback.searchParams.set("token", scenario.token);
+          const response = await realFetch(callback);
+          assertEquals(response.status, 200);
+          await response.body?.cancel();
+        });
+        try {
+          const result = await withMockFetch((_input, init) => {
+            requested.push(String(new Headers(init?.headers).get("authorization")));
+            return Promise.resolve(scenario.response());
+          }, () => login(method, env, dir));
+          assertEquals(result, scenario.identity);
+          assertEquals(requested, [`Bearer ${scenario.token}`]);
+          assertEquals(await readToken(env), scenario.identity ? scenario.token : null);
+          if (method === "token" || scenario.name === "a network failure") {
+            assertStringIncludes(output.join("\n"), scenario.message);
+          }
+          assertEquals(output.join("\n").includes(scenario.token), false);
+        } finally {
+          __setOAuthBrowserLauncherForTests();
+          globalThis.prompt = originalPrompt;
+          console.log = originalLog;
+          resetInteractiveMode();
+          await remove(dir, { recursive: true });
+        }
+      });
+    }
+  }
+
+  it("does not validate or store an empty entered token", async () => {
+    const dir = await makeTempDir({ prefix: "sign-in-empty-" });
+    const env = createTestEnvironmentConfig({ homeDir: dir, xdgConfigHome: dir });
+    const originalPrompt = globalThis.prompt;
+    const originalLog = console.log;
+    const output: string[] = [];
+    resetInteractiveMode();
+    setJsonMode(false);
+    globalThis.prompt = () => "   ";
+    console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+    try {
+      await withMockFetch(() => {
+        throw new Error("Empty token must not be sent");
+      }, async () => {
+        assertEquals(await login("token", env, dir), null);
+      });
+      assertEquals(await readToken(env), null);
+      assertStringIncludes(output.join("\n"), "No token entered");
+    } finally {
+      globalThis.prompt = originalPrompt;
+      console.log = originalLog;
+      resetInteractiveMode();
+      await remove(dir, { recursive: true });
+    }
   });
 });

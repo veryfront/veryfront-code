@@ -9,7 +9,9 @@ gh workflow run cicd.yml --repo veryfront/veryfront-code --ref main -F ubuntu26=
 
 The boolean input defaults to false. An enabled main dispatch selects
 `ubuntu-26.04` for Linux jobs and Linux binary matrix entries. Windows jobs keep
-their existing image. Other events and branches keep `ubuntu-latest`.
+their existing image. Other events and branches run on `ubuntu-24.04`: the
+pipeline names its image and does not follow `ubuntu-latest`, so GitHub's
+rollout of the new image cannot change it between two runs.
 
 The dispatch retains every job, step, dependency, permission, timeout and quality
 gate. Existing dispatch behavior runs the full pipeline instead of reusing a

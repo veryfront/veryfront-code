@@ -213,7 +213,7 @@ describe(
 
         const result = await callbackPromise;
         assertEquals(result.token, "");
-        assertEquals(result.error, "access_denied");
+        assertEquals(result.error, "Login was cancelled. Please try again.");
       });
 
       it("should handle missing token", async () => {

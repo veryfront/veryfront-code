@@ -1,3 +1,5 @@
+import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
@@ -75,7 +77,9 @@ import { getRuntimeObservationWriterBinding } from "./runtime-observation-carrie
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 import {
   buildModelCallContextRequest,
+  readModelCallToolChoice,
   resolveModelCallProvider,
+  snapshotModelCallAssistantProviderMetadata,
   snapshotModelCallContextMessages,
   snapshotModelCallContextTools,
   snapshotModelCallProviderOptions,
@@ -501,10 +505,19 @@ function sanitizePersistedProviderOptions(
 
 function sanitizeModelCallContextMessages(
   messages: readonly DirectModelMessage[],
+  captureProviderMetadata = false,
 ): ModelCallMessage[] {
   return mapPrivateArray(messages, (message) => {
     if (message.role === "assistant") {
-      return { role: "assistant", content: message.content };
+      return {
+        role: "assistant",
+        content: message.content,
+        ...(captureProviderMetadata && message.providerMetadata !== undefined
+          ? {
+            providerMetadata: snapshotModelCallAssistantProviderMetadata(message.providerMetadata),
+          }
+          : {}),
+      };
     }
     if (message.role !== "system") {
       return message;
@@ -855,23 +868,21 @@ function hasUnsupportedExactCapturePromptProviderOptions(
   });
 }
 
-function hasUnsupportedExactCaptureAssistantProviderMetadata(
-  directOptions: DirectModelOptions,
-): boolean {
-  return somePrivateArray(directOptions.prompt, (message) => {
-    return message.role === "assistant" && message.providerMetadata !== undefined;
-  });
-}
-
 function assertExactModelCallCaptureControlsSupported(
   directOptions: DirectModelOptions,
 ): void {
   const unsupportedControls: string[] = [];
+  // The capture records "none" or a tool choice that names one tool, and no
+  // other kind.
+  if (
+    directOptions.toolChoice !== undefined &&
+    readModelCallToolChoice(directOptions.toolChoice) === undefined
+  ) {
+    pushPrivateArray(unsupportedControls, "toolChoice");
+  }
   forEachPrivateArray(
     [
-      "toolChoice",
       "headers",
-      "providerOptions",
       "includeRawChunks",
     ] as const,
     (field) => {
@@ -880,9 +891,6 @@ function assertExactModelCallCaptureControlsSupported(
   );
   if (hasUnsupportedExactCapturePromptProviderOptions(directOptions)) {
     pushPrivateArray(unsupportedControls, "system.providerOptions");
-  }
-  if (hasUnsupportedExactCaptureAssistantProviderMetadata(directOptions)) {
-    pushPrivateArray(unsupportedControls, "assistant.providerMetadata");
   }
   if (unsupportedControls.length === 0) return;
   throw new DurableRunEventPersistenceError(
@@ -954,7 +962,6 @@ async function emitModelCallContextEvent(
 > {
   const sinks = getActiveRunEventSinks();
   if (!sinks.mandatory && !sinks.public) return undefined;
-  const request = buildModelCallContextRequest(model, directOptions);
   const writerBinding = getRuntimeObservationWriterBinding(sinks.mandatory);
   const writerScope = writerBinding?.scope;
   const captureEnabled = writerBinding !== undefined &&
@@ -963,6 +970,7 @@ async function emitModelCallContextEvent(
     writerBinding.assertActive();
     assertExactModelCallCaptureControlsSupported(directOptions);
   }
+  const request = buildModelCallContextRequest(model, directOptions, captureEnabled);
   const modelCallId = captureEnabled ? randomUUID() : undefined;
 
   const event: AgentRunModelCallContextEvent = {
@@ -980,7 +988,7 @@ async function emitModelCallContextEvent(
       : {}),
     ...(request ? { request } : {}),
     messages: snapshotModelCallContextMessages(
-      sanitizeModelCallContextMessages(directOptions.prompt),
+      sanitizeModelCallContextMessages(directOptions.prompt, captureEnabled),
     ),
     ...(directOptions.tools ? { tools: snapshotModelCallContextTools(directOptions.tools) } : {}),
   };
@@ -992,11 +1000,22 @@ async function emitModelCallContextEvent(
     writerBinding?.assertActive();
   };
 
-  const cloneEvent = ():
+  const cloneEvent = (includeExactMetadata = true):
     | { ok: true; event: AgentRunModelCallContextEvent }
     | { ok: false; error: unknown } => {
     try {
-      return { ok: true, event: cloneStructured(event) };
+      const { request: _privateRequest, ...publicEvent } = event;
+      const publicRequest = includeExactMetadata
+        ? undefined
+        : buildModelCallContextRequest(model, directOptions);
+      const observedEvent = includeExactMetadata ? event : {
+        ...publicEvent,
+        ...(publicRequest ? { request: publicRequest } : {}),
+        messages: snapshotModelCallContextMessages(
+          sanitizeModelCallContextMessages(directOptions.prompt),
+        ),
+      };
+      return { ok: true, event: cloneStructured(observedEvent) };
     } catch (error) {
       const failureClass = error instanceof DOMException && error.name === "DataCloneError"
         ? "DataCloneError"
@@ -1019,7 +1038,21 @@ async function emitModelCallContextEvent(
     );
   }
   const mandatoryEvent = mandatoryClone?.ok ? mandatoryClone.event : undefined;
-  const publicClone = sinks.public && sinks.public !== sinks.mandatory ? cloneEvent() : undefined;
+  if (
+    captureEnabled && mandatoryEvent?.request?.providerOptions !== undefined &&
+    !snapshotBoundedJsonValue(
+      privateJsonParse(privateJsonStringify(mandatoryEvent, null, undefined, 10 * 1024 * 1024)),
+      10 * 1024 * 1024,
+      10 * 1024 * 1024,
+    ).success
+  ) {
+    throw new DurableRunEventPersistenceError(
+      "Exact model call context exceeds its JSON envelope limits",
+    );
+  }
+  const publicClone = sinks.public && sinks.public !== sinks.mandatory
+    ? cloneEvent(false)
+    : undefined;
   const publicEvent = publicClone?.ok ? publicClone.event : undefined;
   let acknowledgement: unknown;
   if (sinks.mandatory && mandatoryEvent) {
@@ -1662,7 +1695,9 @@ function snapshotDirectModelOptions(
   options: DirectModelOptions,
 ): DirectModelOptions {
   try {
-    return snapshotModelCallProviderOptions(model, options);
+    const binding = getRuntimeObservationWriterBinding(getActiveRunEventSinks().mandatory);
+    const exactCapture = binding !== undefined && readVeryfrontCloudModelFacts(model) !== undefined;
+    return snapshotModelCallProviderOptions(model, options, exactCapture);
   } catch (error) {
     if (!getActiveRunEventSinks().mandatory) throw error;
     recordErrorCount({ slug: "model-call-context-clone-failed", failure_class: "unknown" });

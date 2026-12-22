@@ -1,6 +1,6 @@
 # Schema validation runs against pristine built-ins
 
-Status: accepted (veryfront/veryfront-issue-inbox#2147)
+Status: accepted
 
 ## Context
 

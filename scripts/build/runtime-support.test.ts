@@ -115,7 +115,7 @@ describe("npm smoke Node support contract", () => {
     const smokeSteps = steps(smokeJob, "npm install smoke job");
     const setupNode = smokeSteps.find((step) =>
       step.uses ===
-        "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
+        "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce"
     );
     assert(setupNode, "The npm smoke job must install its matrix Node release");
     assertEquals(
@@ -211,7 +211,11 @@ describe("npm smoke Node support contract", () => {
       "${{ needs.tested-run.outputs.release_number }}",
       "Prerelease publish must use the tested artifact's release number",
     );
-    const prereleaseSteps = steps(prereleaseJob, "prerelease job");
+    // npm publication runs in its own job after admission.
+    const prereleaseSteps = steps(
+      record(jobs["npm-rc-publication"], "npm RC publication job"),
+      "npm RC publication job",
+    );
     assert(
       prereleaseSteps.some((step) =>
         step.uses ===
@@ -227,7 +231,34 @@ describe("npm smoke Node support contract", () => {
       step.name === "Publish tested RC npm artifact"
     );
     assert(publishStep, "Prerelease publish must publish the tested artifact");
-    assertEquals(publishStep["timeout-minutes"], 10);
+    assertEquals(publishStep["timeout-minutes"], 72);
+    const checkStep = prereleaseSteps.find((step) =>
+      step.name === "Check earlier RC publications"
+    );
+    assert(checkStep, "RC publishing must check earlier publications first");
+    assertEquals(checkStep["timeout-minutes"], 20);
+    for (
+      const command of [
+        "scripts/ci/publish-npm-packages.sh rc-tag-settle prior",
+        "scripts/ci/publish-npm-packages.sh rc-unsettled-check",
+        "scripts/ci/publish-npm-packages.sh rc-publication-marker",
+      ]
+    ) {
+      assert(
+        String(checkStep.run).includes(command),
+        `RC publishing must run ${command} before any npm write`,
+      );
+    }
+    assert(
+      prereleaseSteps.indexOf(checkStep) < prereleaseSteps.indexOf(publishStep),
+      "RC publishing must refuse to publish while an earlier rc write is still landing",
+    );
+    assert(
+      String(publishStep.run).includes(
+        "scripts/ci/publish-npm-packages.sh rc-tag-settle own",
+      ),
+      "RC publishing must hold the publisher lock until npm shows its rc tags",
+    );
     assertEquals(
       record(publishStep.env, "RC publish environment")
         .NPM_GIT_HEAD_WAIT_TOTAL_SECONDS,
@@ -240,9 +271,9 @@ describe("npm smoke Node support contract", () => {
       ),
       "RC publishing must terminate stalled subprocesses within eight minutes",
     );
-    const publishScript = String(publishStep.run);
+    const publishScript = `${checkStep.run}\n${publishStep.run}`;
     assert(
-      publishScript.includes(
+      String(checkStep.run).includes(
         "scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm",
       ),
       "Prerelease publish must materialize the tested artifact before publishing",

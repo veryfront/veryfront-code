@@ -8,9 +8,16 @@ import {
   DEFAULT_HOSTED_CHILD_STATUS_POLL_INTERVAL_MS,
   executeHostedChildForkToolInput,
   executeHostedChildForkWithPreparedTools,
+  runHostedChildForkRuntimeStep,
 } from "./child-fork-execution-runner.ts";
+import {
+  bindHostedChildModelStreamTimeouts,
+  readHostedChildModelStreamTimeouts,
+} from "./inference-credential.ts";
+import type { ModelRuntime } from "#veryfront/provider";
+import type { RunAgentRuntimeForkStepInput } from "../streaming/fork-runtime-stream.ts";
 import { createHostedDurableChildForkRunContext } from "./child-fork-run-context.ts";
-import type { AgentResponse } from "../schemas/index.ts";
+import type { AgentResponse, Message } from "../schemas/index.ts";
 import { UNCONFIRMED_AGENT_PROJECT_IDENTITY_MESSAGE } from "../project/context.ts";
 import {
   createHostedRunEventWriterCapability,
@@ -181,6 +188,121 @@ Deno.test("executeHostedChildForkWithPreparedTools executes a prepared child for
   assertEquals(traceAttributes, []);
   assertEquals(closeToolingCalls, 1);
   assertEquals(closeRuntimeCalls, 1);
+});
+
+Deno.test("executeHostedChildForkWithPreparedTools marks only the last budgeted step as the answer step", async () => {
+  const finalAnswerSteps: unknown[] = [];
+  const toolStepResponse = (step: number): AgentResponse => ({
+    text: "",
+    messages: [{
+      id: `assistant-${step}`,
+      role: "assistant",
+      timestamp: step,
+      parts: [{ type: "text", text: "Reading." }],
+    }],
+    toolCalls: [{
+      id: `call-${step}`,
+      name: "noop",
+      args: {},
+      status: "completed",
+      result: "ok",
+    }],
+    status: "completed",
+    metadata: { finishReason: "tool-calls" },
+  } as AgentResponse);
+
+  const result = await executeHostedChildForkWithPreparedTools({
+    authToken: "token",
+    apiUrl: "https://api.example.com",
+    description: "Check the app",
+    kind: "invoke_agent",
+    provider: "anthropic",
+    forkModel: "anthropic/claude-sonnet-4",
+    maxSteps: 3,
+    effectivePrompt: "Do the work.",
+    toolAssembly: {
+      ok: true,
+      forkTools: {
+        noop: { description: "No-op tool", inputSchema: {}, execute: () => "ok" },
+      },
+      availableToolNames: ["noop"],
+    },
+    runStep: (input) => {
+      finalAnswerSteps.push(input.finalAnswerStep);
+      const answers = input.finalAnswerStep === true;
+      return Promise.resolve({
+        stream: createRuntimeEventStream(
+          answers ? [{ type: "text-delta", delta: "Done." }] : [],
+        ),
+        responsePromise: Promise.resolve(
+          answers ? createResponse() : toolStepResponse(finalAnswerSteps.length),
+        ),
+      });
+    },
+  });
+
+  assertEquals(finalAnswerSteps, [undefined, undefined, true]);
+  assertEquals(result.success, true);
+  if (result.success) {
+    assertEquals(result.summary.text, "Done.");
+  }
+});
+
+Deno.test("executeHostedChildForkWithPreparedTools keeps tools on a last step the host asked for", async () => {
+  const finalAnswerSteps: unknown[] = [];
+  const continuationPrompts: number[] = [];
+  const toolStepResponse: AgentResponse = {
+    text: "",
+    messages: [{
+      id: "assistant-tool",
+      role: "assistant",
+      timestamp: 1,
+      parts: [{ type: "text", text: "Reading." }],
+    }],
+    toolCalls: [{ id: "call-1", name: "noop", args: {}, status: "completed", result: "ok" }],
+    status: "completed",
+    metadata: { finishReason: "tool-calls" },
+  } as AgentResponse;
+
+  const result = await executeHostedChildForkWithPreparedTools({
+    authToken: "token",
+    apiUrl: "https://api.example.com",
+    description: "Check the app",
+    kind: "invoke_agent",
+    provider: "anthropic",
+    forkModel: "anthropic/claude-sonnet-4",
+    maxSteps: 2,
+    maxContinuationSteps: 1,
+    onBeforeStop: ({ stepIndex }) => {
+      continuationPrompts.push(stepIndex);
+      return "Also check the changelog.";
+    },
+    effectivePrompt: "Do the work.",
+    toolAssembly: {
+      ok: true,
+      forkTools: {
+        noop: { description: "No-op tool", inputSchema: {}, execute: () => "ok" },
+      },
+      availableToolNames: ["noop"],
+    },
+    runStep: (input) => {
+      finalAnswerSteps.push(input.finalAnswerStep);
+      // Step 1 calls a tool; steps 2 and 3 answer.
+      const callsTool = finalAnswerSteps.length === 1;
+      return Promise.resolve({
+        stream: createRuntimeEventStream(
+          callsTool ? [] : [{ type: "text-delta", delta: "Done." }],
+        ),
+        responsePromise: Promise.resolve(callsTool ? toolStepResponse : createResponse()),
+      });
+    },
+  });
+
+  // The host asks once, after step 2; step 3 is the last of the budget and
+  // still keeps its tools.
+  assertEquals(continuationPrompts, [1]);
+  assertEquals(finalAnswerSteps, [undefined, undefined, undefined]);
+  assertEquals(result.success, true);
 });
 
 Deno.test("executeHostedChildForkWithPreparedTools allows injecting the runtime starter", async () => {
@@ -792,6 +914,99 @@ Deno.test("executeHostedChildForkToolInput resolves runtime config and prepares 
   }
 });
 
+Deno.test("executeHostedChildForkToolInput logs tool outputs compacted before a step", async () => {
+  const logged: { message: string; metadata?: Record<string, unknown> }[] = [];
+  const toolTurn = (toolCallId: string, toolName: string, result: unknown): Message[] => [
+    { id: `user-${toolCallId}`, role: "user", parts: [{ type: "text", text: "Go." }] },
+    {
+      id: `call-${toolCallId}`,
+      role: "assistant",
+      parts: [{ type: `tool-${toolName}`, toolCallId, toolName, args: {} }],
+    },
+    {
+      id: `result-${toolCallId}`,
+      role: "tool",
+      parts: [{ type: "tool-result", toolCallId, toolName, result }],
+    },
+  ];
+
+  const result = await executeHostedChildForkToolInput({
+    authToken: "token",
+    apiUrl: "https://api.example.com",
+    kind: "invoke_agent",
+    parentRunId: "run-parent",
+    forkInput: { description: "Compact history", prompt: "Compact history.", context: {} },
+    toolCallId: "tool-call-compaction",
+    defaultModel: "haiku",
+    defaultMaxSteps: 80,
+    resolveModelId: (modelId) => modelId,
+    resolveProvider: () => "anthropic",
+    logger: { debug: (message, metadata) => logged.push({ message, metadata }) },
+    prepareToolAssembly: () => ({ ok: true, forkTools: {}, availableToolNames: [] }),
+    startRuntime: (input) => {
+      const step = {
+        buildInstructions: () => "Base instructions",
+        forkToolNames: [],
+      };
+      const followUp: Message = {
+        id: "latest-user",
+        role: "user",
+        parts: [{ type: "text", text: "Continue." }],
+      };
+      input.prepareStep!({ ...step, messages: [followUp] });
+      assertEquals(logged, []);
+      input.prepareStep!({
+        ...step,
+        messages: [
+          ...toolTurn("search", "tool_search", { matches: ["SEARCH_BODY ".repeat(90)] }),
+          ...toolTurn("active", "load_skill", {
+            skillId: "plan",
+            instructions: `ACTIVE_SKILL ${"x".repeat(800_000)}`,
+            references: [],
+            scripts: [],
+          }),
+          followUp,
+        ],
+      });
+      return {
+        forkStreamAbortController: new AbortController(),
+        childRunMonitorAbortController: null,
+        childRunMonitorPromise: Promise.resolve(),
+        forkToolNames: [],
+        streamResult: {
+          fullStream: (async function* () {
+            yield { type: "text-delta", text: "Done." } as const;
+          })(),
+          steps: Promise.resolve([
+            { text: "Done.", finishReason: "stop", messages: [], toolCalls: [], toolResults: [] },
+          ]),
+          totalUsage: Promise.resolve(undefined),
+        },
+      };
+    },
+  });
+
+  assertEquals(result.success, true);
+  const entries = logged.filter((entry) =>
+    entry.message === "Hosted child historical tool outputs compacted"
+  );
+  assertEquals(entries.length, 1);
+  assertEquals(entries[0]?.metadata?.parentRunId, "run-parent");
+  assertEquals(
+    ((entries[0]?.metadata?.toolOutputCompactions ?? []) as {
+      toolCallId: string;
+      reason: string;
+    }[])
+      .map(({ toolCallId, reason }) => ({ toolCallId, reason })),
+    [
+      { toolCallId: "search", reason: "historical_tool_output" },
+      { toolCallId: "active", reason: "active_skill_over_token_budget" },
+    ],
+  );
+  assertEquals(JSON.stringify(logged).includes("SEARCH_BODY"), false);
+  assertEquals(JSON.stringify(logged).includes("ACTIVE_SKILL"), false);
+});
+
 Deno.test("executeHostedChildForkToolInput rejects unconfirmed project identities before setup", async () => {
   const callbacks: string[] = [];
 
@@ -994,4 +1209,77 @@ Deno.test("executeHostedChildForkWithPreparedTools exports stable default timeou
   assertEquals(DEFAULT_HOSTED_CHILD_FORK_STREAM_ACTIVE_TOOL_TIMEOUT_MS, 5 * 60_000);
   assertEquals(DEFAULT_HOSTED_CHILD_FORK_STREAM_POST_TOOL_IDLE_TIMEOUT_MS, 2 * 60_000);
   assertEquals(DEFAULT_HOSTED_CHILD_FORK_STREAM_FINALIZATION_TIMEOUT_MS, 10_000);
+});
+
+function createSilentChildStepInput(abortSignal?: AbortSignal): RunAgentRuntimeForkStepInput {
+  const silentModel = {
+    provider: "test",
+    modelId: "silent",
+    doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+    doStream: () => Promise.resolve({ stream: new ReadableStream({}) }),
+  } as unknown as ModelRuntime;
+  return {
+    resolveModelRuntime: () => silentModel,
+    apiUrl: "https://api.example.com",
+    authToken: "test-token",
+    projectId: null,
+    model: "test/silent",
+    messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "Work." }] }],
+    system: "Fork instructions.",
+    ...(abortSignal ? { abortSignal } : {}),
+    forkToolNames: [],
+    runtimeTools: {},
+  };
+}
+
+function createBudgetedForkContext() {
+  const forkContext = {} as Parameters<typeof bindHostedChildModelStreamTimeouts>[0];
+  bindHostedChildModelStreamTimeouts(forkContext, {
+    firstProgressTimeoutMs: 20,
+    semanticIdleTimeoutMs: 50_000,
+  });
+  return forkContext;
+}
+
+Deno.test("runHostedChildForkRuntimeStep applies inherited budgets shorter than the child watchdog", async () => {
+  const result = await runHostedChildForkRuntimeStep(
+    createSilentChildStepInput(),
+    createBudgetedForkContext(),
+    45_000,
+  );
+  result.responsePromise.catch(() => {});
+  const body = await new Response(result.stream).text();
+  assertEquals(body.includes("FIRST_PROGRESS_TIMEOUT"), true);
+});
+
+Deno.test("runHostedChildForkRuntimeStep drops inherited budgets the child watchdog would preempt", async () => {
+  const abort = new AbortController();
+  abort.abort();
+  const stepInput = createSilentChildStepInput(abort.signal);
+  const result = await runHostedChildForkRuntimeStep(
+    stepInput,
+    createBudgetedForkContext(),
+    45_000,
+  );
+  await result.responsePromise.catch(() => {});
+  await result.stream.cancel().catch(() => {});
+  // The 50s semantic-idle budget would never fire under a 45s child watchdog.
+  assertEquals(readHostedChildModelStreamTimeouts(stepInput), { firstProgressTimeoutMs: 20 });
+});
+
+Deno.test("runHostedChildForkRuntimeStep counts the first-progress replay against the child watchdog", async () => {
+  const forkContext = {} as Parameters<typeof bindHostedChildModelStreamTimeouts>[0];
+  // A 30s first-progress budget can run twice (60s) before failing under active
+  // lifecycle replay, which the 45s child watchdog would preempt.
+  bindHostedChildModelStreamTimeouts(forkContext, {
+    firstProgressTimeoutMs: 30_000,
+    semanticIdleTimeoutMs: 10_000,
+  });
+  const abort = new AbortController();
+  abort.abort();
+  const stepInput = createSilentChildStepInput(abort.signal);
+  const result = await runHostedChildForkRuntimeStep(stepInput, forkContext, 45_000);
+  await result.responsePromise.catch(() => {});
+  await result.stream.cancel().catch(() => {});
+  assertEquals(readHostedChildModelStreamTimeouts(stepInput), { semanticIdleTimeoutMs: 10_000 });
 });

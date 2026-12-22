@@ -1,5 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertLogicalCaptureImports, captureResolvedModule } from "./captured-module.ts";
 import { createModuleFetcherContext } from "./index.ts";
@@ -46,6 +51,64 @@ describe("synthetic framework capture", () => {
       capture,
     );
     assertThrows(() => capture.take(), Error, "byte budget");
+  });
+});
+
+describe("captured module cancellation", () => {
+  it("stops after the source read when the resolution is cancelled", async () => {
+    const capture = new ModuleSourceCapture({ maxEntries: 8, maxBytes: 1024 * 1024 });
+    const adapter = createMockAdapter();
+    const root = resolve("virtual-capture");
+    const sourcePath = `${root}/page.ts`;
+    adapter.fs.files.set(sourcePath, "export const page = 1;");
+    const resolveStarted = Promise.withResolvers<void>();
+    const releaseResolve = Promise.withResolvers<void>();
+    // A slow project source lookup, like a remote project file listing.
+    Object.defineProperty(adapter.fs, "resolveFile", {
+      value: async (basePath: string) => {
+        resolveStarted.resolve();
+        await releaseResolve.promise;
+        return basePath === "page" ? sourcePath : null;
+      },
+    });
+    const controller = new AbortController();
+    const reason = new Error("render cancelled");
+    let dependencies = 0;
+
+    const pending = captureResolvedModule(
+      "_vf_modules/page.js",
+      createModuleFetcherContext(root, adapter, root, "capture-test"),
+      () => {
+        dependencies++;
+        return Promise.resolve(null);
+      },
+      capture,
+      "",
+      controller.signal,
+    );
+    await resolveStarted.promise;
+    controller.abort(reason);
+    releaseResolve.resolve();
+
+    assertStrictEquals(await pending.catch((error: unknown) => error), reason);
+    assertEquals(capture.take(), [], "a cancelled resolution records no module");
+    assertEquals(dependencies, 0);
+  });
+
+  it("does not start a resolution that is already cancelled", async () => {
+    const capture = new ModuleSourceCapture({ maxEntries: 1, maxBytes: 1024 * 1024 });
+    const root = resolve("virtual-capture");
+    const reason = new Error("render cancelled");
+    const error = await captureResolvedModule(
+      "_vf_modules/_veryfront/_deno-config.js",
+      createModuleFetcherContext(root, createMockAdapter(), root, "capture-test"),
+      () => Promise.resolve(null),
+      capture,
+      "",
+      AbortSignal.abort(reason),
+    ).catch((caught: unknown) => caught);
+    assertStrictEquals(error, reason);
+    assertEquals(capture.take(), []);
   });
 });
 

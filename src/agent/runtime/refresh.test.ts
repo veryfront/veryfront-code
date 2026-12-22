@@ -36,6 +36,7 @@ import {
 import { markRuntimeLocalTool } from "./local-tool.ts";
 import { isRuntimeGeneratedUserMessage } from "./runtime-message-origin.ts";
 import { normalizeInput } from "./input-utils.ts";
+import { isToolResultPart } from "./tool-result-continuation.ts";
 import { cloneRuntimeStateMutableData } from "./index.ts";
 
 function eagerAgent(config: Parameters<typeof agent>[0]): ReturnType<typeof agent> {
@@ -826,9 +827,9 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(model.toolNames(0).includes("create_agent"), true);
     assertEquals(model.toolNames(0).includes("web_search"), true);
     assertEquals(model.toolNames(0).includes("web_fetch"), true);
-    assertEquals(model.toolNames(1), ["load_skill", "veryfront__load_skill"]);
+    assertEquals(model.toolNames(1), ["veryfront__load_skill"]);
     assertEquals(model.systemPrompts()[1]?.includes("- create_agent"), false);
-    assertEquals(model.systemPrompts()[1]?.includes("- load_skill"), true);
+    assertEquals(model.systemPrompts()[1]?.includes("- veryfront__load_skill"), true);
     assertEquals(executionCount, 1);
     assertEquals(response.toolCalls[1]?.status, "error");
     assertEquals(
@@ -967,7 +968,7 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(toolNamesByStep[0]?.includes("create_agent"), true);
     assertEquals(toolNamesByStep[0]?.includes("web_search"), true);
     assertEquals(toolNamesByStep[0]?.includes("web_fetch"), true);
-    assertEquals(toolNamesByStep[1], ["load_skill", "veryfront__load_skill"]);
+    assertEquals(toolNamesByStep[1], ["veryfront__load_skill"]);
     assertEquals(executionCount, 1);
   });
 
@@ -1123,7 +1124,7 @@ describe("agent runtime refresh hooks", () => {
       assertEquals(toolNamesByStep[0]?.includes("create_schedule"), true);
       assertEquals(toolNamesByStep[0]?.includes("web_search"), true);
       assertEquals(toolNamesByStep[0]?.includes("web_fetch"), true);
-      assertEquals(toolNamesByStep[1], ["create_schedule", "load_skill", "veryfront__load_skill"]);
+      assertEquals(toolNamesByStep[1], ["create_schedule", "veryfront__load_skill"]);
       assertEquals(toolNamesByStep.length, 3);
       assertEquals(executedTools, [agentWriteToolName, "create_schedule"]);
     });
@@ -1405,6 +1406,100 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(finishedResponse.toolCalls[0]?.result, authenticationRequired);
   });
 
+  it("fails a local tool call whose result is a provider error payload", async () => {
+    let callCount = 0;
+    let finishedResponse: AgentResponse | undefined;
+    const model: ModelRuntime = {
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      async doGenerate() {
+        return {
+          content: [{ type: "text", text: "unused" }],
+          finishReason: "stop",
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        };
+      },
+      async doStream() {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            stream: runtimeStream([
+              {
+                type: "tool-call",
+                toolCallId: "docs-fetch-1",
+                toolName: "docs__fetch_page",
+                input: {},
+              },
+              {
+                type: "finish",
+                finishReason: "tool-calls",
+                totalUsage: { inputTokens: 1, outputTokens: 1 },
+              },
+            ]),
+          };
+        }
+
+        return {
+          stream: runtimeStream([
+            { type: "text-delta", text: "The page could not be fetched." },
+            {
+              type: "finish",
+              finishReason: "stop",
+              totalUsage: { inputTokens: 1, outputTokens: 1 },
+            },
+          ]),
+        };
+      },
+    };
+    const providerError = {
+      type: "web_fetch_tool_result_error",
+      error_code: "url_not_in_prior_context",
+    };
+    const docsSource: RemoteToolSource = {
+      id: "docs",
+      listTools: () =>
+        Promise.resolve([{
+          name: "docs__fetch_page",
+          description: "Fetch a documentation page",
+          parameters: { type: "object", properties: {} },
+        }]),
+      executeTool: () => Promise.resolve(providerError),
+    };
+    const assistant = eagerAgent(
+      {
+        model: "anthropic/claude-sonnet-4-6",
+        system: "Fetch documentation when requested.",
+        tools: { docs__fetch_page: true },
+        __vfRemoteToolSources: [docsSource],
+        __vfAllowedRemoteTools: ["docs__fetch_page"],
+        maxSteps: 2,
+        resolveModelTransport: async () => ({ model }),
+      } as AgentConfig & RuntimeRemoteToolConfig,
+    );
+
+    const response = (await assistant.stream({
+      input: "Read the docs page",
+      onFinish: (result) => {
+        finishedResponse = result;
+      },
+    })).toDataStreamResponse();
+    const streamBody = await response.text();
+
+    assertEquals(callCount, 2);
+    assertEquals(
+      streamBody.includes(
+        '"type":"tool-output-error","toolCallId":"docs-fetch-1","errorText":"url_not_in_prior_context"',
+      ),
+      true,
+      streamBody,
+    );
+    assertEquals(streamBody.includes('"type":"tool-output-available"'), false);
+    assertExists(finishedResponse);
+    assertEquals(finishedResponse.toolCalls[0]?.status, "error");
+    assertEquals(finishedResponse.toolCalls[0]?.error, "url_not_in_prior_context");
+    assertEquals(finishedResponse.toolCalls[0]?.result, providerError);
+  });
+
   it("keeps skill file tools hidden after a failed load_skill attempt", async () => {
     const toolNamesByStep: string[][] = [];
     let callCount = 0;
@@ -1581,7 +1676,7 @@ describe("agent runtime refresh hooks", () => {
     assertEquals(toolNamesByStep[0]?.includes("update_agent"), true);
     assertEquals(toolNamesByStep[0]?.includes("web_search"), true);
     assertEquals(toolNamesByStep[0]?.includes("web_fetch"), true);
-    assertEquals(toolNamesByStep[1], ["load_skill", "veryfront__load_skill"]);
+    assertEquals(toolNamesByStep[1], ["veryfront__load_skill"]);
   });
 
   it("notifies configured hooks after stream() executes a tool", async () => {
@@ -1802,6 +1897,7 @@ describe("agent runtime refresh hooks", () => {
     for (const hasFinalResult of [false, true]) {
       const executedMutations: string[] = [];
       let callCount = 0;
+      let finishedResponse: AgentResponse | undefined;
       const model: ModelRuntime = {
         provider: "hosted",
         modelId: `hosted/interrupted-exposed-batch-${hasFinalResult}`,
@@ -1883,6 +1979,9 @@ describe("agent runtime refresh hooks", () => {
 
       const response = (await assistant.stream({
         input: "Update the taxonomy and agent",
+        onFinish: (result) => {
+          finishedResponse = result;
+        },
       })).toDataStreamResponse();
       const body = await response.text();
 
@@ -1896,8 +1995,8 @@ describe("agent runtime refresh hooks", () => {
       // #3737. Failing closed is about not re-running the batch, not about
       // hiding the truncation. The exposed sibling rendered, but the
       // interrupted call is terminalized into history here, so it also has to
-      // reach the wire — one announce and one failure for it, and none for the
-      // exposed sibling, which is complete and so never enters that branch.
+      // reach the wire. The exposed sibling also needs a terminal error when
+      // it has no final result; an existing result must remain unchanged.
       assertEquals(
         body.match(
           /"type":"tool-input-start","toolCallId":"truncated-agent-after-exposure"/g,
@@ -1910,7 +2009,24 @@ describe("agent runtime refresh hooks", () => {
         )?.length ?? 0,
         1,
       );
-      assertEquals(body.match(/"type":"tool-output-error"/g)?.length ?? 0, 1);
+      assertEquals(
+        body.match(/"type":"tool-output-error","toolCallId":"exposed-file"/g)?.length ?? 0,
+        hasFinalResult ? 0 : 1,
+      );
+      assertEquals(body.match(/"type":"tool-output-error"/g)?.length ?? 0, hasFinalResult ? 1 : 2);
+      assertExists(finishedResponse);
+      const exposedResults = finishedResponse.messages.flatMap((message) => message.parts)
+        .filter(isToolResultPart).filter((part) => part.toolCallId === "exposed-file");
+      assertEquals(exposedResults.length, 1);
+      const exposedResult = exposedResults[0];
+      assertExists(exposedResult);
+      assertEquals(
+        exposedResult.result,
+        hasFinalResult ? { revision: "already-applied" } : {
+          error:
+            "Tool execution skipped because the model turn ended before local execution could continue.",
+        },
+      );
       assertEquals(body.match(/"type":"tool-input-error"/g)?.length ?? 0, 0);
       assertEquals(body.includes("Unexpected recovery."), false);
     }
@@ -4830,14 +4946,12 @@ describe("agent runtime refresh hooks", () => {
     const expectedToolNames = [
       [
         "load_skill",
-        "load_skill_reference",
         "read_secret",
         "veryfront__load_skill",
         "veryfront__load_skill_reference",
       ],
       [
         "load_skill",
-        "load_skill_reference",
         "read_secret",
         "veryfront__load_skill",
         "veryfront__load_skill_reference",

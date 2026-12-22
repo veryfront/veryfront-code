@@ -4,6 +4,9 @@ import { somePrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
 
+/** Forwards the receiver a host binds, so a gated tool reads its exposed name from `this.id`. */
+const apply = Reflect.apply;
+
 const TEXT_PROJECT_ARTIFACT_CUE_PATTERN =
   /\b(markdown|reference document|research report|report|write-up|writeup|save it to the project|save everything to the project|save the results to the project|compile everything into a single well-structured markdown file)\b/i;
 const TEXT_PROJECT_ARTIFACT_PATH_PATTERN = /(?:^|[\s`"'(])(?:[\w./-]+\/)?[\w.-]+\.md\b/i;
@@ -65,10 +68,11 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
     ...input.tools,
     [createToolName]: inheritTrustedHostToolProvenance(createFileTool, {
       ...createFileTool,
-      execute: async (toolInput: unknown, execOptions?: ToolExecutionContext) => {
+      async execute(this: unknown, toolInput: unknown, execOptions?: ToolExecutionContext) {
         const normalizedToolInput = toChildRunToolInputRecord(toolInput);
-        const result = await createFileExecute(toolInput, execOptions);
-        if (!isHostedChildCreateFileAlreadyExistsResult(result)) {
+        const result = await apply(createFileExecute, this, [toolInput, execOptions]);
+        // A refused create never writes, whatever the checker's note says.
+        if (isApprovalRefusal(result) || !isHostedChildCreateFileAlreadyExistsResult(result)) {
           return result;
         }
 
@@ -91,15 +95,18 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
           },
         );
 
-        return updateFileExecute(
+        // The fallback is the update tool's own call, under the name it is exposed as.
+        return apply(updateFileExecute, { id: updateToolName }, [
           {
             project_reference: projectReference,
             ...(typeof branchId === "string" ? { branch_id: branchId } : {}),
             path,
             content,
           },
+          // The create's own call: the approval gate keys a gated update by its tool name too, so it
+          // asks for the update's own approval, never reusing the create's.
           execOptions,
-        );
+        ]);
       },
     }),
   };
@@ -139,7 +146,10 @@ export function getHostedChildWrittenArtifactPath(
 
 /** Normalizes hosted child artifact path. */
 export function normalizeHostedChildArtifactPath(path: string): string | null {
-  const trimmedPath = path.trim().replace(/^[`"'(]+|[`"'),.;:!?]+$/g, "");
+  const trimmedPath = path.trim().replace(/^[`"'(]+/, "").replace(
+    /(?<![`"'),.;:!?])[`"'),.;:!?]+$/,
+    "",
+  );
   if (trimmedPath.length === 0) {
     return null;
   }
@@ -163,12 +173,23 @@ export function normalizeHostedChildArtifactPath(path: string): string | null {
   return normalizedPath;
 }
 
+function isApprovalRefusal(result: unknown): boolean {
+  return isRecord(result) && result.status === "not_approved";
+}
+
 function isHostedChildCreateFileAlreadyExistsResultAtDepth(
   result: unknown,
   depth: number,
 ): boolean {
   if (depth > MAX_NESTED_TOOL_RESULT_DEPTH || !isRecord(result)) {
     return false;
+  }
+
+  // A structured condition decides on its own: a refusal with any other slug
+  // (a `concurrency-error`, say) is never retried as an update, whatever its text says.
+  const conditionSlug = readConditionSlug(result);
+  if (conditionSlug !== undefined) {
+    return conditionSlug === "resource-already-exists";
   }
 
   if (
@@ -186,6 +207,12 @@ function isHostedChildCreateFileAlreadyExistsResultAtDepth(
   }
 
   return hasAlreadyExistsContentPart(result.content);
+}
+
+function readConditionSlug(result: Record<string, unknown>): string | undefined {
+  const meta = isRecord(result._meta) ? result._meta : undefined;
+  const condition = isRecord(meta?.condition) ? meta.condition : result.condition;
+  return isRecord(condition) && typeof condition.slug === "string" ? condition.slug : undefined;
 }
 
 function hasAlreadyExistsContentPart(content: unknown): boolean {

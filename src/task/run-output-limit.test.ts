@@ -7,8 +7,7 @@ import {
   RUN_OUTPUT_LIMIT_BYTES,
 } from "./run-output-limit.ts";
 
-// The same vectors are in veryfront-api src/lib/types/run-output-limit.test.ts
-// (veryfront/veryfront-issue-inbox#2113).
+// The same vectors are in veryfront-api src/lib/types/run-output-limit.test.ts.
 const AT_LIMIT = "x".repeat(1_048_574); // 1,048,574 characters + 2 quotes = 1,048,576 bytes
 const OVER_LIMIT = "x".repeat(1_048_575); // 1,048,577 bytes
 const MULTI_BYTE = "€".repeat(349_524); // 3 bytes each + 2 quotes = 1,048,574 bytes

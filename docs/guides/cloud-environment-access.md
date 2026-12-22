@@ -1,7 +1,7 @@
 ---
 title: "Manage Cloud environment access"
 description: "Verify protected environments and make an environment public."
-order: 45
+order: 510
 ---
 
 Veryfront Cloud creates `preview`, `staging`, and `production` environments.
@@ -41,7 +41,7 @@ A non-browser client can still authenticate by sending the `authToken` cookie
 with a project member's session token. Store that token as a secret and account
 for its expiration.
 
-`VERYFRONT_API_TOKEN` does not open a protected environment on its own. It
+`VERYFRONT_API_KEY` does not open a protected environment on its own. It
 authenticates the CLI against the Cloud API, not requests to the deployed app.
 Exchange it for an environment access token for the key owner instead. The gate
 accepts it for five minutes, and the Cloud API refuses it as a session.
@@ -62,15 +62,11 @@ Compare against the status the route normally returns. The probe does not
 follow redirects: a `302` means the gate refused the token, not that the app
 answered, and the comparison turns it into a failed job. The token lives five
 minutes and an expired token is refused the same way, so mint it immediately
-before the probe rather than once for a long suite.
-
-The token is bound to
+before the probe rather than once for a long suite. The token is bound to
 the project and environment named in the exchange. A key scoped to another
 project, or a key whose owner is not a member of the project gets a `403` at
 the exchange. Human output contains only the token so command substitution can
-capture it without placing the credential in shell history.
-
-With `--json`, read
+capture it without placing the credential in shell history. With `--json`, read
 the token from `.data.access_token` and its API-provided lifetime from
 `.data.expires_in`.
 
@@ -98,3 +94,7 @@ Validate the status that route normally returns. Do not require a `200` from
 the environment root when the project has no static page at `/`.
 
 See [Deployment behavior](./deploying.md) for readiness and URL semantics.
+See [Environments and deployments](https://veryfront.com/docs/cloud/apis/deployment#environments-and-deployments) for
+environment variables, custom domains and dedicated servers through the API.
+Access tokens belong to
+[Identity and access](https://veryfront.com/docs/cloud/apis/identity-and-access).

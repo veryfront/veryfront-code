@@ -2,7 +2,7 @@
  * Primitive discovery run once at startup, before the server accepts requests.
  *
  * Extracted from `production-server.ts` so the host-execution grant it passes
- * can be tested. The bug this addresses (issue-inbox#363) was that the fallback
+ * can be tested. The bug this addresses was that the fallback
  * branch hardcoded `allowHostProjectCodeExecution: true` while the request
  * handler computed the real answer fifteen lines below, so a deployment that
  * denied execution at request time still granted it at startup.

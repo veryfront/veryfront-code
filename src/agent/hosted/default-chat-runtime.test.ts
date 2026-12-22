@@ -1,3 +1,11 @@
+import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+  getRuntimeObservationWriterBinding,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
+import { getHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import {
   hasTrustedPlatformPolicyToolDefinition,
@@ -14,17 +22,26 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
+import {
+  __resetVeryfrontCloudCatalogForTests,
+  __setVeryfrontCloudCatalogClockForTests,
+  __setVeryfrontCloudCatalogForScopeForTests,
+  VERYFRONT_CLOUD_CATALOG_TTL_MS,
+} from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { clearModelProviders, type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import type {
-  RemoteMCPToolSourceConfig,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  role,
+  type Tool,
+  tool,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  toolRegistry,
 } from "#veryfront/tool";
-import { toolRegistry } from "#veryfront/tool";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -47,15 +64,20 @@ import {
   scopeHostedRuntimeTools,
 } from "./default-chat-runtime.ts";
 import { prepareHostedChatRuntimeCreationOptions } from "./chat-preparation.ts";
+import { buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation } from "./chat-request.ts";
+import { parseRuntimeAgentRunInvocationValue } from "../runtime/agent-invocation-contract.ts";
 import { buildVeryfrontCloudRuntimeInstructions } from "./cloud-runtime-system-messages.ts";
-import { withPlatformHostToolAliases } from "../platform-host-tools.ts";
+import { canonicalPlatformHostTools, withPlatformHostToolAliases } from "../platform-host-tools.ts";
+import { prepareHostedChatRuntimeToolAssembly } from "./chat-runtime-tool-assembly.ts";
 import { markRuntimeProviderSchemaHiddenTool } from "../runtime/local-tool.ts";
+import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
 import {
   createHostedRunEventWriterCapability,
   getActiveHostedRunEventWriterCapability,
   runWithHostedRunEventWriterCapability,
 } from "./child-run-event-writer-token.ts";
 import { agentRegistry, getAgent } from "../composition/index.ts";
+import { createRuntimeLoadSkillTool } from "../runtime/load-skill-tool.ts";
 
 const unrestrictedSourceIntegrationPolicy = {
   schemaVersion: 1,
@@ -157,7 +179,9 @@ for (const trusted of [false, true]) {
                 controller.enqueue({
                   type: "tool-call",
                   toolCallId: `policy-${calls}`,
-                  toolName: calls === 1 ? "load_skill" : "form_input",
+                  toolName: trusted
+                    ? (calls === 1 ? "veryfront__load_skill" : "veryfront__form_input")
+                    : (calls === 1 ? "load_skill" : "form_input"),
                   input: calls === 1 ? { skillId: "review" } : {},
                 });
                 controller.enqueue({
@@ -240,7 +264,7 @@ for (const trusted of [false, true]) {
   });
 }
 
-it("default hosted runtime executes a trusted legacy loader alias after canonical-only stream exposure", async () => {
+it("default hosted runtime rejects a legacy loader alias after canonical-only stream exposure", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   let platformLoadSkillExecutions = 0;
@@ -341,7 +365,7 @@ it("default hosted runtime executes a trusted legacy loader alias after canonica
     assertEquals(modelCallCount, 2);
     assertEquals(toolNamesByCall[0], ["veryfront__load_skill"]);
     assertEquals(toolNamesByCall[0]?.includes("load_skill"), false);
-    assertEquals(platformLoadSkillExecutions, 1);
+    assertEquals(platformLoadSkillExecutions, 0);
   } finally {
     clearModelProviders();
   }
@@ -700,7 +724,7 @@ it("default hosted runtime defers a project load_skill collision after full cons
               controller.enqueue({
                 type: "tool-call",
                 toolCallId: "find-project-loader",
-                toolName: "tool_search",
+                toolName: "veryfront__tool_search",
                 input: { query: "custom" },
               });
               controller.enqueue({
@@ -776,8 +800,12 @@ it("default hosted runtime defers a project load_skill collision after full cons
     });
 
     assertEquals(modelCallCount, 3);
-    assertEquals(toolNamesByCall[0], ["tool_search", "veryfront__load_skill"]);
-    assertEquals(toolNamesByCall[1], ["load_skill", "tool_search", "veryfront__load_skill"]);
+    assertEquals(toolNamesByCall[0], ["veryfront__load_skill", "veryfront__tool_search"]);
+    assertEquals(toolNamesByCall[1], [
+      "load_skill",
+      "veryfront__load_skill",
+      "veryfront__tool_search",
+    ]);
     assertEquals(projectLoadSkillExecutions, 1);
   } finally {
     clearModelProviders();
@@ -881,7 +909,7 @@ function restoreEnv(key: string, value: string | undefined): void {
   setEnv(key, value);
 }
 
-it("caps eager hosted tools when tool_search is denied", async () => {
+it("caps eager hosted tools when veryfront__tool_search is denied", async () => {
   let capturedContext: DefaultHostedChatRuntimeTaskContext | undefined;
   await createDefaultHostedChatRuntime({
     sourceIntegrationPolicy: denyAllSourceIntegrationPolicy,
@@ -890,7 +918,7 @@ it("caps eager hosted tools when tool_search is denied", async () => {
       authToken: "token-1",
       instructions: "Use only authorized tools.",
       model: "openai/gpt-5.4",
-      deniedTools: ["tool_search"],
+      deniedTools: ["veryfront__tool_search"],
     },
     config: {
       apiUrl: "https://api.example.com",
@@ -911,7 +939,7 @@ it("caps eager hosted tools when tool_search is denied", async () => {
 
   assertExists(capturedContext);
   assertEquals(capturedContext.availableToolNames?.length, 128);
-  assertEquals(capturedContext.availableToolNames?.includes("tool_search"), false);
+  assertEquals(capturedContext.availableToolNames?.includes("veryfront__tool_search"), false);
 });
 
 it("honors authored eager tool loading in the default hosted runtime", async () => {
@@ -1065,7 +1093,7 @@ it("mirrors default research artifacts through the API source when knowledge is 
               controller.enqueue({
                 type: "tool-call",
                 toolCallId: "create-report",
-                toolName: "create_file",
+                toolName: "veryfront__create_file",
                 input: { path: "report.md", content: reportContent },
               });
               controller.enqueue({
@@ -1096,7 +1124,11 @@ it("mirrors default research artifacts through the API source when knowledge is 
         authToken: "token-1",
         instructions: "Write the default research report.",
         model: "test/default-research-mirror-source",
-        allowedTools: ["create_file", "update_file", "search_knowledge"],
+        allowedTools: [
+          "veryfront__create_file",
+          "veryfront__update_file",
+          "veryfront__search_knowledge",
+        ],
         knowledge: true,
         runId: "run-1",
       },
@@ -1999,6 +2031,172 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
   }
 });
 
+Deno.test("hosted main agent with tools: false exposes no callable tools", async () => {
+  const testApiOrigin = "https://93.184.216.34";
+  const cases: Array<{
+    name: string;
+    agentConfig: Record<string, unknown>;
+    expectedToolNames: string[];
+  }> = [
+    { name: "deny-all", agentConfig: { tools: false }, expectedToolNames: [] },
+    {
+      name: "deny-all with selected skills and startup tools",
+      agentConfig: {
+        tools: false,
+        skills: ["deploy"],
+        toolLoading: "deferred",
+        bootstrapTools: ["load_skill"],
+        bootstrapSkill: "deploy",
+        knowledge: true,
+      },
+      expectedToolNames: [],
+    },
+    // Provider-native names that collide with host tools must not re-grant them.
+    {
+      name: "deny-all with colliding provider tool names",
+      agentConfig: {
+        tools: false,
+        skills: ["deploy"],
+        knowledge: true,
+        providerTools: [
+          "invoke_agent",
+          "search_knowledge",
+          "load_skill",
+          "form_input",
+          "web_fetch",
+        ],
+      },
+      expectedToolNames: [],
+    },
+    // An empty positive selector is not deny-all: it keeps runtime essentials.
+    {
+      name: "empty selector",
+      agentConfig: { tools: [] },
+      expectedToolNames: ["veryfront__invoke_agent", "veryfront__load_skill"],
+    },
+  ];
+
+  for (const testCase of cases) {
+    let capturedProviderBody: Record<string, unknown> | undefined;
+    const invocation = parseRuntimeAgentRunInvocationValue({
+      run: {
+        agentServiceId: "1-runtime-provider",
+        agentId: "agent-1",
+        conversationId: "10000000-1000-4000-8000-100000000001",
+        runId: "run_root_1",
+        messageId: "10000000-1000-4000-8000-100000000002",
+        inputAnchorMessageId: "10000000-1000-4000-8000-100000000003",
+        requestedByUserId: "10000000-1000-4000-8000-100000000004",
+        project: {
+          projectId: "10000000-1000-4000-8000-100000000005",
+          projectSlug: "demo-project",
+          runtimeTargetKind: "preview_branch",
+          runtimeTargetBranchId: "10000000-1000-4000-8000-100000000006",
+        },
+        validatedClaims: {
+          subject: "10000000-1000-4000-8000-100000000004",
+          projectId: "10000000-1000-4000-8000-100000000005",
+          projectSlug: "demo-project",
+          scopes: ["agent:run"],
+        },
+      },
+      agentSource: { type: "branch", branch: "main" },
+      agentConfig: {
+        id: "agent-1",
+        name: "Agent",
+        description: "Hosted agent",
+        instructions: "Base instructions",
+        skills: true,
+        ...testCase.agentConfig,
+      },
+    });
+    assertExists(invocation.agentConfig);
+    const prepared = await prepareHostedChatRuntimeCreationOptions({
+      request: {
+        agentId: "agent-1",
+        userId: "user-1",
+        authToken: "token-1",
+        messages: [],
+        validatedContext: { projectId: "project-1", branchId: null },
+        projectId: "project-1",
+        conversationId: undefined,
+        parentRunId: undefined,
+        upstreamParentConversationId: undefined,
+        upstreamParentRunId: undefined,
+        spawnedFromToolCallId: undefined,
+        model: "anthropic/claude-sonnet-4-6",
+        allowDelegation: undefined,
+        forwardedProps: buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation(invocation),
+        runtimeOverrides: undefined,
+        durableRootRun: undefined,
+        persistLatestUserMessageBeforeDurableRun: false,
+      },
+      agentConfig: invocation.agentConfig,
+      projectId: "project-1",
+      authToken: "token-1",
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () =>
+        Promise.resolve({
+          instructions: "Project instructions",
+          skills: [{
+            id: "deploy",
+            name: "Deploy",
+            description: "Deploy the project",
+            instructions: "Deploy the project safely.",
+            allowedTools: [],
+          }],
+        }),
+      buildInstructions: buildVeryfrontCloudRuntimeInstructions,
+    });
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: { ...prepared.creationOptions, userId: "user-1" },
+      config: { apiUrl: testApiOrigin, apiMcpUrl: `${testApiOrigin}/mcp` },
+      buildLocalTools: () =>
+        markTrustedHostToolSet({
+          form_input: localTool("Ask the user"),
+          invoke_agent: localTool("Invoke an agent"),
+          load_skill: localTool("Load skill"),
+          sleep: localTool("Sleep"),
+          web_fetch: localTool("Fetch a page"),
+        }),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+
+    try {
+      await withMockFetch(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          if (/\/ai\/(?:gateway|anthropic|v1)\//.test(new URL(request.url).pathname)) {
+            capturedProviderBody = await request.clone().json();
+          }
+          return Response.json({ content: [], stop_reason: "end_turn", usage: {} });
+        },
+        async () => {
+          const stream = await runtime.agent.stream({
+            messages: [],
+            abortSignal: new AbortController().signal,
+          });
+          for await (const _chunk of stream.toUIMessageStream()) {
+            // Consume the first provider turn.
+          }
+        },
+      );
+
+      assertExists(capturedProviderBody, testCase.name);
+      const toolNames = ((capturedProviderBody.tools ?? []) as Array<{ name: string }>)
+        .map((tool) => tool.name);
+      assertEquals(toolNames, testCase.expectedToolNames, testCase.name);
+      if (testCase.expectedToolNames.length === 0) {
+        assertEquals(JSON.stringify(capturedProviderBody).includes("<available_skills>"), false);
+      }
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
 Deno.test("createDefaultHostedChatRuntime forwards hosted project slug to integration discovery", async () => {
   using _catalog = useServedCatalogForTests();
   const previousApiBaseUrl = getEnv("VERYFRONT_API_BASE_URL");
@@ -2119,6 +2317,7 @@ Deno.test("createDefaultHostedChatRuntime keeps per-run host tools out of the gl
 Deno.test("createDefaultHostedChatRuntime awaits per-run tool setup and exposes its cleanup", async () => {
   let capturedContext: DefaultHostedChatRuntimeTaskContext | undefined;
   let cleanupCalls = 0;
+  let sourceDisposals = 0;
 
   const runtime = await createDefaultHostedChatRuntime({
     sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
@@ -2142,14 +2341,71 @@ Deno.test("createDefaultHostedChatRuntime awaits per-run tool setup and exposes 
       cleanupCalls += 1;
       return Promise.resolve();
     },
-    createRemoteToolSource: emptyRemoteSource,
+    createRemoteToolSource: (config) => ({
+      ...emptyRemoteSource(config),
+      dispose: async () => {
+        sourceDisposals++;
+      },
+    }),
     preloadLatestConversationUserText: false,
   });
 
   assertExists(capturedContext);
   assertEquals(capturedContext.availableToolNames, ["bash"]);
   await runtime.cleanup();
+  await runtime.cleanup();
   assertEquals(cleanupCalls, 1);
+  assertEquals(sourceDisposals, 1);
+});
+
+it("releases owned MCP sources when definition bootstrap fails after assembly", async () => {
+  let listings = 0;
+  let disposals = 0;
+  let hostCleanup = 0;
+  const cancelled = new Error("definition bootstrap cancelled");
+  const signal = AbortSignal.abort(cancelled);
+  const error = await assertRejects(() =>
+    createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: {
+        projectId: "project-1",
+        agentId: "agent-1",
+        authToken: "token-1",
+        instructions: "Base instructions",
+        model: "openai/gpt-5-nano",
+        allowedTools: ["veryfront__lookup_project_definitions"],
+      },
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: (config) => ({
+        id: config.id ?? "owned-platform",
+        listTools: async () => {
+          listings++;
+          return [{
+            name: "veryfront__lookup_project_definitions",
+            description: "Synthetic definition lookup",
+            parameters: { type: "object", properties: {} },
+          }];
+        },
+        executeTool: async () => undefined,
+        dispose: async () => {
+          disposals++;
+          throw new Error("secondary cleanup failure");
+        },
+      }),
+      cleanup: async () => {
+        hostCleanup++;
+      },
+      projectDefinitionBootstrapEnabled: true,
+      projectDefinitionBootstrap: { allowedProjectIds: ["project-1"], authorize: () => true },
+      projectDefinitionBootstrapSignal: signal,
+      preloadLatestConversationUserText: false,
+    })
+  );
+  assertStrictEquals(error, cancelled);
+  assertEquals(listings, 1);
+  assertEquals(disposals, 1);
+  assertEquals(hostCleanup, 1);
 });
 
 Deno.test("createDefaultHostedChatRuntime cleans up after partial per-run tool setup failure", async () => {
@@ -2299,7 +2555,7 @@ for (const denySkillLoader of [false, true]) {
   });
 }
 
-it("default hosted runtime executes a hidden trusted loader alias without exposing its schema", async () => {
+it("default hosted runtime rejects a hidden legacy loader alias", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   const toolNamesByCall: string[][] = [];
@@ -2405,10 +2661,10 @@ it("default hosted runtime executes a hidden trusted loader alias without exposi
     });
 
     assertEquals(modelCallCount, 2);
-    assertEquals(toolNamesByCall[0], ["tool_search", "veryfront__load_skill"]);
-    assertEquals(toolNamesByCall[1], ["tool_search", "veryfront__load_skill"]);
-    assertEquals(platformLoaderExecutions, 1);
-    assertEquals(JSON.stringify(toolOutputs).includes("not available"), false);
+    assertEquals(toolNamesByCall[0], ["veryfront__load_skill", "veryfront__tool_search"]);
+    assertEquals(toolNamesByCall[1], ["veryfront__load_skill", "veryfront__tool_search"]);
+    assertEquals(platformLoaderExecutions, 0);
+    assertEquals(JSON.stringify(toolOutputs).includes('"skillId":"build"'), false);
   } finally {
     clearModelProviders();
   }
@@ -2464,3 +2720,535 @@ it("hosted runtime retains authored parallel tool control with unchanged tool gr
     clearModelProviders();
   }
 });
+
+it("prepared hosted runtime converts tools for the assembly's target when the model has no cloud facts", async () => {
+  const modelId = "veryfront-cloud/google/prepared-tool-schema-target";
+  let names: string[] = [];
+  const model = scriptedModel([
+    (options) => {
+      names = (options.tools ?? []).map((tool) => tool.name);
+      return { text: "done" };
+    },
+  ], { only: "generate", provider: "google", modelId: "prepared-tool-schema-target" });
+  const toolNames = Array.from(
+    { length: 130 },
+    (_, index) => `tool_${String(index).padStart(3, "0")}`,
+  );
+  const runtimeTools = createToolsFromHostDefinitions(
+    markTrustedHostToolSet(Object.fromEntries(toolNames.map((name) => [name, {
+      description: `Tool ${name}`,
+      inputSchemaJson: { type: "object", properties: {} },
+      execute: () => ({ ok: true }),
+    }]))),
+  );
+  const runtime = createPreparedHostedRuntimeAgent({
+    options: {
+      projectId: "project",
+      instructions: "Use tools.",
+      model: modelId,
+      toolLoading: "eager",
+    },
+    taskContext: { projectId: "project", branchId: null },
+    toolAssembly: {
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      runtimeTools,
+      remoteToolSources: [],
+      localToolNames: toolNames,
+      remoteToolNames: [],
+      providerToolNames: [],
+      availableToolNames: toolNames,
+      modelVisibleToolNames: toolNames,
+      toolLoadingMode: "eager",
+      toolSchemaTarget: { model: modelId, wireSurface: "openai" },
+      compatibleRemoteToolNames: [],
+      systemInstructions: "Use tools.",
+    },
+    modelId,
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+  }, { resolveModelRuntime: (id) => id === modelId ? model : undefined });
+
+  await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+    await runtime.generate({ input: "Hello" });
+  });
+
+  assertEquals(names.length, 128);
+});
+
+it("preselects eager hosted tools under the strictest limit when only a stale catalog answered", async () => {
+  let now = 1_000_000;
+  __setVeryfrontCloudCatalogClockForTests(() => now);
+  __setVeryfrontCloudCatalogForScopeForTests(
+    { apiBaseUrl: "https://api.example.com", apiToken: "token-stale-catalog" },
+    {
+      models: [{
+        id: "stale-model",
+        modelId: "google/stale-model",
+        provider: "google",
+        surface: "google",
+        operations: ["chat-completions"],
+        aliases: [],
+        capabilities: {},
+      }],
+    },
+  );
+  now += VERYFRONT_CLOUD_CATALOG_TTL_MS + 1;
+  let capturedContext: DefaultHostedChatRuntimeTaskContext | undefined;
+  try {
+    await withMockFetch(
+      () => Promise.resolve(Response.json({ error: "unavailable" }, { status: 503 })),
+      async () => {
+        await createDefaultHostedChatRuntime({
+          sourceIntegrationPolicy: denyAllSourceIntegrationPolicy,
+          options: {
+            projectId: "project-1",
+            authToken: "token-stale-catalog",
+            instructions: "Use only authorized tools.",
+            model: "google/stale-model",
+            deniedTools: ["veryfront__tool_search"],
+          },
+          config: {
+            apiUrl: "https://api.example.com",
+            apiMcpUrl: "https://api.example.com/mcp",
+          },
+          buildLocalTools: (taskContext) => {
+            capturedContext = taskContext;
+            return Object.fromEntries(
+              Array.from({ length: 129 }, (_, index) => [
+                `local_tool_${String(index).padStart(3, "0")}`,
+                localTool(`Local tool ${index}`),
+              ]),
+            );
+          },
+          createRemoteToolSource: emptyRemoteSource,
+          preloadLatestConversationUserText: false,
+        });
+      },
+    );
+  } finally {
+    __resetVeryfrontCloudCatalogForTests();
+  }
+
+  assertExists(capturedContext);
+  assertEquals(capturedContext.availableToolNames?.length, 128);
+});
+
+it("hosted form continuation does not repeat the startup skill load", async () => {
+  clearModelProviders();
+  let modelCallCount = 0;
+  let loaderReads = 0;
+  registerModelProvider("test", () => ({
+    provider: "test",
+    modelId: "test/form-continuation",
+    doGenerate: () => Promise.reject(new Error("unused")),
+    doStream() {
+      modelCallCount += 1;
+      return Promise.resolve({ stream: createTextStream() });
+    },
+  }));
+  try {
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: {
+        projectId: "project",
+        authToken: "token",
+        instructions: "Continue after the form.",
+        model: "test/form-continuation",
+        bootstrapSkill: "plan",
+        availableSkillIds: ["plan"],
+        submittedFormInputResult: { values: { topic: "FAQ" }, inputRequestId: "input-1" },
+      },
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({
+        load_skill: markTrustedHostToolProvenance(createRuntimeLoadSkillTool({
+          context: { authToken: "fixture-token", availableSkillIds: ["plan"] },
+          skillsDir: "/skills",
+          builtinSkillIds: ["plan"],
+          projectSkillLoader: {
+            loadProjectSkill: async () => null,
+            listProjectSkillReferences: async () => [],
+            loadProjectSkillReference: async () => null,
+          },
+          builtinStore: {
+            readSkill: async () => {
+              loaderReads += 1;
+              return "# Plan guidance";
+            },
+            listReferences: async () => [],
+            readReferenceFile: async () => null,
+          },
+        })),
+      }),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+
+    await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+      const result = await runtime.agent.stream({
+        messages: [],
+        abortSignal: new AbortController().signal,
+      });
+      for await (const _chunk of result.toUIMessageStream()) {
+        // Consume the continuation turn.
+      }
+    });
+
+    assertEquals(modelCallCount, 1);
+    assertEquals(loaderReads, 0);
+    await runtime.cleanup();
+  } finally {
+    clearModelProviders();
+  }
+});
+
+it("hosted runtime config keeps authored bootstrap tools for the runtime capping pass", () => {
+  const runtime = createPreparedHostedRuntimeAgent({
+    options: {
+      projectId: "project",
+      instructions: "Use the assembled hosted catalog.",
+      model: "openai/gpt-4.1",
+      toolLoading: "eager",
+      bootstrapTools: ["sleep"],
+    },
+    taskContext: { projectId: "project", branchId: null },
+    toolAssembly: {
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      runtimeTools: {},
+      remoteToolSources: [],
+      localToolNames: ["sleep"],
+      remoteToolNames: [],
+      providerToolNames: [],
+      availableToolNames: ["sleep"],
+      modelVisibleToolNames: ["sleep"],
+      toolLoadingMode: "eager",
+      compatibleRemoteToolNames: [],
+      systemInstructions: "Use the assembled hosted catalog.",
+    },
+    modelId: "openai/gpt-4.1",
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+  }, {});
+  assertEquals(
+    (runtime.config as { __vfRetainedBootstrapToolNames?: readonly string[] })
+      .__vfRetainedBootstrapToolNames,
+    ["sleep"],
+  );
+});
+
+for (
+  const admission of [
+    "canonical",
+    "raw-identifiers",
+    "mismatched-project",
+    "mismatched-run",
+  ] as const
+) {
+  it(`authored hosted tool receives only matching private canonical run authorization: ${admission}`, async () => {
+    clearModelProviders();
+    const model = scriptedModel([
+      { toolCalls: [{ id: "inspect-call", name: "inspect", input: {} }] },
+      { text: "done" },
+    ], { provider: "test", modelId: "test/canonical-tool-context" });
+    registerModelProvider("test", () => model);
+    let observed: ToolExecutionContext | undefined;
+    const options = {
+      projectId: "project-1",
+      runId: "run-1",
+      agentId: "auth-leaf",
+      authToken: "fixture-token",
+      instructions: "Inspect context.",
+      model: "test/canonical-tool-context",
+      allowedTools: ["inspect"],
+    };
+    if (admission !== "raw-identifiers") {
+      registerHostedToolRunAuthorization(options, {
+        projectId: admission === "mismatched-project" ? "other-project" : options.projectId,
+        runId: admission === "mismatched-run" ? "other-run" : options.runId,
+      });
+    }
+    try {
+      const runtime = await createDefaultHostedChatRuntime({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        options,
+        config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+        buildLocalTools: () => ({
+          inspect: {
+            description: "Inspect authored tool context",
+            inputSchema: defineSchema((v) => v.object({}))(),
+            execute: (_input: unknown, context?: ToolExecutionContext) => {
+              observed = context;
+              return { ok: true };
+            },
+          },
+        }),
+        createRemoteToolSource: emptyRemoteSource,
+        preloadLatestConversationUserText: false,
+      });
+      try {
+        await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+          const result = await runtime.agent.stream({
+            messages: [],
+            abortSignal: new AbortController().signal,
+          });
+          for await (const _chunk of result.toUIMessageStream()) { /* consume authored callback */ }
+        });
+        assertExists(observed);
+        assertEquals(observed.projectId, "project-1");
+        assertEquals(observed.runId, "run-1");
+        assertEquals(observed.runIdBindsToolAuthorization, admission === "canonical");
+        for (const secret of ["authToken", "apiToken", "runTerminalToken", "runEventToken"]) {
+          assertEquals(secret in observed, false);
+        }
+      } finally {
+        await runtime.cleanup();
+      }
+    } finally {
+      clearModelProviders();
+    }
+  });
+}
+
+it("opens the approval channel for an account chat run with no current project", async () => {
+  for (const bound of [true, false]) {
+    // An account chat names no project; its run binds tools with none once its run project verified.
+    const options = {
+      projectId: null,
+      runId: "run-1",
+      agentId: "veryfront",
+      authToken: "fixture-token",
+      instructions: "Administer the account.",
+      model: "test/account-chat",
+    };
+    if (bound) {
+      registerHostedToolRunAuthorization(options, {
+        projectId: undefined,
+        runId: options.runId,
+        approvalRunId: "canonical-run-1",
+      });
+    }
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options,
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      assertEquals(getHostedToolApprovalCapability(options, options.runId) !== undefined, bound);
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
+it("keeps a runtime observation writer live for an account chat with no current project", async () => {
+  const runProjectId = "10000000-1000-4000-8000-100000000001";
+  // An account chat's options say null and its task context says "": both mean no project.
+  for (const projectId of [null, runProjectId]) {
+    const capability = createRuntimeObservationWriterCapability({
+      scope: {
+        runId: "run-1",
+        canonicalRunId: "20000000-2000-4000-8000-200000000001",
+        projectId: runProjectId,
+      },
+    });
+    const sink: AgentRunEventSink = () => {};
+    bindRuntimeObservationWriterCapability(sink, capability);
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: {
+        projectId,
+        runId: "run-1",
+        agentId: "veryfront",
+        authToken: "fixture-token",
+        instructions: "Administer the account.",
+        model: "test/account-chat",
+        runtimeObservationWriterCapability: capability,
+      },
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      getRuntimeObservationWriterBinding(sink)!.assertActive();
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
+it("forwards the caller's alias through hosted runtime scoping, so a gated tool asks under it", async () => {
+  const gated = tool({
+    id: "transfer",
+    description: "Move money",
+    approval: { approvers: [role("admin")] },
+    inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+    execute: () => ({ ok: true }),
+  });
+  const scoped = scopeHostedRuntimeTools({
+    tools: { transfer: gated as unknown as Tool },
+    taskContext: { authToken: "token", projectId: "project", branchId: null, model: "test/model" },
+    cloudContext: {
+      apiBaseUrl: "https://api.example.com",
+      apiToken: "token",
+      serviceLayer: "cloud",
+    },
+  });
+  const asked: string[] = [];
+  await Reflect.apply(scoped.transfer!.execute!, { id: "payments_transfer" }, [{ amount: 1 }, {
+    requestToolApproval: (request: { toolName: string }) => {
+      asked.push(request.toolName);
+      return Promise.resolve({ approved: true, outcome: "approved" });
+    },
+  }]);
+  assertEquals(asked, ["payments_transfer"]);
+});
+
+it("derives native Anthropic budget and adaptive controls for hosted chat dispatch", async () => {
+  using _catalog = useServedCatalogForTests();
+  for (
+    const [modelId, expected] of [
+      ["anthropic/claude-haiku-4-5-20251001", {
+        anthropic: { temperature: 1, thinking: { type: "enabled", budget_tokens: 1024 } },
+      }],
+      ["anthropic/claude-opus-4-8", {
+        anthropic: {
+          thinking: { type: "adaptive", display: "summarized" },
+          output_config: { effort: "high" },
+        },
+      }],
+    ] as const
+  ) {
+    clearModelProviders();
+    let captured: unknown;
+    registerModelProvider("anthropic", () => ({
+      provider: "anthropic",
+      modelId,
+      doGenerate: () => Promise.reject(new Error("unused")),
+      doStream(options) {
+        if (options && typeof options === "object" && "providerOptions" in options) {
+          captured = options.providerOptions;
+        }
+        return Promise.resolve({ stream: createTextStream() });
+      },
+    }));
+    try {
+      const runtime = await createDefaultHostedChatRuntime({
+        sourceIntegrationPolicy: denyAllSourceIntegrationPolicy,
+        options: {
+          projectId: "project-test",
+          authToken: "test-token",
+          instructions: "Synthetic",
+          model: modelId,
+          allowedTools: [],
+        },
+        config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+        buildLocalTools: () => ({}),
+        createRemoteToolSource: emptyRemoteSource,
+        preloadLatestConversationUserText: false,
+      });
+      await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+        const result = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        for await (const _chunk of result.toUIMessageStream()) { /* Drain provider dispatch. */ }
+      });
+      assertEquals(captured, expected);
+    } finally {
+      clearModelProviders();
+    }
+  }
+});
+
+for (const traced of [false, true]) {
+  Deno.test(`fully scoped hosted load_skill advertises properties and refreshes authority every step (traced: ${traced})`, async () => {
+    // Mirrors default-chat-runtime: platform aliases, tool assembly (traced in
+    // production), then scopeHostedRuntimeTools. Wrappers may copy the advertised
+    // schema as data, so each per-step catalog build must still refresh
+    // load_skill's private reference authorization.
+    const builtinSkillIds = ["writer"];
+    let bodyReads = 0;
+    const loadSkill = createRuntimeLoadSkillTool({
+      context: { projectId: "project-1", authToken: "token", branchId: "branch-1" },
+      skillsDir: "/skills",
+      projectSkillLoader: {
+        listProjectSkillReferences: () => Promise.resolve([]),
+        loadProjectSkill: () => Promise.resolve(null),
+        loadProjectSkillReference: () => Promise.resolve(null),
+      },
+      builtinSkillIds,
+      builtinStore: {
+        readSkill: () => {
+          bodyReads += 1;
+          return Promise.resolve("# Writer");
+        },
+        readReferenceFile: () => Promise.resolve("secret"),
+        listReferences: () => Promise.resolve(["references/secret.md"]),
+      },
+    });
+    const taskContext = {
+      authToken: "token",
+      projectId: "project-1",
+      branchId: null,
+      model: "test/model",
+    };
+    const toolAssembly = await prepareHostedChatRuntimeToolAssembly({
+      sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+      taskContext: { ...taskContext, availableSkillIds: ["writer"] },
+      instructions: "Base instructions",
+      localTools: canonicalPlatformHostTools(
+        withPlatformHostToolAliases(markTrustedHostToolSet({ load_skill: loadSkill })),
+      ),
+      apiUrl: "https://api.example.com",
+      apiMcpUrl: "https://api.example.com/mcp",
+      allowedToolNames: ["veryfront__load_skill"],
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+      ...(traced ? { traceLocalTools: { trace: (_name, operation) => operation() } } : {}),
+    });
+    const scoped = scopeHostedRuntimeTools({
+      tools: toolAssembly.runtimeTools,
+      taskContext,
+      cloudContext: {
+        apiBaseUrl: "https://api.example.com",
+        apiToken: "token",
+        serviceLayer: "cloud",
+      },
+    });
+    const loader = scoped.veryfront__load_skill;
+    assertExists(loader);
+    const modelStep = async () => {
+      const definitions = await getAvailableTools(scoped, {
+        includeSkillTools: true,
+        includeIntegrationTools: false,
+        strictConfiguredToolsOnly: true,
+      });
+      const definition = definitions.find((entry) => entry.name === "veryfront__load_skill");
+      assertExists(definition);
+      const parameters = definition.parameters as Record<string, unknown>;
+      assertEquals(parameters.type, "object");
+      assertEquals(typeof parameters.properties, "object");
+      assertEquals(Object.hasOwn(parameters, "anyOf"), false);
+    };
+    const context = { toolCallId: "call-1" };
+
+    await modelStep();
+    await loader.execute({ skillId: "writer" }, context);
+    assertEquals(bodyReads, 1);
+    // Inventory ABA between model steps must invalidate cached reference authorization.
+    builtinSkillIds[0] = "other";
+    await modelStep();
+    builtinSkillIds[0] = "writer";
+    await modelStep();
+    assertEquals(
+      await loader.execute({ skillId: "writer", file: "references/secret.md" }, context),
+      {
+        skillId: "writer",
+        file: "references/secret.md",
+        content: "secret",
+      },
+    );
+    assertEquals(bodyReads, 2);
+  });
+}

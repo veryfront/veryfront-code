@@ -5,6 +5,7 @@ import { getConfig } from "#veryfront/config";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import {
   createError,
+  createErrorResponse,
   createErrorResponseFromDefinition,
   PROJECT_EXECUTION_UNAVAILABLE,
   toError,
@@ -16,6 +17,7 @@ import { type APIContext } from "./context-builder.ts";
 import { ApiRouteMatcher, type RouteMatch } from "./api-route-matcher.ts";
 import type { APIRoute } from "./module-loader/types.ts";
 import { loadHandlerModule, prepareHandlerModule } from "./module-loader/loader.ts";
+import { ProjectBuildLimitError } from "./module-loader/source-analysis-pool.ts";
 import {
   resolveStaticRouteMethods as resolveStaticRouteMethodsFromSource,
   resolveStaticRouteOptionsCapability,
@@ -33,6 +35,7 @@ import {
 } from "./route-executor.ts";
 import { normalizeRouteMethod, resolveExecutableRouteMethods } from "./route-methods.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
 import {
@@ -90,7 +93,7 @@ export function sanitizeLoadErrorForResponse(message: string, projectDir?: strin
   let text = (message.split("\n")[0] ?? "").trim();
 
   if (projectDir) {
-    const root = projectDir.replace(/\/+$/, "");
+    const root = projectDir.replace(/(?<!\/)\/+$/, "");
     text = text.replaceAll(`file://${root}/`, "").replaceAll(`${root}/`, "");
   }
 
@@ -165,6 +168,30 @@ export type APIHandler = (ctx: APIContext) => Promise<Response> | Response;
 interface LoadAttempt {
   route: LoadedRoute | null;
   errorMessage: string | null;
+  /** The project's build limits refused or stopped the build. */
+  limitError?: ProjectBuildLimitError;
+}
+
+/**
+ * The project identity the worker pool counts this request against. A hosted
+ * runtime serves many projects from one base directory, so the directory
+ * cannot tell them apart; the host-resolved project id can. It matches the
+ * key page data and render workers use, so a project has one budget. A slug
+ * is namespaced so it can never equal another project's id.
+ */
+function workerProjectKey(ctx: HandlerContext | undefined): string | undefined {
+  if (ctx?.projectId) return ctx.projectId;
+  return ctx?.projectSlug ? `slug:${ctx.projectSlug}` : undefined;
+}
+
+/** Construction options for {@link APIRouteHandler}. */
+export interface APIRouteHandlerOptions {
+  /**
+   * Host-owned worker scope shared by every handler created for one project
+   * context. The handler neither rotates nor evicts a shared scope; its
+   * workers retire on the pool's own limits (idle timeout, memory, capacity).
+   */
+  sharedWorkerScope?: string;
 }
 
 type LoadedRoute =
@@ -174,9 +201,21 @@ type LoadedRoute =
 export class APIRouteHandler {
   private router = new ApiRouteMatcher();
   private routeCache = new LRUCache<string, LoadedRoute>({ maxEntries: HANDLER_CACHE_MAX_ENTRIES });
+  /** One load per route at a time: concurrent requests share the build. */
+  private inflightLoads = new Map<string, Promise<LoadAttempt>>();
+  /** Bumped by clearCache, so a load started before it cannot repopulate the cache. */
+  private cacheGeneration = 0;
   private readonly applicationAuth = createApplicationAuthRequestHandler();
   private readonly httpAuth = new AuthHandler();
-  private executionScopeId = crypto.randomUUID();
+  /**
+   * Worker scope of this handler's isolated routes. By default each handler
+   * owns a fresh scope and retires its workers when it is cleared or
+   * destroyed. A caller that serves a project through more than one handler
+   * supplies the project's shared scope instead, so every handler of the
+   * project reuses its warm worker.
+   */
+  private executionScopeId: string;
+  private readonly ownsExecutionScope: boolean;
   private activeRequests = 0;
   private destroyRequested = false;
   private destroyed = false;
@@ -195,7 +234,10 @@ export class APIRouteHandler {
     private projectDir: string,
     adapter?: RuntimeAdapter,
     config?: Awaited<ReturnType<typeof getConfig>>,
+    options: APIRouteHandlerOptions = {},
   ) {
+    this.ownsExecutionScope = options.sharedWorkerScope === undefined;
+    this.executionScopeId = options.sharedWorkerScope ?? crypto.randomUUID();
     this.adapter = adapter ?? null;
     this.adapterPromise = adapter ? Promise.resolve(adapter) : null;
     this.config = config ?? null;
@@ -337,6 +379,19 @@ export class APIRouteHandler {
     const { pathname } = new URL(request.url);
     this.activeRequests++;
 
+    // The request stays active while a response body it returned streams.
+    return withResponseBodyScope(
+      () => this.handleRequest(request, pathname, ctx, options),
+      () => this.completeRequest(),
+    );
+  }
+
+  private handleRequest(
+    request: Request,
+    pathname: string,
+    ctx: HandlerContext | undefined,
+    options: APIRouteHandleOptions,
+  ): Promise<Response | null> {
     return withSpan(
       "api.handle",
       async () => {
@@ -469,7 +524,21 @@ export class APIRouteHandler {
           }) ?? unservable;
         }
 
-        const { route, errorMessage } = await this.loadRoute(match, useHostRealm);
+        const { route, errorMessage, limitError } = await this.loadRoute(match, useHostRealm);
+        if (limitError) {
+          logger.warn("API route build refused by its project's build limits", {
+            pathname,
+            reason: limitError.message,
+          });
+          const overloaded = createErrorResponse(limitError);
+          overloaded.headers.set("cache-control", "no-store");
+          overloaded.headers.set("retry-after", "5");
+          return await applyCORSHeaders({
+            request,
+            response: overloaded,
+            config: this.corsConfig ?? undefined,
+          }) ?? overloaded;
+        }
         if (!route) {
           const msg = errorMessage ?? "Handler not found";
 
@@ -516,6 +585,7 @@ export class APIRouteHandler {
                 match.route.page,
                 route.module,
                 requestedMethod,
+                workerProjectKey(ctx),
               )
               : resolveExecutableRouteMethods(route.handler, requestedMethod, {
                 includeFrameworkOptions: false,
@@ -533,34 +603,31 @@ export class APIRouteHandler {
           denyHeaders: ctx?.applicationIdentityHeaderNames,
         });
         const applicationIdentity = ctx?.applicationIdentity ?? null;
-        const response = route.kind === "isolated"
-          ? isAppRoute
-            ? await executePreparedAppRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-            })
-            : await executePreparedPagesRoute(applicationRequest, match, pathname, {
-              executionScopeId: this.executionScopeId,
-              module: route.module,
-              modulePath: match.route.page,
-              projectDir: this.projectDir,
-              isLocalProject,
-              applicationIdentity,
-            })
-          : isAppRoute
-          ? await executeAppRoute(
+        let response: Response;
+        if (route.kind === "isolated") {
+          const preparedOptions = {
+            executionScopeId: this.executionScopeId,
+            module: route.module,
+            modulePath: match.route.page,
+            projectDir: this.projectDir,
+            isLocalProject,
+            applicationIdentity,
+            projectKey: workerProjectKey(ctx),
+          };
+          response = isAppRoute
+            ? await executePreparedAppRoute(applicationRequest, match, pathname, preparedOptions)
+            : await executePreparedPagesRoute(applicationRequest, match, pathname, preparedOptions);
+        } else if (isAppRoute) {
+          response = await executeAppRoute(
             route.handler,
             applicationRequest,
             match,
             pathname,
             adapter,
             { ...isolationOptions, applicationIdentity },
-          )
-          : await executePagesRoute(
+          );
+        } else {
+          response = await executePagesRoute(
             route.handler,
             applicationRequest,
             match,
@@ -569,6 +636,7 @@ export class APIRouteHandler {
             this.projectDir,
             { ...isolationOptions, applicationIdentity },
           );
+        }
 
         const corsResponse = method === "OPTIONS" &&
             executableOptionsMethods &&
@@ -588,12 +656,29 @@ export class APIRouteHandler {
         return corsResponse ?? response;
       },
       { "http.method": request.method, "http.path": pathname },
-    ).finally(() => this.completeRequest());
+    );
   }
 
   private loadRoute(match: RouteMatch, useHostRealm: boolean): Promise<LoadAttempt> {
+    const cacheKey = `${useHostRealm ? "host" : "isolated"}:${match.route.page}`;
+    const inflight = this.inflightLoads.get(cacheKey);
+    if (inflight) return inflight;
+
+    const attempt = this.loadRouteOnce(match, useHostRealm, cacheKey, this.cacheGeneration)
+      .finally(() => {
+        if (this.inflightLoads.get(cacheKey) === attempt) this.inflightLoads.delete(cacheKey);
+      });
+    this.inflightLoads.set(cacheKey, attempt);
+    return attempt;
+  }
+
+  private loadRouteOnce(
+    match: RouteMatch,
+    useHostRealm: boolean,
+    cacheKey: string,
+    generation: number,
+  ): Promise<LoadAttempt> {
     const modulePath = match.route.page;
-    const cacheKey = `${useHostRealm ? "host" : "isolated"}:${modulePath}`;
 
     return withSpan(
       "api.loadRoute",
@@ -614,7 +699,7 @@ export class APIRouteHandler {
               config: this.config ?? undefined,
             });
             const prepared: LoadedRoute = Object.freeze({ kind: "isolated", module });
-            this.routeCache.set(cacheKey, prepared);
+            if (generation === this.cacheGeneration) this.routeCache.set(cacheKey, prepared);
             return { route: prepared, errorMessage: null };
           }
 
@@ -632,11 +717,16 @@ export class APIRouteHandler {
           const usable = handler && Object.keys(handler).length > 0
             ? Object.freeze({ kind: "host", handler }) satisfies LoadedRoute
             : null;
-          if (usable) this.routeCache.set(cacheKey, usable);
+          if (usable && generation === this.cacheGeneration) {
+            this.routeCache.set(cacheKey, usable);
+          }
 
           return { route: usable, errorMessage: null };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
+          if (error instanceof ProjectBuildLimitError) {
+            return { route: null, errorMessage: msg, limitError: error };
+          }
           logger.error(`[API] Failed to load handler for ${modulePath}: ${msg}`);
           return { route: null, errorMessage: msg };
         }
@@ -649,12 +739,14 @@ export class APIRouteHandler {
     modulePath: string,
     module: PreparedWorkerModule,
     requestedMethod: string | undefined,
+    projectKey: string | undefined,
   ): Promise<readonly string[]> {
     return await getDeps().resolvePreparedRouteMethods(requestedMethod, {
       executionScopeId: this.executionScopeId,
       module,
       modulePath,
       projectDir: this.projectDir,
+      projectKey,
     }, { includeFrameworkOptions: false });
   }
 
@@ -756,9 +848,16 @@ export class APIRouteHandler {
   }
 
   clearCache(): void {
-    const previousScopeId = this.executionScopeId;
-    this.executionScopeId = crypto.randomUUID();
-    evictWorkerScopeIfPresent(previousScopeId);
+    // A shared scope outlives this handler: prepared route modules are
+    // content-addressed in the worker, so changed source never reuses a stale
+    // module, and other handlers of the project may be using the worker now.
+    if (this.ownsExecutionScope) {
+      const previousScopeId = this.executionScopeId;
+      this.executionScopeId = crypto.randomUUID();
+      evictWorkerScopeIfPresent(previousScopeId);
+    }
+    this.cacheGeneration++;
+    this.inflightLoads.clear();
     this.routeCache.clear();
     this.router.clearCache();
   }
@@ -783,7 +882,7 @@ export class APIRouteHandler {
     if (this.destroyed) return;
 
     this.destroyed = true;
-    evictWorkerScopeIfPresent(this.executionScopeId);
+    if (this.ownsExecutionScope) evictWorkerScopeIfPresent(this.executionScopeId);
     this.routeCache.destroy();
     this.router.destroy();
   }

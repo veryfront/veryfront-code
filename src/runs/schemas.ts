@@ -117,52 +117,107 @@ export const getScheduleRunCreateResponseSchema = defineSchema((v) =>
   })
 );
 
-export const getScheduleReferenceListSchema = defineSchema((v) =>
+const getScheduleReferenceSchema = defineSchema((v) =>
   v.object({
-    schedules: v.array(
-      v.object({
-        id: v.string(),
-        name: v.string(),
-        status: v.enum(["active", "paused", "deleting"] as const),
-        target: v.object({
-          kind: v.enum(["task", "workflow", "agent"] as const),
-          id: v.string(),
-          conversation_mode: v.enum(["create_new", "existing", "none"] as const).optional(),
-          conversation_id: v.string().nullable().optional(),
-        }).superRefine(({ kind, conversation_mode, conversation_id }, context) => {
-          if (
-            kind !== "agent" &&
-            (conversation_mode !== undefined || conversation_id !== undefined)
-          ) {
-            context.addIssue({
-              code: "custom",
-              message: "Schedule target conversation fields are valid only for agent targets.",
-            });
-          }
-          if (kind === "agent") {
-            const detail = agentConversationDiagnostic(
-              "Schedule target",
-              conversation_mode,
-              conversation_id,
-            );
-            if (detail !== null) {
-              context.addIssue({ code: "custom", message: detail });
-            }
-          }
-        }).transform(({ kind, id, conversation_mode, conversation_id }) => {
-          if (kind !== "agent") return { kind, id };
-          return {
-            kind,
-            id,
-            ...(conversation_mode === undefined ? {} : { conversationMode: conversation_mode }),
-            ...(conversation_id === undefined ? {} : { conversationId: conversation_id }),
-          };
-        }),
-        definition_source: v.enum(["manual", "source"] as const),
-        source_trigger_id: v.string().nullable(),
-        timeout_seconds: v.number().int().positive(),
-      }),
-    ),
+    id: v.string(),
+    name: v.string(),
+    status: v.enum(["active", "paused", "deleting"] as const),
+    target: v.object({
+      kind: v.enum(["task", "workflow", "agent"] as const),
+      id: v.string(),
+      conversation_mode: v.enum(["create_new", "existing", "none"] as const).optional(),
+      conversation_id: v.string().nullable().optional(),
+    }).superRefine(({ kind, conversation_mode, conversation_id }, context) => {
+      if (
+        kind !== "agent" &&
+        (conversation_mode !== undefined || conversation_id !== undefined)
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "Schedule target conversation fields are valid only for agent targets.",
+        });
+      }
+      if (kind === "agent") {
+        const detail = agentConversationDiagnostic(
+          "Schedule target",
+          conversation_mode,
+          conversation_id,
+        );
+        if (detail !== null) {
+          context.addIssue({ code: "custom", message: detail });
+        }
+      }
+    }).transform(({ kind, id, conversation_mode, conversation_id }) => {
+      if (kind !== "agent") return { kind, id };
+      return {
+        kind,
+        id,
+        ...(conversation_mode === undefined ? {} : { conversationMode: conversation_mode }),
+        ...(conversation_id === undefined ? {} : { conversationId: conversation_id }),
+      };
+    }),
+    definition_source: v.enum(["manual", "source"] as const),
+    source_trigger_id: v.string().nullable(),
+    timeout_seconds: v.number().int().positive(),
+  })
+);
+
+/** Schedule list response, read from the canonical `data` list key. */
+export const getScheduleReferenceListSchema = defineSchema((v) =>
+  v.object({ data: v.array(getScheduleReferenceSchema()) })
+);
+
+/** Create-schedule response: the schedule an activation created or kept. */
+export const getScheduleReferenceResponseSchema = defineSchema((v) =>
+  v.object({ schedule: getScheduleReferenceSchema() })
+);
+
+/**
+ * One schedule declared in a project's pushed source, with the fields the
+ * create-schedule endpoint needs to activate it.
+ */
+const getSourceScheduleSchema = defineSchema((v) =>
+  v.object({
+    name: v.string(),
+    target: v.object({
+      kind: v.enum(["task", "workflow", "agent"] as const),
+      id: v.string(),
+      conversation_mode: v.enum(["create_new", "existing", "none"] as const).optional(),
+      conversation_id: v.string().nullable().optional(),
+    }),
+    schedule: v.string(),
+    timezone: v.string(),
+    runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
+    runtime_target_environment_id: v.string().nullable(),
+    runtime_target_branch_id: v.string().nullable(),
+    config: v.record(v.string(), v.unknown()),
+    timeout_seconds: v.number().int().positive(),
+    backoff_limit: v.number().int().nonnegative(),
+    concurrency_policy: v.string(),
+    max_runs: v.number().int().positive().nullable().optional(),
+    source_trigger_id: v.string().min(1),
+    source_path: v.string().min(1),
+    source_hash: v.string().min(1),
+  })
+);
+
+/** One source discovery problem the API reports beside the declared schedules. */
+const getSourceDiagnosticSchema = defineSchema((v) =>
+  v.object({
+    source_kind: v.string(),
+    source_path: v.string(),
+    message: v.string(),
+  })
+);
+
+/**
+ * Source-schedule list response, read from the canonical `data` list key, with
+ * the discovery diagnostics for definitions that failed to load.
+ */
+export const getSourceScheduleListSchema = defineSchema((v) =>
+  v.object({
+    data: v.array(getSourceScheduleSchema()),
+    diagnostics: v.array(getSourceDiagnosticSchema()).default([]),
   })
 );
 
@@ -220,6 +275,12 @@ export const ScheduleRunCreateResponseSchema = lazySchema(getScheduleRunCreateRe
  * Each source-schedule `timeout_seconds` value is a positive integer.
  */
 export const ScheduleReferenceListSchema = lazySchema(getScheduleReferenceListSchema);
+/** Zod schema for the schedule a source-schedule activation returns. */
+export const ScheduleReferenceResponseSchema = lazySchema(getScheduleReferenceResponseSchema);
+/** Zod schema for the schedules declared in a project's pushed source. */
+export const SourceScheduleListSchema = lazySchema(getSourceScheduleListSchema);
+/** One schedule declared in a project's pushed source. */
+export type SourceSchedule = InferSchema<ReturnType<typeof getSourceScheduleSchema>>;
 /** Zod schema for a cancel-run response. */
 export const CancelRunResponseSchema = lazySchema(getCancelRunResponseSchema);
 /** Zod schema for a run event whose `event_id` is a non-negative integer. */
@@ -246,7 +307,7 @@ export type Run = InferSchema<ReturnType<typeof getRunSchema>>;
 /**
  * An accepted run with either a full Run or a compact receipt containing only run_id and status.
  * Use run_id and status in either variant. Narrow with `"output" in response.run` before
- * reading full-run fields, or read the resource with `runs.get(response.run.run_id)`.
+ * reading full-run fields, or read the grouped resource with `runs.getRun(response.run.run_id)`.
  */
 export type CreateRunResponse = InferSchema<ReturnType<typeof getCreateRunResponseSchema>>;
 /** Response returned when a schedule-triggered run is accepted. */

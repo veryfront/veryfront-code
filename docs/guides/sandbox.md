@@ -1,7 +1,7 @@
 ---
 title: "Sandbox"
 description: "Run commands and manage files in isolated workspaces."
-order: 36
+order: 480
 ---
 
 A sandbox is an isolated workspace for commands and files. Private always-on sandboxes retain workspace files across runtime restarts. Use it for code generation, repo inspection, file transformation, or script execution that you do not want to run in your trusted runtime.
@@ -12,7 +12,7 @@ The sandbox client talks to an authenticated sandbox API. You need either Veryfr
 
 - A reachable `/sandboxes` API and credentials for that API.
 - Outside a scoped Veryfront Cloud request, set both `VERYFRONT_API_URL` and
-  `VERYFRONT_API_TOKEN`, or pass `apiUrl` and `authToken` explicitly.
+  `VERYFRONT_API_KEY`, or pass `apiUrl` and `authToken` explicitly.
 - A reachable network from the process that calls `Sandbox.create()`.
 
 ## Create a sandbox
@@ -23,7 +23,7 @@ set both the API URL and credentials. The client has no default API URL:
 
 ```bash
 export VERYFRONT_API_URL="<API_URL>"
-export VERYFRONT_API_TOKEN="<TOKEN>"
+export VERYFRONT_API_KEY="<API_KEY>"
 ```
 
 Inside a scoped Veryfront Cloud request, the client uses the request’s API URL
@@ -219,6 +219,11 @@ console.log(Object.keys(environment.env));
 await sandbox.updateLifetime({ ttlMode: "duration", ttlHours: 4 });
 await sandbox.close();
 ```
+
+`checkHealth()` and `checkReadiness()` report a runtime that is not ready as a
+result rather than an error: `ok` is `false` whether the API answers the typed
+probe body with 200 or with 503. A 503 that carries anything else, and every
+other error status, is still thrown.
 
 `checkHealth()` and `checkReadiness()` do not record activity. `heartbeat()`
 records activity but does not extend fixed expiry. `getEnvironment()` returns

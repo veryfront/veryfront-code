@@ -24,7 +24,10 @@ import {
   getPrivateRunEventAppendRequestByteLength,
   MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES,
 } from "../conversation/run-event-limits.ts";
-import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
+import {
+  DurableRunEventPersistenceError,
+  isPrivateConversationRunEvent,
+} from "../conversation/private-run-event.ts";
 import {
   type AgentRunEvent,
   type AgentRunEventSink,
@@ -33,9 +36,14 @@ import {
   createTimedAgentRunEventSink,
 } from "../../runtime/model-call-context.ts";
 import { agentLogger } from "#veryfront/utils";
+import { aliasRunIdentity } from "#veryfront/runtime/run-identity.ts";
+import {
+  bindToolResultMirrorBarrier,
+  waitForQueuedToolResults,
+} from "#veryfront/runtime/tool-result-mirror-barrier.ts";
 import {
   type AgentRunModelCallCaptureReceipt,
-  getModelCallCaptureReceiptSchema,
+  readModelCallCaptureReceipt,
 } from "#veryfront/runtime/model-call-capture-receipt.ts";
 
 const numberIsFinite = Number.isFinite;
@@ -67,12 +75,12 @@ export { DurableRunEventPersistenceError } from "../conversation/private-run-eve
 
 function assertEnabled(snapshot: ConversationRunMirrorSnapshot): void {
   if (!snapshot.disabled) return;
-  // veryfront-issue-inbox#872: `run_terminal` means the API already declared the
-  // run finished server-side (a project delete cancels its in-flight runs first,
-  // see veryfront-issue-inbox#743). Nothing the runtime can still write is lost,
-  // and every other consumer of the reason treats it as a clean stop
-  // (run-chunk-mirror.ts, hosted-chat-finalization.ts). The dispatch is still
-  // refused, but as the runtime's abort shape rather than a persistence failure.
+  // `run_terminal` means the API already declared the run finished server-side
+  // (a project delete cancels its in-flight runs first). Nothing the runtime
+  // can still write is lost, and every other consumer of the reason treats it
+  // as a clean stop (run-chunk-mirror.ts, hosted-chat-finalization.ts). The
+  // dispatch is still refused, but as the runtime's abort shape rather than a
+  // persistence failure.
   if (snapshot.disableReason === "run_terminal") {
     throw new DOMException(
       "Durable run event mirror stopped: the run is already terminal",
@@ -344,6 +352,18 @@ type ResolvedRunEvent = {
 };
 
 function resolvePersistableEvent(event: unknown): ResolvedRunEvent {
+  // An exact embedding body cannot become a generation-style audit excerpt.
+  if (
+    isRecord(event) && event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+    event.kind === "embedding"
+  ) {
+    if (!isPrivateConversationRunEvent(event)) {
+      throw new DurableRunEventPersistenceError(
+        "Embedding model call context is invalid or exceeds its payload limit",
+      );
+    }
+    return { event };
+  }
   const requestByteLength = getPrivateRunEventAppendRequestByteLength(event);
   if (!numberIsFinite(requestByteLength)) {
     throw new DurableRunEventPersistenceError("Run event is not serializable");
@@ -368,7 +388,7 @@ function resolvePersistableEvent(event: unknown): ResolvedRunEvent {
 }
 
 function isModelCallContextEvent(event: AgentRunEvent): event is AgentRunModelCallContextEvent {
-  return event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
+  return event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" && !("kind" in event);
 }
 
 function buildOversizeError(
@@ -433,7 +453,7 @@ export function createDurableRunEventSink(input: {
   timeoutMs?: number;
   timing?: AgentRunEventTimingOptions;
 }): AgentRunEventSink {
-  return createTimedAgentRunEventSink(async (event) => {
+  const sink = createTimedAgentRunEventSink(async (event) => {
     let oversize: ResolvedRunEvent["oversize"];
     let captureReceipt: AgentRunModelCallCaptureReceipt | undefined;
     try {
@@ -446,6 +466,9 @@ export function createDurableRunEventSink(input: {
           abortSignal: input.abortSignal,
           timeoutMs: input.timeoutMs ?? DEFAULT_DURABLE_RUN_EVENT_PERSISTENCE_TIMEOUT_MS,
           operation: async (abortSignal) => {
+            if (isModelCallContextEvent(event)) {
+              await waitForQueuedToolResults(input.mirror, event.messages, abortSignal);
+            }
             const snapshot = input.mirror.getSnapshot();
             assertEnabled(snapshot);
             if (!isDrained(snapshot)) {
@@ -453,35 +476,48 @@ export function createDurableRunEventSink(input: {
                 await input.mirror.flush({
                   abortSignal,
                   throwOnTimeoutRetry: true,
+                  waitForRetries: true,
                 }),
               );
             }
-            await input.mirror.appendEvents([{ ...persistableEvent }]);
+            const privateEmbedding = event.type === "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" &&
+              "kind" in event && event.kind === "embedding";
+            await input.mirror.appendEvents([{ ...persistableEvent }], { abortSignal });
             throwIfAbortSignalAborted(abortSignal);
-            assertDrained(
-              await input.mirror.flush({
-                abortSignal,
-                throwOnTimeoutRetry: true,
-              }),
-            );
-            assertDrained(input.mirror.getSnapshot());
-            if (oversize || !isModelCallContextEvent(event) || event.modelCallId === undefined) {
+            if (!privateEmbedding) {
+              assertDrained(
+                await input.mirror.flush({
+                  abortSignal,
+                  throwOnTimeoutRetry: true,
+                  waitForRetries: true,
+                }),
+              );
+              assertDrained(input.mirror.getSnapshot());
+            }
+            if (
+              oversize || event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" ||
+              event.modelCallId === undefined
+            ) {
               return undefined;
             }
             const modelCallId = event.modelCallId;
-            const receipt = getModelCallCaptureReceiptSchema().safeParse(
+            const receipt = readModelCallCaptureReceipt(
               input.mirror.takeModelCallCaptureReceipt?.(modelCallId),
             );
             if (
-              !receipt.success ||
-              privateTextToLowerCase(receipt.data.modelCallId) !==
-                privateTextToLowerCase(modelCallId)
+              receipt === undefined ||
+              privateTextToLowerCase(receipt.modelCallId) !==
+                privateTextToLowerCase(modelCallId) ||
+              ("kind" in event
+                ? !("kind" in receipt) || receipt.kind !== "embedding" ||
+                  receipt.requestSha256 !== event.embedding.requestSha256
+                : "kind" in receipt)
             ) {
               throw new DurableRunEventPersistenceError(
                 "Durable model capture receipt is missing or invalid",
               );
             }
-            return receipt.data;
+            return receipt;
           },
         });
       });
@@ -507,4 +543,7 @@ export function createDurableRunEventSink(input: {
     }
     return captureReceipt;
   }, input.timing ?? input.mirror.timing);
+  bindToolResultMirrorBarrier(sink, input.mirror);
+  aliasRunIdentity(input.mirror, sink);
+  return sink;
 }

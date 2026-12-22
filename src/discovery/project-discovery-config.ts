@@ -22,6 +22,7 @@ type DiscoverySettings = {
 
 type ProjectDiscoveryConfigInput = {
   projectDir: string;
+  agentEntrypoint?: { path: string };
   cacheNamespace?: string;
   config?: VeryfrontConfig | null;
   fsAdapter?: FileSystemAdapter;
@@ -72,6 +73,7 @@ export function createProjectDiscoveryConfig(
 
   return {
     baseDir: resolveProjectDiscoveryBaseDir(input.projectDir, input.config),
+    ...(input.agentEntrypoint ? { agentEntrypoint: input.agentEntrypoint } : {}),
     cacheNamespace: input.cacheNamespace,
     toolDirs: resolveDiscoveryPaths(
       aiConfig?.tools?.discovery,
@@ -129,4 +131,13 @@ export function getAgentRuntimeMarkdownDiscoveryPaths(config?: VeryfrontConfig |
     agentMarkdownPaths: discovery.agentDirs,
     skillMarkdownPaths: discovery.skillDirs,
   };
+}
+
+/**
+ * The agent roots `veryfront dev` discovers. The dev server honors `enabled` only for skills, so
+ * a switched-off agents setting still discovers its roots; code that reads what dev registered
+ * must resolve the roots the same way.
+ */
+export function resolveDevAgentDirs(config: VeryfrontConfig | null | undefined): string[] {
+  return config?.ai?.agents?.discovery?.paths ?? ["agents"];
 }

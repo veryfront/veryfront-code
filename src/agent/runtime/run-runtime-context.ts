@@ -1,3 +1,7 @@
+import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
+import { getRuntimeObservationWriterBinding } from "#veryfront/runtime/runtime-observation-carrier.ts";
+import { getLocalEvalIdentity } from "#veryfront/runtime/local-eval-context.ts";
+import { getRunIdentity, getScopedRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import { concatPrivateArrays, flatMapPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextSlice, privateTextTrim } from "#veryfront/security/private-text.ts";
 import { execPrivateRegExp, replacePrivateRegExp } from "#veryfront/security/private-regexp.ts";
@@ -14,15 +18,24 @@ export type AgentRunRuntimeContext = Readonly<{
   currentTimeUtc: string;
   currentDateUtc: string;
   runStartedAtUtc: string;
+  runId?: string;
 }>;
 
 /** Capture the immutable UTC snapshot for one agent run. */
 export function captureAgentRunRuntimeContext(now = new Date()): AgentRunRuntimeContext {
   const runStartedAtUtc = now.toISOString();
+  const mandatory = getActiveRunEventSinks().mandatory;
+  const writer = getRuntimeObservationWriterBinding(mandatory);
+  writer?.assertActive();
+  // Hosted runs bind a capture writer only with exact model-call capture enabled;
+  // the persisting sink still carries its run's canonical id without it.
+  const runId = writer?.scope.canonicalRunId ?? getRunIdentity(mandatory) ??
+    getScopedRunIdentity() ?? getLocalEvalIdentity();
   return Object.freeze({
     currentTimeUtc: runStartedAtUtc,
     currentDateUtc: privateTextSlice(runStartedAtUtc, 0, 10),
     runStartedAtUtc,
+    ...(runId ? { runId } : {}),
   });
 }
 
@@ -72,7 +85,9 @@ export function buildAgentRunRuntimeContextPromptBlock(
 ): string {
   return createRuntimePromptBlock({
     name: "runtime_context",
-    content: `current_time_utc: ${context.currentTimeUtc}
+    content: `${
+      context.runId ? `run_id: ${context.runId}\n` : ""
+    }current_time_utc: ${context.currentTimeUtc}
 current_date_utc: ${context.currentDateUtc}
 run_started_at_utc: ${context.runStartedAtUtc}
 

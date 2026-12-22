@@ -6,6 +6,8 @@ import {
 import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
 import type { ExecutorModelDispatch } from "./executor-model-bridge.ts";
 
+const numberIsSafeInteger = Number.isSafeInteger;
+
 // First-party builders shallow-merge these request-body fields. Hosted calls
 // supply their persisted content and controls through the neutral contract.
 const PERSISTED_REQUEST_FIELDS = new Set([
@@ -65,29 +67,74 @@ function refuseOverride(): never {
   );
 }
 
+function isDerivedAnthropicThinkingTemperature(
+  call: ExecutorModelDispatch,
+  provider: ReturnType<typeof resolveModelCallProvider>,
+  name: string,
+  field: string,
+  value: unknown,
+): boolean {
+  if (provider !== "anthropic" || name !== "anthropic" || field !== "temperature" || value !== 1) {
+    return false;
+  }
+  if (call.options.temperature !== undefined && call.options.temperature !== value) return false;
+  const bucket = call.options.providerOptions?.anthropic;
+  if (!isRecord(bucket) || !isRecord(bucket.thinking)) return false;
+  const thinking = bucket.thinking;
+  if (
+    thinking.type !== "enabled" || !numberIsSafeInteger(thinking.budget_tokens) ||
+    typeof thinking.budget_tokens !== "number" || thinking.budget_tokens < 1024
+  ) return false;
+  // Hosted model defaults use this fixed sampling value for budget thinking.
+  // Native options and neutral audit controls must describe the same value.
+  return buildModelCallContextRequest(call.model, call.options)?.temperature === value;
+}
+
+function assertPersistedProviderField(
+  call: ExecutorModelDispatch,
+  provider: ReturnType<typeof resolveModelCallProvider>,
+  name: string,
+  field: string,
+  value: unknown,
+): void {
+  const normalized = field.replace(/[-_]/g, "").toLowerCase();
+  if (PERSISTED_REQUEST_FIELDS.has(normalized)) {
+    if (isDerivedAnthropicThinkingTemperature(call, provider, name, field, value)) return;
+    refuseOverride();
+  }
+  if (normalized === "generationconfig") {
+    if (provider !== "google") refuseOverride();
+    assertGoogleGenerationConfig(value, call.options);
+  }
+  if (normalized === "thinking" || normalized === "outputconfig") {
+    // The shared durable projector represents the canonical Anthropic
+    // bucket. Gateway aliases must not replace those represented values.
+    if (provider !== "anthropic" || name !== "anthropic") refuseOverride();
+    if (normalized === "outputconfig" && isRecord(value) && value.effort !== undefined) {
+      const projected = buildModelCallContextRequest(call.model, call.options);
+      if (value.effort !== projected?.reasoning?.effort) refuseOverride();
+    }
+  }
+}
+
 /** Check request configuration paths, never names inside schema/tool/replay data. */
 export function assertPersistedModelOptions(call: ExecutorModelDispatch): void {
   const provider = resolveModelCallProvider(call.model);
   for (const [name, bucket] of Object.entries(call.options.providerOptions ?? {})) {
     if (!isRecord(bucket)) continue;
     for (const [field, value] of Object.entries(bucket)) {
-      const normalized = field.replace(/[-_]/g, "").toLowerCase();
-      if (PERSISTED_REQUEST_FIELDS.has(normalized)) refuseOverride();
-      if (normalized === "generationconfig") {
-        if (provider !== "google") refuseOverride();
-        assertGoogleGenerationConfig(value, call.options);
-      }
-      if (normalized === "thinking" || normalized === "outputconfig") {
-        // The shared durable projector represents the canonical Anthropic
-        // bucket. Gateway aliases must not replace those represented values.
-        if (provider !== "anthropic" || name !== "anthropic") refuseOverride();
-        if (normalized === "outputconfig" && isRecord(value) && value.effort !== undefined) {
-          const projected = buildModelCallContextRequest(call.model, call.options);
-          if (value.effort !== projected?.reasoning?.effort) refuseOverride();
-        }
-      }
+      assertPersistedProviderField(call, provider, name, field, value);
     }
   }
+}
+
+function expectedGoogleThinkingBudget(
+  reasoning: NonNullable<ModelRuntimeCallOptions["reasoning"]>,
+): number {
+  if (reasoning.effort === "low") return 512;
+  if (reasoning.effort === "high") return 8192;
+  if (reasoning.effort === "max") return -1;
+  return 2048;
 }
 
 function expectedGoogleThinking(reasoning: ModelRuntimeCallOptions["reasoning"]): unknown {
@@ -95,13 +142,7 @@ function expectedGoogleThinking(reasoning: ModelRuntimeCallOptions["reasoning"])
   // Match the first-party Google builder's neutral reasoning mapping. The
   // offline provider-contract test checks this alongside the actual builder.
   const thinkingBudget = reasoning.budgetTokens ??
-    (reasoning.effort === "low"
-      ? 512
-      : reasoning.effort === "high"
-      ? 8192
-      : reasoning.effort === "max"
-      ? -1
-      : 2048);
+    expectedGoogleThinkingBudget(reasoning);
   return { includeThoughts: true, thinkingBudget };
 }
 

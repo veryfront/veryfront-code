@@ -1,9 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { ApprovalManager, reconcileApprovalDecisionClaimsBeforeRetry } from "./approval-manager.ts";
+import {
+  approvalDataMismatchErrors,
+  approvalDataMismatchReason,
+  ApprovalManager,
+  describeApprovalDataIssues,
+  MAX_APPROVAL_ANSWER_ERRORS,
+  MAX_APPROVAL_RESPONSE_SCHEMA_BYTES,
+  reconcileApprovalDecisionClaimsBeforeRetry,
+  toApprovalAnswerErrors,
+} from "./approval-manager.ts";
 import { MemoryBackend } from "../backends/memory.ts";
 import type { PersistedPendingApproval } from "../backends/types.ts";
+import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { WorkflowExecutor } from "../executor/workflow-executor.ts";
 import type {
   ApprovalDecision,
@@ -1184,15 +1194,213 @@ describe("ApprovalManager", () => {
         createContext(runId),
       );
 
-      await assertRejects(() =>
+      const error = await assertRejects(() =>
         manager.approve(runId, request.approvalId, "reviewer", undefined, {
           correctedName: 42,
         })
       );
+      // veryfront-issue-inbox#5586: a caller can tell a bad answer from a failed decision.
+      // Its reason is the issue codes only: no validator message, no path, nothing from the answer.
+      assertEquals(approvalDataMismatchReason(error), "invalid_type");
+      assertEquals(approvalDataMismatchReason(new Error("other")), undefined);
+      assertEquals(
+        describeApprovalDataIssues([
+          { path: ["byEmail", "ada@example.com"], message: 'Rejected "4111 1111"', code: "custom" },
+          { path: [], message: "token=abc", code: "token=abc" },
+          { path: ["note"], message: "bad" },
+          { path: ["other"], message: "bad", code: "custom" },
+        ]),
+        "custom, invalid",
+      );
+      assertEquals(describeApprovalDataIssues([]), "invalid");
 
       const pending = await backend.getPendingApprovals(runId);
       assertEquals(pending.length, 1);
       assertEquals(pending[0]?.status, "pending");
+
+      // The approval stays open: a valid answer still decides it.
+      await manager.approve(runId, request.approvalId, "reviewer", undefined, {
+        correctedName: "Ada",
+        confirmed: true,
+      });
+      const stillPending = (await backend.getPendingApprovals(runId))
+        .filter((approval) => approval.status === "pending");
+      assertEquals(stillPending, []);
+    });
+
+    it("names each refused field by its declared path, without repeating the answer", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-refused-field-paths";
+      await backend.createRun(createTestRun(runId));
+
+      const request = await manager.createApproval(
+        await backend.getRun(runId) as WorkflowRun,
+        "review",
+        {
+          type: "wait",
+          waitType: "approval",
+          message: "Please approve",
+          responseSchema: defineSchema((v) =>
+            v.object({
+              amount: v.number(),
+              note: v.string().refine((note) => note !== "4111 1111", "Rejected 4111 1111"),
+              payee: v.object({ iban: v.string() }).nullable(),
+              lines: v.array(v.object({ quantity: v.number() })),
+              byEmail: v.record(v.string(), v.number()),
+            })
+          )(),
+        },
+        createContext(runId),
+      );
+
+      const error = await assertRejects(() =>
+        manager.approve(runId, request.approvalId, "reviewer", undefined, {
+          note: "4111 1111",
+          payee: { iban: 7 },
+          lines: [{ quantity: 1 }, { quantity: "two" }],
+          byEmail: { "ada@example.com": "lots" },
+        })
+      );
+      // veryfront-issue-inbox#5601: each message goes under its own field. A path keeps only the
+      // keys the responseSchema declares, and every message is a fixed text for the issue code.
+      assertEquals(approvalDataMismatchErrors(error), [
+        { path: ["amount"], message: "Required" },
+        { path: ["note"], message: "Invalid value" },
+        { path: ["payee", "iban"], message: "Wrong type" },
+        { path: ["lines", 1, "quantity"], message: "Wrong type" },
+        { path: ["byEmail"], message: "Wrong type" },
+      ]);
+      assertEquals(
+        /4111|ada@example|lots|two/.test(JSON.stringify(approvalDataMismatchErrors(error))),
+        false,
+      );
+      assertEquals(approvalDataMismatchErrors(new Error("other")), []);
+    });
+
+    it("keeps no path for a responseSchema the pause withholds", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-refused-withheld-schema";
+      await backend.createRun(createTestRun(runId));
+      const refuse = async (nodeId: string, responseSchema: Schema<unknown>, data: unknown) => {
+        const request = await manager.createApproval(
+          await backend.getRun(runId) as WorkflowRun,
+          nodeId,
+          { type: "wait", waitType: "approval", message: "Please approve", responseSchema },
+          createContext(runId),
+        );
+        return approvalDataMismatchErrors(
+          await assertRejects(() =>
+            manager.approve(runId, request.approvalId, "reviewer", undefined, data)
+          ),
+        );
+      };
+
+      // An optional schema is not published, so Studio has no field to put a message under.
+      assertEquals(
+        await refuse(
+          "optional",
+          defineSchema((v) => v.object({ amount: v.number() }).optional())(),
+          { amount: "lots" },
+        ),
+        [{ path: [], message: "Wrong type" }],
+      );
+      // Neither is one over the publication bound.
+      const huge = defineSchema((v) =>
+        v.object({
+          amount: v.number(),
+          kind: v.enum(["x".repeat(MAX_APPROVAL_RESPONSE_SCHEMA_BYTES)]).optional(),
+        })
+      )();
+      assertEquals(await refuse("huge", huge, { amount: "lots" }), [
+        { path: [], message: "Wrong type" },
+      ]);
+    });
+
+    it("bounds the refused fields and drops what the schema does not declare", () => {
+      const schema: JsonSchema = {
+        type: "object",
+        properties: {
+          amount: { type: "number" },
+          tags: { type: "array", items: { type: "string" } },
+        },
+      };
+      assertEquals(
+        toApprovalAnswerErrors(
+          [
+            { path: [], message: "token=abc", code: "token=abc" },
+            { path: ["amount"], message: "x", code: "too_small" },
+            { path: ["tags", 3], message: "x", code: "invalid_format" },
+            // An index the answer's array does not have: a validator made it up (a customer id).
+            { path: ["tags", 4111], message: "x", code: "custom" },
+            { path: ["tags", "3"], message: "x", code: "too_big" },
+            { path: ["constructor"], message: "x", code: "invalid_value" },
+            { path: ["ada@example.com"], message: "x", code: "unrecognized_keys" },
+          ],
+          schema,
+          { amount: 1, tags: ["a", "b", "c", 4] },
+        ),
+        [
+          { path: [], message: "Invalid value" },
+          { path: ["amount"], message: "Too small or too short" },
+          { path: ["tags", 3], message: "Wrong format" },
+          { path: ["tags"], message: "Invalid value" },
+          { path: ["tags"], message: "Too big or too long" },
+          { path: [], message: "Not an allowed value" },
+          { path: [], message: "Unknown field" },
+        ],
+      );
+      // Union variants that share a parent key: the path follows whichever variant declares it.
+      const variants: JsonSchema = {
+        anyOf: [
+          { type: "object", properties: { details: { type: "object", properties: {} } } },
+          {
+            type: "object",
+            properties: {
+              details: { type: "object", properties: { amount: { type: "number" } } },
+            },
+          },
+        ],
+      };
+      assertEquals(
+        toApprovalAnswerErrors(
+          [
+            { path: ["details", "amount"], message: "x", code: "invalid_type" },
+            { path: ["details", "ada@example.com"], message: "x", code: "invalid_type" },
+          ],
+          variants,
+          { details: { amount: "x", "ada@example.com": 1 } },
+        ),
+        [
+          { path: ["details", "amount"], message: "Wrong type" },
+          { path: ["details"], message: "Wrong type" },
+        ],
+      );
+      // No answer at all is a missing answer, not a wrong type.
+      assertEquals(
+        toApprovalAnswerErrors(
+          [{ path: [], message: "x", code: "invalid_type" }],
+          schema,
+          undefined,
+        ),
+        [{ path: [], message: "Required" }],
+      );
+      // No published schema: nothing proves a key is declared, so no path is kept.
+      assertEquals(
+        toApprovalAnswerErrors(
+          [{ path: ["amount"], message: "x", code: "invalid_type" }],
+          undefined,
+          {
+            amount: "x",
+          },
+        ),
+        [{ path: [], message: "Wrong type" }],
+      );
+      const many = Array.from({ length: MAX_APPROVAL_ANSWER_ERRORS + 5 }, () => ({
+        path: ["amount"],
+        message: "x",
+        code: "custom",
+      }));
+      assertEquals(toApprovalAnswerErrors(many, schema, {}).length, MAX_APPROVAL_ANSWER_ERRORS);
     });
 
     it("rejects omitted structured approval data when the response schema requires it", async () => {
@@ -1217,6 +1425,55 @@ describe("ApprovalManager", () => {
       const pending = await backend.getPendingApprovals(runId);
       assertEquals(pending.length, 1);
       assertEquals(pending[0]?.status, "pending");
+    });
+
+    // veryfront-issue-inbox#5586: a denial answers nothing, so it needs no data, whatever the schema asks.
+    it("rejects an approval without data even when the response schema requires it", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-direct-reject-without-data";
+      await backend.createRun(createTestRun(runId));
+
+      const request = await manager.createApproval(
+        await backend.getRun(runId) as WorkflowRun,
+        "review",
+        {
+          type: "wait",
+          waitType: "approval",
+          message: "Please approve",
+          responseSchema: defineSchema((v) => v.object({ confirmed: v.boolean() }))(),
+        },
+        createContext(runId),
+      );
+
+      await manager.reject(runId, request.approvalId, "reviewer", "Not this time");
+
+      const stillPending = (await backend.getPendingApprovals(runId))
+        .filter((approval) => approval.status === "pending");
+      assertEquals(stillPending, []);
+    });
+
+    it("returns the response schema a decision is validated against", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-response-schema-read";
+      await backend.createRun(createTestRun(runId));
+      const responseSchema = defineSchema((v) => v.object({ amount: v.number() }))();
+      const run = await backend.getRun(runId) as WorkflowRun;
+      const withSchema = await manager.createApproval(
+        run,
+        "manager-approval",
+        { type: "wait", waitType: "approval", message: "Amount?", responseSchema },
+        createContext(runId),
+      );
+      const withoutSchema = await manager.createApproval(
+        await backend.getRun(runId) as WorkflowRun,
+        "legal-approval",
+        { type: "wait", waitType: "approval", message: "Approve?" },
+        createContext(runId),
+      );
+
+      assertEquals(await manager.getResponseSchema(runId, withSchema.approvalId), responseSchema);
+      assertEquals(await manager.getResponseSchema(runId, withoutSchema.approvalId), undefined);
+      assertEquals(await manager.getResponseSchema(runId, "missing"), undefined);
     });
 
     it("projects persisted approvals before invoking the response schema resolver", async () => {

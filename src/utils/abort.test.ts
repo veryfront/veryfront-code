@@ -56,6 +56,19 @@ describe("abort utilities", () => {
     assertEquals(createAbortError(undefined).name, "AbortError");
   });
 
+  it("observes a producer that fails after the signal was already aborted", async () => {
+    const controller = new AbortController();
+    const reason = new Error("stop");
+    controller.abort(reason);
+    const producer = Promise.withResolvers<never>();
+
+    const error = await assertRejects(() => awaitAbortable(producer.promise, controller.signal));
+    assertStrictEquals(error, reason);
+    producer.reject(new Error("late failure"));
+    // An unhandled rejection here fails the test run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
   it("lets cancellation win when a producer stalls", async () => {
     const controller = new AbortController();
     const reason = new Error("cancelled");

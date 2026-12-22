@@ -1,3 +1,7 @@
+import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
+import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
+import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 /**
  * Renderer
  *
@@ -82,7 +86,11 @@ import type { PageDataResponse, RenderOptions, RenderResult } from "./orchestrat
 import type { HandlerContext } from "#veryfront/types";
 import type { EntityResolutionOptions } from "#veryfront/types/entities/getEntityInfo.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
-import { Singleflight, SingleflightFollowerLimitError } from "#veryfront/utils/singleflight.ts";
+import {
+  Singleflight,
+  type SingleflightControl,
+  SingleflightFollowerLimitError,
+} from "#veryfront/utils/singleflight.ts";
 import {
   acquireProjectSlot,
   projectRenderCounts,
@@ -234,6 +242,7 @@ interface CachedRenderData {
   headers?: RenderResult["headers"];
   cookies?: RenderResult["cookies"];
   stream?: RenderResult["stream"];
+  serverData?: boolean;
 }
 
 function getStreamAllReady(stream: RenderResult["stream"]): Promise<unknown> | null {
@@ -261,7 +270,7 @@ function getBoundedEnvNumber(
 function normalizeComparableSlug(slug: string): string {
   const trimmed = slug.trim();
   if (!trimmed || trimmed === "index" || trimmed === "/index") return "/";
-  const withoutTrailingSlash = trimmed.replace(/\/+$/, "");
+  const withoutTrailingSlash = trimmed.replace(/(?<!\/)\/+$/, "");
   const normalized = withoutTrailingSlash.startsWith("/")
     ? withoutTrailingSlash
     : `/${withoutTrailingSlash}`;
@@ -355,7 +364,7 @@ export class Renderer {
    */
   private renderFlight = new Singleflight<CachedRenderData>();
   /** Lets foreground followers recover when a background leader fails fast at capacity. */
-  private renderFlightAdmissions = new Map<string, RenderAdmission>();
+  private readonly renderFlightAdmissions = new Map<string, { admission: RenderAdmission }>();
   private productionPrewarmContexts = new Map<string, Promise<void>>();
   /** Clock captured before tenant modules can replace `Date.now`. */
   private prewarmNow = IntrinsicDateNow;
@@ -410,6 +419,12 @@ export class Renderer {
           environment: ctx.environment,
         });
 
+        const reactPeers = (!isNode && !isBun) || getRuntimeModuleLoader(ctx.adapter)
+          ? undefined
+          : options?.reactPeers ?? captureLocalReactPeers();
+        const reactRuntimeCacheScope = reactPeers
+          ? await getSSRReactRuntimeCacheScope(reactPeers)
+          : undefined;
         const releaseManifest = await this.resolveReleaseAssetManifest(ctx, options);
         const effectiveCtx = this.withManifestCachePrefix(ctx, releaseManifest);
         const dependencyPinningSource = options?.dependencyPinningSource ??
@@ -435,12 +450,16 @@ export class Renderer {
           dependencyPinningSource,
           options?.dependencyPinningCacheKey,
           options?.dependencyPinningDependencies,
+          options?.dependencyPinningConfiguredVersions,
         );
         const effectiveOptions = {
           ...options,
+          reactPeers,
+          reactRuntimeCacheScope,
           releaseAssetManifest: releaseManifest,
           dependencyPinningCacheKey: dependencyPinningSnapshot.cacheKey,
           dependencyPinningDependencies: dependencyPinningSnapshot.dependencies,
+          dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
           dependencyPinningSource,
         };
         const cacheKey = this.buildCacheKey(slug, effectiveCtx, effectiveOptions);
@@ -451,6 +470,7 @@ export class Renderer {
             effectiveOptions?.colorScheme,
             cacheKey,
             effectiveOptions?.nonce,
+            effectiveOptions.cacheKey ? "alias" : "route",
           )
           : { hit: false, cacheKey: "", status: "miss" as const, lookupDurationMs: 0 };
         if (cacheResult.hit && cacheResult.cachedResult) {
@@ -556,6 +576,7 @@ export class Renderer {
           cachePrefix: ctx.cachePrefix,
           addPagePrefix: true,
           colorScheme: options.colorScheme,
+          reactRuntimeScope: options.reactRuntimeCacheScope,
         },
       );
     }
@@ -582,6 +603,7 @@ export class Renderer {
         cachePrefix: ctx.cachePrefix,
         addPagePrefix: true,
         colorScheme: options?.colorScheme,
+        reactRuntimeScope: options?.reactRuntimeCacheScope,
       },
     );
   }
@@ -665,6 +687,8 @@ export class Renderer {
     return this.withDependencyPinningCacheKey(
       `${ctx.cachePrefix}:canonical`,
       options?.dependencyPinningCacheKey,
+      undefined,
+      { reactRuntimeScope: options?.reactRuntimeCacheScope },
     );
   }
 
@@ -692,8 +716,11 @@ export class Renderer {
       contentSourceId: ctx.contentSourceId,
       releaseId: ctx.releaseId,
       releaseAssetManifest: options?.releaseAssetManifest ?? null,
+      reactPeers: options?.reactPeers,
+      reactRuntimeCacheScope: options?.reactRuntimeCacheScope,
       dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
       dependencyPinningDependencies: options?.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
       noHmr: options?.noHmr,
       forceProductionScripts: options?.forceProductionScripts,
       // Background HTML still needs nonce slots so a later request can bind
@@ -874,11 +901,14 @@ export class Renderer {
     const effectiveKey = cacheKey ?? crypto.randomUUID();
     const flightKey = this.getSingleflightKey(effectiveKey, ctx, options?.colorScheme);
     const isFollower = cacheKey !== null ? this.renderFlight.has(flightKey) : false;
-    const leaderAdmission = isFollower ? this.renderFlightAdmissions.get(flightKey) : admission;
+    const leaderAdmission = isFollower
+      ? this.renderFlightAdmissions.get(flightKey)?.admission
+      : admission;
 
-    const runRender = async () => {
+    const runRender = async (control?: SingleflightControl) => {
+      const flightAdmission = { admission };
       if (cacheKey !== null) {
-        this.renderFlightAdmissions.set(flightKey, admission);
+        this.renderFlightAdmissions.set(flightKey, flightAdmission);
       }
       try {
         return await this.runRenderWithCapacity(
@@ -887,7 +917,7 @@ export class Renderer {
           options,
           startTime,
           cacheKey,
-          callerSignal,
+          control?.signal ?? callerSignal,
           admission,
         );
       } catch (error) {
@@ -902,7 +932,7 @@ export class Renderer {
       } finally {
         if (
           cacheKey !== null &&
-          this.renderFlightAdmissions.get(flightKey) === admission
+          this.renderFlightAdmissions.get(flightKey) === flightAdmission
         ) {
           this.renderFlightAdmissions.delete(flightKey);
         }
@@ -915,6 +945,7 @@ export class Renderer {
         ? await this.renderFlight.do(flightKey, runRender, {
           maxFollowers: RENDER_SINGLEFLIGHT_MAX_FOLLOWERS,
           signal: callerSignal,
+          cancelWhenUnobserved: true,
         })
         : await runRender();
     } catch (error) {
@@ -987,9 +1018,12 @@ export class Renderer {
 
     if (
       isFollower &&
-      (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0)
+      (cachedData.cookies?.length || Object.keys(cachedData.headers ?? {}).length > 0 ||
+        cachedData.serverData)
     ) {
-      logger.debug("Rerendering follower after response-metadata-bearing render", {
+      // Response metadata and getServerData output belong to the request that
+      // produced them, so a follower renders its own.
+      logger.debug("Rerendering follower after a request-specific render", {
         slug,
         projectId: ctx.projectId,
       });
@@ -1026,6 +1060,7 @@ export class Renderer {
       pageModule: cachedData.pageModule,
       ...(cachedData.headers ? { headers: cachedData.headers } : {}),
       ...(cachedData.cookies ? { cookies: cachedData.cookies } : {}),
+      ...(cachedData.serverData ? { serverData: true } : {}),
       stream: cachedData.stream ?? null,
     };
   }
@@ -1040,7 +1075,7 @@ export class Renderer {
     admission: RenderAdmission,
   ): Promise<CachedRenderData> {
     const admissionStartedAt = performance.now();
-    const admissionSignal = cacheKey === null ? callerSignal : undefined;
+    const admissionSignal = callerSignal;
     const waitForCapacity = admission === "foreground";
     const projectAcquired = await acquireProjectSlot(ctx.projectId, {
       wait: waitForCapacity,
@@ -1099,7 +1134,11 @@ export class Renderer {
         });
       }
 
-      const services = this.createServicesForContext(ctx, options?.colorScheme);
+      const services = this.createServicesForContext(
+        ctx,
+        options?.colorScheme,
+        options?.cacheKey ? "alias" : "route",
+      );
       const renderAbortController = new AbortController();
       const request = cacheKey !== null && options?.request
         ? new Request(options.request, { signal: renderAbortController.signal })
@@ -1148,16 +1187,18 @@ export class Renderer {
         RENDER_PIPELINE_TIMEOUT_MS,
         `Render pipeline for ${ctx.projectId}:${slug}`,
         {
-          signal: cacheKey === null ? callerSignal : undefined,
+          signal: callerSignal,
           onAbort: (reason) => renderAbortController.abort(reason),
           onTimeout: (error) => renderAbortController.abort(error),
         },
       );
 
+      // A getServerData render reflects one request: never store it.
       if (
         cacheKey !== null &&
         !result.cookies?.length &&
-        Object.keys(result.headers ?? {}).length === 0
+        Object.keys(result.headers ?? {}).length === 0 &&
+        !result.serverData
       ) {
         await this.cache.persistResult(
           result,
@@ -1166,6 +1207,7 @@ export class Renderer {
           options?.colorScheme,
           cacheKey,
           options?.nonce,
+          options?.cacheKey ? "alias" : "route",
         );
       }
 
@@ -1190,6 +1232,7 @@ export class Renderer {
         pageModule: result.pageModule,
         ...(result.headers ? { headers: result.headers } : {}),
         ...(result.cookies ? { cookies: result.cookies } : {}),
+        ...(result.serverData ? { serverData: true } : {}),
         ...(cacheKey === null && result.stream ? { stream: result.stream } : {}),
       };
     } finally {
@@ -1235,6 +1278,7 @@ export class Renderer {
         dependencyPinningSource,
         options?.dependencyPinningCacheKey,
         options?.dependencyPinningDependencies,
+        options?.dependencyPinningConfiguredVersions,
       );
       const services = this.createServicesForContext(effectiveCtx);
 
@@ -1248,6 +1292,7 @@ export class Renderer {
         releaseAssetManifest: releaseManifest,
         dependencyPinningCacheKey: dependencyPinningSnapshot.cacheKey,
         dependencyPinningDependencies: dependencyPinningSnapshot.dependencies,
+        dependencyPinningConfiguredVersions: dependencyPinningSnapshot.configuredVersions,
         dependencyPinningSource,
       });
     }, {
@@ -1384,6 +1429,7 @@ export class Renderer {
   private createServicesForContext(
     ctx: RenderContext,
     colorScheme?: "light" | "dark",
+    cacheKeyKind: "route" | "alias" = "route",
   ): { pipeline: RenderPipeline } {
     const shared = getSharedServices();
 
@@ -1446,7 +1492,14 @@ export class Renderer {
 
     const pipelineCacheCoordinator = {
       checkCache: async (slug: string, cacheKey?: string, nonce?: string) => {
-        const result = await this.cache.checkCache(slug, ctx, colorScheme, cacheKey, nonce);
+        const result = await this.cache.checkCache(
+          slug,
+          ctx,
+          colorScheme,
+          cacheKey,
+          nonce,
+          cacheKeyKind,
+        );
         return {
           cachedResult: result.cachedResult,
           depAwareSlug: slug,
@@ -1462,7 +1515,15 @@ export class Renderer {
         cacheKey?: string,
         nonce?: string,
       ) => {
-        await this.cache.persistResult(result, slug, ctx, colorScheme, cacheKey, nonce);
+        await this.cache.persistResult(
+          result,
+          slug,
+          ctx,
+          colorScheme,
+          cacheKey,
+          nonce,
+          cacheKeyKind,
+        );
       },
       clearAll: () => this.cache.clearAll(),
       clearSlug: (slug: string) => this.cache.clearSlug(slug, ctx),

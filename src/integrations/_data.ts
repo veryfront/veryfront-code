@@ -8887,7 +8887,7 @@ export const connectors: IntegrationConfig[] = [
     "tools": [{
       "id": "calendar__list_calendars",
       "name": "List Calendars",
-      "description": "List calendars",
+      "description": "List a page of calendars",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -8896,16 +8896,35 @@ export const connectors: IntegrationConfig[] = [
           "maxResults": {
             "type": "number",
             "in": "query",
-            "description": "Maximum calendars to return",
+            "description": "Maximum calendars per page",
             "default": 100,
           },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Continuation token from nextPageToken. Keep the other query parameters unchanged.",
+          },
         },
-        "response": { "transform": "items" },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items", "data", "calendars"],
+            "collectionName": "calendars",
+            "itemFields": [{ "name": "id" }, { "name": "summary" }, { "name": "timeZone" }, {
+              "name": "accessRole",
+            }, { "name": "primary" }],
+            "outputFields": [{ "name": "nextPageToken" }, { "name": "nextSyncToken" }, {
+              "name": "pagination",
+              "kind": "object",
+            }],
+            "omitted": "other provider fields",
+          },
+        },
       },
     }, {
       "id": "calendar__list_events",
       "name": "List Events",
-      "description": "List events",
+      "description": "List a page of calendar events",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -8923,7 +8942,7 @@ export const connectors: IntegrationConfig[] = [
           "maxResults": {
             "type": "number",
             "in": "query",
-            "description": "Maximum events",
+            "description": "Maximum events per page",
             "default": 10,
           },
           "orderBy": {
@@ -8938,8 +8957,31 @@ export const connectors: IntegrationConfig[] = [
             "description": "Expand recurring events",
             "default": true,
           },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Continuation token from nextPageToken. Keep the other query parameters unchanged.",
+          },
         },
-        "response": { "transform": "items" },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["items", "data", "events"],
+            "collectionName": "events",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "summary" },
+              { "name": "start", "kind": "object" },
+              { "name": "end", "kind": "object" },
+              { "name": "status" },
+              { "name": "htmlLink" },
+            ],
+            "outputFields": [{ "name": "nextPageToken" }, { "name": "nextSyncToken" }, {
+              "name": "timeZone",
+            }, { "name": "pagination", "kind": "object" }],
+            "omitted": "event descriptions and other provider fields",
+          },
+        },
       },
     }, {
       "id": "calendar__create_event",
@@ -12107,6 +12149,7 @@ export const connectors: IntegrationConfig[] = [
         "search:confluence",
         "read:page:confluence",
         "write:page:confluence",
+        "write:comment:confluence",
         "offline_access",
       ],
       "tokenAuthMethod": "body",
@@ -12379,7 +12422,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/rest/api/content",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
         "params": {
           "cloudId": {
             "type": "string",
@@ -12389,20 +12432,15 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "body": {
-          "type": {
+          "pageId": {
             "type": "string",
-            "description": "Content type; must be 'comment'",
-            "default": "comment",
-          },
-          "container": {
-            "type": "object",
-            "description": "Parent content, e.g. {id: '<pageId>', type: 'page'}",
+            "description": "ID of the page to comment on",
             "required": true,
           },
           "body": {
             "type": "object",
             "description":
-              "Comment body, e.g. {storage: {value: '<p>comment</p>', representation: 'storage'}}",
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
             "required": true,
           },
         },
@@ -12452,7 +12490,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Add the Confluence API permissions",
         "description":
-          "Under Permissions, add the Confluence API and select these scopes: read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence. offline_access is requested at authorization time so the connection can refresh its token.",
+          "Under Permissions, add the Confluence API and select these scopes: read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence, write:comment:confluence. offline_access is requested at authorization time so the connection can refresh its token.",
       }, {
         "step": 4,
         "title": "Add the callback URLs",
@@ -12470,7 +12508,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Atlassian Sites (read-only) to find the site's cloud ID, then run Search Confluence (read-only) against that site. Neither call changes anything.",
       }],
       "notes": [
-        "The connection requests read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence and offline_access.",
+        "The connection requests read:confluence-content.all, write:confluence-content, read:confluence-space.summary, read:confluence-user, search:confluence, read:page:confluence, write:page:confluence, write:comment:confluence and offline_access.",
         "If the user can reach more than one Atlassian site, set CONFLUENCE_CLOUD_ID to the target site's cloud ID from List Atlassian Sites.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
@@ -15066,6 +15104,7 @@ export const connectors: IntegrationConfig[] = [
       "scopes": [
         "https://www.googleapis.com/auth/documents",
         "https://www.googleapis.com/auth/drive.readonly",
+        "https://www.googleapis.com/auth/drive.file",
       ],
       "requiredApis": [{
         "name": "Google Docs API",
@@ -15180,6 +15219,32 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "docs-google__trash_document",
+      "name": "Trash Document",
+      "description": "Move document to trash",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://www.googleapis.com/drive/v3/files/{documentId}",
+        "params": {
+          "documentId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ID of a Google Docs document this app created or opened. Drive does not check the file type, so pass only document IDs. Trash can be restored for 30 days.",
+            "required": true,
+          },
+        },
+        "body": {
+          "trashed": {
+            "type": "boolean",
+            "description": "Whether to move the document to trash",
+            "default": true,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
       "id": "docs-google__search_documents",
       "name": "Search Documents",
       "description": "Search documents",
@@ -15273,7 +15338,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Documents (read-only). It returns documents from the connected Google account without changing them.",
       }],
       "notes": [
-        "The connection requests https://www.googleapis.com/auth/documents and https://www.googleapis.com/auth/drive.readonly. drive.readonly lets the tools list and search documents; documents lets them read, create and edit them.",
+        "The connection requests https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file. drive.readonly lets the tools list and search documents; documents lets them read, create and edit them; drive.file lets Trash Document move documents this app created to the trash.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://developers.google.com/workspace/docs/api/how-tos/overview",
@@ -15945,7 +16010,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "drive__export_file",
       "name": "Export File",
-      "description": "Export file",
+      "description": "Export document text",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -15960,10 +16025,12 @@ export const connectors: IntegrationConfig[] = [
           "mimeType": {
             "type": "string",
             "in": "query",
-            "description": "Export MIME type, e.g. text/plain, text/csv, application/pdf",
-            "required": true,
+            "description": "Text export format: text/plain for Docs or text/csv for Sheets",
+            "default": "text/plain",
+            "pattern": "^text/(plain|csv)$",
           },
         },
+        "response": { "encoding": "text" },
       },
     }],
     "prompts": [{
@@ -17436,6 +17503,45 @@ export const connectors: IntegrationConfig[] = [
         "response": { "transform": "comments" },
       },
     }, {
+      "id": "figma__get_images",
+      "name": "Get Images",
+      "description": "Get temporary node image URLs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.figma.com/v1/images/{fileKey}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true,
+          },
+          "ids": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated node IDs to render, for example frame IDs from Get File. Returns { images: { nodeId: url } }; the URLs are temporary and expire",
+            "required": true,
+          },
+          "format": {
+            "type": "string",
+            "in": "query",
+            "description": "Image format: png, jpg, svg or pdf. Figma uses png when omitted",
+          },
+          "scale": {
+            "type": "number",
+            "in": "query",
+            "description": "Image scale from 0.01 to 4. Figma uses 1 when omitted",
+          },
+          "version": {
+            "type": "string",
+            "in": "query",
+            "description": "File version ID to render instead of the current version",
+          },
+        },
+      },
+    }, {
       "id": "figma__post_comment",
       "name": "Post Comment",
       "description": "Post comment",
@@ -17453,9 +17559,38 @@ export const connectors: IntegrationConfig[] = [
         },
         "body": {
           "message": { "type": "string", "description": "Comment text", "required": true },
+          "comment_id": {
+            "type": "string",
+            "description":
+              "ID of a root comment to reply to. Omit to start a new thread. Replies to a reply are rejected by Figma.",
+          },
           "client_meta": {
             "type": "object",
             "description": "Optional Figma comment position metadata",
+          },
+        },
+      },
+    }, {
+      "id": "figma__delete_comment",
+      "name": "Delete Comment",
+      "description": "Delete own comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.figma.com/v1/files/{fileKey}/comments/{commentId}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ID of a comment posted by the connected user. Figma rejects deleting other users' comments",
+            "required": true,
           },
         },
       },
@@ -17520,7 +17655,7 @@ export const connectors: IntegrationConfig[] = [
           "Run Get Me (read-only). It returns the connected Figma user without changing anything.",
       }],
       "notes": [
-        "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tool that posts comments.",
+        "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tools that post and delete comments.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://developers.figma.com/docs/rest-api/oauth-apps/",
@@ -21324,14 +21459,7 @@ export const connectors: IntegrationConfig[] = [
       "provider": "google",
       "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
       "tokenUrl": "https://oauth2.googleapis.com/token",
-      "scopes": [
-        "https://www.googleapis.com/auth/gmail.readonly",
-        "https://www.googleapis.com/auth/gmail.send",
-        "https://www.googleapis.com/auth/gmail.modify",
-        "https://www.googleapis.com/auth/gmail.labels",
-        "https://www.googleapis.com/auth/gmail.compose",
-        "https://mail.google.com/",
-      ],
+      "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
       "requiredApis": [{
         "name": "Gmail API",
         "enableUrl": "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
@@ -21735,23 +21863,6 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
-      "id": "gmail__delete_email",
-      "name": "Delete Email",
-      "description": "Permanently delete email",
-      "requiresWrite": true,
-      "endpoint": {
-        "method": "DELETE",
-        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/{messageId}",
-        "params": {
-          "messageId": {
-            "type": "string",
-            "in": "path",
-            "description": "Email message ID",
-            "required": true,
-          },
-        },
-      },
-    }, {
       "id": "gmail__batch_modify_emails",
       "name": "Batch Modify Emails",
       "description": "Batch modify emails",
@@ -21763,18 +21874,6 @@ export const connectors: IntegrationConfig[] = [
           "ids": { "type": "array", "description": "Email message IDs", "required": true },
           "addLabelIds": { "type": "array", "description": "Label IDs to add" },
           "removeLabelIds": { "type": "array", "description": "Label IDs to remove" },
-        },
-      },
-    }, {
-      "id": "gmail__batch_delete_emails",
-      "name": "Batch Delete Emails",
-      "description": "Permanently delete multiple emails",
-      "requiresWrite": true,
-      "endpoint": {
-        "method": "POST",
-        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/batchDelete",
-        "body": {
-          "ids": { "type": "array", "description": "Email message IDs", "required": true },
         },
       },
     }, {
@@ -21886,23 +21985,6 @@ export const connectors: IntegrationConfig[] = [
       "endpoint": {
         "method": "POST",
         "url": "https://gmail.googleapis.com/gmail/v1/users/me/threads/{threadId}/untrash",
-        "params": {
-          "threadId": {
-            "type": "string",
-            "in": "path",
-            "description": "Thread ID",
-            "required": true,
-          },
-        },
-      },
-    }, {
-      "id": "gmail__delete_thread",
-      "name": "Delete Thread",
-      "description": "Permanently delete thread",
-      "requiresWrite": true,
-      "endpoint": {
-        "method": "DELETE",
-        "url": "https://gmail.googleapis.com/gmail/v1/users/me/threads/{threadId}",
         "params": {
           "threadId": {
             "type": "string",
@@ -22174,7 +22256,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Emails (read-only). It returns message summaries for the connected mailbox without changing it.",
       }],
       "notes": [
-        "The connection requests gmail.readonly, gmail.send, gmail.modify, gmail.labels, gmail.compose and the full-access https://mail.google.com/ scope. The full-access scope is what allows the permanent delete tools; the read tools only need gmail.readonly.",
+        "The connection requests gmail.modify for reading, drafts, sending, labels, and reversible Trash. Permanent message and thread deletion is not exposed.",
         "Every list, get and search tool is read-only. Tools that send, draft, label, archive, trash or delete mail are marked as writes and need write authority.",
         "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only.",
       ],
@@ -23210,8 +23292,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "google-bigquery__run_query",
       "name": "Run SQL Query",
-      "description": "Run SQL query (SELECT by default)",
-      "requiresWrite": false,
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true,
       "endpoint": {
         "method": "POST",
         "url": "https://bigquery.googleapis.com/bigquery/v2/projects/{projectId}/queries",
@@ -25233,32 +25315,31 @@ export const connectors: IntegrationConfig[] = [
     "displayName": "Greenhouse",
     "icon": "greenhouse.svg",
     "description":
-      "Access Greenhouse recruiting data — jobs, candidates, and applications — via the Harvest API, and add candidate notes",
+      "Access Greenhouse recruiting data — jobs, candidates, and applications — via the Harvest v3 API, and add candidate notes",
     "auth": {
-      "type": "basic",
+      "type": "oauth2",
+      "tokenUrl": "https://auth.greenhouse.io/token",
+      "grantType": "client_credentials",
+      "tokenAuthMethod": "basic",
       "requiredApis": [{
-        "name": "Greenhouse Harvest API Key",
-        "enableUrl": "https://developers.greenhouse.io/harvest.html#authentication",
+        "name": "Greenhouse Harvest V3 (OAuth) API credentials",
+        "enableUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
       }],
-      "usernameKey": "GREENHOUSE_API_KEY",
-      "passwordKey": "GREENHOUSE_API_PASSWORD",
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
     },
     "envVars": [{
-      "name": "GREENHOUSE_API_KEY",
+      "name": "GREENHOUSE_CLIENT_ID",
       "description":
-        "Greenhouse Harvest API key (used as the HTTP Basic username; the password is blank). Created in the Dev Center under API Credential Management",
+        "Client ID of a Harvest V3 (OAuth) API credential, created in Greenhouse under API Credentials",
+      "required": true,
+      "sensitive": false,
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
+    }, {
+      "name": "GREENHOUSE_CLIENT_SECRET",
+      "description": "Client Secret of the same Harvest V3 (OAuth) API credential",
       "required": true,
       "sensitive": true,
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
-    }, {
-      "name": "GREENHOUSE_API_PASSWORD",
-      "description":
-        "Leave empty — Greenhouse Harvest Basic auth uses the API key as username with a blank password",
-      "required": false,
-      "sensitive": false,
-      "docsUrl": "https://developers.greenhouse.io/harvest.html#authentication",
-      "default": "",
+      "docsUrl": "https://harvestdocs.greenhouse.io/docs/authentication",
     }],
     "tools": [{
       "id": "greenhouse__list_jobs",
@@ -25267,7 +25348,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/jobs",
+        "url": "https://harvest.greenhouse.io/v3/jobs",
         "params": {
           "status": {
             "type": "string",
@@ -25277,25 +25358,30 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of jobs to return per page (1-500)",
-            "default": 25,
+            "description": "Number of jobs per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only jobs created at or after this ISO 8601 timestamp",
+            "description":
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
-          "updated_after": {
+          "created_at": {
             "type": "string",
             "in": "query",
-            "description": "Only jobs updated at or after this ISO 8601 timestamp",
+            "description":
+              "Only jobs by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only jobs by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_candidates",
@@ -25304,13 +25390,8 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/candidates",
+        "url": "https://harvest.greenhouse.io/v3/candidates",
         "params": {
-          "job_id": {
-            "type": "number",
-            "in": "query",
-            "description": "Only return candidates with an application on this job",
-          },
           "email": {
             "type": "string",
             "in": "query",
@@ -25319,25 +25400,30 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of candidates to return per page (1-500)",
-            "default": 25,
+            "description": "Number of candidates per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only candidates created at or after this ISO 8601 timestamp",
+            "description":
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
-          "updated_after": {
+          "created_at": {
             "type": "string",
             "in": "query",
-            "description": "Only candidates updated at or after this ISO 8601 timestamp",
+            "description":
+              "Only candidates by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only candidates by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__get_candidate",
@@ -25346,13 +25432,15 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/candidates/{candidateId}",
+        "url": "https://harvest.greenhouse.io/v3/candidates",
         "params": {
           "candidateId": {
             "type": "string",
-            "in": "path",
+            "in": "query",
             "description": "The candidate's ID",
             "required": true,
+            "pattern": "^[0-9]+$",
+            "queryName": "ids",
           },
         },
       },
@@ -25363,41 +25451,54 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/applications",
+        "url": "https://harvest.greenhouse.io/v3/applications",
         "params": {
-          "job_id": {
-            "type": "number",
+          "job_ids": {
+            "type": "string",
             "in": "query",
-            "description": "Only return applications for this job",
+            "description": "Only return applications on these jobs (comma-separated job IDs)",
+            "pattern": "^[0-9]+(,[0-9]+)*$",
+          },
+          "candidate_ids": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only return applications of these candidates (comma-separated candidate IDs)",
+            "pattern": "^[0-9]+(,[0-9]+)*$",
           },
           "status": {
             "type": "string",
             "in": "query",
-            "description": "Filter by application status: active, converted, hired, or rejected",
+            "description":
+              "Filter by application status: active, in_process, converted, hired, or rejected",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of applications to return per page (1-500)",
-            "default": 25,
+            "description": "Number of applications per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "created_after": {
-            "type": "string",
-            "in": "query",
-            "description": "Only applications created at or after this ISO 8601 timestamp",
-          },
-          "last_activity_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
             "description":
-              "Only applications whose last activity was at or after this ISO 8601 timestamp",
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
+          },
+          "created_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only applications by creation time: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
+          },
+          "last_activity_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only applications by last activity: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_users",
@@ -25406,30 +25507,33 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/users",
+        "url": "https://harvest.greenhouse.io/v3/users",
         "params": {
-          "email": {
+          "primary_email": {
             "type": "string",
             "in": "query",
-            "description": "Filter users by email address",
+            "description": "Only return the user with this primary email address",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of users to return per page (1-500)",
-            "default": 25,
+            "description": "Number of users per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number for pagination (1-based)",
-          },
-          "updated_after": {
+          "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Only users updated at or after this ISO 8601 timestamp",
+            "description":
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
+          },
+          "updated_at": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only users by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at.",
+            "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__list_job_stages",
@@ -25438,26 +25542,29 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://harvest.greenhouse.io/v1/jobs/{jobId}/stages",
+        "url": "https://harvest.greenhouse.io/v3/job_interview_stages",
         "params": {
           "jobId": {
             "type": "string",
-            "in": "path",
-            "description": "The job's ID",
-            "required": true,
+            "in": "query",
+            "description":
+              "Filter by job ID on the first request. Omit when continuing with cursor.",
+            "pattern": "^[0-9]+$",
+            "queryName": "job_ids",
           },
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Number of stages to return per page (1-500)",
-            "default": 25,
+            "description": "Number of stages per page (1-500, default 100)",
           },
-          "page": {
-            "type": "number",
+          "cursor": {
+            "type": "string",
             "in": "query",
-            "description": "Page number for pagination (1-based)",
+            "description":
+              "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request.",
           },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "greenhouse__move_application",
@@ -25466,31 +25573,27 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://harvest.greenhouse.io/v1/applications/{applicationId}/move",
+        "url": "https://harvest.greenhouse.io/v3/applications/{applicationId}/move",
         "params": {
           "applicationId": {
             "type": "string",
             "in": "path",
             "description": "The application's ID",
             "required": true,
-          },
-          "On-Behalf-Of": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "ID of the Greenhouse user issuing this request — required by Greenhouse for auditing all writes",
-            "required": true,
+            "pattern": "^[0-9]+$",
           },
         },
         "body": {
           "from_stage_id": {
             "type": "number",
-            "description": "ID of the stage the application is currently in",
+            "description":
+              "ID of the job interview stage the application is currently on (see List Job Stages)",
             "required": true,
           },
           "to_stage_id": {
             "type": "number",
-            "description": "ID of the stage to move the application to (see List Job Stages)",
+            "description":
+              "ID of the job interview stage to move the application to (see List Job Stages)",
             "required": true,
           },
         },
@@ -25502,26 +25605,11 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://harvest.greenhouse.io/v1/candidates/{candidateId}/activity_feed/notes",
-        "params": {
-          "candidateId": {
-            "type": "string",
-            "in": "path",
-            "description": "The candidate's ID",
-            "required": true,
-          },
-          "On-Behalf-Of": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "ID of the Greenhouse user issuing this request — required by Greenhouse for auditing all writes",
-            "required": true,
-          },
-        },
+        "url": "https://harvest.greenhouse.io/v3/notes",
         "body": {
-          "user_id": {
+          "candidate_id": {
             "type": "number",
-            "description": "The ID of the Greenhouse user creating the note",
+            "description": "The candidate's ID",
             "required": true,
           },
           "body": { "type": "string", "description": "Note text", "required": true },
@@ -25529,6 +25617,22 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description": "Note visibility: admin_only, private, or public",
             "required": true,
+          },
+          "note_type": {
+            "type": "string",
+            "description": "Candidate note",
+            "default": "NOTE",
+            "fixed": true,
+          },
+          "user_id": {
+            "type": "number",
+            "description":
+              "ID of the Greenhouse user to record as the author; defaults to the credential's user",
+          },
+          "application_id": {
+            "type": "number",
+            "description":
+              "Optional ID of one of the candidate's applications to attach the note to",
           },
         },
       },
@@ -25557,34 +25661,34 @@ export const connectors: IntegrationConfig[] = [
     "suggestedWith": ["slack", "gmail"],
     "category": "hr",
     "setupGuide": {
-      "title": "Greenhouse Harvest API setup",
+      "title": "Greenhouse Harvest v3 API setup",
       "steps": [{
         "step": 1,
         "title": "Get Greenhouse access",
         "description":
-          "You need a Greenhouse Recruiting account; ask your Greenhouse admin for access or request a demo/sandbox at https://www.greenhouse.com. Creating API keys requires the 'Can manage ALL organization's API Credentials' developer permission.",
+          "You need a Greenhouse Recruiting account and permission to manage API credentials; ask your Greenhouse admin if you do not have it.",
       }, {
         "step": 2,
-        "title": "Create a Harvest API key",
+        "title": "Create Harvest v3 OAuth credentials",
         "description":
-          "In Greenhouse, go to Configure (gear icon) → Dev Center → API Credential Management → Create New API Key, choose type 'Harvest', and grant only the endpoints you need (Jobs, Candidates, Applications).",
+          "In Greenhouse, open API Credentials → Create new API credentials, select Harvest V3 (OAuth), and grant the scopes the tools use: harvest:jobs:list, harvest:candidates:list, harvest:applications:list, harvest:users:list, harvest:job_interview_stages:list, harvest:applications:move and harvest:notes:create.",
       }, {
         "step": 3,
-        "title": "Store the key",
+        "title": "Store the credentials",
         "description":
-          "Add GREENHOUSE_API_KEY=<your key> to your .env file and leave GREENHOUSE_API_PASSWORD empty. The Harvest API uses HTTP Basic auth with the key as username and a blank password.",
+          "Add GREENHOUSE_CLIENT_ID and GREENHOUSE_CLIENT_SECRET to your .env file. Access tokens are minted from them with the OAuth 2.0 client credentials flow and sent as Bearer tokens.",
       }, {
         "step": 4,
-        "title": "Find your user ID for writes",
+        "title": "Check the credential's user",
         "description":
-          "Write requests must include an On-Behalf-Of header with the numeric ID of the Greenhouse user performing the action (look it up via the Harvest Users endpoint or the Greenhouse UI).",
+          "Requests run as the integration user created with the credential. Greenhouse returns list results only to Site Admins, so give that user the access your tools need.",
       }],
       "notes": [
-        "Each API key is restricted to the endpoints granted at creation — a 403 usually means the key lacks that endpoint",
-        "All write endpoints (POST/PATCH/DELETE) require the On-Behalf-Of header for auditing",
-        "List endpoints return plain JSON arrays and paginate via per_page/page with RFC 5988 Link response headers",
+        "Harvest v1/v2 API keys and Basic auth do not work with these tools; create a Harvest V3 (OAuth) credential instead",
+        "A 403 usually means the credential lacks the scope for that endpoint",
+        'List endpoints page with a cursor in the rel="next" Link response header; per_page accepts 1-500',
       ],
-      "documentation": "https://developers.greenhouse.io/harvest.html",
+      "documentation": "https://harvestdocs.greenhouse.io/docs/authentication",
     },
   },
   {
@@ -30913,6 +31017,874 @@ export const connectors: IntegrationConfig[] = [
     },
   },
   {
+    "name": "keito",
+    "displayName": "Keito",
+    "icon": "keito.svg",
+    "description": "Track time, projects, expenses and invoices with Keito",
+    "auth": {
+      "type": "api-key",
+      "requiredApis": [{
+        "name": "Keito API & Developers settings",
+        "enableUrl": "https://app.keito.ai",
+      }],
+      "keyName": "KEITO_API_KEY",
+      "headerName": "Authorization",
+      "headerPrefix": "Bearer",
+      "additionalHeaders": { "Keito-Account-Id": "KEITO_ACCOUNT_ID" },
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    },
+    "envVars": [{
+      "name": "KEITO_API_KEY",
+      "description": "Keito API key (starts with kto_)",
+      "required": true,
+      "sensitive": true,
+      "placeholder": "kto_...",
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    }, {
+      "name": "KEITO_ACCOUNT_ID",
+      "description": "Keito Company ID (sent as the Keito-Account-Id header)",
+      "required": true,
+      "sensitive": false,
+      "docsUrl": "https://keito.ai/docs/auth/api-keys",
+    }],
+    "tools": [{
+      "id": "keito__get_current_user",
+      "name": "Get Current User",
+      "description": "Get current user",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://app.keito.ai/api/v2/users/me" },
+    }, {
+      "id": "keito__list_clients",
+      "name": "List Clients",
+      "description": "List clients",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/clients",
+        "params": {
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return clients updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["clients"],
+            "collectionName": "clients",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "currency" }, {
+              "name": "is_active",
+            }],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "address, tax, discount and payment terms",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_projects",
+      "name": "List Projects",
+      "description": "List projects",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/projects",
+        "params": {
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return projects updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["projects"],
+            "collectionName": "projects",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "code" },
+              { "name": "client", "kind": "object" },
+              { "name": "is_active" },
+              { "name": "is_billable" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "budgets, rates, task and people assignments, and notes",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_tasks",
+      "name": "List Tasks",
+      "description": "List tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/tasks",
+        "params": {
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Return the tasks assigned to this Keito project. Use it to find a task_id for keito__create_time_entry.",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return tasks updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["tasks"],
+            "collectionName": "tasks",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "billable_by_default" },
+              { "name": "is_active" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rates, budgets and parent task details",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_time_entries",
+      "name": "List Time Entries",
+      "description": "List time entries",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/time_entries",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Start date (YYYY-MM-DD). Returns entries with spent_date on or after it.",
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "End date (YYYY-MM-DD). Returns entries with spent_date on or before it.",
+          },
+          "user_id": { "type": "string", "in": "query", "description": "Filter by Keito user ID" },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito project ID",
+          },
+          "task_id": { "type": "string", "in": "query", "description": "Filter by Keito task ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by billed status",
+          },
+          "is_running": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter to running timers",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval state: unsubmitted, submitted, approved or rejected",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return entries updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["time_entries"],
+            "collectionName": "timeEntries",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "hours" },
+              { "name": "billable" },
+              { "name": "is_locked" },
+              { "name": "is_billed" },
+              { "name": "user", "kind": "contact" },
+              { "name": "client", "kind": "object" },
+              { "name": "project", "kind": "object" },
+              { "name": "task", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "notes, rates, metadata, invoice links and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__get_time_entry",
+      "name": "Get Time Entry",
+      "description": "Get time entry",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/time_entries/{timeEntryId}",
+        "params": {
+          "timeEntryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito time entry ID (from keito__list_time_entries)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "keito__create_time_entry",
+      "name": "Create Time Entry",
+      "description": "Create time entry",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/time_entries",
+        "body": {
+          "project_id": {
+            "type": "string",
+            "description": "Keito project ID (from keito__list_projects)",
+            "required": true,
+          },
+          "task_id": {
+            "type": "string",
+            "description":
+              "Keito task ID assigned to the project (from keito__list_tasks with project_id)",
+            "required": true,
+          },
+          "spent_date": {
+            "type": "string",
+            "description": "Date of the time entry (YYYY-MM-DD)",
+            "required": true,
+          },
+          "hours": {
+            "type": "number",
+            "description": "Hours to log (e.g. 1.5). Use instead of started_time and ended_time.",
+          },
+          "started_time": {
+            "type": "string",
+            "description": "Start time (HH:mm, 24-hour). Use with ended_time instead of hours.",
+          },
+          "ended_time": {
+            "type": "string",
+            "description": "End time (HH:mm, 24-hour). Use with started_time instead of hours.",
+          },
+          "notes": { "type": "string", "description": "Notes about the work" },
+          "billable": {
+            "type": "boolean",
+            "description": "Whether the time is billable. Defaults to the task setting.",
+          },
+          "user_id": {
+            "type": "string",
+            "description":
+              "Keito user ID to log time for. Defaults to the key's user; only managers can log time for others.",
+          },
+        },
+      },
+    }, {
+      "id": "keito__update_time_entry",
+      "name": "Update Time Entry",
+      "description": "Update unlocked, unbilled time entry",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://app.keito.ai/api/v2/time_entries/{timeEntryId}",
+        "params": {
+          "timeEntryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito time entry ID (from keito__list_time_entries)",
+            "required": true,
+          },
+        },
+        "body": {
+          "project_id": { "type": "string", "description": "Updated Keito project ID" },
+          "task_id": { "type": "string", "description": "Updated Keito task ID" },
+          "spent_date": { "type": "string", "description": "Updated date (YYYY-MM-DD)" },
+          "hours": { "type": "number", "description": "Updated hours" },
+          "started_time": {
+            "type": "string",
+            "description": "Updated start time (HH:mm, 24-hour)",
+          },
+          "ended_time": { "type": "string", "description": "Updated end time (HH:mm, 24-hour)" },
+          "notes": { "type": "string", "description": "Updated notes" },
+          "billable": { "type": "boolean", "description": "Updated billable flag" },
+        },
+      },
+    }, {
+      "id": "keito__list_expenses",
+      "name": "List Expenses",
+      "description": "List expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/expenses",
+        "params": {
+          "from": { "type": "string", "in": "query", "description": "Start date (YYYY-MM-DD)" },
+          "to": { "type": "string", "in": "query", "description": "End date (YYYY-MM-DD)" },
+          "user_id": { "type": "string", "in": "query", "description": "Filter by Keito user ID" },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito project ID",
+          },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by billed status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expenses updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["expenses"],
+            "collectionName": "expenses",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "currency" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "project", "kind": "object" },
+              { "name": "expense_category", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "notes, receipts, metadata and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_project",
+      "name": "Time Report by Project",
+      "description": "Get time report by project",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/projects",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "projectTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_client",
+      "name": "Time Report by Client",
+      "description": "Get time report by client",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/clients",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "clientTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_task",
+      "name": "Time Report by Task",
+      "description": "Get time report by task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/tasks",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive start date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Inclusive end date (YYYY-MM-DD or YYYYMMDD). The range must not exceed 365 days.",
+            "required": true,
+          },
+          "user_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit to one person's time. Use me for the caller; other users need owner or administrator access.",
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Price time on fixed-fee projects at billable rates",
+          },
+          "active_only": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only include time on active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "taskTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "rate breakdowns and summary totals",
+          },
+        },
+      },
+    }, {
+      "id": "keito__time_report_by_team",
+      "name": "Time Report by Team",
+      "description": "Get time report by team member",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/reports/time/team",
+        "params": {
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYYMMDD, no dashes)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYYMMDD, no dashes)",
+            "required": true,
+          },
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to projects under this Keito client ID",
+          },
+          "project_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit to this Keito project ID",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "teamTimeReports",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "capacity, avatar and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__list_invoices",
+      "name": "List Invoices",
+      "description": "List invoices",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/invoices",
+        "params": {
+          "client_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Keito client ID",
+          },
+          "state": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "One invoice state per call: draft, open, paid, closed or voided. Make a separate call for each state you need",
+          },
+          "overdue": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only open invoices with a balance due past their due date",
+          },
+          "include_line_items": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Set false to omit line items from every row",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Issue date start (YYYY-MM-DD)",
+          },
+          "to": { "type": "string", "in": "query", "description": "Issue date end (YYYY-MM-DD)" },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return invoices updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number (starts at 1)" },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (default 100, max 2000)",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["invoices"],
+            "collectionName": "invoices",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "number" },
+              { "name": "state" },
+              { "name": "client", "kind": "object" },
+              { "name": "amount" },
+              { "name": "due_amount" },
+              { "name": "currency" },
+              { "name": "issue_date" },
+              { "name": "due_date" },
+              { "name": "is_overdue" },
+            ],
+            "outputFields": [
+              { "name": "page" },
+              { "name": "per_page" },
+              { "name": "total_pages" },
+              { "name": "total_entries" },
+            ],
+            "omitted": "line items, notes, tax details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "keito__get_invoice",
+      "name": "Get Invoice",
+      "description": "Get invoice",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.keito.ai/api/v2/invoices/{invoiceId}",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Keito invoice ID (from keito__list_invoices)",
+            "required": true,
+          },
+        },
+      },
+    }],
+    "prompts": [{
+      "id": "log_time",
+      "title": "Log time for today",
+      "prompt":
+        "Log time entries for today in Keito. Show me my projects and tasks, then create time entries for the work I describe.",
+      "category": "productivity",
+      "icon": "clock",
+    }, {
+      "id": "weekly_timesheet",
+      "title": "Show weekly timesheet",
+      "prompt":
+        "Show me my Keito time entries for this week grouped by project, with total hours per project and overall.",
+      "category": "productivity",
+      "icon": "calendar",
+    }, {
+      "id": "open_invoices",
+      "title": "Check open invoices",
+      "prompt":
+        "List my open Keito invoices with their amounts and due dates. Flag any overdue invoices.",
+      "category": "finance",
+      "icon": "alert-circle",
+    }],
+    "suggestedWith": ["github", "calendar", "jira"],
+    "category": "productivity",
+    "setupGuide": {
+      "title": "Keito setup",
+      "steps": [{
+        "step": 1,
+        "title": "Create an API key",
+        "description":
+          "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to log time, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
+        "url": "https://app.keito.ai",
+      }, {
+        "step": 2,
+        "title": "Copy your Company ID",
+        "description":
+          "On the same page, copy the Company ID and set it as KEITO_ACCOUNT_ID. Veryfront sends it as the Keito-Account-Id header on every request.",
+      }, {
+        "step": 3,
+        "title": "Verify access",
+        "description":
+          "Run Get Current User (read-only). It returns the key's user and what the key may do, without changing anything.",
+      }],
+      "notes": [
+        "Every request sends Authorization: Bearer <API_KEY> and Keito-Account-Id: <COMPANY_ID>.",
+        "Keito refuses changes to approved, invoiced or locked time entries. Check is_locked and is_billed before you update an entry.",
+        "Personal read-only sync keys cannot read tasks or write time. Use a full-access key to log time.",
+        "Create Time Entry and Update Time Entry are writes and need write authority; the other tools are read-only.",
+      ],
+      "documentation": "https://keito.ai/docs/api-reference/overview",
+    },
+  },
+  {
     "name": "klarna",
     "displayName": "Klarna",
     "icon": "klarna.svg",
@@ -31450,50 +32422,59 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/traces",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations?isRootObservation=true",
         "params": {
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number (1-based)",
-            "default": 1,
-          },
           "limit": {
             "type": "number",
             "in": "query",
-            "description": "Traces per page",
+            "description": "Maximum traces per page (up to 1000)",
             "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains.",
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context",
+            "default": "core,basic,trace_context",
+            "exposeDefault": true,
           },
           "userId": {
             "type": "string",
             "in": "query",
             "description": "Only return traces for this user ID",
           },
-          "name": {
-            "type": "string",
-            "in": "query",
-            "description": "Only return traces with this name",
-          },
           "sessionId": {
             "type": "string",
             "in": "query",
             "description": "Only return traces in this session",
           },
-          "fromTimestamp": {
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return traces whose root observation has this name",
+          },
+          "fromStartTime": {
             "type": "string",
             "in": "query",
             "description":
-              "Only traces on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z",
+              "Only return observations that started on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z",
           },
-          "toTimestamp": {
+          "toStartTime": {
             "type": "string",
             "in": "query",
-            "description": "Only traces before this ISO 8601 timestamp",
+            "description": "Only return observations that started before this ISO 8601 timestamp",
           },
-          "tags": {
+          "filter": {
             "type": "string",
             "in": "query",
-            "description": "Only return traces with this tag",
+            "description":
+              'Advanced JSON array of filter conditions, e.g. [{"type":"arrayOptions","column":"tags","operator":"any of","value":["prod"]}] or [{"type":"string","column":"traceName","operator":"=","value":"checkout"}]',
           },
         },
         "response": {
@@ -31501,9 +32482,10 @@ export const connectors: IntegrationConfig[] = [
             "collectionKeys": ["data"],
             "collectionName": "traces",
             "itemFields": [
-              { "name": "id" },
+              { "name": "traceId" },
+              { "name": "traceName" },
               { "name": "name" },
-              { "name": "timestamp" },
+              { "name": "startTime" },
               { "name": "userId" },
               { "name": "sessionId" },
               { "name": "tags", "kind": "string-array" },
@@ -31516,17 +32498,37 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "langfuse__get_trace",
       "name": "Get Trace",
-      "description": "Get trace",
+      "description": "Get trace observations",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/traces/{traceId}",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations",
         "params": {
           "traceId": {
             "type": "string",
-            "in": "path",
+            "in": "query",
             "description": "Trace ID",
             "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context",
+            "default": "core,basic,io,usage,metrics,trace_context",
+            "exposeDefault": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum observations per page (up to 1000)",
+            "default": 100,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains.",
           },
         },
       },
@@ -31537,19 +32539,25 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.LANGFUSE_HOST}}/api/public/observations",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/observations",
         "params": {
-          "page": {
-            "type": "number",
-            "in": "query",
-            "description": "Page number (1-based)",
-            "default": 1,
-          },
           "limit": {
             "type": "number",
             "in": "query",
-            "description": "Observations per page",
+            "description": "Maximum observations per page (up to 1000)",
             "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Cursor from the previous response's meta.cursor. Keep requesting pages until meta.cursor is absent; a page can be empty while a cursor remains.",
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated field groups: core, basic, time, io, metadata, model, usage, prompt, metrics, trace_context. Defaults to core and basic.",
           },
           "traceId": {
             "type": "string",
@@ -31559,7 +32567,7 @@ export const connectors: IntegrationConfig[] = [
           "type": {
             "type": "string",
             "in": "query",
-            "description": "Observation type: SPAN, GENERATION, or EVENT",
+            "description": "Observation type, e.g. GENERATION, SPAN, EVENT, AGENT, TOOL",
           },
           "name": {
             "type": "string",
@@ -31570,6 +32578,34 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Only return observations for this user ID",
+          },
+          "sessionId": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations in this session",
+          },
+          "level": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only return observations with this level: DEBUG, DEFAULT, WARNING, or ERROR",
+          },
+          "fromStartTime": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Only return observations that started on or after this ISO 8601 timestamp, e.g. 2026-06-01T00:00:00Z",
+          },
+          "toStartTime": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return observations that started before this ISO 8601 timestamp",
+          },
+          "filter": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Advanced JSON array of filter conditions, e.g. [{"type":"arrayOptions","column":"tags","operator":"any of","value":["prod"]}] or [{"type":"string","column":"traceName","operator":"=","value":"checkout"}]',
           },
         },
       },
@@ -35714,8 +36750,8 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "neon__query_database",
       "name": "Query Database",
-      "description": "Query database",
-      "requiresWrite": false,
+      "description": "Run SQL (SELECT, DML, DDL)",
+      "requiresWrite": true,
     }, {
       "id": "neon__list_tables",
       "name": "List Tables",
@@ -37770,6 +38806,7 @@ export const connectors: IntegrationConfig[] = [
         "Mail.Send",
         "Mail.ReadWrite",
         "Mail.Read.Shared",
+        "Mail.ReadWrite.Shared",
         "Calendars.Read",
         "Calendars.ReadWrite",
         "offline_access",
@@ -37817,6 +38854,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum messages to return",
             "default": 25,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Messages to skip; use the $skip value from the previous page's @odata.nextLink",
           },
           "$select": {
             "type": "string",
@@ -37932,6 +38975,13 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum messages to return",
             "default": 25,
           },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search page token; copy the $skiptoken value from the previous page's @odata.nextLink as-is",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
           "$select": {
             "type": "string",
             "in": "query",
@@ -37989,6 +39039,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum folders to return",
             "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Folders to skip; use the $skip value from the previous page's @odata.nextLink",
           },
         },
         "response": {
@@ -38374,6 +39430,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum drafts to return",
             "default": 25,
           },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Drafts to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
           "$select": {
             "type": "string",
             "in": "query",
@@ -38589,6 +39651,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+        },
       },
     }, {
       "id": "outlook__create_reply_all_draft",
@@ -38606,6 +39674,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+        },
       },
     }, {
       "id": "outlook__create_forward_draft",
@@ -38620,6 +39694,18 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description": "Message ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Text to place above the quoted original message",
+          },
+          "toRecipients": {
+            "type": "array",
+            "description":
+              "Forward recipients, each with an emailAddress object containing address",
             "required": true,
           },
         },
@@ -38741,6 +39827,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum messages to return",
             "default": 25,
           },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Messages to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
           "$select": {
             "type": "string",
             "in": "query",
@@ -38799,6 +39891,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum recent messages to inspect as thread representatives",
             "default": 25,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Messages to skip; use the $skip value from the previous page's @odata.nextLink",
           },
           "$select": {
             "type": "string",
@@ -38909,6 +40007,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum messages to return",
             "default": 25,
           },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Messages to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
           "$select": {
             "type": "string",
             "in": "query",
@@ -38923,6 +40027,14 @@ export const connectors: IntegrationConfig[] = [
             "default": "receivedDateTime desc",
           },
           "$filter": { "type": "string", "in": "query", "description": "OData filter expression" },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
         },
         "response": {
           "transform": "value",
@@ -38983,12 +40095,27 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum messages to return",
             "default": 25,
           },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Search page token; copy the $skiptoken value from the previous page's @odata.nextLink as-is",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
           "$select": {
             "type": "string",
             "in": "query",
             "description": "Comma-separated message fields to return",
             "default":
               "id,conversationId,internetMessageId,subject,from,sender,toRecipients,ccRecipients,receivedDateTime,sentDateTime,bodyPreview,categories,isRead,importance,hasAttachments,webLink,flag",
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
           },
         },
         "response": {
@@ -39021,6 +40148,326 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "outlook__get_shared_mailbox_email",
+      "name": "Get Shared Mailbox Email",
+      "description": "Get shared mailbox email",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{messageId}",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Graph message ID",
+            "required": true,
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated message fields to return",
+            "default":
+              "id,conversationId,internetMessageId,subject,body,bodyPreview,from,sender,toRecipients,ccRecipients,bccRecipients,replyTo,receivedDateTime,sentDateTime,categories,isRead,importance,hasAttachments,webLink,flag",
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__list_shared_mailbox_folders",
+      "name": "List Shared Mailbox Folders",
+      "description": "List shared mailbox folders",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "includeHiddenFolders": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include hidden folders",
+            "default": false,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum folders to return",
+            "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Folders to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
+        },
+        "response": {
+          "transform": "value",
+          "historicalSummary": {
+            "collectionKeys": ["value", "folders", "data"],
+            "collectionName": "folders",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "displayName" },
+              { "name": "parentFolderId" },
+              { "name": "childFolderCount" },
+              { "name": "unreadItemCount" },
+              { "name": "totalItemCount" },
+            ],
+            "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+            "omitted": "folder provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__list_shared_mailbox_child_folders",
+      "name": "List Shared Mailbox Child Folders",
+      "description": "List shared mailbox child folders",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/{folderId}/childFolders",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "folderId": {
+            "type": "string",
+            "in": "path",
+            "description": "Parent folder ID or well-known folder name such as inbox",
+            "required": true,
+          },
+          "includeHiddenFolders": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include hidden folders",
+            "default": false,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum folders to return",
+            "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Folders to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
+        },
+        "response": {
+          "transform": "value",
+          "historicalSummary": {
+            "collectionKeys": ["value", "folders", "data"],
+            "collectionName": "folders",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "displayName" },
+              { "name": "parentFolderId" },
+              { "name": "childFolderCount" },
+              { "name": "unreadItemCount" },
+              { "name": "totalItemCount" },
+            ],
+            "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+            "omitted": "folder provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__list_shared_mailbox_attachments",
+      "name": "List Shared Mailbox Attachments",
+      "description": "List shared mailbox attachments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{messageId}/attachments",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID",
+            "required": true,
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated attachment fields to return. The default omits file contents; use Get Shared Mailbox Attachment to read them.",
+            "default": "id,name,contentType,size,isInline,lastModifiedDateTime",
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
+        },
+        "response": {
+          "transform": "value",
+          "historicalSummary": {
+            "collectionKeys": ["value", "attachments", "data"],
+            "collectionName": "attachments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "contentType" },
+              { "name": "size" },
+              { "name": "isInline" },
+              { "name": "lastModifiedDateTime" },
+            ],
+            "outputFields": [{ "name": "@odata.nextLink" }, { "name": "@odata.count" }],
+            "omitted": "attachment binary content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__get_shared_mailbox_attachment",
+      "name": "Get Shared Mailbox Attachment",
+      "description": "Get shared mailbox attachment",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{messageId}/attachments/{attachmentId}",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID",
+            "required": true,
+          },
+          "attachmentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attachment ID",
+            "required": true,
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Set to microsoft.graph.itemattachment/item to return the attached message, event or contact of an item attachment",
+            "pattern": "^microsoft\\.graph\\.itemattachment/item$",
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
+        },
+      },
+    }, {
+      "id": "outlook__move_shared_mailbox_email",
+      "name": "Move Shared Mailbox Email",
+      "description": "Move shared mailbox email",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{messageId}/move",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Message ID",
+            "required": true,
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
+        },
+        "body": {
+          "destinationId": {
+            "type": "string",
+            "description":
+              "Destination folder ID or well-known folder name in the same mailbox. The folder must already exist.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "outlook__get_shared_mailbox_email_mime",
+      "name": "Get Shared Mailbox Email MIME",
+      "description": "Get shared mailbox email MIME",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/users/{mailbox}/messages/{messageId}/$value",
+        "params": {
+          "mailbox": {
+            "type": "string",
+            "in": "path",
+            "description": "Mailbox user principal name or Microsoft Graph user ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Graph message ID",
+            "required": true,
+          },
+          "prefer": {
+            "type": "string",
+            "in": "header",
+            "description":
+              'Set to IdType="ImmutableId" to read and address messages by immutable ID. Immutable IDs do not change when a message moves to another folder.',
+            "pattern": '^IdType="ImmutableId"$',
+            "headerName": "Prefer",
+          },
+        },
+        "response": { "encoding": "base64" },
+      },
+    }, {
       "id": "outlook__list_calendars",
       "name": "List Calendars",
       "description": "List calendars",
@@ -39034,6 +40481,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum calendars to return",
             "default": 100,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Calendars to skip; use the $skip value from the previous page's @odata.nextLink",
           },
         },
         "response": {
@@ -39141,6 +40594,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum events to return",
             "default": 25,
           },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Events to skip; use the $skip value from the previous page's @odata.nextLink",
+          },
           "$select": {
             "type": "string",
             "in": "query",
@@ -39206,6 +40665,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum events to return",
             "default": 50,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Events to skip; use the $skip value from the previous page's @odata.nextLink",
           },
           "$select": {
             "type": "string",
@@ -39455,6 +40920,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum instances to return",
             "default": 50,
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Occurrences to skip; use the $skip value from the previous page's @odata.nextLink",
           },
           "$select": {
             "type": "string",
@@ -39776,7 +41247,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 4,
         "title": "Add Microsoft Graph permissions",
         "description":
-          "Under API permissions, add these delegated Microsoft Graph permissions: Mail.Read, Mail.Send, Mail.ReadWrite, Mail.Read.Shared, Calendars.Read, Calendars.ReadWrite, offline_access. If your tenant does not let users consent to apps, an administrator must grant consent for the organization.",
+          "Under API permissions, add these delegated Microsoft Graph permissions: Mail.Read, Mail.Send, Mail.ReadWrite, Mail.Read.Shared, Mail.ReadWrite.Shared, Calendars.Read, Calendars.ReadWrite, offline_access. If your tenant does not let users consent to apps, an administrator must grant consent for the organization.",
         "docsUrl": "https://learn.microsoft.com/en-us/graph/permissions-reference",
       }, {
         "step": 5,
@@ -39790,7 +41261,8 @@ export const connectors: IntegrationConfig[] = [
           "Run List Emails (read-only). It returns message summaries from the connected mailbox without changing it.",
       }],
       "notes": [
-        "The connection requests Mail.Read, Mail.Send, Mail.ReadWrite, Mail.Read.Shared, Calendars.Read, Calendars.ReadWrite and offline_access. offline_access lets the connection refresh its access token. Mail.Read.Shared lets the tools read mailboxes shared with the user.",
+        "The connection requests Mail.Read, Mail.Send, Mail.ReadWrite, Mail.Read.Shared, Mail.ReadWrite.Shared, Calendars.Read, Calendars.ReadWrite and offline_access. offline_access lets the connection refresh its access token. Mail.Read.Shared lets the tools read mailboxes shared with the user. Mail.ReadWrite.Shared lets Move Shared Mailbox Email move messages in those mailboxes.",
+        "The shared mailbox tools address the mailbox you name in the mailbox argument and never fall back to the signed-in user's mailbox. This connector signs in with delegated OAuth only, so the signed-in user must have access to that mailbox in Exchange. Application (app-only) permissions are not used by this connector.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
@@ -50392,6 +51864,34 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               "A batchUpdate requests array containing an updateSheetProperties request",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["updateSheetProperties"],
+                "additionalProperties": false,
+                "properties": {
+                  "updateSheetProperties": {
+                    "type": "object",
+                    "required": ["properties", "fields"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "properties": {
+                        "type": "object",
+                        "required": ["sheetId", "title"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "sheetId": { "type": "integer", "minimum": 0 },
+                          "title": { "type": "string" },
+                        },
+                      },
+                      "fields": { "type": "string", "const": "title" },
+                    },
+                  },
+                },
+              },
+            },
             "required": true,
           },
         },
@@ -50440,6 +51940,50 @@ export const connectors: IntegrationConfig[] = [
           "requests": {
             "type": "array",
             "description": "A batchUpdate requests array containing a findReplace request",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["findReplace"],
+                "additionalProperties": false,
+                "properties": {
+                  "findReplace": {
+                    "type": "object",
+                    "required": ["find", "replacement"],
+                    "properties": {
+                      "find": { "type": "string" },
+                      "replacement": { "type": "string" },
+                      "allSheets": { "type": "boolean", "const": true },
+                      "sheetId": { "type": "integer", "minimum": 0 },
+                      "matchCase": { "type": "boolean" },
+                      "matchEntireCell": { "type": "boolean" },
+                      "searchByRegex": { "type": "boolean" },
+                      "includeFormulas": { "type": "boolean" },
+                      "range": {
+                        "type": "object",
+                        "description":
+                          "Grid range with the actual sheet ID from spreadsheet metadata and zero-based, end-exclusive indexes.",
+                        "required": ["sheetId"],
+                        "properties": {
+                          "sheetId": { "type": "integer", "minimum": 0 },
+                          "startRowIndex": { "type": "integer", "minimum": 0 },
+                          "endRowIndex": { "type": "integer", "minimum": 0 },
+                          "startColumnIndex": { "type": "integer", "minimum": 0 },
+                          "endColumnIndex": { "type": "integer", "minimum": 0 },
+                        },
+                        "additionalProperties": false,
+                      },
+                    },
+                    "oneOf": [{ "properties": { "range": {} }, "required": ["range"] }, {
+                      "properties": { "sheetId": {} },
+                      "required": ["sheetId"],
+                    }, { "properties": { "allSheets": {} }, "required": ["allSheets"] }],
+                    "additionalProperties": false,
+                  },
+                },
+              },
+            },
             "required": true,
           },
         },
@@ -50495,6 +52039,340 @@ export const connectors: IntegrationConfig[] = [
           "requests": {
             "type": "array",
             "description": "A batchUpdate requests array containing an addChart request",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["addChart"],
+                "properties": {
+                  "addChart": {
+                    "type": "object",
+                    "required": ["chart"],
+                    "properties": {
+                      "chart": {
+                        "type": "object",
+                        "required": ["spec", "position"],
+                        "properties": {
+                          "chartId": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description":
+                              "Optional new unused chart ID. Normally omit this field so Google assigns an ID; do not reuse an existing chart ID.",
+                          },
+                          "spec": {
+                            "type": "object",
+                            "description":
+                              "Chart specification. Position belongs beside spec on the chart.",
+                            "properties": {
+                              "title": { "type": "string" },
+                              "basicChart": {
+                                "type": "object",
+                                "required": ["chartType", "series"],
+                                "properties": {
+                                  "chartType": {
+                                    "type": "string",
+                                    "enum": [
+                                      "BAR",
+                                      "LINE",
+                                      "AREA",
+                                      "COLUMN",
+                                      "SCATTER",
+                                      "COMBO",
+                                      "STEPPED_AREA",
+                                    ],
+                                  },
+                                  "headerCount": { "type": "integer", "minimum": 0 },
+                                  "legendPosition": {
+                                    "type": "string",
+                                    "enum": [
+                                      "BOTTOM_LEGEND",
+                                      "LEFT_LEGEND",
+                                      "RIGHT_LEGEND",
+                                      "TOP_LEGEND",
+                                      "NO_LEGEND",
+                                    ],
+                                  },
+                                  "domains": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "required": ["domain"],
+                                      "properties": {
+                                        "domain": {
+                                          "type": "object",
+                                          "properties": {
+                                            "sourceRange": {
+                                              "type": "object",
+                                              "required": ["sources"],
+                                              "properties": {
+                                                "sources": {
+                                                  "type": "array",
+                                                  "minItems": 1,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "description":
+                                                      "Grid range with the actual sheet ID from spreadsheet metadata and zero-based, end-exclusive indexes.",
+                                                    "required": ["sheetId"],
+                                                    "properties": {
+                                                      "sheetId": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "startRowIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "endRowIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "startColumnIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "endColumnIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                    },
+                                                    "additionalProperties": false,
+                                                  },
+                                                  "description":
+                                                    "Each source range must span one row or one column. Google validates range dimensions.",
+                                                },
+                                              },
+                                              "additionalProperties": false,
+                                            },
+                                            "columnReference": {
+                                              "type": "object",
+                                              "required": ["name"],
+                                              "properties": { "name": { "type": "string" } },
+                                              "additionalProperties": false,
+                                            },
+                                          },
+                                          "oneOf": [{
+                                            "properties": { "sourceRange": {} },
+                                            "required": ["sourceRange"],
+                                          }, {
+                                            "properties": { "columnReference": {} },
+                                            "required": ["columnReference"],
+                                          }],
+                                        },
+                                      },
+                                    },
+                                    "maxItems": 1,
+                                  },
+                                  "series": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "items": {
+                                      "type": "object",
+                                      "required": ["series"],
+                                      "properties": {
+                                        "series": {
+                                          "type": "object",
+                                          "properties": {
+                                            "sourceRange": {
+                                              "type": "object",
+                                              "required": ["sources"],
+                                              "properties": {
+                                                "sources": {
+                                                  "type": "array",
+                                                  "minItems": 1,
+                                                  "items": {
+                                                    "type": "object",
+                                                    "description":
+                                                      "Grid range with the actual sheet ID from spreadsheet metadata and zero-based, end-exclusive indexes.",
+                                                    "required": ["sheetId"],
+                                                    "properties": {
+                                                      "sheetId": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "startRowIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "endRowIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "startColumnIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                      "endColumnIndex": {
+                                                        "type": "integer",
+                                                        "minimum": 0,
+                                                      },
+                                                    },
+                                                    "additionalProperties": false,
+                                                  },
+                                                  "description":
+                                                    "Each source range must span one row or one column. Google validates range dimensions.",
+                                                },
+                                              },
+                                              "additionalProperties": false,
+                                            },
+                                            "columnReference": {
+                                              "type": "object",
+                                              "required": ["name"],
+                                              "properties": { "name": { "type": "string" } },
+                                              "additionalProperties": false,
+                                            },
+                                          },
+                                          "oneOf": [{
+                                            "properties": { "sourceRange": {} },
+                                            "required": ["sourceRange"],
+                                          }, {
+                                            "properties": { "columnReference": {} },
+                                            "required": ["columnReference"],
+                                          }],
+                                        },
+                                        "targetAxis": {
+                                          "type": "string",
+                                          "enum": ["BOTTOM_AXIS", "LEFT_AXIS", "RIGHT_AXIS"],
+                                          "description":
+                                            "Use a minor axis for the chart type: BOTTOM_AXIS for BAR, LEFT_AXIS or RIGHT_AXIS for other basic charts.",
+                                        },
+                                        "type": {
+                                          "type": "string",
+                                          "enum": ["LINE", "AREA", "COLUMN"],
+                                        },
+                                      },
+                                    },
+                                  },
+                                },
+                              },
+                              "pieChart": { "type": "object" },
+                              "bubbleChart": { "type": "object" },
+                              "candlestickChart": { "type": "object" },
+                              "orgChart": { "type": "object" },
+                              "histogramChart": { "type": "object" },
+                              "waterfallChart": { "type": "object" },
+                              "treemapChart": { "type": "object" },
+                              "scorecardChart": { "type": "object" },
+                            },
+                            "not": {
+                              "anyOf": [
+                                { "required": ["position"], "properties": { "position": {} } },
+                                { "required": ["chartType"], "properties": { "chartType": {} } },
+                                {
+                                  "required": ["legendPosition"],
+                                  "properties": { "legendPosition": {} },
+                                },
+                                { "required": ["axis"], "properties": { "axis": {} } },
+                                { "required": ["domains"], "properties": { "domains": {} } },
+                                { "required": ["series"], "properties": { "series": {} } },
+                                {
+                                  "required": ["headerCount"],
+                                  "properties": { "headerCount": {} },
+                                },
+                                {
+                                  "required": ["threeDimensional"],
+                                  "properties": { "threeDimensional": {} },
+                                },
+                                {
+                                  "required": ["interpolateNulls"],
+                                  "properties": { "interpolateNulls": {} },
+                                },
+                                {
+                                  "required": ["stackedType"],
+                                  "properties": { "stackedType": {} },
+                                },
+                                {
+                                  "required": ["lineSmoothing"],
+                                  "properties": { "lineSmoothing": {} },
+                                },
+                                {
+                                  "required": ["compareMode"],
+                                  "properties": { "compareMode": {} },
+                                },
+                                {
+                                  "required": ["totalDataLabel"],
+                                  "properties": { "totalDataLabel": {} },
+                                },
+                              ],
+                            },
+                            "oneOf": [
+                              { "properties": { "basicChart": {} }, "required": ["basicChart"] },
+                              { "properties": { "pieChart": {} }, "required": ["pieChart"] },
+                              { "properties": { "bubbleChart": {} }, "required": ["bubbleChart"] },
+                              {
+                                "properties": { "candlestickChart": {} },
+                                "required": ["candlestickChart"],
+                              },
+                              { "properties": { "orgChart": {} }, "required": ["orgChart"] },
+                              {
+                                "properties": { "histogramChart": {} },
+                                "required": ["histogramChart"],
+                              },
+                              {
+                                "properties": { "waterfallChart": {} },
+                                "required": ["waterfallChart"],
+                              },
+                              {
+                                "properties": { "treemapChart": {} },
+                                "required": ["treemapChart"],
+                              },
+                              {
+                                "properties": { "scorecardChart": {} },
+                                "required": ["scorecardChart"],
+                              },
+                            ],
+                          },
+                          "position": {
+                            "type": "object",
+                            "description": "Chart placement, outside spec.",
+                            "properties": {
+                              "overlayPosition": {
+                                "type": "object",
+                                "required": ["anchorCell"],
+                                "properties": {
+                                  "anchorCell": {
+                                    "type": "object",
+                                    "required": ["sheetId"],
+                                    "properties": {
+                                      "sheetId": { "type": "integer", "minimum": 0 },
+                                      "rowIndex": { "type": "integer", "minimum": 0 },
+                                      "columnIndex": { "type": "integer", "minimum": 0 },
+                                    },
+                                    "additionalProperties": false,
+                                  },
+                                  "offsetXPixels": { "type": "integer" },
+                                  "offsetYPixels": { "type": "integer" },
+                                  "widthPixels": { "type": "integer", "minimum": 0 },
+                                  "heightPixels": { "type": "integer", "minimum": 0 },
+                                },
+                              },
+                              "newSheet": { "type": "boolean", "const": true },
+                              "sheetId": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description":
+                                  "New unused ID for a dedicated chart-only sheet. For an existing grid tab, use overlayPosition.anchorCell.sheetId.",
+                              },
+                            },
+                            "additionalProperties": false,
+                            "oneOf": [
+                              {
+                                "properties": { "overlayPosition": {} },
+                                "required": ["overlayPosition"],
+                              },
+                              { "properties": { "newSheet": {} }, "required": ["newSheet"] },
+                              { "properties": { "sheetId": {} }, "required": ["sheetId"] },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                    "additionalProperties": false,
+                  },
+                },
+                "additionalProperties": false,
+              },
+            },
             "required": true,
           },
         },
@@ -50519,6 +52397,212 @@ export const connectors: IntegrationConfig[] = [
           "requests": {
             "type": "array",
             "description": "A batchUpdate requests array containing a setDataValidation request",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["setDataValidation"],
+                "properties": {
+                  "setDataValidation": {
+                    "type": "object",
+                    "required": ["range"],
+                    "properties": {
+                      "range": {
+                        "type": "object",
+                        "description":
+                          "Grid range with the actual sheet ID from spreadsheet metadata and zero-based, end-exclusive indexes.",
+                        "required": ["sheetId"],
+                        "properties": {
+                          "sheetId": { "type": "integer", "minimum": 0 },
+                          "startRowIndex": { "type": "integer", "minimum": 0 },
+                          "endRowIndex": { "type": "integer", "minimum": 0 },
+                          "startColumnIndex": { "type": "integer", "minimum": 0 },
+                          "endColumnIndex": { "type": "integer", "minimum": 0 },
+                        },
+                        "additionalProperties": false,
+                      },
+                      "rule": {
+                        "type": "object",
+                        "description": "Omit rule to remove validation.",
+                        "required": ["condition"],
+                        "properties": {
+                          "condition": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "NUMBER_GREATER",
+                                  "NUMBER_GREATER_THAN_EQ",
+                                  "NUMBER_LESS",
+                                  "NUMBER_LESS_THAN_EQ",
+                                  "NUMBER_EQ",
+                                  "NUMBER_NOT_EQ",
+                                  "NUMBER_BETWEEN",
+                                  "NUMBER_NOT_BETWEEN",
+                                  "TEXT_CONTAINS",
+                                  "TEXT_NOT_CONTAINS",
+                                  "TEXT_EQ",
+                                  "TEXT_IS_EMAIL",
+                                  "TEXT_IS_URL",
+                                  "DATE_EQ",
+                                  "DATE_BEFORE",
+                                  "DATE_AFTER",
+                                  "DATE_ON_OR_BEFORE",
+                                  "DATE_ON_OR_AFTER",
+                                  "DATE_BETWEEN",
+                                  "DATE_NOT_BETWEEN",
+                                  "DATE_IS_VALID",
+                                  "ONE_OF_RANGE",
+                                  "ONE_OF_LIST",
+                                  "CUSTOM_FORMULA",
+                                  "BOOLEAN",
+                                ],
+                              },
+                              "values": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": ["userEnteredValue"],
+                                  "properties": { "userEnteredValue": { "type": "string" } },
+                                  "additionalProperties": false,
+                                },
+                                "description":
+                                  "ONE_OF_RANGE uses an A1 range; CUSTOM_FORMULA starts with = or +; ONE_OF_LIST uses literal values. Google validates syntax.",
+                              },
+                            },
+                            "additionalProperties": false,
+                            "oneOf": [{
+                              "type": "object",
+                              "required": ["values"],
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "NUMBER_GREATER",
+                                    "NUMBER_GREATER_THAN_EQ",
+                                    "NUMBER_LESS",
+                                    "NUMBER_LESS_THAN_EQ",
+                                    "NUMBER_EQ",
+                                    "NUMBER_NOT_EQ",
+                                    "TEXT_CONTAINS",
+                                    "TEXT_NOT_CONTAINS",
+                                    "TEXT_EQ",
+                                    "DATE_EQ",
+                                    "DATE_BEFORE",
+                                    "DATE_AFTER",
+                                    "DATE_ON_OR_BEFORE",
+                                    "DATE_ON_OR_AFTER",
+                                    "ONE_OF_RANGE",
+                                    "CUSTOM_FORMULA",
+                                  ],
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["userEnteredValue"],
+                                    "properties": { "userEnteredValue": { "type": "string" } },
+                                    "additionalProperties": false,
+                                  },
+                                  "minItems": 1,
+                                  "maxItems": 1,
+                                  "description":
+                                    "ONE_OF_RANGE uses an A1 range; CUSTOM_FORMULA starts with = or +; ONE_OF_LIST uses literal values. Google validates syntax.",
+                                },
+                              },
+                            }, {
+                              "type": "object",
+                              "required": ["values"],
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "NUMBER_BETWEEN",
+                                    "NUMBER_NOT_BETWEEN",
+                                    "DATE_BETWEEN",
+                                    "DATE_NOT_BETWEEN",
+                                  ],
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["userEnteredValue"],
+                                    "properties": { "userEnteredValue": { "type": "string" } },
+                                    "additionalProperties": false,
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2,
+                                },
+                              },
+                            }, {
+                              "type": "object",
+                              "required": [],
+                              "properties": {
+                                "type": {
+                                  "type": "string",
+                                  "enum": ["TEXT_IS_EMAIL", "TEXT_IS_URL", "DATE_IS_VALID"],
+                                },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["userEnteredValue"],
+                                    "properties": { "userEnteredValue": { "type": "string" } },
+                                    "additionalProperties": false,
+                                  },
+                                  "maxItems": 0,
+                                },
+                              },
+                            }, {
+                              "type": "object",
+                              "required": [],
+                              "properties": {
+                                "type": { "type": "string", "const": "BOOLEAN" },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["userEnteredValue"],
+                                    "properties": { "userEnteredValue": { "type": "string" } },
+                                    "additionalProperties": false,
+                                  },
+                                  "maxItems": 2,
+                                },
+                              },
+                            }, {
+                              "type": "object",
+                              "properties": {
+                                "type": { "type": "string", "const": "ONE_OF_LIST" },
+                                "values": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": ["userEnteredValue"],
+                                    "properties": { "userEnteredValue": { "type": "string" } },
+                                    "additionalProperties": false,
+                                  },
+                                },
+                              },
+                            }],
+                          },
+                          "inputMessage": { "type": "string" },
+                          "strict": { "type": "boolean" },
+                          "showCustomUi": { "type": "boolean" },
+                        },
+                        "additionalProperties": false,
+                      },
+                      "filteredRowsIncluded": { "type": "boolean" },
+                    },
+                    "additionalProperties": false,
+                  },
+                },
+                "additionalProperties": false,
+              },
+            },
             "required": true,
           },
         },
@@ -52523,8 +54607,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "stability-ai",
     "displayName": "Stability AI",
     "icon": "stability-ai.svg",
-    "description":
-      "Generate images with Stable Diffusion models and check engines, account, and credit balance via the Stability AI API",
+    "description": "Check your Stability AI account and credit balance",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -52543,26 +54626,6 @@ export const connectors: IntegrationConfig[] = [
       "docsUrl": "https://platform.stability.ai/account/keys",
     }],
     "tools": [{
-      "id": "stability-ai__list_engines",
-      "name": "List Engines",
-      "description": "List engines",
-      "requiresWrite": false,
-      "endpoint": {
-        "method": "GET",
-        "url": "https://api.stability.ai/v1/engines/list",
-        "response": {
-          "historicalSummary": {
-            "collectionKeys": ["engines"],
-            "collectionName": "engines",
-            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
-              "name": "description",
-              "maxLength": 200,
-            }],
-            "omitted": "provider-specific payload fields",
-          },
-        },
-      },
-    }, {
       "id": "stability-ai__get_balance",
       "name": "Get Balance",
       "description": "Get balance",
@@ -52574,83 +54637,11 @@ export const connectors: IntegrationConfig[] = [
       "description": "Get account",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.stability.ai/v1/user/account" },
-    }, {
-      "id": "stability-ai__text_to_image",
-      "name": "Text to Image",
-      "description": "Generate image (consumes credits)",
-      "requiresWrite": true,
-      "endpoint": {
-        "method": "POST",
-        "url": "https://api.stability.ai/v1/generation/{engine_id}/text-to-image",
-        "params": {
-          "engine_id": {
-            "type": "string",
-            "in": "path",
-            "description":
-              "Generation engine ID (see List Engines), e.g. stable-diffusion-xl-1024-v1-0",
-            "default": "stable-diffusion-xl-1024-v1-0",
-          },
-          "accept": {
-            "type": "string",
-            "in": "header",
-            "description":
-              "Response format: application/json returns base64-encoded image artifacts; image/png returns raw bytes",
-            "default": "application/json",
-            "headerName": "Accept",
-          },
-        },
-        "body": {
-          "text_prompts": {
-            "type": "array",
-            "description":
-              'Prompt objects with text and optional weight (negative prompts use a negative weight), e.g. [{"text":"a lighthouse at dawn","weight":1}]',
-            "required": true,
-          },
-          "cfg_scale": {
-            "type": "number",
-            "description": "How strictly the diffusion process adheres to the prompt (0-35)",
-            "default": 7,
-          },
-          "width": {
-            "type": "number",
-            "description": "Image width in pixels (must be an allowed dimension for the engine)",
-            "default": 1024,
-          },
-          "height": {
-            "type": "number",
-            "description": "Image height in pixels (must be an allowed dimension for the engine)",
-            "default": 1024,
-          },
-          "samples": {
-            "type": "number",
-            "description": "Number of images to generate",
-            "default": 1,
-          },
-          "steps": {
-            "type": "number",
-            "description": "Number of diffusion steps (10-50)",
-            "default": 30,
-          },
-          "seed": { "type": "number", "description": "Random noise seed (0 = random)" },
-          "style_preset": {
-            "type": "string",
-            "description": "Style preset, e.g. photographic, digital-art, anime, cinematic",
-          },
-        },
-      },
     }],
     "prompts": [{
-      "id": "generate_image",
-      "title": "Generate an image",
-      "prompt":
-        "Generate an image with Stability AI from a prompt I provide and show me the seed used.",
-      "category": "ai",
-      "icon": "image",
-    }, {
       "id": "check_credits",
       "title": "Check my credits",
-      "prompt":
-        "Check my Stability AI credit balance and list the engines available to my account.",
+      "prompt": "Check my Stability AI credit balance and show my account details.",
       "category": "ai",
       "icon": "wallet",
     }],
@@ -52660,8 +54651,7 @@ export const connectors: IntegrationConfig[] = [
       "steps": [{
         "step": 1,
         "title": "Create a Stability AI account",
-        "description":
-          "Sign up at https://platform.stability.ai — new accounts receive 25 free credits, enough to test image generation.",
+        "description": "Sign up at https://platform.stability.ai.",
       }, {
         "step": 2,
         "title": "Create an API key",
@@ -52674,13 +54664,10 @@ export const connectors: IntegrationConfig[] = [
       }, {
         "step": 4,
         "title": "Verify access",
-        "description":
-          "Run the Get Balance tool to confirm the key works, then List Engines and try Text to Image with a simple prompt.",
+        "description": "Run the Get Balance tool to confirm the key works.",
       }],
       "notes": [
-        "Image generation is billed in credits per image — buy credits at https://platform.stability.ai/account/credits",
-        "Text to Image defaults the Accept header to application/json so images return as base64 artifacts (each with its seed and finishReason)",
-        "The newer v2beta Stable Image endpoints require multipart/form-data uploads and are not exposed here; tools use the JSON v1 generation API (SDXL)",
+        "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026; only the v1 account and balance endpoints are exposed here",
       ],
       "documentation": "https://platform.stability.ai/docs/api-reference",
     },
@@ -55477,11 +57464,78 @@ export const connectors: IntegrationConfig[] = [
       "name": "Send SMS",
       "description": "Send SMS",
       "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true,
+          },
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient phone number in E.164 format, e.g. +14155550123",
+            "required": true,
+          },
+          "From": {
+            "type": "string",
+            "description": "Twilio sender phone number in E.164 format, e.g. +14155550100",
+            "required": true,
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true,
+          },
+        },
+        "contentType": "application/x-www-form-urlencoded",
+      },
     }, {
       "id": "twilio__send_whatsapp",
       "name": "Send WhatsApp Message",
       "description": "Send WhatsApp message",
       "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true,
+          },
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient as whatsapp:+E.164, e.g. whatsapp:+14155550123",
+            "required": true,
+          },
+          "From": {
+            "type": "string",
+            "description":
+              "WhatsApp-enabled Twilio sender as whatsapp:+E.164, e.g. whatsapp:+14155550100",
+            "required": true,
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true,
+          },
+          "MediaUrl": {
+            "type": "string",
+            "description": "Optional public URL of an image or document to attach",
+          },
+        },
+        "contentType": "application/x-www-form-urlencoded",
+      },
     }, {
       "id": "twilio__list_messages",
       "name": "List Messages",
@@ -60551,6 +62605,8 @@ export const icons: Record<string, string> = {
     '<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">\n<g clip-path="url(#clip0_0_328)">\n<path d="M44.5144 60.3244C43.0588 58.7232 40.8756 58.8688 39.8565 60.7612L16.275 107.924C15.4016 109.816 16.7117 112 18.7496 112H51.5016C52.5208 112 53.5396 111.418 53.9764 110.399C61.1088 95.8424 56.8876 73.5708 44.5144 60.3244Z" fill="url(#paint0_linear_0_328)"/>\n<path d="M61.6932 17.5284C48.5924 38.3442 49.466 61.4892 58.054 78.8112C66.788 96.1336 73.3384 109.525 73.9208 110.399C74.3576 111.418 75.3764 112 76.3952 112H109.148C111.185 112 112.641 109.816 111.622 107.924C111.622 107.924 67.516 19.7119 66.3512 17.5284C65.478 15.4905 63.0032 15.4905 61.6932 17.5284Z" fill="#2684FF"/>\n</g>\n<defs>\n<linearGradient id="paint0_linear_0_328" x1="57.3824" y1="67.62" x2="32.53" y2="110.666" gradientUnits="userSpaceOnUse">\n<stop stop-color="#0052CC"/>\n<stop offset="0.9228" stop-color="#2684FF"/>\n</linearGradient>\n<clipPath id="clip0_0_328">\n<rect width="128" height="128" fill="white"/>\n</clipPath>\n</defs>\n</svg>\n',
   "jotform":
     '<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">\n<rect width="128" height="128" rx="24" fill="#FF6100"/>\n<g fill="#FFFFFF">\n<rect x="32" y="34" width="64" height="12" rx="6"/>\n<rect x="32" y="58" width="48" height="12" rx="6"/>\n<rect x="32" y="82" width="56" height="12" rx="6"/>\n</g>\n</svg>\n',
+  "keito":
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">\n  <rect width="128" height="128" rx="24" fill="#111827"/>\n  <path d="M44 34 V94 M84 34 L48 66 L86 94" fill="none" stroke="#FFFFFF" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>\n</svg>\n',
   "klarna":
     '<svg fill="#FFB3C7" role="img" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>Klarna</title><path d="M4.592 2v20H0V2h4.592zm11.46 0c0 4.194-1.583 8.105-4.415 11.068l-.278.283L17.702 22h-5.668l-6.893-9.4 1.779-1.332c2.858-2.14 4.535-5.378 4.637-8.924L11.562 2h4.49zM21.5 17a2.5 2.5 0 110 5 2.5 2.5 0 010-5z"/></svg>',
   "klaviyo":

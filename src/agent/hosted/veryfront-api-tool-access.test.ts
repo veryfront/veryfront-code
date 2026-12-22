@@ -1,10 +1,12 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { ToolDefinition } from "#veryfront/tool";
+import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
+  createCachedVeryfrontApiToolAccessFilter,
   filterVeryfrontApiToolDefinitionsByAccessProfile,
   filterVeryfrontApiToolDefinitionsWithAccessProfile,
   parseVeryfrontApiToolAccessProfile,
+  resolveVeryfrontApiToolAccessProfileToolName,
 } from "./veryfront-api-tool-access.ts";
 
 function remoteTool(name: string): ToolDefinition {
@@ -143,7 +145,10 @@ Deno.test("filterVeryfrontApiToolDefinitionsByAccessProfile hides mapped tools w
   );
 });
 
-function collaborationProfile(createInviteVisibility: "visible" | "hidden") {
+function collaborationProfile(
+  createInviteVisibility: "visible" | "hidden",
+  deleteMemberVisibility: "visible" | "hidden" = "visible",
+) {
   return {
     version: 1,
     freshness: {
@@ -161,6 +166,13 @@ function collaborationProfile(createInviteVisibility: "visible" | "hidden") {
             decision: {
               visibility: createInviteVisibility,
               reason_code: createInviteVisibility === "visible" ? "allowed" : "role_restriction",
+            },
+          },
+          {
+            action: "delete_member",
+            decision: {
+              visibility: deleteMemberVisibility,
+              reason_code: deleteMemberVisibility === "visible" ? "allowed" : "role_restriction",
             },
           },
         ],
@@ -199,6 +211,47 @@ describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
       ],
     );
   });
+
+  it("gates delete_project_member and its delete_member alias by the delete_member action", () => {
+    const toolDefinitions = [
+      remoteTool("delete_member"),
+      remoteTool("delete_project_member"),
+      remoteTool("veryfront__delete_project_member"),
+      remoteTool("update_file"),
+    ];
+
+    assertEquals(
+      filterVeryfrontApiToolDefinitionsByAccessProfile({
+        toolDefinitions,
+        profile: parseVeryfrontApiToolAccessProfile(collaborationProfile("visible", "hidden")),
+      }).map((tool) => tool.name),
+      ["update_file"],
+      "a hidden delete_member action must hide the canonical member removal tool as well as the alias",
+    );
+    assertEquals(
+      filterVeryfrontApiToolDefinitionsByAccessProfile({
+        toolDefinitions,
+        profile: parseVeryfrontApiToolAccessProfile(collaborationProfile("visible", "visible")),
+      }).map((tool) => tool.name),
+      [
+        "delete_member",
+        "delete_project_member",
+        "veryfront__delete_project_member",
+        "update_file",
+      ],
+    );
+  });
+
+  it("hides delete_project_member when the profile cannot be resolved in closed mode", () => {
+    assertEquals(
+      filterVeryfrontApiToolDefinitionsByAccessProfile({
+        toolDefinitions: [remoteTool("delete_project_member"), remoteTool("update_file")],
+        profile: null,
+        mode: "closed",
+      }).map((tool) => tool.name),
+      ["update_file"],
+    );
+  });
 });
 
 Deno.test("filterVeryfrontApiToolDefinitionsWithAccessProfile fails closed for mapped tools when the profile is stale", async () => {
@@ -227,4 +280,107 @@ Deno.test("filterVeryfrontApiToolDefinitionsWithAccessProfile fails closed for m
     })).map((tool) => tool.name),
     ["update_file"],
   );
+});
+
+Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's published spelling", () => {
+  assertEquals(
+    resolveVeryfrontApiToolAccessProfileToolName([
+      remoteTool("veryfront__update_file"),
+      remoteTool("get_tool_access_profile"),
+    ]),
+    "get_tool_access_profile",
+  );
+  assertEquals(
+    resolveVeryfrontApiToolAccessProfileToolName([
+      remoteTool("get_tool_access_profile"),
+      remoteTool("veryfront__get_tool_access_profile"),
+    ]),
+    "veryfront__get_tool_access_profile",
+  );
+  assertEquals(
+    resolveVeryfrontApiToolAccessProfileToolName([remoteTool("veryfront__update_file")]),
+    "veryfront__get_tool_access_profile",
+  );
+  assertEquals(
+    resolveVeryfrontApiToolAccessProfileToolName([remoteTool("update_file")]),
+    "get_tool_access_profile",
+  );
+});
+
+describe("createCachedVeryfrontApiToolAccessFilter", () => {
+  function profileSource(input: {
+    onFetch?: (context: ToolExecutionContext | undefined) => Promise<void>;
+    fail?: () => boolean;
+  } = {}) {
+    let fetches = 0;
+    const source: RemoteToolSource = {
+      id: "veryfront-mcp",
+      listTools: async () => [],
+      async executeTool(_name, _args, context) {
+        fetches++;
+        await input.onFetch?.(context);
+        if (input.fail?.()) throw new Error("profile unavailable");
+        return profile({
+          createServerVisibility: "visible",
+          deleteServerVisibility: "hidden",
+          resolvedAt: new Date().toISOString(),
+        });
+      },
+    };
+    return { source, fetches: () => fetches };
+  }
+
+  const tools = [remoteTool("create_server"), remoteTool("delete_server"), remoteTool("get_file")];
+  const names = (definitions: ToolDefinition[]) => definitions.map(({ name }) => name);
+
+  it("reuses a fresh profile for the same scope and refetches for another project", async () => {
+    const { source, fetches } = profileSource();
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const list = (projectId: string) =>
+      filter({ source, toolDefinitions: tools, projectId, context: { authToken: "a" } });
+
+    assertEquals(names(await list("project-1")), ["create_server", "get_file"]);
+    assertEquals(names(await list("project-1")), ["create_server", "get_file"]);
+    assertEquals(fetches(), 1);
+    await list("project-2");
+    assertEquals(fetches(), 2);
+  });
+
+  it("fails closed on a failed fetch and fetches again next time", async () => {
+    let failing = true;
+    const { source, fetches } = profileSource({ fail: () => failing });
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const list = () => filter({ source, toolDefinitions: tools, projectId: "project-1" });
+
+    assertEquals(names(await list()), ["get_file"]);
+    failing = false;
+    assertEquals(names(await list()), ["create_server", "get_file"]);
+    assertEquals(fetches(), 2);
+  });
+
+  it("fetches again for a waiting caller when the caller that started the fetch is cancelled", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => release = resolve);
+    const { source, fetches } = profileSource({
+      onFetch: async (context) => {
+        if (fetches() === 1) await gate;
+        context?.abortSignal?.throwIfAborted();
+      },
+    });
+    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const controller = new AbortController();
+    const cancelled = filter({
+      source,
+      toolDefinitions: tools,
+      projectId: "project-1",
+      context: { abortSignal: controller.signal },
+    });
+    const waiting = filter({ source, toolDefinitions: tools, projectId: "project-1" });
+    controller.abort(new Error("step cancelled"));
+    release();
+
+    await cancelled;
+    assertEquals(names(await waiting), ["create_server", "get_file"]);
+    assertEquals(fetches(), 2);
+  });
 });

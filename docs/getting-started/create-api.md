@@ -1,4 +1,5 @@
 ---
+sidebarSection: guides
 title: "Create API"
 description: "Expose a Veryfront agent through a streaming AG-UI route."
 order: 7
@@ -23,7 +24,10 @@ export const POST = createAgUiHandler("assistant");
 ```
 
 This route exposes the `assistant` agent at `POST /api/ag-ui` and streams AG-UI
-events to the chat UI.
+events to the chat UI. Call `createAgUiHandler()` without an id to expose the
+agent the project defines instead of naming one, so renaming the agent does not
+break the route. See
+[Let the app resolve its agent](../guides/chat-ui.md#let-the-app-resolve-its-agent).
 
 ## Run it
 

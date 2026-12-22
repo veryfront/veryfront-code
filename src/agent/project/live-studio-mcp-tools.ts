@@ -1,4 +1,5 @@
 import { RESOURCE_NOT_FOUND } from "#veryfront/errors";
+import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
   createRemoteMCPToolSource,
   type HostToolSet,
@@ -53,11 +54,26 @@ function createStudioMcpIdentityContext(
   };
 }
 
+/**
+ * Tells Studio that the runtime already resolved the project references of
+ * `studio_open_project` and `studio_navigate`, so Studio skips its own lookup
+ * with the run token. A header, not a tool argument, so the model cannot claim it.
+ */
+export const STUDIO_PROJECT_REFERENCES_HEADER = "x-veryfront-project-references";
+const STUDIO_PROJECT_REFERENCES_RESOLVED = "resolved";
+
 /** Builds studio MCP headers. */
 export function buildStudioMcpHeaders(
   authToken: string,
   projectId: string | null,
   conversationId?: string,
+  options?: {
+    /**
+     * True only for a run whose host resolves Studio project references itself,
+     * which is a run that holds a delegated user grant.
+     */
+    projectReferencesResolved?: boolean;
+  },
 ): Record<string, string> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${authToken}`,
@@ -67,6 +83,9 @@ export function buildStudioMcpHeaders(
   }
   if (conversationId) {
     headers["x-conversation-id"] = conversationId;
+  }
+  if (options?.projectReferencesResolved === true) {
+    headers[STUDIO_PROJECT_REFERENCES_HEADER] = STUDIO_PROJECT_REFERENCES_RESOLVED;
   }
   return headers;
 }
@@ -126,7 +145,12 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
   }
 
   const sourceId = input.sourceId ?? "studio-mcp-live-tools";
-  const createRemoteToolSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  // Every source created for an identity is retained until close, so the
+  // sessions its discovery or calls negotiated are terminated.
+  const sourceOwner = createRemoteToolSourceOwner();
+  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  const createRemoteToolSource = (config: RemoteMCPToolSourceConfig) =>
+    sourceOwner.own(createSource(config));
   const loadRemoteTools = input.loadRemoteTools ?? loadRemoteToolsFromSource;
   let studioState: StudioMcpState | null = null;
   let pendingStates: PendingStudioMcpState[] = [];
@@ -189,7 +213,12 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
     }
   };
 
-  const initialState = await loadState(getFallbackIdentity());
+  let initialState: StudioMcpState;
+  try {
+    initialState = await loadState(getFallbackIdentity());
+  } catch (error) {
+    return await sourceOwner.fail(error);
+  }
   const wrappedTools: HostToolSet = {};
 
   for (const [toolName, toolDefinition] of Object.entries(initialState.tools)) {
@@ -235,6 +264,7 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
       latestRequestedIdentity = null;
       studioState = null;
       pendingStates = [];
+      await sourceOwner.dispose();
     },
   };
 }

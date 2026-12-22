@@ -24,6 +24,7 @@ import type { NodeAgentServiceApplicationErrorLifecycle } from "../service/node-
 import type { ProjectAgentRuntimeAgentSource } from "../project/agent-runtime.ts";
 import type { HostedRuntimeSourceIdentity } from "./runtime-source-binding.ts";
 import type { HostedHostToolPolicy } from "./chat-runtime-tool-assembly.ts";
+import type { HostedProjectDefinitionBootstrapPolicy } from "./project-definition-bootstrap.ts";
 import { resolveDefaultProcessTarget } from "./cloud-agent-paths.ts";
 import { resolveNodeVeryfrontCloudAgentServiceOptions } from "./cloud-agent-provider-bootstrap.ts";
 import {
@@ -40,6 +41,7 @@ import {
   resolveMcpServers,
 } from "./cloud-agent-child-tools.ts";
 import {
+  type ControlPlaneRegistrationLifecycle,
   createControlPlaneRegistrationLifecycle,
   createNodeVeryfrontCloudAgentServiceRuntimeOptions,
   type NodeVeryfrontCloudAgentServicePreparedExecution,
@@ -121,6 +123,12 @@ export type NodeVeryfrontCloudAgentServiceOptions = {
   forwardedConfigNamespace?: string;
   /** Framework host tools this service deployment authorizes. */
   hostToolPolicy?: HostedHostToolPolicy;
+  /**
+   * Experimental, default-off project definition index policy. Ignored unless
+   * VERYFRONT_EXPERIMENTAL_PROJECT_DEFINITION_BOOTSTRAP is "1" in the service
+   * environment (`env`, else `processTarget.env`), read once at startup.
+   */
+  projectDefinitionBootstrap?: HostedProjectDefinitionBootstrapPolicy;
   /** Host-owned default-off exact model-call capture for authenticated canonical durable runs. */
   hostedModelCallCapture?: boolean;
   /**
@@ -130,6 +138,11 @@ export type NodeVeryfrontCloudAgentServiceOptions = {
    * host that grants a privileged transport must match only exact endpoints
    * captured from immutable deployment configuration and use
    * `createRemoteMCPToolSource` for every other source.
+   *
+   * Build the service's platform sources with the factory from
+   * `claimPlatformRemoteMCPToolSourceFactory`, claimed before the service
+   * starts. Only platform sources send the run's writer token and the tool
+   * call's admission receipt to the Veryfront API MCP endpoint.
    */
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -193,11 +206,11 @@ function createApplicationErrorShutdownLifecycle(
 }
 
 async function stopRegistrationForStartupFailure(
-  lifecycle: AgentServiceServerLifecycle | undefined,
+  lifecycle: ControlPlaneRegistrationLifecycle | undefined,
   logger: Pick<typeof agentLogger, "warn">,
 ): Promise<void> {
   try {
-    await lifecycle?.stop?.();
+    await lifecycle?.stopForStartupFailure();
   } catch (error) {
     logger.warn("Agent service registration cleanup failed during startup rollback", {
       error: error instanceof Error ? error.message : String(error),

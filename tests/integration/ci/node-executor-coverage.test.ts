@@ -1,3 +1,7 @@
+import {
+  executorBootstrapInstallationName,
+  executorBootstrapInstallations,
+} from "../agent/executor-node-bootstrap-groups.fixture.ts";
 import { fileURLToPath } from "node:url";
 import { relative } from "node:path";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
@@ -5,12 +9,107 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import {
   buildNativeCoverageArgs,
+  buildNativeCoverageGroups,
   validateNativeCoverage,
 } from "../../../scripts/test/coverage-node-executor.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 describe("native executor source coverage", () => {
+  it("isolates cold installations under the existing real-file budget", () => {
+    const groups = buildNativeCoverageGroups();
+    assertEquals(
+      groups.slice(1).reduce((sum, group) => sum + group.expectedTests, 0),
+      executorBootstrapInstallations.length + 24,
+    );
+    assert(
+      !groups[0]!.testFiles.some((file: string) =>
+        file.endsWith("executor-node-bootstrap.test.ts")
+      ),
+    );
+    const names = executorBootstrapInstallations.map((installation) =>
+      `fixed Node executor bootstrap ${executorBootstrapInstallationName(installation)}`
+    );
+    names.push(
+      "fixed Node executor bootstrap accepts native Node when a Deno compatibility namespace is present",
+      "fixed Node executor bootstrap rejects borrowed captured run context before loading project code",
+      "fixed Node executor bootstrap installs exact captured run context before project code",
+    );
+    for (const name of names) {
+      assertEquals(
+        groups.slice(1).filter((group) => new RegExp(group.pattern).test(name)).length,
+        1,
+      );
+    }
+    for (const group of groups) {
+      assert(
+        buildNativeCoverageArgs({ root, reportPath: "unused", sourceFiles: [], ...group }).includes(
+          "--test-timeout=30000",
+        ),
+      );
+    }
+  });
+
+  it("collects both paths from independent child test runners", async () => {
+    await Deno.mkdir(`${root}/coverage`, { recursive: true });
+    const directory = await makeTempDirWithOptions({
+      dir: `${root}/coverage`,
+      prefix: "node-range-",
+    });
+    const source = `${directory}/source.ts`;
+    const reportPath = `${directory}/lcov.info`;
+    await Deno.writeTextFile(
+      source,
+      "export function positiveOnly() {\n  return 1;\n}\nexport function negativeOnly() {\n  return 0;\n}\nexport function target(value: number) {\n  if (value > 0) return positiveOnly();\n  return negativeOnly();\n}\n",
+    );
+    try {
+      for (const [index, value] of [1, -1].entries()) {
+        const file = `${directory}/${index}.test.mjs`;
+        await Deno.writeTextFile(
+          file,
+          `import { test } from "node:test"; import { target } from "./source.ts"; test("owned", () => { target(${value}); });`,
+        );
+      }
+      const wrapper = `${directory}/wrapper.test.mjs`;
+      await Deno.writeTextFile(
+        wrapper,
+        [
+          'import { test } from "node:test";',
+          'import { fileURLToPath } from "node:url";',
+          'import { runNativeCoverageGroups } from "../../scripts/test/coverage-node-executor.mjs";',
+          'const root = fileURLToPath(new URL("../../", import.meta.url));',
+          'const groups = [0, 1].map((index) => ({ testFiles: [fileURLToPath(new URL(`./${index}.test.mjs`, import.meta.url))], pattern: "", expectedTests: 1 }));',
+          'test("collect", async () => { await runNativeCoverageGroups(root, groups); });',
+        ].join("\n"),
+      );
+      const output = await new Deno.Command("node", {
+        args: buildNativeCoverageArgs({
+          root,
+          reportPath,
+          sourceFiles: [relative(root, source)],
+          testFiles: [wrapper],
+        }),
+        cwd: root,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(
+        output.code,
+        0,
+        new TextDecoder().decode(output.stdout) + new TextDecoder().decode(output.stderr),
+      );
+      await validateNativeCoverage({ root, reportPath, sourceFiles: [source] });
+      const report = await Deno.readTextFile(reportPath);
+      assertEquals(report.match(/^SF:/gm)?.length, 1);
+      for (const line of [2, 5]) assert(new RegExp(`^DA:${line},[1-9]`, "m").test(report));
+      for (const name of ["positiveOnly", "negativeOnly"]) {
+        assert(new RegExp(`^FNDA:[1-9]\\d*,${name}$`, "m").test(report));
+      }
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
   it("retains original source coverage from an owned child process", async () => {
     await Deno.mkdir(`${root}/coverage`, { recursive: true });
     const directory = await makeTempDirWithOptions({
@@ -44,10 +143,11 @@ describe("native executor source coverage", () => {
         'import { spawnSync } from "node:child_process";',
         'import process from "node:process";',
         'import assert from "node:assert/strict";',
+        'import { fileURLToPath } from "node:url";',
         'test("executes child source", () => {',
-        `  const result = spawnSync(process.execPath, ["--enable-source-maps", "--import", ${
-          JSON.stringify(`${root}/tests/node/resolver.mjs`)
-        }, ${JSON.stringify(child)}], {`,
+        '  const resolver = fileURLToPath(new URL("../../tests/node/resolver.mjs", import.meta.url));',
+        '  const child = fileURLToPath(new URL("./child.ts", import.meta.url));',
+        '  const result = spawnSync(process.execPath, ["--enable-source-maps", "--import", resolver, child], {',
         '    env: { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE }, encoding: "utf8",',
         "  });",
         "  assert.equal(result.status, 0, result.stderr);",

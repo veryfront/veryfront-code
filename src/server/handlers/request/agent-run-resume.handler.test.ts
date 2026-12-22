@@ -11,6 +11,7 @@ import { AgentRunResumeHandler } from "./agent-run-resume.handler.ts";
 import {
   createControlPlaneSignature as createTestControlPlaneSignature,
   createCtx,
+  createCtxWithUnreadableProject,
   stubApplicationErrorReporter,
   withRecordedActiveSpan,
 } from "./internal-agent-run.test-helpers.ts";
@@ -56,6 +57,58 @@ describe("server/handlers/request/agent-run-resume.handler", () => {
     assertEquals(result.response.status, 200);
     assertEquals(await result.response.json(), { accepted: true });
     assertEquals(await pending, { result: { ok: true }, isError: false });
+  });
+
+  it("resumes a waiting run without opening the project filesystem", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    sessionManager.startRun({ runId: "run_1", threadId: crypto.randomUUID() });
+    const pending = sessionManager.waitForToolResult("run_1", "tool_1");
+    const body = JSON.stringify({
+      type: "tool_result",
+      toolCallId: "tool_1",
+      result: { ok: true },
+    });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
+    const { ctx, projectContexts } = createCtxWithUnreadableProject(publicKeyPem);
+    const result = await new AgentRunResumeHandler(sessionManager).handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/resume", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
+        body,
+      }),
+      ctx,
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 200);
+    assertEquals(await result.response.json(), { accepted: true });
+    assertEquals(await pending, { result: { ok: true }, isError: false });
+    assertEquals(projectContexts, []);
+  });
+
+  it("refuses an unsigned resume before touching the run or the project", async () => {
+    const sessionManager = new AgentRunSessionManager();
+    sessionManager.startRun({ runId: "run_1", threadId: crypto.randomUUID() });
+    let delivered = false;
+    const pending = sessionManager.waitForToolResult("run_1", "tool_1").then(() => {
+      delivered = true;
+    }, () => {});
+    const { publicKeyPem } = await createControlPlaneSignature("{}", { requestId: "run_1" });
+    const { ctx, projectContexts } = createCtxWithUnreadableProject(publicKeyPem);
+    const result = await new AgentRunResumeHandler(sessionManager).handle(
+      new Request("https://example.com/api/control-plane/runs/run_1/resume", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "tool_result", toolCallId: "tool_1", result: { ok: true } }),
+      }),
+      ctx,
+    );
+    assertExists(result.response);
+    assertEquals(result.response.status, 401);
+    await Promise.resolve();
+    assertEquals(delivered, false);
+    assertEquals(projectContexts, []);
+    sessionManager.cancelRun("run_1");
+    await pending;
   });
 
   it("accepts the public control-plane resume route", async () => {

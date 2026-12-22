@@ -22,7 +22,9 @@ const STATIC_LABELS: Record<string, string> = Object.assign(Object.create(null),
   "knowledge.citationPrecision": "Knowledge citations were precise",
   "knowledge.citationRecall": "Knowledge citations were complete",
   "ops.tokens": "Token usage stayed within budget",
-  "judge.rubric": "LLM as a judge passed",
+  // Names the judge without an outcome: this label also travels on each failed result, where
+  // "passed" contradicted `pass: false`.
+  "judge.rubric": "LLM as a judge",
 });
 
 function readString(config: Record<string, unknown> | undefined, key: string): string | undefined {

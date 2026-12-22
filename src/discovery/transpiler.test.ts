@@ -37,7 +37,7 @@ import { DEPENDENCY_MISSING, VeryfrontError } from "#veryfront/errors";
 import { EMBEDDED_NPM_CONSTRAINTS } from "./embedded-npm-packages.generated.ts";
 import { isFrameworkProvidedPackage } from "./project-npm-imports.ts";
 import { type PluginBuild, stop as stopEsbuild } from "veryfront/extensions/bundler";
-import { reset, tryResolve } from "#veryfront/extensions/contracts.ts";
+import { register, reset, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import * as embeddingMod from "#veryfront/embedding/index.ts";
 import * as knowledgeMod from "#veryfront/knowledge";
 
@@ -237,6 +237,90 @@ describe("discovery/transpiler", { sanitizeOps: false, sanitizeResources: false 
       assertEquals((globalThis as Record<string, unknown>)[marker], undefined);
     });
 
+    it("checks live ownership after source preparation before top-level module effects", async () => {
+      const marker = "__vf_fenced_discovery_marker__";
+      delete (globalThis as Record<string, unknown>)[marker];
+      let current = true;
+      let checks = 0;
+      const adapter = createMockAdapter({
+        "/project/tools/fenced.ts": `globalThis.${marker} = true; export default {};`,
+      });
+      const originalRead = adapter.readFile.bind(adapter);
+      adapter.readFile = async (path) => {
+        const source = await originalRead(path);
+        current = false;
+        return source;
+      };
+      await assertRejects(
+        () =>
+          importModuleRaw("file:///project/tools/fenced.ts", {
+            platform: "node",
+            fsAdapter: adapter,
+            baseDir: "/project",
+            allowHostProjectCodeExecution: true,
+            assertCurrent: async () => {
+              checks++;
+              if (!current) throw new Error("Synthetic superseded ownership");
+            },
+          }),
+        Error,
+        "Synthetic superseded ownership",
+      );
+      assertEquals(checks, 1);
+      assertEquals((globalThis as Record<string, unknown>)[marker], undefined);
+    });
+
+    it("classifies lexer failures with the project-relative eval path", async () => {
+      const previous = tryResolve("ModuleLexer");
+      register("ModuleLexer", {
+        parse() {
+          throw new Error("Cannot parse bundle");
+        },
+      });
+      try {
+        const path = "/project/evals/broken.eval.ts";
+        const error = await assertRejects(
+          () =>
+            importModule(`file://${path}`, {
+              platform: "node",
+              fsAdapter: createMockAdapter({ [path]: "export default 1;" }),
+              baseDir: "/project",
+            }),
+          Error,
+          "Failed to transpile evals/broken.eval.ts",
+        );
+        assert(error instanceof VeryfrontError);
+        assertEquals(error.slug, "compilation-error");
+        assertStringIncludes(error.message, "Cannot parse bundle");
+      } finally {
+        if (previous === undefined) unregister("ModuleLexer");
+        else register("ModuleLexer", previous);
+      }
+    });
+
+    it("preserves the source of a tool seeded by an eval", async () => {
+      const echo = `import { defineSchema } from "veryfront/schemas";
+import { tool } from "veryfront/tool";
+
+export default tool({
+  description: "Echo text back",
+  inputSchema: defineSchema((v) => v.object({ text: v.string().describe("Text to echo") }))(),
+  execute: async ({ text }) => ({ text }),
+});
+`;
+      const path = "/project/evals/create-source.eval.ts";
+      const fsAdapter = createMockAdapter({
+        [path]: `export default { "tools/echo.ts": ${JSON.stringify(echo)} };`,
+      });
+      const mod = await importModule(`file://${path}`, {
+        platform: "node",
+        fsAdapter,
+        baseDir: "/project",
+      }) as { default: Record<string, string> };
+
+      assertEquals(mod.default["tools/echo.ts"], echo);
+    });
+
     it("should transpile a simple module via fsAdapter", async () => {
       const files: Record<string, string> = {
         "/project/agents/assistant.ts": `export default { name: "test-agent" };`,
@@ -396,6 +480,43 @@ describe("discovery/transpiler", { sanitizeOps: false, sanitizeResources: false 
       ) as { default: { value: string } };
 
       assertEquals(mod.default.value, "baseline");
+    });
+
+    for (const specifier of ["../lib/hosted-independent.ts", "@/lib/hosted-independent.ts"]) {
+      it(`resolves hosted ${specifier} imports without depending on the process cwd`, async () => {
+        const files = {
+          "tools/hosted-independent.ts":
+            `import { value } from "${specifier}"; export default { value };`,
+          "lib/hosted-independent.ts": 'export { value } from "./nested/value.ts";',
+          "lib/nested/value.ts": 'export const value = "source-root";',
+        };
+        const context: FileDiscoveryContext = {
+          platform: "node",
+          fsAdapter: createMockAdapter(files, { projectDir: "/isolated/project-root" }),
+          baseDir: "",
+        };
+        const mod = await importModule("file://tools/hosted-independent.ts", context) as {
+          default: { value: string };
+        };
+        assertEquals(mod.default.value, "source-root");
+      });
+    }
+
+    it("preserves absolute virtual entry paths with an empty project baseDir", async () => {
+      const files = {
+        "/virtual/tools/absolute.ts":
+          'import { value } from "../lib/value.ts"; export default { value };',
+        "/virtual/lib/value.ts": 'export const value = "absolute-root";',
+      };
+      const context: FileDiscoveryContext = {
+        platform: "node",
+        fsAdapter: createMockAdapter(files),
+        baseDir: "",
+      };
+      const mod = await importModule("file:///virtual/tools/absolute.ts", context) as {
+        default: { value: string };
+      };
+      assertEquals(mod.default.value, "absolute-root");
     });
 
     it("should not serve a stale cached module when content changes at the same path", async () => {
@@ -2272,7 +2393,7 @@ describe("discovery/transpiler", { sanitizeOps: false, sanitizeResources: false 
       // The refreshed graph records the exact framework Zod constraint.
       // It remains external so project bundles share the runtime instance.
       assertEquals(await bare(resolveArgs({ path: "zod" })), {
-        path: "npm:zod@4.3.6",
+        path: "npm:zod@4.6.7",
         external: true,
       });
       assertEquals(await bare(resolveArgs({ path: "veryfront/agents" })), undefined);

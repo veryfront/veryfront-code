@@ -44,6 +44,38 @@ describe("agent/ag-ui-host-support", () => {
     assertEquals(parsed.tools, []);
   });
 
+  it("keeps the text of a message sent as an AG-UI content string", async () => {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        threadId: crypto.randomUUID(),
+        messages: [
+          { id: "sys-1", role: "system", content: "Be brief." },
+          { id: "msg-1", role: "user", content: "hello" },
+          {
+            id: "msg-2",
+            role: "user",
+            content: "ignored",
+            parts: [{ type: "text", text: "parts win" }],
+          },
+        ],
+      }),
+    });
+
+    const parsed = await parseAgUiRequest(request);
+    const messages = normalizeAgUiMessages(parsed.messages);
+
+    assertEquals(
+      messages.map((message) => [message.role, message.parts]),
+      [
+        ["system", [{ type: "text", text: "Be brief." }]],
+        ["user", [{ type: "text", text: "hello" }]],
+        ["user", [{ type: "text", text: "parts win" }]],
+      ],
+    );
+  });
+
   it("returns a 400 Response from parseAgUiRequestOrError for invalid AG-UI payloads", async () => {
     const request = new Request("http://localhost/api/ag-ui", {
       method: "POST",
@@ -510,6 +542,162 @@ describe("agent/ag-ui-host-support", () => {
       toolName: "search_docs",
       result: { matches: 2 },
     }]);
+  });
+
+  it("replays dynamic tool calls and their terminal results without losing output", () => {
+    for (
+      const terminal of [
+        { state: "output-available", output: { matches: 2 } },
+        { state: "output-error", errorText: "Stopped by user" },
+        { state: "output-error", errorText: "Display error", output: { code: "RATE_LIMIT" } },
+        ...[null, false, 0, ""].map((output) => ({
+          state: "output-error",
+          errorText: "Display error",
+          output,
+        })),
+      ]
+    ) {
+      const expectedOutput = "output" in terminal ? terminal.output : { error: terminal.errorText };
+      const normalized = normalizeAgUiMessages([{
+        id: "assistant",
+        role: "assistant",
+        parts: [{
+          type: "dynamic-tool",
+          toolCallId: "dynamic-call",
+          toolName: "search_docs",
+          input: { query: "docs" },
+          ...terminal,
+        }],
+      }, { id: "next", role: "user", parts: [{ type: "text", text: "Continue" }] }]);
+      assertEquals(normalized.map((message) => message.role), ["assistant", "tool", "user"]);
+      assertEquals(normalized[0]?.parts, [{
+        type: "tool-call",
+        toolCallId: "dynamic-call",
+        toolName: "search_docs",
+        args: { query: "docs" },
+      }]);
+      assertEquals(normalized[1]?.parts, [{
+        type: "tool-result",
+        toolCallId: "dynamic-call",
+        toolName: "search_docs",
+        result: expectedOutput,
+      }]);
+      const wire = convertToTextGenerationRuntimeMessages(normalized as Message[]);
+      assertEquals(wire[0]?.content, [{
+        type: "tool-call",
+        toolCallId: "dynamic-call",
+        toolName: "search_docs",
+        input: { query: "docs" },
+      }]);
+      assertStringIncludes(JSON.stringify(wire[1]), JSON.stringify(expectedOutput));
+    }
+  });
+
+  it("does not duplicate an explicit dynamic tool result or invent a missing name", () => {
+    const normalized = normalizeAgUiMessages([{
+      id: "assistant",
+      role: "assistant",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolCallId: "dynamic-call",
+          toolName: "search_docs",
+          input: {},
+          state: "output-error",
+          errorText: "Stopped by user",
+        },
+        {
+          type: "tool-result",
+          toolCallId: "dynamic-call",
+          toolName: "search_docs",
+          result: { error: "Recorded error" },
+        },
+        {
+          type: "dynamic-tool",
+          toolCallId: "nameless",
+          state: "output-error",
+          errorText: "Stopped by user",
+        },
+      ],
+    }]);
+    assertEquals(
+      normalized.flatMap((message) => message.parts).filter((part) => part.type === "tool-result")
+        .length,
+      1,
+    );
+    assertEquals(JSON.stringify(normalized).includes("nameless"), false);
+  });
+
+  it("pairs a stopped or failed tool with its error result before the next user turn", () => {
+    for (const errorText of ["Stopped by user", "Tool failed"]) {
+      const messages = normalizeAgUiMessages([
+        {
+          id: "assistant",
+          role: "assistant",
+          parts: [{
+            type: "tool-veryfront__invoke_agent",
+            toolName: "veryfront__invoke_agent",
+            toolCallId: "child",
+            input: { agent_id: "writer" },
+            state: "output-error",
+            errorText,
+          }],
+        },
+        { id: "next", role: "user", parts: [{ type: "text", text: "Try again" }] },
+      ]);
+      assertEquals(messages.map((message) => message.role), ["assistant", "tool", "user"]);
+      assertEquals(messages[1]?.parts, [{
+        type: "tool-result",
+        toolCallId: "child",
+        toolName: "veryfront__invoke_agent",
+        result: { error: errorText },
+      }]);
+    }
+  });
+
+  it("preserves a recorded error output when errorText is absent", () => {
+    const messages = normalizeAgUiMessages([{
+      id: "assistant",
+      role: "assistant",
+      parts: [{
+        type: "tool-inspect",
+        toolName: "inspect",
+        toolCallId: "inspect",
+        state: "output-error",
+        input: {},
+        output: { error: "Recorded failure" },
+      }],
+    }]);
+    assertEquals(messages[1]?.parts, [{
+      type: "tool-result",
+      toolCallId: "inspect",
+      toolName: "inspect",
+      result: { error: "Recorded failure" },
+    }]);
+  });
+
+  it("preserves recorded error output even when a display error is present", () => {
+    for (const output of [{ code: "RATE_LIMIT", retryable: true }, null, false, 0, ""]) {
+      const messages = normalizeAgUiMessages([{
+        id: "assistant",
+        role: "assistant",
+        parts: [{
+          type: "tool-inspect",
+          toolName: "inspect",
+          toolCallId: "inspect",
+          state: "output-error",
+          input: {},
+          output,
+          errorText: "Display error",
+        }],
+      }]);
+      assertEquals(messages[1]?.parts, [{
+        type: "tool-result",
+        toolCallId: "inspect",
+        toolName: "inspect",
+        result: output,
+      }]);
+    }
   });
 
   it("preserves tool outputs stored on assistant tool parts as tool messages", () => {

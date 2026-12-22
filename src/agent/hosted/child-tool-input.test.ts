@@ -221,6 +221,17 @@ Deno.test("hosted child fork JSON Schema exposes project-reference input bounds"
   assertEquals(projectReference?.maxLength, MAX_HOSTED_CHILD_PROJECT_REFERENCE_INPUT_CODE_UNITS);
 });
 
+// A saved target agent refuses any model outside its allowlist, so the schema
+// must steer the model to omit the override rather than suggest a model name.
+Deno.test("hosted child fork JSON Schema tells the model to omit the model override by default", () => {
+  const schema = schemaToJsonSchema(getHostedChildForkToolInputSchema());
+  const model = schema.properties?.model as Record<string, unknown> | undefined;
+  const description = String(model?.description ?? "");
+
+  assertEquals(/sonnet|e\.g\./i.test(description), false);
+  assertEquals(description.includes("Omit"), true);
+});
+
 Deno.test("DEFAULT_HOSTED_CHILD_AGENT_ID names the hosted child runtime agent", () => {
   assertEquals(DEFAULT_HOSTED_CHILD_AGENT_ID, "invoke-agent-child");
 });

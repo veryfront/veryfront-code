@@ -1,3 +1,5 @@
+import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
+import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /****
  * Component Page Handling (TSX/JSX files)
  */
@@ -7,6 +9,7 @@ import { createError, getErrorMessage, RENDER_ERROR, toError } from "#veryfront/
 import type * as BundledReact from "react";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { EntityInfo, PageBundle } from "#veryfront/types";
+import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { getProjectReact } from "#veryfront/react";
 import { buildComponentCacheKey } from "#veryfront/cache/keys.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -49,9 +52,11 @@ interface BundleComponentForClientDeps {
       moduleServerUrl?: string;
       moduleServerOrigin?: string;
       reactVersion?: string;
+      reactPeers?: LocalReactPeerSnapshot;
       serverExternalPackages?: readonly string[];
       dependencyPinningCacheKey?: string;
       dependencyPinningDependencies?: Readonly<Record<string, string>>;
+      dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
       dependencyPinningSource?: DependencyPinningSourceInput;
     },
   ) => Promise<string>;
@@ -94,6 +99,65 @@ async function buildComponentHydrationCacheHash(
   return (await computeHash(cacheIdentity)).slice(0, 16);
 }
 
+function createComponentPageBundle(
+  pageInfo: EntityInfo,
+  clientModuleCode: string | undefined,
+): PageBundle {
+  const pageBundle: PageBundle = {
+    compiledCode: "",
+    frontmatter: pageInfo.entity.frontmatter ?? {},
+    globals: {},
+    headings: [],
+    nodeMap: new Map(),
+  };
+  if (clientModuleCode) pageBundle.clientModuleCode = clientModuleCode;
+  return pageBundle;
+}
+
+type ComponentPageOptions = NonNullable<Parameters<typeof handleComponentPage>[5]>;
+
+/**
+ * Build a TSX/JSX page's hydration bundle without importing the page.
+ *
+ * The page component itself renders in the project worker; the host only
+ * transforms the source for the browser, exactly as `handleComponentPage`
+ * does before it loads the component.
+ */
+export async function prepareComponentPageBundle(
+  pageInfo: EntityInfo,
+  projectDir: string,
+  adapter: RuntimeAdapter,
+  options: Omit<ComponentPageOptions, "props" | "cachedClientModule">,
+): Promise<PageBundle> {
+  const fileContent = await awaitAbortable(
+    adapter.fs.readFile(pageInfo.entity.path),
+    options.signal,
+  );
+  const dependencyPinningCacheKey = options.dependencyPinningCacheKey ??
+    await awaitAbortable(getDependencyPinningCacheKey(projectDir), options.signal);
+  const clientModuleCode = await awaitAbortable(
+    bundleComponentForClient(
+      fileContent,
+      pageInfo.entity.path,
+      projectDir,
+      adapter,
+      options.moduleServerUrl,
+      options.projectId,
+      options.reactVersion,
+      undefined,
+      options.moduleServerOrigin,
+      dependencyPinningCacheKey,
+      options.dependencyPinningDependencies,
+      options.dependencyPinningSource,
+      options.serverExternalPackages,
+      options.mode === "development",
+      options.dependencyPinningConfiguredVersions,
+    ),
+    options.signal,
+  );
+  return createComponentPageBundle(pageInfo, clientModuleCode);
+}
+
 /**
  * Load and render a TSX/JSX component page
  */
@@ -129,10 +193,12 @@ export async function handleComponentPage(
     contentSourceId?: string;
     /** React version for transforms (from project config) */
     reactVersion?: string;
+    reactPeers?: LocalReactPeerSnapshot;
     /** Request-scoped dependency-pinning state used by transform caches. */
     dependencyPinningCacheKey?: string;
     /** Immutable package map paired with dependencyPinningCacheKey. */
     dependencyPinningDependencies?: Readonly<Record<string, string>>;
+    dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
     /** Exact package source namespace paired with the immutable snapshot. */
     dependencyPinningSource?: DependencyPinningSourceInput;
     /** Bare npm package roots that the runtime resolves without bundling. */
@@ -147,27 +213,34 @@ export async function handleComponentPage(
     // Node positions are injected by the SSR module loader (for all files
     // including this entry point) when dev || environment === "preview", so
     // injecting here too would double-inject and shift positions.
-    const fileContent = await adapter.fs.readFile(pageInfo.entity.path);
+    const fileContent = await awaitAbortable(
+      adapter.fs.readFile(pageInfo.entity.path),
+      options?.signal,
+    );
     const dependencyPinningCacheKey = options?.dependencyPinningCacheKey ??
-      await getDependencyPinningCacheKey(projectDir);
+      await awaitAbortable(getDependencyPinningCacheKey(projectDir), options?.signal);
     const dev = options?.mode === "development";
 
     const clientModuleCode = options?.cachedClientModule ??
-      (await bundleComponentForClient(
-        fileContent,
-        pageInfo.entity.path,
-        projectDir,
-        adapter,
-        options?.moduleServerUrl,
-        options?.projectId,
-        options?.reactVersion,
-        undefined,
-        options?.moduleServerOrigin,
-        dependencyPinningCacheKey,
-        options?.dependencyPinningDependencies,
-        options?.dependencyPinningSource,
-        options?.serverExternalPackages,
-        dev,
+      (await awaitAbortable(
+        bundleComponentForClient(
+          fileContent,
+          pageInfo.entity.path,
+          projectDir,
+          adapter,
+          options?.moduleServerUrl,
+          options?.projectId,
+          options?.reactVersion,
+          undefined,
+          options?.moduleServerOrigin,
+          dependencyPinningCacheKey,
+          options?.dependencyPinningDependencies,
+          options?.dependencyPinningSource,
+          options?.serverExternalPackages,
+          dev,
+          options?.dependencyPinningConfiguredVersions,
+        ),
+        options?.signal,
       ));
 
     const { loadComponentFromSource } = await import("#veryfront/modules/react-loader/index.ts");
@@ -184,9 +257,11 @@ export async function handleComponentPage(
         ssr: true,
         contentSourceId: options?.contentSourceId,
         reactVersion: options?.reactVersion,
+        reactPeers: options?.reactPeers,
         serverExternalPackages: options?.serverExternalPackages,
         dependencyPinningCacheKey,
         dependencyPinningDependencies: options?.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
         dependencyPinningSource: options?.dependencyPinningSource,
         mode: options?.environment,
         signal: options?.signal,
@@ -202,25 +277,22 @@ export async function handleComponentPage(
       );
     }
 
-    const React = await getProjectReact(options?.reactVersion, adapter);
+    const React = await awaitAbortable(
+      getProjectReact(options?.reactVersion, adapter, options?.reactPeers),
+      options?.signal,
+    );
     const pageElement = React.createElement(
       PageComponent,
       options?.props ?? {},
     ) as BundledReact.ReactElement;
 
-    const pageBundle: PageBundle = {
-      compiledCode: "",
-      frontmatter: pageInfo.entity.frontmatter ?? {},
-      globals: {},
-      headings: [],
-      nodeMap: new Map(),
-    };
-
-    if (clientModuleCode) pageBundle.clientModuleCode = clientModuleCode;
+    const pageBundle = createComponentPageBundle(pageInfo, clientModuleCode);
 
     logger.debug(`Successfully loaded TSX/JSX component for ${slug}`);
     return { pageElement, pageBundle };
   } catch (error) {
+    // A cancelled render fails with its abort reason, not a render error.
+    throwIfAborted(options?.signal);
     logger.error(`Failed to import TSX/JSX file: ${pageInfo.entity.path}`, error);
     throw RENDER_ERROR.create({
       detail: `Failed to load TSX/JSX component: ${(error as Error).message}`,
@@ -249,6 +321,7 @@ export async function bundleComponentForClient(
    * inline sourcemap that discloses the project source.
    */
   dev = false,
+  dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
 ): Promise<string> {
   try {
     const cacheHash = await buildComponentHydrationCacheHash(
@@ -285,6 +358,7 @@ export async function bundleComponentForClient(
           serverExternalPackages,
           dependencyPinningCacheKey,
           dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions,
           dependencyPinningSource,
         });
 

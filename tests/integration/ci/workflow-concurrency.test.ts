@@ -26,7 +26,6 @@ const WORKFLOWS = [
   "codeql.yml",
   "framework-performance.yml",
   "security-audit.yml",
-  "sonar-retry-contract.yml",
 ];
 
 function asRecord(value: unknown, context: string): Record<string, unknown> {
@@ -74,9 +73,11 @@ describe("RC publication and dispatch concurrency contract", () => {
       "cicd.yml",
     );
     const jobs = asRecord(workflow.jobs, "cicd.yml jobs");
-    const prerelease = asRecord(jobs.prerelease, "prerelease");
+    const publisher = asRecord(jobs["npm-rc-publication"], "npm-rc-publication");
     const dispatch = asRecord(jobs["quality-gate-registry"], "quality-gate-registry");
-    assertEquals(prerelease.concurrency, { group: "veryfront-rc-publication", queue: "max" });
+    assertEquals(publisher.concurrency, { group: "veryfront-rc-publication", queue: "max" });
+    // Admission and release assets never queue behind npm publication.
+    assertEquals(asRecord(jobs.prerelease, "prerelease").concurrency, undefined);
     assertEquals(dispatch.concurrency, { group: "veryfront-rc-dispatch", queue: "max" });
   });
 });

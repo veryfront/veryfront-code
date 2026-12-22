@@ -7,19 +7,22 @@ import {
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { clearProjectAgentRuntimeRegistries } from "../../../src/agent/project/agent-runtime.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { VeryfrontError } from "veryfront/errors";
-import type { CreateScheduleRunFromSourceResult, Run, VeryfrontRunsClient } from "veryfront/runs";
+import type { CreateScheduleRunFromSourceResult, VeryfrontRunsClient } from "veryfront/runs";
 import type { ScheduleDefinition } from "veryfront/schedule";
 import { setJsonMode } from "../../shared/json-output.ts";
 import type { ParsedArgs } from "../../shared/types.ts";
 import {
   createLocalScheduleTimeout,
+  describeActivatedSchedule,
   formatRemoteScheduleRunOutput,
   handleScheduleCommand,
   normalizeLocalScheduleInput,
+  type RemoteScheduleRun,
   resolveRemoteScheduleTarget,
   toScheduleAgentOptions,
   waitForRemoteScheduleRun,
@@ -55,47 +58,50 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function makeRun(overrides: Partial<Run> = {}): Run {
+function makeRun(overrides: Partial<RemoteScheduleRun> = {}): RemoteScheduleRun {
   return {
-    run_id: runId,
-    kind: "agent",
+    id: runId,
+    project_id: projectId,
+    target: { type: "agent", id: "job-submission-orchestrator" },
     status: "completed",
-    owner: { kind: "project", id: projectId },
-    parent_run_id: null,
     root_run_id: runId,
-    waiting_reason: null,
-    metadata: null,
-    target: "agent:job-submission-orchestrator",
-    workflow_id: null,
-    schedule_id: scheduleId,
-    batch_id: null,
-    runtime_target_kind: "main_branch",
-    runtime_target_environment_id: null,
-    runtime_target_branch_id: null,
+    trigger: { type: "schedule", id: scheduleId },
+    execution: {
+      runtime: { type: "main_branch" },
+      timeout_seconds: 1800,
+      retry_limit: 1,
+      exit_code: 0,
+      duration_ms: 12_345,
+    },
     input: null,
-    config: null,
     output: {
       scanned: 1,
       succeeded: 1,
       failed: 0,
     },
-    error: null,
-    logs: null,
     artifacts: [],
-    duration_ms: 12_345,
-    exit_code: 0,
-    start_mode: null,
-    timeout_seconds: 1800,
-    backoff_limit: 1,
-    trigger_kind: "schedule",
-    trigger_id: scheduleId,
-    created_by: null,
     updated_at: "2026-07-26T12:00:12.345Z",
     created_at: "2026-07-26T12:00:00.000Z",
     started_at: "2026-07-26T12:00:00.100Z",
-    completed_at: "2026-07-26T12:00:12.345Z",
+    finished_at: "2026-07-26T12:00:12.345Z",
     ...overrides,
   };
+}
+
+/** The recorded run timeout lives in the execution group; omit it with `undefined`. */
+function withTimeout(timeoutSeconds: number | undefined): Partial<RemoteScheduleRun> {
+  const { timeout_seconds: _recorded, ...execution } = makeRun().execution ?? {};
+  return {
+    execution: timeoutSeconds === undefined
+      ? execution
+      : { ...execution, timeout_seconds: timeoutSeconds },
+  };
+}
+
+/** A run in `status` with no `output` key at all. */
+function withoutOutput(status: RemoteScheduleRun["status"]): unknown {
+  const { output: _output, ...run } = makeRun({ status });
+  return run;
 }
 
 function makeAcceptedScheduleRun(timeoutSeconds = 5): CreateScheduleRunFromSourceResult {
@@ -154,7 +160,7 @@ describe("schedule command", () => {
     const requests: Array<{ url: string; init?: RequestInit }> = [];
     const responses = [
       jsonResponse({
-        schedules: [{
+        data: [{
           id: scheduleId,
           name: "Process job submissions",
           status: "active",
@@ -191,7 +197,6 @@ describe("schedule command", () => {
         `${projectDir}/veryfront.json`,
         JSON.stringify({
           apiUrl: TEST_PUBLIC_API_ORIGIN,
-          apiToken: "config-token",
           projectSlug: "json-only-project",
         }) + "\n",
       );
@@ -200,8 +205,8 @@ describe("schedule command", () => {
         "export default nope(",
       );
 
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
       Deno.env.delete("VERYFRONT_PROJECT_SLUG");
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
@@ -256,10 +261,10 @@ describe("schedule command", () => {
       assertEquals(
         requests.map((request) => new Headers(request.init?.headers).get("Authorization")),
         [
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
         ],
       );
       const createRunBody = JSON.parse(String(requests[2]?.init?.body));
@@ -293,6 +298,155 @@ describe("schedule command", () => {
       await stopEsbuild();
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(configHome, { recursive: true });
+    }
+  });
+
+  it("activates a pushed schedule without importing local runtime source", async () => {
+    const projectDir = await makeTempDirWithOptions({ prefix: "vf-schedule-activate-" });
+    const configHome = await makeTempDirWithOptions({
+      prefix: "vf-schedule-activate-config-home-",
+    });
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const responses = [
+      jsonResponse({
+        data: [{
+          id: "weekday-digest",
+          name: "Weekday digest",
+          description: null,
+          target: { kind: "agent", id: "assistant" },
+          schedule: "0 9 * * 1-5",
+          timezone: "UTC",
+          runtime_target_kind: "main_branch",
+          runtime_target_environment_id: null,
+          runtime_target_branch_id: null,
+          config: { prompt: "Write the digest." },
+          timeout_seconds: 300,
+          backoff_limit: 3,
+          concurrency_policy: "Forbid",
+          max_runs: null,
+          definition_source: "source",
+          source_trigger_id: "weekday-digest",
+          source_path: "schedules/weekday-digest.ts",
+          source_hash: "source-hash",
+        }],
+        diagnostics: [],
+      }),
+      jsonResponse({
+        schedule: {
+          id: scheduleId,
+          name: "Weekday digest",
+          status: "active",
+          target: { kind: "agent", id: "assistant" },
+          definition_source: "source",
+          source_trigger_id: "weekday-digest",
+          timeout_seconds: 300,
+        },
+      }, 201),
+    ];
+    const output: string[] = [];
+    const sentinelKey = `__vfScheduleConfigExecuted_${crypto.randomUUID().replace(/-/g, "")}`;
+    const globals = globalThis as unknown as Record<string, unknown>;
+
+    try {
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.config.ts`,
+        `globalThis[${JSON.stringify(sentinelKey)}] = true;\nexport default {};\n`,
+      );
+      await Deno.writeTextFile(
+        `${projectDir}/veryfront.json`,
+        JSON.stringify({
+          apiUrl: TEST_PUBLIC_API_ORIGIN,
+          projectSlug: "json-only-project",
+        }) + "\n",
+      );
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
+      Deno.env.delete("VERYFRONT_PROJECT_SLUG");
+      Deno.env.set("XDG_CONFIG_HOME", configHome);
+      _resetEnvironmentConfig();
+      setJsonMode(true);
+      console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
+      installMockFetch(
+        (async (input: string | URL | Request, init?: RequestInit) => {
+          const url = typeof input === "string"
+            ? input
+            : input instanceof URL
+            ? input.toString()
+            : input.url;
+          requests.push({ url, init });
+          const response = responses.shift();
+          if (!response) throw new Error(`Unexpected request: ${url}`);
+          return response;
+        }) as typeof fetch,
+      );
+
+      await handleScheduleCommand({
+        _: ["schedule", "activate", "weekday-digest"],
+        "project-dir": projectDir,
+        json: true,
+      } as ParsedArgs);
+
+      assertEquals(
+        sentinelKey in globals,
+        false,
+        "activation must not execute veryfront.config.ts",
+      );
+      assertEquals(requests.map((request) => `${request.init?.method ?? "GET"} ${request.url}`), [
+        `GET ${TEST_PUBLIC_API_ORIGIN}/projects/json-only-project/source-schedules`,
+        `POST ${TEST_PUBLIC_API_ORIGIN}/projects/json-only-project/schedules`,
+      ]);
+      assertEquals(JSON.parse(output.at(-1) ?? "{}"), {
+        success: true,
+        command: "schedule",
+        data: {
+          action: "activate",
+          schedules: [{
+            scheduleId,
+            sourceTriggerId: "weekday-digest",
+            name: "Weekday digest",
+            status: "active",
+          }],
+        },
+      });
+    } finally {
+      delete globals[sentinelKey];
+      await Deno.remove(projectDir, { recursive: true });
+      await Deno.remove(configHome, { recursive: true });
+    }
+  });
+
+  it("tells the user what each activation status means", () => {
+    const schedule = { scheduleId, sourceTriggerId: "weekday-digest", name: "Weekday digest" };
+    assertEquals(
+      describeActivatedSchedule({ ...schedule, status: "active" }),
+      'Schedule "weekday-digest" is active.',
+    );
+    assertEquals(
+      describeActivatedSchedule({ ...schedule, status: "paused" }),
+      'Schedule "weekday-digest" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.',
+    );
+    assertEquals(
+      describeActivatedSchedule({ ...schedule, status: "deleting" }),
+      'Schedule "weekday-digest" is being deleted. Run `veryfront schedule activate weekday-digest` after the deletion finishes.',
+    );
+  });
+
+  it("requires exactly one of a schedule id or --all to activate", async () => {
+    for (
+      const args of [
+        { _: ["schedule", "activate"] },
+        { _: ["schedule", "activate", "weekday-digest"], all: true },
+      ]
+    ) {
+      const error = await assertRejects(
+        () => handleScheduleCommand(args as ParsedArgs),
+        VeryfrontError,
+      ) as VeryfrontError;
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(
+        error.message,
+        "Usage: veryfront schedule activate <id>, or veryfront schedule activate --all",
+      );
     }
   });
 
@@ -378,23 +532,35 @@ describe("schedule command", () => {
 describe("remote schedule polling", () => {
   it("falls back to the pushed schedule target when the run target is unavailable", () => {
     const fallback = { kind: "agent" as const, id: "pushed-orchestrator" };
-    assertEquals(resolveRemoteScheduleTarget(makeRun({ target: null }), fallback), fallback);
     assertEquals(
-      resolveRemoteScheduleTarget(makeRun({ target: "eval:unsupported" }), fallback),
+      resolveRemoteScheduleTarget(makeRun({ target: { type: "agent", id: null } }), fallback),
       fallback,
     );
     assertEquals(
-      resolveRemoteScheduleTarget(makeRun({ target: "task:Invalid Target" }), fallback),
+      resolveRemoteScheduleTarget(
+        makeRun({ target: { type: "eval", id: "unsupported" } }),
+        fallback,
+      ),
       fallback,
     );
     assertEquals(
-      resolveRemoteScheduleTarget(makeRun({ target: `task:${"x".repeat(257)}` }), fallback),
+      resolveRemoteScheduleTarget(
+        makeRun({ target: { type: "task", id: "Invalid Target" } }),
+        fallback,
+      ),
+      fallback,
+    );
+    assertEquals(
+      resolveRemoteScheduleTarget(
+        makeRun({ target: { type: "task", id: "x".repeat(257) } }),
+        fallback,
+      ),
       fallback,
     );
     assertThrows(
       () =>
         resolveRemoteScheduleTarget(
-          makeRun({ target: "eval:unsupported" }),
+          makeRun({ target: { type: "eval", id: "unsupported" } }),
           { kind: "task", id: "Invalid Target" } as never,
         ),
       Error,
@@ -411,13 +577,16 @@ describe("remote schedule polling", () => {
 
     assertEquals(
       resolveRemoteScheduleTarget(
-        makeRun({ target: "agent:job-submission-orchestrator" }),
+        makeRun({ target: { type: "agent", id: "job-submission-orchestrator" } }),
         fallback,
       ),
       fallback,
     );
     assertEquals(
-      resolveRemoteScheduleTarget(makeRun({ target: "agent:different-orchestrator" }), fallback),
+      resolveRemoteScheduleTarget(
+        makeRun({ target: { type: "agent", id: "different-orchestrator" } }),
+        fallback,
+      ),
       { kind: "agent", id: "different-orchestrator" },
     );
   });
@@ -427,15 +596,15 @@ describe("remote schedule polling", () => {
       formatRemoteScheduleRunOutput(
         makeRun({
           status: "waiting",
-          waiting_reason: "awaiting_human",
+          control: { waiting: { reason: "manual_pause" } },
           output: null,
-          completed_at: null,
+          finished_at: undefined,
         }),
       ),
       {
         runId,
         status: "waiting",
-        waitingReason: "awaiting_human",
+        waitingReason: "manual_pause",
         result: null,
       },
     );
@@ -446,25 +615,25 @@ describe("remote schedule polling", () => {
       makeRun({
         status: "pending",
         output: null,
-        completed_at: null,
-        timeout_seconds: null,
+        finished_at: undefined,
+        ...withTimeout(undefined),
       }),
       makeRun({
         status: "running",
         output: null,
-        completed_at: null,
-        timeout_seconds: null,
+        finished_at: undefined,
+        ...withTimeout(undefined),
       }),
-      makeRun({ timeout_seconds: null }),
+      makeRun(withTimeout(undefined)),
     ];
     const client = {
-      get: (requestedRunId: string) => {
+      getRun: (requestedRunId: string) => {
         assertEquals(requestedRunId, runId);
         const run = runs.shift();
         if (!run) throw new Error("Unexpected poll");
         return Promise.resolve(run);
       },
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     const run = await waitForRemoteScheduleRun(
@@ -485,11 +654,11 @@ describe("remote schedule polling", () => {
   it("rejects invalid cloud timeout metadata before polling", async () => {
     let polls = 0;
     const client = {
-      get: () => {
+      getRun: () => {
         polls++;
         return Promise.resolve(makeRun());
       },
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
 
     for (const timeoutSeconds of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       await assertRejects(
@@ -507,27 +676,27 @@ describe("remote schedule polling", () => {
 
   it("does not spend the execution timeout while the remote run is queued", async () => {
     const runs = [
-      makeRun({ status: "pending", output: null, completed_at: null, started_at: null }),
-      makeRun({ status: "pending", output: null, completed_at: null, started_at: null }),
+      makeRun({ status: "pending", output: null, finished_at: undefined, started_at: undefined }),
+      makeRun({ status: "pending", output: null, finished_at: undefined, started_at: undefined }),
       makeRun({
         status: "running",
         output: null,
-        completed_at: null,
+        finished_at: undefined,
         started_at: "1970-01-01T00:02:00.000Z",
       }),
       makeRun({
         started_at: "1970-01-01T00:02:00.000Z",
-        completed_at: "1970-01-01T00:02:00.500Z",
+        finished_at: "1970-01-01T00:02:00.500Z",
       }),
     ];
     const client = {
-      get: (requestedRunId: string) => {
+      getRun: (requestedRunId: string) => {
         assertEquals(requestedRunId, runId);
         const run = runs.shift();
         if (!run) throw new Error("Unexpected poll");
         return Promise.resolve(run);
       },
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     const run = await waitForRemoteScheduleRun(client, makeAcceptedScheduleRun(1), {
@@ -543,17 +712,17 @@ describe("remote schedule polling", () => {
 
   it("polls pending and running states until the run completes", async () => {
     const runs = [
-      makeRun({ status: "pending", output: null, completed_at: null }),
-      makeRun({ status: "running", output: null, completed_at: null }),
+      makeRun({ status: "pending", output: null, finished_at: undefined }),
+      makeRun({ status: "running", output: null, finished_at: undefined }),
       makeRun(),
     ];
     const client = {
-      get: () => {
+      getRun: () => {
         const run = runs.shift();
         if (!run) throw new Error("Unexpected poll");
         return Promise.resolve(run);
       },
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     const run = await waitForRemoteScheduleRun(client, makeAcceptedScheduleRun(), {
@@ -574,32 +743,32 @@ describe("remote schedule polling", () => {
 
   it("returns waiting runs for caller-visible human action", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
           makeRun({
             status: "waiting",
-            waiting_reason: "awaiting_human",
-            completed_at: null,
+            control: { waiting: { reason: "manual_pause" } },
+            finished_at: undefined,
           }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
 
     const run = await waitForRemoteScheduleRun(client, makeAcceptedScheduleRun());
 
     assertEquals(run.status, "waiting");
-    assertEquals(run.waiting_reason, "awaiting_human");
+    assertEquals(run.control?.waiting?.reason, "manual_pause");
   });
 
   it("surfaces the recorded error from failed runs", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
           makeRun({
             status: "failed",
-            error: { message: "Hosted agent execution failed" },
+            error: { code: "AGENT_FAILED", message: "Hosted agent execution failed" },
           }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
 
     await assertRejects(
       () => waitForRemoteScheduleRun(client, makeAcceptedScheduleRun()),
@@ -608,10 +777,56 @@ describe("remote schedule polling", () => {
     );
   });
 
+  it("rejects a malformed run body on the first poll instead of polling it", async () => {
+    const malformed: unknown[] = [
+      null,
+      { ...makeRun(), id: undefined },
+      { ...makeRun(), id: 42 },
+      { ...makeRun(), id: "33333333-3333-4333-8333-333333333333" },
+      { ...makeRun(), status: undefined },
+      { ...makeRun(), status: "finished" },
+      { ...makeRun(), started_at: 42 },
+      { ...makeRun(), execution: { timeout_seconds: "60" } },
+      { ...makeRun(), execution: { ...makeRun().execution, duration_ms: -1 } },
+      { ...makeRun(), execution: { ...makeRun().execution, duration_ms: 1.5 } },
+      { ...makeRun(), execution: { ...makeRun().execution, duration_ms: "12" } },
+      { ...makeRun(), control: "waiting" },
+      { ...makeRun(), control: { waiting: { reason: 7 } } },
+      withoutOutput("completed"),
+      withoutOutput("waiting"),
+      { ...makeRun(), status: "failed", error: "boom" },
+      { ...makeRun(), status: "failed", error: { code: "AGENT_FAILED", message: 42 } },
+    ];
+    for (const body of malformed) {
+      let polls = 0;
+      let sleeps = 0;
+      const client = {
+        getRun: () => {
+          polls += 1;
+          return Promise.resolve(body as RemoteScheduleRun);
+        },
+      } satisfies Pick<VeryfrontRunsClient, "getRun">;
+
+      await assertRejects(
+        () =>
+          waitForRemoteScheduleRun(client, makeAcceptedScheduleRun(), {
+            sleep: () => {
+              sleeps += 1;
+              return Promise.resolve();
+            },
+          }),
+        Error,
+        "Remote schedule returned an invalid run",
+      );
+      assertEquals(polls, 1);
+      assertEquals(sleeps, 0);
+    }
+  });
+
   it("reports cancelled runs as failures", async () => {
     const client = {
-      get: () => Promise.resolve(makeRun({ status: "cancelled" })),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+      getRun: () => Promise.resolve(makeRun({ status: "cancelled" })),
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
 
     await assertRejects(
       () => waitForRemoteScheduleRun(client, makeAcceptedScheduleRun()),
@@ -622,16 +837,16 @@ describe("remote schedule polling", () => {
 
   it("stops polling at the remote schedule deadline", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
           makeRun({
             status: "running",
-            completed_at: null,
-            timeout_seconds: null,
+            finished_at: undefined,
+            ...withTimeout(undefined),
             started_at: "1970-01-01T00:00:00.000Z",
           }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     await assertRejects(
@@ -650,16 +865,16 @@ describe("remote schedule polling", () => {
 
   it("uses the timeout recorded on the cloud run once execution starts", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
           makeRun({
             status: "running",
-            completed_at: null,
-            timeout_seconds: 1,
+            finished_at: undefined,
+            ...withTimeout(1),
             started_at: "1970-01-01T00:00:00.000Z",
           }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     await assertRejects(
@@ -678,16 +893,16 @@ describe("remote schedule polling", () => {
 
   it("falls back when the cloud run records an unsafe timeout", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
           makeRun({
             status: "running",
-            completed_at: null,
-            timeout_seconds: Number.MAX_SAFE_INTEGER + 1,
+            finished_at: undefined,
+            ...withTimeout(Number.MAX_SAFE_INTEGER + 1),
             started_at: "1970-01-01T00:00:00.000Z",
           }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     await assertRejects(
@@ -706,11 +921,16 @@ describe("remote schedule polling", () => {
 
   it("stops polling when a remote run never leaves the queue", async () => {
     const client = {
-      get: () =>
+      getRun: () =>
         Promise.resolve(
-          makeRun({ status: "pending", output: null, completed_at: null, started_at: null }),
+          makeRun({
+            status: "pending",
+            output: null,
+            finished_at: undefined,
+            started_at: undefined,
+          }),
         ),
-    } satisfies Pick<VeryfrontRunsClient, "get">;
+    } satisfies Pick<VeryfrontRunsClient, "getRun">;
     let now = 0;
 
     await assertRejects(

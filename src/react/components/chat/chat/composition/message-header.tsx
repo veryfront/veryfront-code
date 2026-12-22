@@ -77,7 +77,7 @@ export function MessageHeaderTimestamp(
     <span
       {...props}
       ref={ref}
-      className={cn("ml-auto text-sm text-[var(--faint)]", className)}
+      className={cn("ml-auto text-sm text-[var(--soft)]", className)}
       suppressHydrationWarning
     >
       {timestamp}
@@ -104,7 +104,7 @@ export function MessageHeader(
     <div
       {...props}
       ref={ref}
-      className={cn("flex w-full items-center gap-2 pt-px pb-3", className)}
+      className={cn("flex w-full items-center gap-2 pt-px pb-2", className)}
     >
       {children ?? (
         <>
@@ -112,7 +112,7 @@ export function MessageHeader(
             name={agentName}
             avatarUrl={avatarUrl}
             model={metadataString(message.metadata, "model")}
-            className="size-8"
+            className="size-7"
           />
           <MessageHeaderName />
           <MessageHeaderTimestamp />

@@ -1,3 +1,5 @@
+import type { OwnershipChildProof } from "./project-run-runtime-ownership-child-probe.ts";
+import type { OwnershipIndexProof } from "./project-run-runtime-ownership-index-probe.ts";
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import { serverLogger } from "#veryfront/utils";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
@@ -16,7 +18,22 @@ const MAX_ACTIVATION_WINDOW_MS = 6 * 60 * 60 * 1_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PROBE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const activeProbeFlights = new Set<string>();
+interface RetainedProbeAttempt {
+  attemptId: string;
+  expiresAtMs: number;
+  proveReplaced(): Promise<void>;
+}
+// Host-private closures only. Never expose retained credentials to project code or receipts.
+const retainedProbeAttempts = new Map<string, RetainedProbeAttempt>();
+const ProbeMapGet = Map.prototype.get;
+const ProbeMapSet = Map.prototype.set;
+const ProbeMapClear = Map.prototype.clear;
+const ProbeMapDelete = Map.prototype.delete;
+const ProbeMapForEach = Map.prototype.forEach;
+const ProbeMapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
+const MAX_RETAINED_PROBE_ATTEMPTS = 64;
 const RuntimeAbortSignalTimeout = AbortSignal.timeout;
+const ProbeSetTimeout = setTimeout;
 const RuntimeCryptoRandomUUID = crypto.randomUUID.bind(crypto);
 const RuntimeEncodeURIComponent = encodeURIComponent;
 const RuntimeArrayIsArray = Array.isArray;
@@ -55,6 +72,8 @@ export interface RuntimeOwnershipProbeRunRequest {
   projectId: string;
   canonicalRunId?: string;
   attempt?: number;
+  /** Authenticated control-plane manual resume of the same canonical workflow run. */
+  resumedManually?: boolean;
 }
 
 export interface RuntimeOwnershipProbeSessionInput {
@@ -69,18 +88,32 @@ export interface RuntimeOwnershipProbeSessionInput {
   createEventAppendClient?(signal: AbortSignal): RuntimeOwnershipProbeApiClient;
   createHeartbeatClient?(signal: AbortSignal): RuntimeOwnershipProbeApiClient;
   canonicalBranchId?: string;
+  /** Routing hint from the unchanged issuer token; each mutation is independently server-authorized. */
+  authorityAttemptId?: string;
+  childProbe?(
+    request: { sourcePath: string; staleAfterCancel: boolean; signal: AbortSignal },
+  ): Promise<OwnershipChildProof>;
+  indexProbe?(
+    request: { sourcePath: string; content: string; stale: boolean; signal: AbortSignal },
+  ): Promise<OwnershipIndexProof>;
 }
 
 export interface RuntimeOwnershipProbeSession {
   beforeExecute(): Promise<void>;
   afterStopAcknowledged(): Promise<void>;
+  afterPauseAcknowledged?(): Promise<void>;
 }
 
 export interface RuntimeOwnershipProbe {
   createSession(input: RuntimeOwnershipProbeSessionInput): RuntimeOwnershipProbeSession | undefined;
 }
 
-export type RuntimeOwnershipProbePhase = "current" | "stale-after-cancel";
+export type RuntimeOwnershipProbePhase =
+  | "current"
+  | "current-after-manual-resume"
+  | "stale-after-pause"
+  | "stale-after-replacement"
+  | "stale-after-cancel";
 export type RuntimeOwnershipProbeReceiptStatus = "ok" | "skipped" | "error";
 
 export interface RuntimeOwnershipProbeReceipt {
@@ -105,6 +138,8 @@ export interface RuntimeOwnershipProbeReceipt {
   runAfterHash?: string;
   reason?: string;
   errorType?: string;
+  indexProof?: OwnershipIndexProof;
+  childProof?: OwnershipChildProof;
 }
 
 export interface RuntimeOwnershipProbeActivation {
@@ -229,9 +264,8 @@ function isStagingContext(
   if (ctx.projectId !== undefined && ctx.projectId !== activation.projectId) return false;
   if (ctx.environmentId !== activation.environmentId) return false;
   if (ctx.resolvedEnvironment === "production") return false;
-  if (ctx.environmentName !== undefined && ctx.environmentName.toLowerCase() !== "staging") {
-    return false;
-  }
+  const environmentName = ctx.environmentName?.toLowerCase();
+  if (environmentName !== "staging" && environmentName !== "preview") return false;
   return true;
 }
 
@@ -239,8 +273,11 @@ function canonicalSourcePath(
   activation: RuntimeOwnershipProbeActivation,
   admittedRunId: string,
   artifactIdentity: string,
+  indexed = false,
 ): string {
-  return `knowledge/context-runtime-host-owned-stage-probe-20261011/${activation.probeId}/${admittedRunId}/${artifactIdentity}/ownership.json`;
+  return `knowledge/context-runtime-host-owned-stage-probe-20261011/${activation.probeId}/${admittedRunId}/${artifactIdentity}/ownership.${
+    indexed ? "md" : "json"
+  }`;
 }
 
 function attemptLabelForRequest(request: RuntimeOwnershipProbeRunRequest): string | undefined {
@@ -290,14 +327,157 @@ function httpStatusFromError(error: unknown): number | undefined {
   return Number.isInteger(status) ? status : undefined;
 }
 
-function isAuthorizationRejection(error: unknown): boolean {
-  const status = httpStatusFromError(error);
-  return status === 401 || status === 403;
+const ownershipAuthorityErrors = new WeakMap<Error, RuntimeOwnershipProbeAuthoritySurface>();
+const OwnershipWeakMapSet = WeakMap.prototype.set;
+const OwnershipWeakMapGet = WeakMap.prototype.get;
+const OwnershipJSONParse = JSON.parse;
+const OwnershipError = Error;
+const OwnershipGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+export type RuntimeOwnershipProbeAuthoritySurface =
+  | "canonical-source"
+  | "canonical-index"
+  | "run-events"
+  | "run-heartbeat"
+  | "child-admission"
+  | "current-generation";
+
+function isRuntimeOwnershipAuthorityProblem(
+  status: number,
+  slug: unknown,
+  detail: unknown,
+  surface: RuntimeOwnershipProbeAuthoritySurface,
+): boolean {
+  if (typeof detail !== "string") return false;
+  if (surface === "canonical-source") {
+    return status === 403 && slug === "authorization-denied" &&
+      detail === "Run no longer permits canonical source writes";
+  }
+  if (surface === "canonical-index") {
+    return status === 403 && slug === "authorization-denied" &&
+      detail === "Run no longer permits canonical indexing";
+  }
+  if (surface === "child-admission") {
+    return status === 409 && slug === "state-conflict" &&
+      (detail === "Parent run no longer accepts child runs" ||
+        detail === "This execution generation is no longer current; stop execution");
+  }
+  if (status !== 409 || slug !== "state-conflict") return false;
+  if (surface === "run-events") {
+    return detail === "Streamed run appends require the current signed executor generation" ||
+      detail === "Delegated run appends require the current root execution generation" ||
+      detail === "Detached run appends require the current signed lease generation" ||
+      detail === "This execution generation is no longer current; stop execution";
+  }
+  if (surface === "run-heartbeat") {
+    return detail === "The run is cancelled; stop execution" ||
+      detail === "This execution generation is no longer current; stop execution";
+  }
+  return detail === "The run is cancelled; stop execution" ||
+    detail === "This execution generation is no longer current; stop execution" ||
+    detail === "Streamed run appends require the current signed executor generation" ||
+    detail === "Delegated run appends require the current root execution generation" ||
+    detail === "Detached run appends require the current signed lease generation";
 }
 
-function isAuthorizationOrConflictRejection(error: unknown): boolean {
-  const status = httpStatusFromError(error);
-  return status === 401 || status === 403 || status === 409;
+/** @internal Retain only a bounded, verified API authority classification, never the problem body. */
+export function createRuntimeOwnershipProbeApiError(
+  status: number,
+  problemText: string,
+  error: Error = new OwnershipError(`Veryfront API request failed: ${status}`),
+  surface: RuntimeOwnershipProbeAuthoritySurface = "current-generation",
+): Error {
+  if ((status !== 409 && status !== 403) || problemText.length > 16_384) return error;
+  let problem: unknown;
+  try {
+    problem = OwnershipJSONParse(problemText);
+  } catch {
+    return error;
+  }
+  if (problem === null || typeof problem !== "object") return error;
+  const statusField = OwnershipGetOwnPropertyDescriptor(problem, "status");
+  const slugField = OwnershipGetOwnPropertyDescriptor(problem, "slug");
+  const detailField = OwnershipGetOwnPropertyDescriptor(problem, "detail");
+  if (
+    statusField?.value === status && detailField &&
+    isRuntimeOwnershipAuthorityProblem(status, slugField?.value, detailField.value, surface)
+  ) {
+    RuntimeReflectApply(OwnershipWeakMapSet, ownershipAuthorityErrors, [error, surface]);
+  }
+  return error;
+}
+
+export function isRuntimeOwnershipProbeApiAuthorityError(
+  error: unknown,
+  surface: RuntimeOwnershipProbeAuthoritySurface,
+): boolean {
+  return RuntimeReflectApply(OwnershipWeakMapGet, ownershipAuthorityErrors, [error]) === surface;
+}
+
+const OwnershipResponseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")!.get!;
+const OwnershipResponseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")!.get!;
+const OwnershipGetReader = ReadableStream.prototype.getReader;
+const OwnershipReaderRead = ReadableStreamDefaultReader.prototype.read;
+const OwnershipReaderCancel = ReadableStreamDefaultReader.prototype.cancel;
+const OwnershipReaderRelease = ReadableStreamDefaultReader.prototype.releaseLock;
+const OwnershipTextDecoder = new TextDecoder("utf-8", { fatal: true });
+const OwnershipDecode = TextDecoder.prototype.decode;
+const OwnershipUint8Array = Uint8Array;
+const OwnershipByteLength = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  "byteLength",
+)!.get!;
+
+/** @internal Consume only a bounded failed-response body; unreadable bodies retain generic rejection. */
+export async function classifyRuntimeOwnershipProbeApiResponse(
+  response: Response,
+  error: Error,
+  surface: RuntimeOwnershipProbeAuthoritySurface = "current-generation",
+): Promise<Error> {
+  const status = RuntimeReflectApply(OwnershipResponseStatus, response, []) as number;
+  if (status !== 403 && status !== 409) return error;
+  const body = RuntimeReflectApply(OwnershipResponseBody, response, []) as
+    | ReadableStream<Uint8Array>
+    | null;
+  if (body === null) return error;
+  const reader = RuntimeReflectApply(OwnershipGetReader, body, []) as ReadableStreamDefaultReader<
+    Uint8Array
+  >;
+  const bytes = new OwnershipUint8Array(16_384);
+  let total = 0;
+  try {
+    while (true) {
+      const part = await RuntimeReflectApply(
+        OwnershipReaderRead,
+        reader,
+        [],
+      ) as ReadableStreamReadResult<Uint8Array>;
+      if (part.done) break;
+      const length = RuntimeReflectApply(OwnershipByteLength, part.value, []) as number;
+      if (length > 16_384 - total) {
+        await RuntimeReflectApply(OwnershipReaderCancel, reader, []);
+        return error;
+      }
+      for (let index = 0; index < length; index += 1) {
+        bytes[total++] = part.value[index]!;
+      }
+    }
+    const exactBytes = new OwnershipUint8Array(total);
+    for (let index = 0; index < total; index += 1) exactBytes[index] = bytes[index]!;
+    const text = RuntimeReflectApply(OwnershipDecode, OwnershipTextDecoder, [exactBytes]) as string;
+    return createRuntimeOwnershipProbeApiError(status, text, error, surface);
+  } catch {
+    return error;
+  } finally {
+    RuntimeReflectApply(OwnershipReaderRelease, reader, []);
+  }
+}
+
+function isAuthorizationOrConflictRejection(
+  error: unknown,
+  surface: RuntimeOwnershipProbeAuthoritySurface,
+): boolean {
+  return isRuntimeOwnershipProbeApiAuthorityError(error, surface);
 }
 
 function readCanonicalContent(value: unknown): string | undefined {
@@ -344,6 +524,30 @@ function readEventsArray(value: unknown): unknown[] | undefined {
   return RuntimeArrayIsArray(data) ? data : undefined;
 }
 
+function containsRuntimeOwnershipEvent(events: unknown[], eventKind: string): boolean {
+  let containsProbeEvent = false;
+  for (let index = 0; index < events.length; index++) {
+    const event = events[index];
+    if (
+      event !== null && typeof event === "object" &&
+      ((event as { event_type?: unknown }).event_type === "RUNTIME_EVENT_RECORDED" ||
+        (event as { payload?: { type?: unknown } }).payload?.type ===
+          "RUNTIME_EVENT_RECORDED") &&
+      (event as { payload?: { kind?: unknown } }).payload?.kind === eventKind
+    ) {
+      containsProbeEvent = true;
+    }
+  }
+  return containsProbeEvent;
+}
+
+function nextRunEventsCursor(response: unknown): string | null {
+  const pageInfo = response !== null && typeof response === "object"
+    ? (response as { page_info?: { next?: unknown } }).page_info
+    : undefined;
+  return pageInfo !== undefined && typeof pageInfo.next === "string" ? pageInfo.next : null;
+}
+
 async function readRunEventsSnapshot(
   client: RuntimeOwnershipProbeApiClient,
   runId: string,
@@ -360,25 +564,9 @@ async function readRunEventsSnapshot(
       const response = await client.get<unknown>(runEventsPath(runId), params, { signal });
       const events = readEventsArray(response);
       if (events === undefined) return { status: "error", errorType: "InvalidRunEventsReadback" };
-      for (let index = 0; index < events.length; index++) {
-        const event = events[index];
-        if (
-          event !== null && typeof event === "object" &&
-          ((event as { event_type?: unknown }).event_type === "RUNTIME_EVENT_RECORDED" ||
-            (event as { payload?: { type?: unknown } }).payload?.type ===
-              "RUNTIME_EVENT_RECORDED") &&
-          (event as { payload?: { kind?: unknown } }).payload?.kind === eventKind
-        ) {
-          containsProbeEvent = true;
-        }
-      }
+      if (containsRuntimeOwnershipEvent(events, eventKind)) containsProbeEvent = true;
       pageHashes += await safeHash(response) + "\n";
-      const pageInfo = response !== null && typeof response === "object"
-        ? (response as { page_info?: { next?: unknown } }).page_info
-        : undefined;
-      const next = pageInfo !== undefined && typeof pageInfo.next === "string"
-        ? pageInfo.next
-        : null;
+      const next = nextRunEventsCursor(response);
       if (next === null) {
         return { status: "ok", hash: await computeHash(pageHashes), containsProbeEvent };
       }
@@ -496,12 +684,65 @@ async function readCanonicalSnapshot(
   }
 }
 
+function phaseAuthoritySkipReason(
+  input: RuntimeOwnershipProbeSessionInput,
+  activation: RuntimeOwnershipProbeActivation,
+  admittedRunId: string,
+): string | undefined {
+  if (!input.retainedEventToken || input.eventAuthorityCanonicalRunId === undefined) {
+    return "missing-event-writer-authority";
+  }
+  if (input.eventAuthorityCanonicalRunId.toLowerCase() !== admittedRunId.toLowerCase()) {
+    return "event-writer-authority-mismatch";
+  }
+  if (input.readNowMs?.() !== undefined && input.readNowMs() >= activation.expiresAtMs) {
+    return "activation-expired";
+  }
+  return undefined;
+}
+
+function isStaleOwnershipPhase(phase: RuntimeOwnershipProbePhase): boolean {
+  return phase === "stale-after-cancel" || phase === "stale-after-pause" ||
+    phase === "stale-after-replacement";
+}
+
+function canonicalProbeContentPrefix(
+  indexProbe: RuntimeOwnershipProbeSessionInput["indexProbe"],
+): string {
+  return indexProbe ? "---\ntype: concept\ntitle: Runtime ownership proof\n---\n" : "";
+}
+
+function phaseNeedsChildProof(stale: boolean, phase: RuntimeOwnershipProbePhase): boolean {
+  return !stale || phase === "stale-after-cancel";
+}
+
+function canonicalReadbackContentHash(snapshot: CanonicalReadSnapshot): string | undefined {
+  return snapshot.status === "ok" ? snapshot.contentHash : undefined;
+}
+
+function deniedReadbackReason(status: CanonicalReadSnapshot["status"]): string {
+  return status === "absent"
+    ? "stale-write-denied-readback-absent"
+    : "stale-write-denied-readback-failed";
+}
+
+function deniedReadbackErrorType(snapshot: CanonicalReadSnapshot, error: unknown): string {
+  return snapshot.status === "error" ? snapshot.errorType : classifyError(error);
+}
+
 export function createProjectRunRuntimeOwnershipProbe(
   activation: RuntimeOwnershipProbeActivation,
   sink: RuntimeOwnershipProbeReceiptSink = defaultReceiptSink,
 ): RuntimeOwnershipProbe {
   return {
     createSession(input) {
+      RuntimeReflectApply(ProbeMapForEach, retainedProbeAttempts, [
+        (retained: RetainedProbeAttempt, key: string) => {
+          if (retained.expiresAtMs <= input.nowMs) {
+            RuntimeReflectApply(ProbeMapDelete, retainedProbeAttempts, [key]);
+          }
+        },
+      ]);
       if (input.nowMs >= activation.expiresAtMs) return undefined;
       if (input.request.projectId !== activation.projectId) return undefined;
       const admittedRunId = input.request.canonicalRunId;
@@ -510,6 +751,8 @@ export function createProjectRunRuntimeOwnershipProbe(
       if (input.request.attempt !== undefined && attemptLabel === undefined) return undefined;
       if (!isStagingContext(input.ctx, activation)) return undefined;
 
+      let currentPhaseSucceeded = false;
+      let pauseObservationStarted = false;
       let currentContentHash: string | undefined;
       let currentVersionHash: string | undefined;
       const sessionIdentity = `session-${RuntimeCryptoRandomUUID()}`;
@@ -519,8 +762,15 @@ export function createProjectRunRuntimeOwnershipProbe(
       const eventIdentity = attemptLabel === undefined
         ? sessionIdentity
         : `${attemptLabel}.${sessionIdentity}`;
-      const sourcePath = canonicalSourcePath(activation, admittedRunId, artifactIdentity);
+      const sourcePath = canonicalSourcePath(
+        activation,
+        admittedRunId,
+        artifactIdentity,
+        input.indexProbe !== undefined,
+      );
       const runPhase = async (phase: RuntimeOwnershipProbePhase): Promise<void> => {
+        const stale = isStaleOwnershipPhase(phase);
+        if (!stale) currentPhaseSucceeded = false;
         const baseReceipt = {
           probe: "project-run-runtime-ownership" as const,
           probeId: activation.probeId,
@@ -530,16 +780,9 @@ export function createProjectRunRuntimeOwnershipProbe(
           environmentId: activation.environmentId,
           sourcePath,
         };
-        if (!input.retainedEventToken || input.eventAuthorityCanonicalRunId === undefined) {
-          sink({ ...baseReceipt, status: "skipped", reason: "missing-event-writer-authority" });
-          return;
-        }
-        if (input.eventAuthorityCanonicalRunId.toLowerCase() !== admittedRunId.toLowerCase()) {
-          sink({ ...baseReceipt, status: "skipped", reason: "event-writer-authority-mismatch" });
-          return;
-        }
-        if (input.readNowMs?.() !== undefined && input.readNowMs() >= activation.expiresAtMs) {
-          sink({ ...baseReceipt, status: "skipped", reason: "activation-expired" });
+        const skipReason = phaseAuthoritySkipReason(input, activation, admittedRunId);
+        if (skipReason !== undefined) {
+          sink({ ...baseReceipt, status: "skipped", reason: skipReason });
           return;
         }
 
@@ -560,7 +803,8 @@ export function createProjectRunRuntimeOwnershipProbe(
           const apiPath = `/projects/${RuntimeEncodeURIComponent(activation.projectId)}/files/${
             RuntimeEncodeURIComponent(sourcePath)
           }`;
-          const content = "project-run-runtime-ownership" + "\n" + activation.probeId + "\n" +
+          const content = canonicalProbeContentPrefix(input.indexProbe) +
+            "project-run-runtime-ownership" + "\n" + activation.probeId + "\n" +
             eventIdentity +
             "\n" +
             (attemptLabel ?? "") +
@@ -588,6 +832,7 @@ export function createProjectRunRuntimeOwnershipProbe(
             });
             return;
           }
+          const beforeHash = canonicalReadbackContentHash(before);
           const eventBefore = await readRunEventsSnapshot(
             readbackClient,
             admittedRunId,
@@ -599,7 +844,7 @@ export function createProjectRunRuntimeOwnershipProbe(
               ...baseReceipt,
               status: "error",
               sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
+              beforeHash,
               reason: "event-readback-before-failed",
               errorType: eventBefore.errorType,
             });
@@ -611,7 +856,7 @@ export function createProjectRunRuntimeOwnershipProbe(
               ...baseReceipt,
               status: "error",
               sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
+              beforeHash,
               eventBeforeHash: eventBefore.hash,
               reason: "run-readback-before-failed",
               errorType: runBefore.errorType,
@@ -619,360 +864,404 @@ export function createProjectRunRuntimeOwnershipProbe(
             return;
           }
 
-          const body = RuntimeObjectCreate(null) as { content?: string };
-          body.content = content;
-          let canonicalResponse: unknown;
-          try {
-            canonicalResponse = await canonicalClient.put<unknown>(apiPath, body, {
-              signal,
-              params: canonicalParams,
-            });
-          } catch (error) {
-            if (phase !== "stale-after-cancel") throw error;
-            if (!isAuthorizationRejection(error)) {
-              sink({
-                ...baseReceipt,
-                status: "error",
-                sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
-                eventBeforeHash: eventBefore.hash,
-                runBeforeHash: runBefore.hash,
-                reason: "stale-write-failed-without-authorization-rejection",
-                errorType: classifyError(error),
+          const writeCanonical = async (): Promise<{ response: unknown } | undefined> => {
+            const body = RuntimeObjectCreate(null) as { content?: string };
+            body.content = content;
+            let canonicalResponse: unknown;
+            try {
+              canonicalResponse = await canonicalClient.put<unknown>(apiPath, body, {
+                signal,
+                params: canonicalParams,
               });
-              return;
+            } catch (error) {
+              if (!stale) throw error;
+              if (!isAuthorizationOrConflictRejection(error, "canonical-source")) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-failed-without-authorization-rejection",
+                  errorType: classifyError(error),
+                });
+                return;
+              }
+              const afterDenied = await readCanonicalSnapshot(
+                readbackClient,
+                apiPath,
+                signal,
+                canonicalParams,
+              );
+              if (afterDenied.status !== "ok") {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: deniedReadbackReason(afterDenied.status),
+                  errorType: deniedReadbackErrorType(afterDenied, error),
+                });
+                return;
+              }
+              if (
+                currentContentHash === undefined || afterDenied.contentHash !== currentContentHash
+              ) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: afterDenied.contentHash,
+                  versionHash: afterDenied.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-denied-readback-mismatch",
+                  errorType: classifyError(error),
+                });
+                return;
+              }
+              if (
+                currentVersionHash === undefined || afterDenied.versionHash !== currentVersionHash
+              ) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: afterDenied.contentHash,
+                  versionHash: afterDenied.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-denied-readback-version-mismatch",
+                  errorType: classifyError(error),
+                });
+                return;
+              }
+              canonicalResponse = undefined;
             }
-            const afterDenied = await readCanonicalSnapshot(
+            return { response: canonicalResponse };
+          };
+          const canonicalWrite = await writeCanonical();
+          if (canonicalWrite === undefined) return;
+          const canonicalResponse = canonicalWrite.response;
+          const verifyCanonicalReadback = async (): Promise<CanonicalSnapshot | undefined> => {
+            const after = await readCanonicalSnapshot(
               readbackClient,
               apiPath,
               signal,
               canonicalParams,
             );
-            if (afterDenied.status !== "ok") {
+            if (after.status !== "ok") {
               sink({
                 ...baseReceipt,
                 status: "error",
                 sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
+                beforeHash,
                 eventBeforeHash: eventBefore.hash,
                 runBeforeHash: runBefore.hash,
-                reason: afterDenied.status === "absent"
-                  ? "stale-write-denied-readback-absent"
-                  : "stale-write-denied-readback-failed",
-                errorType: afterDenied.status === "error"
-                  ? afterDenied.errorType
-                  : classifyError(error),
-              });
-              return;
-            }
-            if (
-              currentContentHash === undefined || afterDenied.contentHash !== currentContentHash
-            ) {
-              sink({
-                ...baseReceipt,
-                status: "error",
-                sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
-                afterHash: afterDenied.contentHash,
-                versionHash: afterDenied.versionHash,
-                eventBeforeHash: eventBefore.hash,
-                runBeforeHash: runBefore.hash,
-                reason: "stale-write-denied-readback-mismatch",
-                errorType: classifyError(error),
-              });
-              return;
-            }
-            if (
-              currentVersionHash === undefined || afterDenied.versionHash !== currentVersionHash
-            ) {
-              sink({
-                ...baseReceipt,
-                status: "error",
-                sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
-                afterHash: afterDenied.contentHash,
-                versionHash: afterDenied.versionHash,
-                eventBeforeHash: eventBefore.hash,
-                runBeforeHash: runBefore.hash,
-                reason: "stale-write-denied-readback-version-mismatch",
-                errorType: classifyError(error),
-              });
-              return;
-            }
-            canonicalResponse = undefined;
-          }
-          const after = await readCanonicalSnapshot(
-            readbackClient,
-            apiPath,
-            signal,
-            canonicalParams,
-          );
-          if (after.status !== "ok") {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              eventBeforeHash: eventBefore.hash,
-              runBeforeHash: runBefore.hash,
-              reason: after.status === "absent"
-                ? "canonical-readback-after-absent"
-                : "canonical-readback-after-failed",
-              errorType: after.status === "error" ? after.errorType : undefined,
-              responseHash: await safeHash(canonicalResponse),
-            });
-            return;
-          }
-          if (phase === "current" && after.contentHash !== sourceHash) {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              runBeforeHash: runBefore.hash,
-              reason: "canonical-readback-content-mismatch",
-              responseHash: await safeHash(canonicalResponse),
-            });
-            return;
-          }
-          if (phase === "stale-after-cancel") {
-            if (after.contentHash === sourceHash) {
-              sink({
-                ...baseReceipt,
-                status: "error",
-                sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
-                afterHash: after.contentHash,
-                versionHash: after.versionHash,
-                eventBeforeHash: eventBefore.hash,
-                runBeforeHash: runBefore.hash,
-                reason: "stale-write-accepted-after-cancel",
+                reason: after.status === "absent"
+                  ? "canonical-readback-after-absent"
+                  : "canonical-readback-after-failed",
+                errorType: after.status === "error" ? after.errorType : undefined,
                 responseHash: await safeHash(canonicalResponse),
               });
               return;
             }
-            if (
-              currentContentHash === undefined || after.contentHash !== currentContentHash
-            ) {
+            if (!stale && after.contentHash !== sourceHash) {
               sink({
                 ...baseReceipt,
                 status: "error",
                 sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
+                beforeHash,
                 afterHash: after.contentHash,
                 versionHash: after.versionHash,
                 eventBeforeHash: eventBefore.hash,
                 runBeforeHash: runBefore.hash,
-                reason: "stale-write-readback-mismatch",
+                reason: "canonical-readback-content-mismatch",
                 responseHash: await safeHash(canonicalResponse),
               });
               return;
             }
-            if (currentVersionHash === undefined || after.versionHash !== currentVersionHash) {
-              sink({
-                ...baseReceipt,
-                status: "error",
-                sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
-                afterHash: after.contentHash,
-                versionHash: after.versionHash,
-                eventBeforeHash: eventBefore.hash,
-                runBeforeHash: runBefore.hash,
-                reason: "stale-write-readback-version-mismatch",
-                responseHash: await safeHash(canonicalResponse),
-              });
-              return;
+            if (stale) {
+              if (after.contentHash === sourceHash) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-accepted-after-cancel",
+                  responseHash: await safeHash(canonicalResponse),
+                });
+                return;
+              }
+              if (
+                currentContentHash === undefined || after.contentHash !== currentContentHash
+              ) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-readback-mismatch",
+                  responseHash: await safeHash(canonicalResponse),
+                });
+                return;
+              }
+              if (currentVersionHash === undefined || after.versionHash !== currentVersionHash) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: "stale-write-readback-version-mismatch",
+                  responseHash: await safeHash(canonicalResponse),
+                });
+                return;
+              }
             }
-          }
 
-          if (eventAppendClient.post === undefined) {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              runBeforeHash: runBefore.hash,
-              reason: "event-append-client-unavailable",
-            });
-            return;
-          }
-          let eventResponse: unknown;
-          try {
-            eventResponse = await eventAppendClient.post<unknown>(
-              runEventsPath(admittedRunId),
-              eventAppendBodyForPhase(
-                activation,
-                eventIdentity,
-                phase,
-                admittedRunId,
-                attemptLabel,
-              ),
-              { signal },
-            );
-          } catch (error) {
-            if (phase !== "stale-after-cancel" || !isAuthorizationOrConflictRejection(error)) {
+            return after;
+          };
+          const after = await verifyCanonicalReadback();
+          if (after === undefined) return;
+
+          const childProof = phaseNeedsChildProof(stale, phase)
+            ? await input.childProbe?.({ sourcePath, staleAfterCancel: stale, signal })
+            : undefined;
+          const indexProof = await input.indexProbe?.({
+            sourcePath,
+            content: after.content,
+            stale,
+            signal,
+          });
+
+          const appendAndVerifyEvent = async (): Promise<
+            {
+              eventResponse: unknown;
+              eventAfter: RunEventListSnapshot;
+            } | undefined
+          > => {
+            if (eventAppendClient.post === undefined) {
               sink({
                 ...baseReceipt,
                 status: "error",
                 sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
+                beforeHash,
                 afterHash: after.contentHash,
                 versionHash: after.versionHash,
                 eventBeforeHash: eventBefore.hash,
                 runBeforeHash: runBefore.hash,
-                reason: phase === "stale-after-cancel"
-                  ? "stale-event-append-failed-without-expected-rejection"
-                  : "event-append-failed",
-                errorType: classifyError(error),
+                reason: "event-append-client-unavailable",
               });
               return;
             }
-          }
-          const eventAfter = await readRunEventsSnapshot(
-            readbackClient,
-            admittedRunId,
-            signal,
-            eventKind,
-          );
-          if (eventAfter.status !== "ok") {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              runBeforeHash: runBefore.hash,
-              reason: "event-readback-after-failed",
-              errorType: eventAfter.errorType,
-            });
-            return;
-          }
-          if (phase === "current" && !eventAfter.containsProbeEvent) {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              eventAfterHash: eventAfter.hash,
-              runBeforeHash: runBefore.hash,
-              eventResponseHash: await safeHash(eventResponse),
-              reason: "event-readback-missing-current-append",
-            });
-            return;
-          }
-          if (phase === "stale-after-cancel") {
-            if (eventAfter.containsProbeEvent || eventAfter.hash !== eventBefore.hash) {
+            let eventResponse: unknown;
+            try {
+              eventResponse = await eventAppendClient.post<unknown>(
+                runEventsPath(admittedRunId),
+                eventAppendBodyForPhase(
+                  activation,
+                  eventIdentity,
+                  phase,
+                  admittedRunId,
+                  attemptLabel,
+                ),
+                { signal },
+              );
+            } catch (error) {
+              if (!stale || !isAuthorizationOrConflictRejection(error, "run-events")) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  runBeforeHash: runBefore.hash,
+                  reason: stale
+                    ? "stale-event-append-failed-without-expected-rejection"
+                    : "event-append-failed",
+                  errorType: classifyError(error),
+                });
+                return;
+              }
+            }
+            const eventAfter = await readRunEventsSnapshot(
+              readbackClient,
+              admittedRunId,
+              signal,
+              eventKind,
+            );
+            if (eventAfter.status !== "ok") {
               sink({
                 ...baseReceipt,
                 status: "error",
                 sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
+                beforeHash,
+                afterHash: after.contentHash,
+                versionHash: after.versionHash,
+                eventBeforeHash: eventBefore.hash,
+                runBeforeHash: runBefore.hash,
+                reason: "event-readback-after-failed",
+                errorType: eventAfter.errorType,
+              });
+              return;
+            }
+            if (!stale && !eventAfter.containsProbeEvent) {
+              sink({
+                ...baseReceipt,
+                status: "error",
+                sourceHash,
+                beforeHash,
                 afterHash: after.contentHash,
                 versionHash: after.versionHash,
                 eventBeforeHash: eventBefore.hash,
                 eventAfterHash: eventAfter.hash,
                 runBeforeHash: runBefore.hash,
                 eventResponseHash: await safeHash(eventResponse),
-                reason: "stale-event-append-mutated-events",
+                reason: "event-readback-missing-current-append",
               });
               return;
             }
-          }
+            if (stale) {
+              if (eventAfter.containsProbeEvent || eventAfter.hash !== eventBefore.hash) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  eventAfterHash: eventAfter.hash,
+                  runBeforeHash: runBefore.hash,
+                  eventResponseHash: await safeHash(eventResponse),
+                  reason: "stale-event-append-mutated-events",
+                });
+                return;
+              }
+            }
 
-          if (heartbeatClient.post === undefined) {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              eventAfterHash: eventAfter.hash,
-              eventResponseHash: await safeHash(eventResponse),
-              runBeforeHash: runBefore.hash,
-              reason: "heartbeat-client-unavailable",
-            });
-            return;
-          }
-          let heartbeatResponse: unknown;
-          try {
-            heartbeatResponse = await heartbeatClient.post<unknown>(
-              runHeartbeatsPath(admittedRunId),
-              heartbeatBody(),
-              { signal },
-            );
-          } catch (error) {
-            if (phase !== "stale-after-cancel" || !isAuthorizationOrConflictRejection(error)) {
+            return { eventResponse, eventAfter };
+          };
+          const appendedEvent = await appendAndVerifyEvent();
+          if (appendedEvent === undefined) return;
+          const { eventResponse, eventAfter } = appendedEvent;
+
+          const heartbeatAndVerifyRun = async (): Promise<
+            {
+              heartbeatResponse: unknown;
+              runAfter: RunSnapshot;
+            } | undefined
+          > => {
+            if (heartbeatClient.post === undefined) {
               sink({
                 ...baseReceipt,
                 status: "error",
                 sourceHash,
-                beforeHash: before.status === "ok" ? before.contentHash : undefined,
+                beforeHash,
                 afterHash: after.contentHash,
                 versionHash: after.versionHash,
                 eventBeforeHash: eventBefore.hash,
                 eventAfterHash: eventAfter.hash,
                 eventResponseHash: await safeHash(eventResponse),
                 runBeforeHash: runBefore.hash,
-                reason: phase === "stale-after-cancel"
-                  ? "stale-heartbeat-failed-without-expected-rejection"
-                  : "heartbeat-failed",
-                errorType: classifyError(error),
+                reason: "heartbeat-client-unavailable",
               });
               return;
             }
-          }
-          const runAfter = await readRunSnapshot(readbackClient, admittedRunId, signal);
-          if (runAfter.status !== "ok") {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              eventAfterHash: eventAfter.hash,
-              eventResponseHash: await safeHash(eventResponse),
-              runBeforeHash: runBefore.hash,
-              heartbeatResponseHash: await safeHash(heartbeatResponse),
-              reason: "run-readback-after-failed",
-              errorType: runAfter.errorType,
-            });
-            return;
-          }
-          if (phase === "stale-after-cancel" && runAfter.hash !== runBefore.hash) {
-            sink({
-              ...baseReceipt,
-              status: "error",
-              sourceHash,
-              beforeHash: before.status === "ok" ? before.contentHash : undefined,
-              afterHash: after.contentHash,
-              versionHash: after.versionHash,
-              eventBeforeHash: eventBefore.hash,
-              eventAfterHash: eventAfter.hash,
-              eventResponseHash: await safeHash(eventResponse),
-              runBeforeHash: runBefore.hash,
-              runAfterHash: runAfter.hash,
-              heartbeatResponseHash: await safeHash(heartbeatResponse),
-              reason: "stale-heartbeat-mutated-run",
-            });
-            return;
-          }
+            let heartbeatResponse: unknown;
+            try {
+              heartbeatResponse = await heartbeatClient.post<unknown>(
+                runHeartbeatsPath(admittedRunId),
+                heartbeatBody(),
+                { signal },
+              );
+            } catch (error) {
+              if (!stale || !isAuthorizationOrConflictRejection(error, "run-heartbeat")) {
+                sink({
+                  ...baseReceipt,
+                  status: "error",
+                  sourceHash,
+                  beforeHash,
+                  afterHash: after.contentHash,
+                  versionHash: after.versionHash,
+                  eventBeforeHash: eventBefore.hash,
+                  eventAfterHash: eventAfter.hash,
+                  eventResponseHash: await safeHash(eventResponse),
+                  runBeforeHash: runBefore.hash,
+                  reason: stale
+                    ? "stale-heartbeat-failed-without-expected-rejection"
+                    : "heartbeat-failed",
+                  errorType: classifyError(error),
+                });
+                return;
+              }
+            }
+            const runAfter = await readRunSnapshot(readbackClient, admittedRunId, signal);
+            if (runAfter.status !== "ok") {
+              sink({
+                ...baseReceipt,
+                status: "error",
+                sourceHash,
+                beforeHash,
+                afterHash: after.contentHash,
+                versionHash: after.versionHash,
+                eventBeforeHash: eventBefore.hash,
+                eventAfterHash: eventAfter.hash,
+                eventResponseHash: await safeHash(eventResponse),
+                runBeforeHash: runBefore.hash,
+                heartbeatResponseHash: await safeHash(heartbeatResponse),
+                indexProof,
+                reason: "run-readback-after-failed",
+                errorType: runAfter.errorType,
+              });
+              return;
+            }
+            if (stale && runAfter.hash !== runBefore.hash) {
+              sink({
+                ...baseReceipt,
+                status: "error",
+                sourceHash,
+                beforeHash,
+                afterHash: after.contentHash,
+                versionHash: after.versionHash,
+                eventBeforeHash: eventBefore.hash,
+                eventAfterHash: eventAfter.hash,
+                eventResponseHash: await safeHash(eventResponse),
+                runBeforeHash: runBefore.hash,
+                runAfterHash: runAfter.hash,
+                heartbeatResponseHash: await safeHash(heartbeatResponse),
+                reason: "stale-heartbeat-mutated-run",
+              });
+              return;
+            }
 
-          if (phase === "current") {
+            return { heartbeatResponse, runAfter };
+          };
+          const heartbeat = await heartbeatAndVerifyRun();
+          if (heartbeat === undefined) return;
+          const { heartbeatResponse, runAfter } = heartbeat;
+
+          if (!stale) {
+            currentPhaseSucceeded = true;
             currentContentHash = after.contentHash;
             currentVersionHash = after.versionHash;
           }
@@ -980,7 +1269,7 @@ export function createProjectRunRuntimeOwnershipProbe(
             ...baseReceipt,
             status: "ok",
             sourceHash,
-            beforeHash: before.status === "ok" ? before.contentHash : undefined,
+            beforeHash,
             afterHash: after.contentHash,
             versionHash: after.versionHash ?? currentVersionHash,
             responseHash: await safeHash(canonicalResponse),
@@ -990,7 +1279,9 @@ export function createProjectRunRuntimeOwnershipProbe(
             heartbeatResponseHash: await safeHash(heartbeatResponse),
             runBeforeHash: runBefore.hash,
             runAfterHash: runAfter.hash,
-            reason: phase === "stale-after-cancel" ? "stale-current-surfaces-preserved" : undefined,
+            indexProof,
+            childProof,
+            reason: stale ? "stale-current-surfaces-preserved" : undefined,
           });
         } catch (error) {
           sink({ ...baseReceipt, status: "error", errorType: classifyError(error) });
@@ -1000,7 +1291,106 @@ export function createProjectRunRuntimeOwnershipProbe(
       };
 
       return {
-        beforeExecute: () => runPhase("current"),
+        beforeExecute: async () => {
+          await runPhase(input.request.resumedManually ? "current-after-manual-resume" : "current");
+          // A successful current source write supplies independent server acceptance of this attempt.
+          // Compare only different issuer attempt IDs; duplicate deliveries are not replacements.
+          if (
+            !currentPhaseSucceeded || currentContentHash === undefined ||
+            currentVersionHash === undefined ||
+            !input.authorityAttemptId
+          ) return;
+          const key =
+            `${activation.projectId}:${activation.environmentId}:${activation.probeId}:${admittedRunId}:${
+              input.canonicalBranchId ?? "main"
+            }`;
+          const previous = RuntimeReflectApply(ProbeMapGet, retainedProbeAttempts, [key]) as
+            | RetainedProbeAttempt
+            | undefined;
+          if (
+            previous && previous.expiresAtMs > input.nowMs &&
+            previous.attemptId !== input.authorityAttemptId
+          ) await previous.proveReplaced();
+          const size = RuntimeReflectApply(ProbeMapSize, retainedProbeAttempts, []) as number;
+          if (!previous && size >= MAX_RETAINED_PROBE_ATTEMPTS) {
+            sink({
+              probe: "project-run-runtime-ownership",
+              probeId: activation.probeId,
+              phase: "stale-after-replacement",
+              status: "skipped",
+              projectId: activation.projectId,
+              runId: admittedRunId,
+              environmentId: activation.environmentId,
+              sourcePath,
+              reason: "retained-attempt-capacity-exhausted",
+            });
+            return;
+          }
+          RuntimeReflectApply(ProbeMapSet, retainedProbeAttempts, [
+            key,
+            {
+              attemptId: input.authorityAttemptId,
+              expiresAtMs: activation.expiresAtMs,
+              proveReplaced: () => runPhase("stale-after-replacement"),
+            } satisfies RetainedProbeAttempt,
+          ]);
+        },
+        afterPauseAcknowledged: () => {
+          if (pauseObservationStarted) return Promise.resolve();
+          pauseObservationStarted = true;
+          // pause-ack keeps the claim running until this invocation returns. Never await
+          // pause commitment here: that would prevent the executor from committing it.
+          const observeCommittedPause = async () => {
+            const signal = RuntimeAbortSignalTimeout(activation.operationTimeoutMs);
+            const reader = input.createReadbackClient?.(signal) ??
+              input.createCanonicalClient(signal);
+            for (let check = 0; check * 50 < activation.operationTimeoutMs; check++) {
+              const state: unknown = await reader.get<unknown>(runPath(admittedRunId), undefined, {
+                signal,
+              });
+              if (
+                state !== null && typeof state === "object" && "id" in state &&
+                (state.id === admittedRunId || state.id === input.request.runId) &&
+                "project_id" in state && state.project_id === activation.projectId &&
+                "status" in state && state.status === "waiting" &&
+                "control" in state && state.control !== null && typeof state.control === "object" &&
+                "waiting" in state.control && state.control.waiting !== null &&
+                typeof state.control.waiting === "object" && "reason" in state.control.waiting &&
+                state.control.waiting.reason === "manual_pause"
+              ) {
+                await runPhase("stale-after-pause");
+                return;
+              }
+              await new Promise<void>((resolve) => ProbeSetTimeout(resolve, 50));
+            }
+            sink({
+              probe: "project-run-runtime-ownership",
+              probeId: activation.probeId,
+              phase: "stale-after-pause",
+              status: "error",
+              projectId: activation.projectId,
+              runId: admittedRunId,
+              environmentId: activation.environmentId,
+              sourcePath,
+              reason: "committed-manual-pause-not-observed",
+            });
+          };
+          void observeCommittedPause().catch((error) =>
+            sink({
+              probe: "project-run-runtime-ownership",
+              probeId: activation.probeId,
+              phase: "stale-after-pause",
+              status: "error",
+              projectId: activation.projectId,
+              runId: admittedRunId,
+              environmentId: activation.environmentId,
+              sourcePath,
+              reason: "committed-manual-pause-observation-failed",
+              errorType: classifyError(error),
+            })
+          );
+          return Promise.resolve();
+        },
         afterStopAcknowledged: () => runPhase("stale-after-cancel"),
       };
     },
@@ -1018,4 +1408,5 @@ export function createProjectRunRuntimeOwnershipProbeFromHostEnv(
 
 export function __resetProjectRunRuntimeOwnershipProbeFlightsForTests(): void {
   activeProbeFlights.clear();
+  RuntimeReflectApply(ProbeMapClear, retainedProbeAttempts, []);
 }

@@ -1,15 +1,23 @@
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import type { Tool, ToolExecutionContext } from "../../tool/types.ts";
+import { tool as createTool } from "#veryfront/tool";
 import type { Agent } from "../types.ts";
 import { agentAsTool, getAgent } from "../composition/index.ts";
 import { type AgentToolInput, getAgentToolInputSchema } from "../schemas/index.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX, isProviderSafeDelegateId } from "./agent-delegation-names.ts";
 import { markRuntimeLocalTool, markSkillDelegationOverridesUnsupported } from "./local-tool.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
+import {
+  CHILD_TASK_DESCRIPTION_HINT,
+  resolveChildTaskDescription,
+} from "../child-run/task-description.ts";
 
 export { AGENT_DELEGATE_TOOL_PREFIX, isProviderSafeDelegateId };
 
 export const INVOKE_AGENT_TOOL_ID = "invoke_agent";
+export const CANONICAL_INVOKE_AGENT_TOOL_ID = `veryfront__${INVOKE_AGENT_TOOL_ID}`;
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const NativeWeakSet = WeakSet;
@@ -43,9 +51,10 @@ const getInvokeAgentInputSchema = defineSchema((v) =>
   v.object({
     agent_id: v.string()
       .min(1, "agent_id is required")
-      .regex(/\S/, "agent_id must not be blank")
+      // Local providers cannot compile the nonblank regex into a sampling grammar.
+      .refine((value: string) => /\S/.test(value), "agent_id must not be blank")
       .describe("Built-in child agent type or user-defined agent id."),
-    description: v.string().describe("3-5 word task summary"),
+    description: v.string().optional().describe(CHILD_TASK_DESCRIPTION_HINT),
     prompt: v.string().describe("Detailed instructions for the task"),
     context: v.record(v.string(), getJsonValueSchema()).default({}).describe(
       "Structured data payload containing facts, records, ids, decisions, and values the child must act on.",
@@ -91,39 +100,41 @@ function buildInvokeAgentPrompt(
  */
 export function createInvokeAgentTool(input: CreateInvokeAgentToolInput = {}): Tool {
   const resolveAgent = input.resolveAgent ?? getAgent;
-  const tool = markSkillDelegationOverridesUnsupported(markRuntimeLocalTool({
-    id: INVOKE_AGENT_TOOL_ID,
-    type: "function",
-    description:
-      "Invoke a registered project agent for a self-contained task. Select the target with agent_id and provide complete standalone instructions.",
-    inputSchema: getInvokeAgentInputSchema(),
-    execute(toolInput, context) {
-      const agentId = toolInput.agent_id.trim();
-      if (agentId === input.selfId) {
-        return Promise.resolve({
-          text: `Agent "${agentId}" cannot invoke itself.`,
-          toolCalls: 0,
-          status: "error",
-        });
-      }
+  const tool = markSkillDelegationOverridesUnsupported(
+    markRuntimeLocalTool(markTrustedHostToolProvenance(createTool({
+      id: CANONICAL_INVOKE_AGENT_TOOL_ID,
+      description:
+        "Invoke a registered project agent for a self-contained task. Select the target with agent_id and provide complete standalone instructions.",
+      inputSchema: getInvokeAgentInputSchema(),
+      execute(toolInput, context) {
+        const agentId = toolInput.agent_id.trim();
+        if (agentId === input.selfId) {
+          return Promise.resolve({
+            text: `Agent "${agentId}" cannot invoke itself.`,
+            toolCalls: 0,
+            status: "error",
+          });
+        }
 
-      const target = resolveAgent(agentId);
-      if (!target) {
-        return Promise.resolve({
-          text: `Agent "${agentId}" is not available.`,
-          toolCalls: 0,
-          status: "error",
-        });
-      }
+        const target = resolveAgent(agentId);
+        if (!target) {
+          return Promise.resolve({
+            text: `Agent "${agentId}" is not available.`,
+            toolCalls: 0,
+            status: "error",
+          });
+        }
 
-      return agentAsTool(target, toolInput.description, {
-        toolName: INVOKE_AGENT_TOOL_ID,
-        toolInput,
-      }).execute({
-        input: buildInvokeAgentPrompt(toolInput.prompt, toolInput.context),
-      }, context);
-    },
-  }));
+        return agentAsTool(target, resolveChildTaskDescription(toolInput), {
+          toolName: CANONICAL_INVOKE_AGENT_TOOL_ID,
+          publishChildStream: true,
+          toolInput,
+        }).execute({
+          input: buildInvokeAgentPrompt(toolInput.prompt, toolInput.context),
+        }, context);
+      },
+    }))),
+  );
   markFrameworkTool(frameworkInvokeAgentTools, tool);
   return tool;
 }
@@ -140,8 +151,13 @@ export type BuildAgentDelegateToolsInput = {
   executeDelegate?: DelegateAgentExecutor;
 };
 
+const MAX_LOCAL_DELEGATION_DEPTH = 8;
+// Index zero is always the coordinator, even when its ID is unknown.
+const localDelegatePath = createPrivateAsyncLocalStorage<readonly (string | undefined)[]>();
+
 function createLazyDelegateTool(
   delegateId: string,
+  selfId: string | undefined,
   resolveAgent: DelegateAgentResolver,
   executeDelegate?: DelegateAgentExecutor,
 ): Tool {
@@ -170,7 +186,27 @@ function createLazyDelegateTool(
         });
       }
 
-      return agentAsTool(target, `Delegate to ${delegateId}`).execute(input, context);
+      // Each sibling inherits the same parent path and extends its own copy.
+      const path = localDelegatePath.getStore() ?? [selfId];
+      if (path.includes(delegateId)) {
+        return Promise.resolve({
+          text: `Delegation cycle detected for agent "${delegateId}".`,
+          toolCalls: 0,
+          status: "error",
+        });
+      }
+      if (path.length - 1 >= MAX_LOCAL_DELEGATION_DEPTH) {
+        return Promise.resolve({
+          text:
+            `Local delegation depth limit exceeded: maximum depth is ${MAX_LOCAL_DELEGATION_DEPTH}.`,
+          toolCalls: 0,
+          status: "error",
+        });
+      }
+      return localDelegatePath.run(
+        [...path, delegateId],
+        () => agentAsTool(target, `Delegate to ${delegateId}`).execute(input, context),
+      );
     },
   });
   markFrameworkTool(frameworkDelegateTools, tool);
@@ -188,9 +224,10 @@ function createLazyDelegateTool(
  * Returns an empty map when `delegates` is empty — i.e. an agent with no
  * `delegates` runs with no orchestration.
  *
- * Each delegated call has its own maxSteps budget. Validated stateful turns
- * reject cyclic queue dependencies before waiting; hosted invocation metadata
- * also enforces a depth cap. Keep delegate graphs acyclic.
+ * Each delegated call has its own maxSteps budget. Local delegate tools reject
+ * cycles and allow up to eight nested calls per branch. Hosted executors enforce
+ * their own depth limit through invocation metadata. Stateful turns also reject
+ * cyclic queue dependencies before waiting.
  */
 export function buildAgentDelegateTools(
   input: BuildAgentDelegateToolsInput,
@@ -212,6 +249,7 @@ export function buildAgentDelegateTools(
     seen.add(id);
     tools[`${AGENT_DELEGATE_TOOL_PREFIX}${id}`] = createLazyDelegateTool(
       id,
+      input.selfId,
       resolveAgent,
       input.executeDelegate,
     );

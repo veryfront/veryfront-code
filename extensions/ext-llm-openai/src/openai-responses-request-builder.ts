@@ -1,7 +1,13 @@
 import {
+  fileInputBaseName,
+  isImageFileInput,
   jsonValuesEqual,
+  readInlineFileData,
+  readRemoteFileUrl,
+  type RemoteFileUrlPolicy,
   stringifyToolArguments,
   stringifyToolResultValue,
+  unsupportedFileInputError,
   unwrapToolInputSchema,
 } from "veryfront/provider/shared";
 import type {
@@ -30,6 +36,7 @@ import {
   resolveOpenAIWebSearchDescriptor,
 } from "./openai-web-search.ts";
 import type { OpenAIWebSearchDescriptor } from "./openai-web-search.ts";
+import { toOpenAIResponsesToolChoice } from "./openai-tool-choice.ts";
 
 const ObjectHasOwn = Object.hasOwn;
 
@@ -312,6 +319,7 @@ function validateOpenAIProviderReplay(
 
 function toOpenAIResponsesInput(
   prompt: readonly ModelRuntimePromptMessage[],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): { instructions?: string; input: OpenAIResponsesInputItem[] } {
   const instructionsParts: string[] = [];
   const input: OpenAIResponsesInputItem[] = [];
@@ -326,7 +334,7 @@ function toOpenAIResponsesInput(
       case "user":
         input.push({
           role: "user",
-          content: toOpenAIResponsesUserContent(message.content),
+          content: toOpenAIResponsesUserContent(message.content, fileUrlPolicy),
         });
         break;
       case "assistant": {
@@ -402,8 +410,116 @@ function toOpenAIResponsesInput(
   };
 }
 
+const INLINE_FILE_EXTENSIONS: Readonly<Record<string, string>> = {
+  "application/json": "json",
+  "application/pdf": "pdf",
+  "text/csv": "csv",
+  "text/html": "html",
+  "text/markdown": "md",
+  "text/plain": "txt",
+};
+
+/**
+ * Inline document types Responses reads, besides `text/*` and `+json`/`+xml`
+ * types. From OpenAI's file input table, plus common aliases. Other types,
+ * such as archives, fail before inference.
+ */
+const RESPONSES_DOCUMENT_TYPES: ReadonlySet<string> = new Set([
+  "application/pdf",
+  "application/msword",
+  "application/rtf",
+  "application/vnd.ms-excel",
+  "application/vnd.ms-powerpoint",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.oasis.opendocument.text",
+  "application/vnd.apple.pages",
+  "application/vnd.apple.keynote",
+  "application/vnd.apple.iwork",
+  "application/vnd.google-apps.document",
+  "application/vnd.google-apps.spreadsheet",
+  "application/vnd.google-apps.presentation",
+  "application/csv",
+  "application/x-iif",
+  "application/json",
+  "application/json5",
+  "application/x-json5",
+  "application/x-ndjson",
+  "application/xml",
+  "application/yaml",
+  "application/x-yaml",
+  "application/toml",
+  "application/x-toml",
+  "application/graphql",
+  "application/x-graphql",
+  "application/javascript",
+  "application/x-javascript",
+  "application/typescript",
+  "application/x-python",
+  "application/x-sh",
+  "application/x-bash",
+  "application/x-awk",
+  "application/x-sql",
+  "application/x-scala",
+  "application/x-rust",
+  "application/x-powershell",
+  "application/x-patch",
+  "application/x-php",
+  "application/x-httpd-php",
+  "application/x-httpd-php-source",
+  "application/x-protobuf",
+  "application/x-terraform",
+  "application/x-subrip",
+  "message/rfc822",
+]);
+
+function isResponsesDocumentType(mediaType: string): boolean {
+  return mediaType.startsWith("text/") || /\+(json|xml)$/.test(mediaType) ||
+    RESPONSES_DOCUMENT_TYPES.has(mediaType);
+}
+
+type RuntimeUserFilePart = Exclude<
+  Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"][number],
+  { readonly type: "text" }
+>;
+
+/**
+ * Build an inline `input_file`. OpenAI infers the file type from the filename
+ * extension, so a filename without one needs a MIME type we can name.
+ */
+function toOpenAIResponsesInlineFile(
+  part: RuntimeUserFilePart,
+  data: string,
+): Record<string, unknown> {
+  const mediaType = part.mediaType.toLowerCase();
+  if (!isResponsesDocumentType(mediaType)) {
+    throw unsupportedFileInputError(
+      "OpenAI Responses",
+      part,
+      "Send a document such as PDF, text, code, a spreadsheet, or an office document.",
+    );
+  }
+  const extension = INLINE_FILE_EXTENSIONS[mediaType];
+  const name = fileInputBaseName(part.filename) ?? "file";
+  const hasExtension = /.\.[^.]+$/.test(name);
+  if (!hasExtension && !extension) {
+    throw unsupportedFileInputError(
+      "OpenAI Responses",
+      part,
+      "Set a filename with an extension, for example with fileFromBytes.",
+    );
+  }
+  return {
+    type: "input_file",
+    file_data: `data:${mediaType};base64,${data}`,
+    filename: hasExtension ? name : `${name}.${extension}`,
+  };
+}
+
 function toOpenAIResponsesUserContent(
   parts: Extract<ModelRuntimePromptMessage, { readonly role: "user" }>["content"],
+  fileUrlPolicy: RemoteFileUrlPolicy,
 ): Array<Record<string, unknown>> {
   const content: Array<Record<string, unknown>> = [];
 
@@ -415,16 +531,32 @@ function toOpenAIResponsesUserContent(
       continue;
     }
 
-    if (part.type === "image" || part.mediaType.startsWith("image/")) {
-      content.push({ type: "input_image", image_url: part.url, detail: "auto" });
+    if (isImageFileInput(part)) {
+      // Inline data is validated; any other image URL must be remote.
+      const imageUrl = readInlineFileData(part) === undefined
+        ? readRemoteFileUrl("OpenAI Responses", part, fileUrlPolicy)
+        : part.url;
+      content.push({ type: "input_image", image_url: imageUrl, detail: "auto" });
       continue;
     }
 
-    content.push({
-      type: "input_file",
-      file_url: part.url,
-      ...(part.filename ? { filename: part.filename } : {}),
-    });
+    // Responses file inputs are documents; audio and video use other input shapes.
+    if (/^(audio|video)\//i.test(part.mediaType)) {
+      throw unsupportedFileInputError(
+        "OpenAI Responses",
+        part,
+        "Send a document such as PDF, text, or a spreadsheet.",
+      );
+    }
+    const data = readInlineFileData(part);
+    content.push(
+      data === undefined
+        ? {
+          type: "input_file",
+          file_url: readRemoteFileUrl("OpenAI Responses", part, fileUrlPolicy),
+        }
+        : toOpenAIResponsesInlineFile(part, data),
+    );
   }
 
   return content;
@@ -461,14 +593,28 @@ function toOpenAIResponsesTools(
   return normalized.length > 0 ? normalized : undefined;
 }
 
+/** Request shaping a provider applies on top of the OpenAI Responses format. */
+export type OpenAIResponsesRequestCapabilities = {
+  /**
+   * `false` applies no default reasoning: a request without `reasoning` sends
+   * no `reasoning` field, whatever the model id looks like. For providers that
+   * speak this wire format without being OpenAI.
+   */
+  readonly defaultReasoning?: boolean;
+};
+
 export function buildOpenAIResponsesRequest(
   modelId: string,
   providerName: string,
   options: OpenAICompatibleLanguageOptions,
   stream: boolean,
   warnings: WarningCollector,
+  fileUrlPolicy: RemoteFileUrlPolicy = {},
+  capabilities: OpenAIResponsesRequestCapabilities = {},
 ): OpenAIResponsesRequest {
-  const reasoning = resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
+  const reasoning = options.reasoning === undefined && capabilities.defaultReasoning === false
+    ? undefined
+    : resolveOpenAIReasoningConfig(modelId, providerName, options.reasoning);
   const reasoningEnabled = reasoning !== undefined;
   const samplingRejected = rejectsOpenAISamplingParams(modelId);
   const dropSamplingParams = reasoningEnabled || samplingRejected;
@@ -503,7 +649,7 @@ export function buildOpenAIResponsesRequest(
   }
 
   const webSearch = resolveOpenAIWebSearchDescriptor(options.tools);
-  const { instructions, input } = toOpenAIResponsesInput(options.prompt);
+  const { instructions, input } = toOpenAIResponsesInput(options.prompt, fileUrlPolicy);
   const responsesTools = toOpenAIResponsesTools(options.tools, webSearch);
 
   const body: OpenAIResponsesRequest = {
@@ -521,7 +667,9 @@ export function buildOpenAIResponsesRequest(
       : {}),
     ...(!dropSamplingParams && options.topP !== undefined ? { top_p: options.topP } : {}),
     ...(responsesTools ? { tools: responsesTools } : {}),
-    ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
+    ...(options.toolChoice !== undefined
+      ? { tool_choice: toOpenAIResponsesToolChoice(options.toolChoice) }
+      : {}),
     ...(reasoning !== undefined
       ? {
         reasoning: {

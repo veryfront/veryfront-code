@@ -178,10 +178,7 @@ function buildServedIndex(catalog: VeryfrontCloudCatalog): ServedCatalogIndex {
   const byShortId = new Map<string, VeryfrontCloudCatalogModel>();
   const byModelId = new Map<string, VeryfrontCloudCatalogModel>();
 
-  for (const model of catalog.models) {
-    const slashIndex = model.modelId.indexOf("/");
-    if (slashIndex <= 0) continue;
-    const segment = model.modelId.slice(0, slashIndex);
+  function indexProviderFacts(model: VeryfrontCloudCatalogModel, segment: string): void {
     if (!providerAliases.has(segment)) providerAliases.set(segment, model.provider);
     if (!providerAliases.has(model.provider)) providerAliases.set(model.provider, model.provider);
     if (model.surface !== undefined && !surfaces.has(model.provider)) {
@@ -191,6 +188,9 @@ function buildServedIndex(catalog: VeryfrontCloudCatalog): ServedCatalogIndex {
       operationsKnown.add(model.provider);
       if (model.operations.includes("responses")) servesResponses.add(model.provider);
     }
+  }
+
+  function indexModelIdentifiers(model: VeryfrontCloudCatalogModel): void {
     const key = `${model.provider}/${modelSegment(model.modelId)}`;
     if (!byKey.has(key)) byKey.set(key, model);
     if (!byModelId.has(model.modelId)) byModelId.set(model.modelId, model);
@@ -199,16 +199,25 @@ function buildServedIndex(catalog: VeryfrontCloudCatalog): ServedCatalogIndex {
     }
   }
 
+  for (const model of catalog.models) {
+    const slashIndex = model.modelId.indexOf("/");
+    if (slashIndex <= 0) continue;
+    const segment = model.modelId.slice(0, slashIndex);
+    indexProviderFacts(model, segment);
+    indexModelIdentifiers(model);
+  }
+
   const routing = new Map<string, Readonly<VeryfrontCloudProviderRouting>>();
   for (const [provider, surface] of surfaces) {
     // A provider is native to the OpenAI surface when the platform serves the
     // Responses operation for one of its models. An API that serves no
     // operations yet leaves the protocol-named rule in place.
-    const native = surface !== "openai"
-      ? true
-      : operationsKnown.has(provider)
-      ? servesResponses.has(provider)
-      : PROTOCOL_NAMED_PROVIDERS.has(provider);
+    let native = true;
+    if (surface === "openai") {
+      native = operationsKnown.has(provider)
+        ? servesResponses.has(provider)
+        : PROTOCOL_NAMED_PROVIDERS.has(provider);
+    }
     routing.set(provider, Object.freeze({ surface, native }));
   }
 
@@ -294,6 +303,16 @@ export function isListedInServedVeryfrontCloudCatalog(modelId: string): boolean 
  */
 export function isVeryfrontCloudCatalogLoaded(): boolean {
   return loadedCatalog() !== undefined;
+}
+
+/**
+ * @internal Whether a served catalog has loaded for a model's own catalog
+ * scope, whatever scope the ambient request carries.
+ */
+export function isVeryfrontCloudCatalogLoadedForScope(
+  scopeKey: VeryfrontCloudCatalogScopeKey,
+): boolean {
+  return withVeryfrontCloudCatalogScope(scopeKey, () => loadedCatalog() !== undefined);
 }
 
 /**
@@ -502,12 +521,25 @@ export function resolveVeryfrontCloudOpenAITransport(
   return getVeryfrontCloudModelTransportCapabilities(modelId)?.openAITransport;
 }
 
-/** Resolves whether a model's Chat transport can combine reasoning with function tools. */
+const NativeOpenAIChatModelPattern = /^openai\/(gpt-|o[134](-|$)|chatgpt-)/;
+
+/**
+ * Resolves whether a model's Chat transport can combine reasoning with function tools.
+ *
+ * OpenAI's own Chat Completions endpoint rejects `reasoning_effort` alongside
+ * function tools for current models. When the catalog has no answer for an
+ * OpenAI model (not loaded yet, or the row omits the capability), this fails
+ * closed so the request does not send a combination OpenAI rejects.
+ */
 export function resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(
   modelId: string,
 ): boolean | undefined {
-  return getVeryfrontCloudModelTransportCapabilities(modelId)
+  const declared = getVeryfrontCloudModelTransportCapabilities(modelId)
     ?.openAIChatReasoningWithFunctionTools;
+  if (declared !== undefined) return declared;
+  return NativeOpenAIChatModelPattern.test(canonicalVeryfrontCloudModelKey(modelId))
+    ? false
+    : undefined;
 }
 
 /** Resolves whether a verified Chat transport preserves system message boundaries. */
@@ -515,6 +547,23 @@ export function resolveVeryfrontCloudOpenAIChatSystemMessages(
   modelId: string,
 ): boolean | undefined {
   return getVeryfrontCloudModelTransportCapabilities(modelId)?.openAIChatPreserveSystemMessages;
+}
+
+/**
+ * Whether OpenAI's default reasoning applies to a Cloud provider's requests.
+ *
+ * Returns `false` for a provider on the OpenAI surface that is not OpenAI,
+ * whether the catalog serves it natively or on Chat Completions only: its Chat
+ * and Responses requests carry no reasoning the caller did not ask for,
+ * whatever its model IDs look like. Undefined keeps the protocol default.
+ */
+export function resolveVeryfrontCloudOpenAIDefaultReasoning(
+  provider: string,
+): false | undefined {
+  const routing = resolveVeryfrontCloudProviderRouting(provider);
+  if (routing.surface !== "openai") return undefined;
+  const canonical = normalizeVeryfrontCloudProviderAlias(provider) ?? provider;
+  return canonical === "openai" ? undefined : false;
 }
 
 /** Provider name the OpenAI runtime is built under for Veryfront Cloud models. */
@@ -601,6 +650,17 @@ export interface VeryfrontCloudModelFacts {
   readonly openAITransport?: "chat-completions" | "responses";
   readonly openAIChatReasoningWithFunctionTools?: boolean;
   readonly openAIChatPreserveSystemMessages?: boolean;
+  /**
+   * `false` when the OpenAI Chat and Responses builders apply no default
+   * reasoning: a provider on the OpenAI surface that is not OpenAI.
+   */
+  readonly openAIDefaultReasoning?: false;
+  /**
+   * Token limits the served catalog declared for this model when it was last
+   * read, kept so a request budget still applies after the bounded catalog
+   * cache evicts this model's scope.
+   */
+  readonly servedLimit?: { readonly context?: number; readonly output?: number };
 }
 
 const builtModelFacts = createPrivateWeakStore<ModelRuntime, () => VeryfrontCloudModelFacts>();
@@ -637,18 +697,18 @@ export function readVeryfrontCloudModelFacts(
   return builtModelFacts.get(model as ModelRuntime)?.();
 }
 
-/** Transport one call uses, given whether that call carries a hosted tool. */
+/** Transport one call uses, given whether it needs Responses (a hosted tool or a document). */
 export function resolveVeryfrontCloudOpenAICallTransport(
   provider: string,
   upstreamModelId: string,
-  usesHostedTool: boolean,
+  requiresResponses: boolean,
 ): "chat-completions" | "responses" {
   const plan = resolveVeryfrontCloudOpenAITransportPlan(
     provider,
     upstreamModelId,
   );
   if (plan.pinned) return plan.transport;
-  return usesHostedTool ? "responses" : "chat-completions";
+  return requiresResponses ? "responses" : "chat-completions";
 }
 
 /**

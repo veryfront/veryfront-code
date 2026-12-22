@@ -6,24 +6,33 @@
 
 import { type AgentConfig, type RuntimeReasoningOption } from "../types.ts";
 import { type ModelRuntime, resolveModel } from "#veryfront/provider";
+import { resolveModelWithCredential } from "#veryfront/provider/model-registry.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { warmVeryfrontCloudCatalog } from "#veryfront/provider/veryfront-cloud/provider.ts";
-import { readVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { isVeryfrontCloudEnabled } from "#veryfront/platform/cloud/resolver.ts";
 import { resolveProviderOptionsWithDefaults } from "./default-provider-options.ts";
 import {
+  isImplicitAgentModel,
   resolveConfiguredAgentModel,
+  resolveDirectProviderRuntimeModel,
   resolveModelProviderOptionKey,
   resolveRuntimeModel,
+  routesDirectWithoutCatalog,
 } from "./model-resolution.ts";
 import {
   isVeryfrontCloudAnthropicSurfaceModel,
+  readVeryfrontCloudModelFacts,
   resolveVeryfrontCloudModelThinking,
   resolveVeryfrontCloudReasoningOption,
   resolveVeryfrontCloudThinkingProviderOptions,
   VERYFRONT_CLOUD_MODEL_PREFIX,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { hasDisabledThinking } from "./model-capabilities.ts";
+import {
+  requestsCredential,
+  routeModelBeforeHook,
+  settleCredentialModel,
+} from "./model-transport-credential.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -97,6 +106,35 @@ export function registerModelRuntimeResolverCatalog(
   catalog: ModelRuntimeResolverCatalog,
 ): void {
   modelRuntimeResolverCatalogs.set(resolver, catalog);
+}
+
+/** Routes a configured model for a private resolver; `undefined` keeps the caller's model. */
+export type ModelRuntimeResolverRoute = (model: string | undefined) => Promise<string | undefined>;
+
+const modelRuntimeResolverRoutes = createPrivateWeakStore<
+  AgentModelRuntimeResolver,
+  ModelRuntimeResolverRoute
+>();
+
+/**
+ * @internal Let a private resolver route the configured model before the
+ * transport resolves. A resolver whose models another process builds registers
+ * one: only that process can say which runtime model the configuration means.
+ */
+export function registerModelRuntimeResolverRoute(
+  resolver: AgentModelRuntimeResolver,
+  route: ModelRuntimeResolverRoute,
+): void {
+  modelRuntimeResolverRoutes.set(resolver, route);
+}
+
+/** @internal The runtime model a private resolver routes `model` to, if it routes at all. */
+export async function routeModelRuntimeResolver(
+  resolver: AgentModelRuntimeResolver | undefined,
+  model: string | undefined,
+): Promise<string | undefined> {
+  const route = resolver ? modelRuntimeResolverRoutes.get(resolver) : undefined;
+  return route ? await route(model) : undefined;
 }
 
 /** @internal Attach invocation-scoped cleanup to a privately resolved model runtime. */
@@ -205,7 +243,8 @@ export function createModelRuntimeResolverAbortScope(
 
 export interface ResolveAgentModelTransportInput {
   agentId: string;
-  config: AgentConfig;
+  /** Only the model and its transport hook decide the transport; the rest is not read. */
+  config: Partial<AgentConfig>;
   context: Record<string, unknown> | undefined;
   modelOverride: string | undefined;
   mode: "generate" | "stream";
@@ -226,7 +265,14 @@ function resolveReasoningWithDefaults(
     return { enabled: false };
   }
 
-  if (isVeryfrontCloudAnthropicSurfaceModel(modelString)) {
+  // A direct-provider model takes no catalog defaults, so it resolves the same
+  // whatever another run loaded first.
+  if (
+    !(IntrinsicReflectApply(StringStartsWith, modelString, [
+      VERYFRONT_CLOUD_MODEL_PREFIX,
+    ]) as boolean) ||
+    isVeryfrontCloudAnthropicSurfaceModel(modelString)
+  ) {
     return undefined;
   }
 
@@ -250,31 +296,59 @@ export async function resolveAgentModelTransport(
   // A private resolver that carries its own catalog (a project-run execution)
   // loads and reads that catalog with its own credential instead: the ambient
   // credential must not decide which model its credential pays for.
+  //
+  // A model that routes to a provider key never reaches Veryfront Cloud, so
+  // an ambient run does not load the catalog for it: a stale login must not
+  // log a catalog failure for a run that never uses it. It takes no catalog
+  // thinking defaults either way.
   const privateCatalog = input.resolveModelRuntime
     ? modelRuntimeResolverCatalogs.get(input.resolveModelRuntime)
     : undefined;
   const isLocalModel = typeof configuredModel === "string" && configuredModel.startsWith("local/");
   if (privateCatalog) {
     if (!isLocalModel) await privateCatalog.load();
-  } else if (!input.resolveModelRuntime && isVeryfrontCloudEnabled() && !isLocalModel) {
+  } else if (
+    !input.resolveModelRuntime && isVeryfrontCloudEnabled() && !isLocalModel &&
+    !routesDirectWithoutCatalog(configuredModel)
+  ) {
     await warmVeryfrontCloudCatalog();
   }
   const readCatalog = <T>(fn: () => T): T => privateCatalog ? privateCatalog.read(fn) : fn();
   const requestedModel = readCatalog(() => resolveConfiguredAgentModel(configuredModel));
-  const resolvedModelString = readCatalog(() => resolveRuntimeModel(configuredModel));
-  const usesVeryfrontCloud = startsWithCloudPrefix(resolvedModelString);
+  const directModel = (): string | undefined =>
+    readCatalog(() => resolveDirectProviderRuntimeModel(configuredModel));
+  const routed = routeModelBeforeHook({
+    route: () => readCatalog(() => resolveRuntimeModel(configuredModel)),
+    directModel,
+    hasHook: input.config.resolveModelTransport !== undefined,
+  });
+  const routedModelString = routed.modelString;
+  const usesVeryfrontCloud = startsWithCloudPrefix(routedModelString);
   const privatelyResolvedModel = input.resolveModelRuntime && usesVeryfrontCloud
-    ? input.resolveModelRuntime(resolvedModelString)
+    ? input.resolveModelRuntime(routedModelString)
     : undefined;
   const transport = privatelyResolvedModel
     ? undefined
     : await input.config.resolveModelTransport?.({
       agentId: input.agentId,
       requestedModel,
-      resolvedModel: resolvedModelString,
+      resolvedModel: routedModelString,
       context: input.context,
       mode: input.mode,
     });
+  // A hook credential replaces the environment key for this call only. It is
+  // consumed here and never copied onto the returned transport, so it cannot
+  // reach headers, traces or logs.
+  const resolvedModelString = settleCredentialModel({
+    agentId: input.agentId,
+    transport,
+    routed,
+    implicitModel: isImplicitAgentModel(input.config.model) ||
+      isImplicitAgentModel(configuredModel),
+    directModel,
+    agentDirectModel: () =>
+      readCatalog(() => resolveDirectProviderRuntimeModel(input.config.model)),
+  });
 
   const privateThinking = privatelyResolvedModel
     ? input.modelCallThinking ??
@@ -286,17 +360,24 @@ export async function resolveAgentModelTransport(
   // Private managed calls carry audited neutral controls. Only adaptive
   // Anthropic thinking needs native call data; legacy native temperature
   // overrides would replace the broker's persisted neutral input.
-  const providerOptions = privatelyResolvedModel
-    ? privateThinking?.enabled && privateReasoning === undefined
-      ? readCatalog(() =>
+  function resolveTransportProviderOptions(): Record<string, unknown> | undefined {
+    if (!privatelyResolvedModel) {
+      return readCatalog(() =>
+        resolveProviderOptionsWithDefaults(resolvedModelString, transport?.providerOptions)
+      );
+    }
+    if (privateThinking?.enabled && privateReasoning === undefined) {
+      return readCatalog(() =>
         resolveVeryfrontCloudThinkingProviderOptions(resolvedModelString, privateThinking)
-      )
-      : undefined
-    : readCatalog(() =>
-      resolveProviderOptionsWithDefaults(resolvedModelString, transport?.providerOptions)
-    );
+      );
+    }
+    return undefined;
+  }
+  const providerOptions = resolveTransportProviderOptions();
   const languageModel = privatelyResolvedModel ?? transport?.model ??
-    resolveModel(resolvedModelString);
+    (requestsCredential(transport)
+      ? resolveModelWithCredential(resolvedModelString, transport.credential)
+      : resolveModel(resolvedModelString));
   // A Veryfront Cloud model settles its protocol and capabilities on its first
   // async step. Settle it here, before anything reads them: the provider option
   // key below and the runtime's tool-calling, structured-output and replay

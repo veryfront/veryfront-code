@@ -296,6 +296,119 @@ describe("ReadOperations", () => {
       ]);
     });
 
+    it("continues bounded extension resolution after missing candidates", async () => {
+      const calls: Array<[string, number, boolean | undefined]> = [];
+      const readOps = createReadyReadOps(
+        createMockClient({
+          getFileContentBytesWithinLimit: (
+            path: string,
+            maximumBytes: number,
+            options?: { expectedMissing?: boolean },
+          ) => {
+            calls.push([path, maximumBytes, options?.expectedMissing]);
+            return path === "pages/home.jsx"
+              ? Promise.resolve(new Uint8Array([8]))
+              : Promise.reject(notFoundError());
+          },
+        }),
+        false,
+        createBranchContext(),
+      );
+
+      assertEquals([...await readOps.readFileBytesWithinLimit("pages/home", 4)], [8]);
+      assertEquals(calls, [
+        ["pages/home.tsx", 4, true],
+        ["pages/home.ts", 4, true],
+        ["pages/home.jsx", 4, true],
+      ]);
+    });
+
+    it("preserves bounded candidate failures instead of trying another extension", async () => {
+      const failure = new Error("bounded read limit exceeded");
+      const branchCalls: string[] = [];
+      const branchOps = createReadyReadOps(
+        createMockClient({
+          getFileContentBytesWithinLimit: (path: string) => {
+            branchCalls.push(path);
+            return Promise.reject(failure);
+          },
+        }),
+        false,
+        createBranchContext(),
+      );
+      const branchError = await assertRejects(() =>
+        branchOps.readFileBytesWithinLimit("pages/home", 4)
+      );
+      assertEquals(branchError === failure, true);
+      assertEquals(branchCalls, ["pages/home.tsx"]);
+
+      const publishedCalls: string[] = [];
+      const publishedOps = createReadyReadOps(
+        createMockClient({
+          getPublishedFileContentBytesWithinLimit: (path: string) => {
+            publishedCalls.push(path);
+            return Promise.reject(path === "pages/home.jsx" ? failure : notFoundError());
+          },
+        }),
+        false,
+        createReleaseContext(),
+      );
+      const publishedError = await assertRejects(() =>
+        publishedOps.readFileBytesWithinLimit("pages/home.ts", 4)
+      );
+      assertEquals(publishedError === failure, true);
+      assertEquals(publishedCalls, ["pages/home.ts", "pages/home.tsx", "pages/home.jsx"]);
+    });
+
+    it("reports the requested path after every published sibling is missing", async () => {
+      const calls: string[] = [];
+      const readOps = createReadyReadOps(
+        createMockClient({
+          getPublishedFileContentBytesWithinLimit: (path: string) => {
+            calls.push(path);
+            return Promise.reject(notFoundError());
+          },
+        }),
+        false,
+        createReleaseContext(),
+      );
+
+      await assertRejects(
+        () => readOps.readFileBytesWithinLimit("pages/home.ts", 4),
+        Error,
+        "404 Not Found: pages/home.ts",
+      );
+      assertEquals(calls, [
+        "pages/home.ts",
+        "pages/home.tsx",
+        "pages/home.jsx",
+        "pages/home.js",
+        "pages/home.mdx",
+        "pages/home.md",
+      ]);
+    });
+
+    it("does not substitute source extensions for a missing published data file", async () => {
+      const calls: string[] = [];
+      const readOps = createReadyReadOps(
+        createMockClient({
+          getPublishedFileContentBytesWithinLimit: (path: string) => {
+            calls.push(path);
+            return Promise.reject(notFoundError());
+          },
+        }),
+        false,
+        createReleaseContext(),
+      );
+
+      await assertRejects(
+        () => readOps.readFileBytesWithinLimit("data/config.json", 4),
+        Error,
+        "404 Not Found: data/config.json",
+      );
+      assertEquals(calls, ["data/config.json"]);
+    });
+
     it("does not substitute another extension for a published config candidate", async () => {
       const exactCalls: string[] = [];
       const readOps = createReadyReadOps(
@@ -763,6 +876,121 @@ describe("ReadOperations", () => {
 
       assertEquals(resolveCallCount, 0);
       assertEquals(apiFetchCount, 0);
+    });
+
+    it("answers a repeated read of a missing release file without a persistent cache lookup", async () => {
+      const cache = new FileCache({ enabled: true, ttl: 60000, maxSize: 100 });
+      const lookups: string[] = [];
+      const getAsync = cache.getAsync.bind(cache);
+      cache.getAsync = ((key: string) => {
+        lookups.push(key);
+        return getAsync(key);
+      }) as typeof cache.getAsync;
+      let apiFetchCount = 0;
+      const readOps = new ReadOperations(
+        createMockClient({
+          getPublishedFileContent: () => {
+            apiFetchCount++;
+            return Promise.resolve("published API content");
+          },
+        }),
+        cache,
+        new PathNormalizer(),
+        createReleaseContext("rel-known-missing"),
+        (path: string) => path,
+        () => Promise.resolve([{ path: "app/api/ping/route.ts", content: "route" }]),
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = (path: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "test",
+            token: "token-1",
+            productionMode: true,
+            releaseId: "rel-known-missing",
+          },
+          () => readOps.readTextFile(path),
+        );
+
+      // The first read builds the file list index.
+      await assertRejects(() => read("veryfront.config.ts"), Error, "404 Not Found");
+      const lookupsAfterIndexBuilt = lookups.length;
+      assertEquals(lookupsAfterIndexBuilt, 1);
+
+      for (const path of ["veryfront.config.ts", "veryfront.config.mjs", "deno.json", "lib/util"]) {
+        await assertRejects(() => read(path), Error, "404 Not Found");
+      }
+
+      assertEquals(lookups.length, lookupsAfterIndexBuilt);
+      assertEquals(apiFetchCount, 0);
+    });
+
+    it("still serves content cached under a name whose sibling the release holds", async () => {
+      // With no file list yet, a read of "lib/util.js" falls back to the
+      // sibling the release has and caches it under the requested name.
+      let listAvailable = false;
+      const readOps = new ReadOperations(
+        createMockClient({
+          getPublishedFileContent: (path: string) =>
+            path === "lib/util.ts"
+              ? Promise.resolve("util source")
+              : Promise.reject(notFoundError()),
+          resolveFileWithExtension: () =>
+            Promise.resolve({ path: "lib/util.ts", content: "util source" }),
+        }),
+        new FileCache({ enabled: true, ttl: 60000, maxSize: 100 }),
+        new PathNormalizer(),
+        createReleaseContext("rel-sibling-cached"),
+        (path: string) => path,
+        () => Promise.resolve(listAvailable ? [{ path: "lib/util.ts" }] : undefined),
+        () => 1,
+      );
+      readOps.setFileListReadyPromise(Promise.resolve());
+      const read = (path: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "test",
+            token: "token-1",
+            productionMode: true,
+            releaseId: "rel-sibling-cached",
+          },
+          () => readOps.readTextFile(path),
+        );
+
+      assertEquals(await read("lib/util.js"), "util source");
+
+      listAvailable = true;
+      await assertRejects(() => read("deno.json"), Error, "404 Not Found");
+
+      assertEquals(await read("lib/util.js"), "util source");
+    });
+
+    it("still serves an extensionless name whose sibling the release holds", async () => {
+      const readOps = createReadyReadOps(
+        createMockClient(),
+        true,
+        createReleaseContext("rel-known-missing-sibling"),
+        (path: string) => path,
+        () => Promise.resolve([{ path: "components/Button.tsx", content: "button" }]),
+        new PathNormalizer(),
+        () => 1,
+      );
+      const read = (path: string) =>
+        runWithRequestContext(
+          {
+            projectSlug: "test",
+            token: "token-1",
+            productionMode: true,
+            releaseId: "rel-known-missing-sibling",
+          },
+          () => readOps.readTextFile(path),
+        );
+
+      await assertRejects(() => read("deno.json"), Error, "404 Not Found");
+
+      assertEquals(await read("components/Button"), "button");
+      assertEquals(await read("components/Button.tsx"), "button");
     });
 
     it("should fetch an exact indexed file when the file list omits inline content", async () => {

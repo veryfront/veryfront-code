@@ -2,7 +2,12 @@
 import { walk } from "@std/fs";
 import { existsSync } from "@std/fs";
 
-const repoRoot = new URL("../../", import.meta.url).pathname;
+import { markdownProse } from "./markdown-prose.ts";
+
+// An optional first argument checks another root instead of this repository.
+const repoRoot = Deno.args[0]
+  ? `${Deno.args[0].replace(/\/+$/, "")}/`
+  : new URL("../../", import.meta.url).pathname;
 
 // Check markdown files in these directories
 const dirsToCheck = [
@@ -24,9 +29,9 @@ let broken = 0;
 let checked = 0;
 
 async function checkFile(path: string): Promise<void> {
-  const text = await Deno.readTextFile(path);
+  const text = markdownProse(await Deno.readTextFile(path));
   // Match markdown links: [text](url) - requires [ before ]
-  const re = /\[[^\]]*\]\(([^)]+)\)/g;
+  const re = /\[[^\[\]]*\]\(([^()]+)\)/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text))) {
     const href = match[1];
@@ -46,7 +51,9 @@ async function checkFile(path: string): Promise<void> {
       if (!stat.isFile && !stat.isDirectory) throw new Error("not file or dir");
       checked++;
     } catch {
-      console.error(`Broken link in ${path}: ${href}`);
+      // Relative to the root: a failure log must not expose the layout of the
+      // machine that ran the check.
+      console.error(`Broken link in ${path.slice(repoRoot.length)}: ${href}`);
       broken++;
     }
   }
@@ -66,9 +73,16 @@ for (const dir of dirsToCheck) {
     continue;
   }
 
-  for await (const entry of walk(dirPath, { exts: [".md"], includeDirs: false })) {
-    const relativePath = entry.path.slice(repoRoot.length).replaceAll("\\", "/");
-    if (ignoredPrefixes.some((prefix) => relativePath.startsWith(prefix))) continue;
+  for await (
+    const entry of walk(dirPath, { exts: [".md"], includeDirs: false })
+  ) {
+    const relativePath = entry.path.slice(repoRoot.length).replaceAll(
+      "\\",
+      "/",
+    );
+    if (ignoredPrefixes.some((prefix) => relativePath.startsWith(prefix))) {
+      continue;
+    }
     await checkFile(entry.path);
   }
 }

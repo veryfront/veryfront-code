@@ -31,7 +31,10 @@ import {
   TRANSFORM_IN_PROGRESS_WAIT_TIMEOUT_MS,
 } from "./constants.ts";
 import { verifiedHttpBundlePaths } from "./http-bundle-helpers.ts";
-import { buildSSRModuleCacheKey, isKeyForProject } from "../../../cache/keys.ts";
+import {
+  buildSSRModuleCacheKey as buildUnscopedSSRModuleCacheKey,
+  isKeyForProject,
+} from "../../../cache/keys.ts";
 import { RUNTIME_VERSION } from "#veryfront/utils/version.ts";
 import { computeConfigHashSync } from "../../../cache/config-hash.ts";
 import { hashCodeHex } from "#veryfront/utils/hash-utils.ts";
@@ -52,7 +55,10 @@ import {
   buildMdxEsmModuleRecoveryCacheKey,
   buildMdxEsmPathCacheKey,
 } from "#veryfront/transforms/mdx/esm-module-loader/cache-format.ts";
-import { MDX_MODULE_DEV_COMPILE_VARIANT } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/cache-keys.ts";
+import { getSSRReactRuntimeCacheScope } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import {
+  getMdxModuleCacheVariant,
+} from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/cache-keys.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import type { ModuleCacheEntry } from "./types.ts";
@@ -155,6 +161,15 @@ function productionGateRelativePath(filePath: string, projectDir: string): strin
     : filePath;
 }
 
+/** A regressed cycle waits out the 45 s in-progress transform deadline. */
+function assertCycleReportedPromptly(started: number): void {
+  const elapsed = performance.now() - started;
+  assert(
+    elapsed < TRANSFORM_IN_PROGRESS_WAIT_TIMEOUT_MS / 3,
+    `cycle took ${Math.round(elapsed)} ms to report`,
+  );
+}
+
 // Sanitizers stay off for one verified reason: the terminal cross-project fetch
 // case deliberately abandons an in-flight registry fetch, so http-cache.ts is
 // still holding a retryWithBackoff timer, an op_fetch_send and its
@@ -162,7 +177,166 @@ function productionGateRelativePath(filePath: string, projectDir: string): strin
 // Deno reports the leak against the whole describe. The shared esbuild service
 // used to leak here too; afterAll(stopEsbuild) closes that one, so do not widen
 // this override any further.
+const TEST_REACT_RUNTIME_SCOPE = await getSSRReactRuntimeCacheScope();
+function buildSSRModuleCacheKey(
+  ...args: Parameters<typeof buildUnscopedSSRModuleCacheKey>
+): string {
+  return buildUnscopedSSRModuleCacheKey(
+    args[0],
+    args[1],
+    `${args[2]}:react-runtime:${TEST_REACT_RUNTIME_SCOPE}`,
+  );
+}
+
 describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, () => {
+  it("reads one peer scope for concurrent modules in a graph and refreshes the next graph", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    let reads = 0;
+    const readScope = () => Promise.resolve(`scope-${++reads}`);
+    const graph = createDependencyHashCache();
+    const scopes = await Promise.all(
+      Array.from(
+        { length: 20 },
+        () => __ssrModuleLoaderInternals.getGraphReactRuntimeScope(graph, readScope),
+      ),
+    );
+    assertEquals(new Set(scopes), new Set(["scope-1"]));
+    assertEquals(reads, 1);
+    assertEquals(
+      await __ssrModuleLoaderInternals.getGraphReactRuntimeScope(
+        createDependencyHashCache(),
+        readScope,
+      ),
+      "scope-2",
+    );
+  });
+
+  it("runs one distributed lookup per module for a graph", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    let lookups = 0;
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/shared.js", contentHash: "shared" };
+    const lookup = () => {
+      lookups++;
+      return Promise.resolve(entry);
+    };
+
+    const entries = await Promise.all(
+      Array.from(
+        { length: 20 },
+        () => __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      ),
+    );
+    assertEquals(new Set(entries), new Set([entry]));
+    assertEquals(lookups, 1);
+    // A second load reads the shared cache again, because it may have changed.
+    await __ssrModuleLoaderInternals.lookupDistributedOnce(
+      createDependencyHashCache(),
+      "module-key",
+      lookup,
+    );
+    assertEquals(lookups, 2);
+  });
+
+  it("gives an importer its own distributed lookup after a shared one was aborted", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    const aborted = new DOMException("render cancelled", "AbortError");
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/retried.js", contentHash: "retried" };
+    let lookups = 0;
+    // The first importer's lookup is aborted under its own signal; later ones succeed.
+    const lookup = () => ++lookups === 1 ? Promise.reject(aborted) : Promise.resolve(entry);
+    const live = new AbortController();
+
+    const leader = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    const follower = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      graph,
+      "module-key",
+      lookup,
+      live.signal,
+    );
+    // The importer that started the aborted lookup still sees its own failure.
+    assertStrictEquals(await leader.then(() => null, (error: unknown) => error), aborted);
+    // The one that joined it does not: its own signal is live, so it runs its own lookup.
+    assertStrictEquals(await follower, entry);
+    assertEquals(lookups, 2);
+
+    // The rejection is not kept for the rest of the load either.
+    assertStrictEquals(
+      await __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      entry,
+    );
+    assertEquals(lookups, 2);
+  });
+
+  it("retries the depth limit of another importer's chain, not its cycle", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const { importChainTooLongError } = await import("./ssr-dependency-validator.ts");
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/deep.js", contentHash: "deep" };
+
+    // The depth limit belongs to the chain that hit it, so a shorter chain retries.
+    const tooLong = importChainTooLongError("/app/deep.ts", 60, ["/app/deep.ts"], "/app");
+    const depthGraph = createDependencyHashCache();
+    let depthLookups = 0;
+    const depthLookup = () =>
+      ++depthLookups === 1 ? Promise.reject(tooLong) : Promise.resolve(entry);
+    const depthLeader = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      depthGraph,
+      "module-key",
+      depthLookup,
+    );
+    const depthJoiner = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      depthGraph,
+      "module-key",
+      depthLookup,
+    );
+    assertStrictEquals(await depthLeader.then(() => null, (error: unknown) => error), tooLong);
+    assertStrictEquals(await depthJoiner, entry);
+    assertEquals(depthLookups, 2);
+
+    // A build failure of the module itself holds for every importer of it.
+    const buildFailure = new Error("Circular import is not supported in SSR: a -> b -> a");
+    const cycleGraph = createDependencyHashCache();
+    let cycleLookups = 0;
+    const cycleLookup = () => {
+      cycleLookups++;
+      return Promise.reject(buildFailure);
+    };
+    const joiners = Array.from(
+      { length: 5 },
+      () =>
+        __ssrModuleLoaderInternals.lookupDistributedOnce(cycleGraph, "module-key", cycleLookup)
+          .then(() => null, (error: unknown) => error),
+    );
+    assertEquals(await Promise.all(joiners), Array.from({ length: 5 }, () => buildFailure));
+    assertEquals(cycleLookups, 1);
+  });
+
+  it("keeps a failed shared lookup for an importer whose own signal aborted", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    const aborted = new DOMException("render cancelled", "AbortError");
+    let lookups = 0;
+    const lookup = () => {
+      lookups++;
+      return Promise.reject(aborted);
+    };
+    // The whole request is gone, so a joiner has nothing left to look up.
+    const cancelled = new AbortController();
+    cancelled.abort(aborted);
+
+    const leader = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    const joiner = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      graph,
+      "module-key",
+      lookup,
+      cancelled.signal,
+    );
+    assertStrictEquals(await leader.then(() => null, (error: unknown) => error), aborted);
+    assertStrictEquals(await joiner.then(() => null, (error: unknown) => error), aborted);
+    assertEquals(lookups, 1);
+  });
+
   afterAll(async () => {
     await stopEsbuild();
   });
@@ -316,13 +490,13 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     }
   });
 
-  it("uses the writer's origin-aware MDX cache variant for lookup and invalidation", () => {
-    const originA = __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+  it("uses the writer's origin-aware MDX cache variant for lookup and invalidation", async () => {
+    const originA = await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
       dependencyPinningCacheKey: CANONICAL_PIN_KEY,
       moduleServerOrigin: "https://a.example",
       dev: false,
     });
-    const originB = __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+    const originB = await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
       dependencyPinningCacheKey: CANONICAL_PIN_KEY,
       moduleServerOrigin: "https://b.example",
       dev: false,
@@ -332,29 +506,35 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     assert(originB?.startsWith(`${CANONICAL_PIN_KEY}:origin:`));
     assert(originA !== originB);
     assertEquals(
-      __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+      await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
         dependencyPinningCacheKey: "off",
         moduleServerOrigin: "https://a.example",
         dev: false,
       }),
-      undefined,
+      `on:react-runtime-${await getSSRReactRuntimeCacheScope()}`,
     );
-    const externalA = __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+    const externalA = await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
       serverExternalPackages: ["knex", "@prisma/client"],
       dev: false,
     });
-    const externalB = __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+    const externalB = await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
       serverExternalPackages: ["@prisma/client", "knex"],
       dev: false,
     });
     assertEquals(externalB, externalA);
     assert(externalA?.startsWith("on:server-externals-"));
     assertEquals(
-      __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
+      await __ssrModuleLoaderInternals.getMdxEsmCacheVariant({
         serverExternalPackages: ["knex", "@prisma/client"],
         dev: true,
       }),
-      `${externalA}:${MDX_MODULE_DEV_COMPILE_VARIANT}`,
+      getMdxModuleCacheVariant(
+        undefined,
+        undefined,
+        ["knex", "@prisma/client"],
+        true,
+        await getSSRReactRuntimeCacheScope(),
+      ),
     );
   });
 
@@ -734,7 +914,13 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
         "_vf_modules/components/VerifiedMdxStaleCache.js",
         undefined,
-        MDX_MODULE_DEV_COMPILE_VARIANT,
+        getMdxModuleCacheVariant(
+          undefined,
+          undefined,
+          undefined,
+          true,
+          await getSSRReactRuntimeCacheScope(),
+        ),
       );
       const mdxPathCache = await getModulePathCache(mdxCacheDir);
       mdxPathCache.set(mdxPathCacheKey, staleTempPath);
@@ -820,7 +1006,13 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
         "_vf_modules/components/ColdMdxStaleCache.js",
         undefined,
-        MDX_MODULE_DEV_COMPILE_VARIANT,
+        getMdxModuleCacheVariant(
+          undefined,
+          undefined,
+          undefined,
+          true,
+          await getSSRReactRuntimeCacheScope(),
+        ),
       );
       await writeTextFile(
         join(mdxCacheDir, "_index.json"),
@@ -913,7 +1105,13 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       const mdxPathCacheKey = buildMdxEsmPathCacheKey(
         "_vf_modules/components/BranchMdxStaleCache.js",
         undefined,
-        MDX_MODULE_DEV_COMPILE_VARIANT,
+        getMdxModuleCacheVariant(
+          undefined,
+          undefined,
+          undefined,
+          true,
+          await getSSRReactRuntimeCacheScope(),
+        ),
       );
       await writeTextFile(
         join(mdxCacheDir, "_index.json"),
@@ -1478,8 +1676,8 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
         dev: true,
       });
       contentCacheKey = (loader as unknown as {
-        cache: { getCacheKey(value: string): string };
-      }).cache.getCacheKey(`${filePath}:${contentHash}`);
+        cache: { getCacheKey(value: string, runtimeScope?: string): string };
+      }).cache.getCacheKey(`${filePath}:${contentHash}`, TEST_REACT_RUNTIME_SCOPE);
       globalInProgress.set(contentCacheKey, leader);
       __ssrModuleLoaderInternals.registerInProgressTransformObservers(contentCacheKey, leader);
 
@@ -1550,8 +1748,8 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
         dev: true,
       });
       contentCacheKey = (loader as unknown as {
-        cache: { getCacheKey(value: string): string };
-      }).cache.getCacheKey(`${filePath}:${contentHash}`);
+        cache: { getCacheKey(value: string, runtimeScope?: string): string };
+      }).cache.getCacheKey(`${filePath}:${contentHash}`, TEST_REACT_RUNTIME_SCOPE);
       globalInProgress.set(contentCacheKey, leader);
       __ssrModuleLoaderInternals.registerInProgressTransformObservers(contentCacheKey, leader);
 
@@ -2001,7 +2199,17 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       await loader.loadRawModule(filePath, source);
 
       const pathCache = await getModulePathCache(mdxCacheDir);
-      const artifactPath = pathCache.get(buildMdxEsmPathCacheKey("_vf_modules/util.js"));
+      const artifactPath = pathCache.get(buildMdxEsmPathCacheKey(
+        "_vf_modules/util.js",
+        undefined,
+        getMdxModuleCacheVariant(
+          undefined,
+          undefined,
+          undefined,
+          false,
+          await getSSRReactRuntimeCacheScope(),
+        ),
+      ));
       assert(artifactPath !== undefined, "expected the _vf_modules artifact to be cached");
 
       const artifact = await Deno.readTextFile(artifactPath);
@@ -2193,6 +2401,161 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
       } else {
         setEnv("SSR_TRANSFORM_PER_PROJECT_LIMIT", previousLimit);
       }
+      clearSSRModuleCache();
+      await remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("loads an acyclic import chain deeper than the old limit of 15", async () => {
+    clearSSRModuleCache();
+    const projectDir = await makeTempDir({ prefix: "vf-ssr-deep-chain-" });
+    try {
+      const length = 30;
+      for (let index = 0; index < length; index++) {
+        await writeTextFile(
+          join(projectDir, `m${index}.ts`),
+          index === length - 1
+            ? "export const value = 42;\n"
+            : `export { value } from "./m${index + 1}.ts";\n`,
+        );
+      }
+      const loader = new SSRModuleLoader({
+        projectDir,
+        projectId: "deep-import-chain",
+        contentSourceId: "local-main",
+        adapter: denoAdapter,
+        dev: false,
+      });
+
+      const mod = await loader.loadRawModule(
+        join(projectDir, "page.tsx"),
+        'export { value } from "./m0.ts";\nexport default function Page() { return null; }',
+      );
+
+      assertEquals(mod.value, 42);
+    } finally {
+      clearSSRModuleCache();
+      await remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("reports an import cycle with its chain instead of waiting on itself", async () => {
+    // The cycle used to wait on its own in-progress transform until the 45 s
+    // wait deadline, without naming the cycle.
+    clearSSRModuleCache();
+    const projectDir = await makeTempDir({ prefix: "vf-ssr-import-cycle-" });
+    try {
+      await writeTextFile(
+        join(projectDir, "a.ts"),
+        'import { b } from "./b.ts";\nexport function a() { return b.name; }\n',
+      );
+      await writeTextFile(
+        join(projectDir, "b.ts"),
+        'import { a } from "./a.ts";\nexport function b() { return a.name; }\n',
+      );
+      const loader = new SSRModuleLoader({
+        projectDir,
+        projectId: "import-cycle",
+        contentSourceId: "local-main",
+        adapter: denoAdapter,
+        dev: false,
+      });
+      const started = performance.now();
+
+      const error = await assertRejects(
+        () =>
+          loader.loadRawModule(
+            join(projectDir, "page.tsx"),
+            'import { a } from "./a.ts";\nexport const name = a();\n' +
+              "export default function Page() { return null; }",
+          ),
+        Error,
+        "Circular import is not supported in SSR",
+      );
+      assertCycleReportedPromptly(started);
+      assert(error instanceof Error);
+      assert(
+        /a\.ts -> \S*b\.ts -> \S*a\.ts/.test(error.message),
+        `cycle chain missing from: ${error.message}`,
+      );
+      assert(!error.message.includes(projectDir), `machine path in: ${error.message}`);
+    } finally {
+      clearSSRModuleCache();
+      await remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("reports an import cycle between modules a page imports side by side", async () => {
+    // Sibling imports start separate transforms for a.ts and b.ts. Each one's
+    // own import chain is acyclic, yet a.ts waits on b.ts while b.ts waits
+    // on a.ts.
+    clearSSRModuleCache();
+    const projectDir = await makeTempDir({ prefix: "vf-ssr-sibling-cycle-" });
+    try {
+      await writeTextFile(
+        join(projectDir, "a.ts"),
+        'import { b } from "./b.ts";\nexport function a() { return b.name; }\n',
+      );
+      await writeTextFile(
+        join(projectDir, "b.ts"),
+        'import { a } from "./a.ts";\nexport function b() { return a.name; }\n',
+      );
+      const loader = new SSRModuleLoader({
+        projectDir,
+        projectId: "sibling-import-cycle",
+        contentSourceId: "local-main",
+        adapter: denoAdapter,
+        dev: false,
+      });
+      const started = performance.now();
+
+      await assertRejects(
+        () =>
+          loader.loadRawModule(
+            join(projectDir, "page.tsx"),
+            'import { a } from "./a.ts";\nimport { b } from "./b.ts";\n' +
+              "export const names = [a(), b()];\n" +
+              "export default function Page() { return null; }",
+          ),
+        Error,
+        "Circular import is not supported in SSR",
+      );
+      assertCycleReportedPromptly(started);
+    } finally {
+      clearSSRModuleCache();
+      await remove(projectDir, { recursive: true });
+    }
+  });
+
+  it("reports an import cycle that leads back to the page", async () => {
+    clearSSRModuleCache();
+    const projectDir = await makeTempDir({ prefix: "vf-ssr-page-cycle-" });
+    try {
+      const pagePath = join(projectDir, "page.tsx");
+      const pageSource = 'import { helper } from "./helper.ts";\n' +
+        "export const title = 'page';\n" +
+        "export default function Page() { return helper; }";
+      await writeTextFile(pagePath, pageSource);
+      await writeTextFile(
+        join(projectDir, "helper.ts"),
+        'import { title } from "./page.tsx";\nexport function helper() { return title; }\n',
+      );
+      const loader = new SSRModuleLoader({
+        projectDir,
+        projectId: "page-import-cycle",
+        contentSourceId: "local-main",
+        adapter: denoAdapter,
+        dev: false,
+      });
+      const started = performance.now();
+
+      await assertRejects(
+        () => loader.loadRawModule(pagePath, pageSource),
+        Error,
+        "Circular import is not supported in SSR",
+      );
+      assertCycleReportedPromptly(started);
+    } finally {
       clearSSRModuleCache();
       await remove(projectDir, { recursive: true });
     }

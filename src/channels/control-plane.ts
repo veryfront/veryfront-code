@@ -1,12 +1,21 @@
+import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
+import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { SECURITY_VIOLATION } from "#veryfront/errors";
+import { createPrivateTextDecoder, encodePrivateText } from "#veryfront/security/private-text.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import type { HandlerContext } from "#veryfront/types/server.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
-import { base64urlEncodeBytes } from "#veryfront/utils/base64url.ts";
+import { promptRegistry } from "#veryfront/prompt/registry.ts";
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import { privateJsonParse } from "#veryfront/security/private-json.ts";
+import {
+  privateByteLength,
+  PrivateUint8Array,
+  setPrivateBytes,
+} from "#veryfront/security/private-bytes.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
-import type { InferSchema, JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
-import { resolveJsonSchemaDocument } from "#veryfront/schemas/schema-identity.ts";
+import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import {
   CONTROL_PLANE_RUN_OPERATION_PATH,
   CONTROL_PLANE_RUN_PATH,
@@ -21,9 +30,42 @@ const SIGNED_REQUEST_PATH_BASE = "https://control-plane.invalid";
 const SIGNED_REQUEST_METHOD_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Z]+$/u;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const SafeURL = URL;
+const apply = Reflect.apply;
+const stringIndexOf = String.prototype.indexOf;
+const stringSlice = String.prototype.slice;
+const stringCharCodeAt = String.prototype.charCodeAt;
+const stringFromCharCode = String.fromCharCode;
+const regexExec = RegExp.prototype.exec;
+const arrayIsArray = Array.isArray;
+const numberIsInteger = Number.isInteger;
+const numberIsSafeInteger = Number.isSafeInteger;
+const dateNow = Date.now;
+const floor = Math.floor;
+const nativeAtob = atob;
+const nativeBtoa = btoa;
+const NativeArrayBuffer = ArrayBuffer;
+const urlOrigin = ObjectGetOwnPropertyDescriptor(SafeURL.prototype, "origin")!.get!;
+const urlPathname = ObjectGetOwnPropertyDescriptor(SafeURL.prototype, "pathname")!.get!;
+const urlSearch = ObjectGetOwnPropertyDescriptor(SafeURL.prototype, "search")!.get!;
+const urlHash = ObjectGetOwnPropertyDescriptor(SafeURL.prototype, "hash")!.get!;
+const pemWhitespace = /\s/u;
+// Verification remains host-owned after project modules run in this process.
+const hostSubtle = crypto.subtle;
+const hostDigest = hostSubtle.digest.bind(hostSubtle);
+const hostVerify = hostSubtle.verify.bind(hostSubtle);
+const hostImportKey = hostSubtle.importKey.bind(hostSubtle);
 
 /** Shared control plane agents list path value. */
 export const CONTROL_PLANE_AGENTS_LIST_PATH = "/api/control-plane/agents/list";
+/** Host-owned metadata; this operation never discovers or evaluates project code. */
+export const CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH = "/api/control-plane/runtime/capabilities";
+
+export function isControlPlaneRuntimeCapabilitiesRequest(
+  method: string,
+  pathname: string | undefined,
+): boolean {
+  return method.toUpperCase() === "POST" && pathname === CONTROL_PLANE_RUNTIME_CAPABILITIES_PATH;
+}
 /** Shared control plane runs path prefix value. */
 export const CONTROL_PLANE_RUNS_PATH_PREFIX = "/api/control-plane/runs/";
 /** Shared control plane run stream path value. */
@@ -49,6 +91,7 @@ export const CHANNEL_INVOKE_PATH = "/channels/invoke";
  * operation envelope through `verifyControlPlaneRequest`:
  *
  * - `POST /api/control-plane/agents/list`
+ * - `POST /api/control-plane/runtime/capabilities`
  * - `POST /api/control-plane/runs/{runId}/execute`
  * - `POST /api/control-plane/runs/{runId}/stream`
  * - `POST /api/control-plane/runs/{runId}/resume`
@@ -73,6 +116,7 @@ export function isControlPlaneSurfaceRoute(
 
   if (normalizedMethod === "POST") {
     return requestPath === CONTROL_PLANE_AGENTS_LIST_PATH ||
+      isControlPlaneRuntimeCapabilitiesRequest(normalizedMethod, requestPath) ||
       CONTROL_PLANE_RUN_OPERATION_PATH.test(requestPath);
   }
   if (normalizedMethod === "DELETE") {
@@ -212,6 +256,15 @@ export function isConfigOptionalControlPlaneRunRequest(
   ).test(requestPath);
 }
 
+/** Host metadata and exact-source run handlers authenticate before loading tenant configuration. */
+export function isConfigOptionalControlPlaneRequest(
+  method: string,
+  pathname: string | undefined,
+): boolean {
+  return isControlPlaneRuntimeCapabilitiesRequest(method, pathname) ||
+    isConfigOptionalControlPlaneRunRequest(method, pathname);
+}
+
 const getCompactJwsHeaderSchema = defineSchema((v) =>
   v.object({
     alg: v.literal("EdDSA"),
@@ -230,13 +283,18 @@ export const getControlPlaneSurfaceSchema = defineSchema((v) => v.enum(CONTROL_P
 export const ControlPlaneSurfaceSchema = lazySchema(getControlPlaneSurfaceSchema);
 
 /** Zod schema for get control plane agents list request. */
-export const getControlPlaneAgentsListRequestSchema = defineSchema((v) =>
+export const getControlPlaneProjectMetadataRequestSchema = defineSchema((v) =>
   v.object({
     requestId: v.string().min(1),
     projectId: v.string().min(1),
     surface: getControlPlaneSurfaceSchema(),
   })
 );
+export const ControlPlaneProjectMetadataRequestSchema = lazySchema(
+  getControlPlaneProjectMetadataRequestSchema,
+);
+/** Compatibility name for the agents-list metadata envelope. */
+export const getControlPlaneAgentsListRequestSchema = getControlPlaneProjectMetadataRequestSchema;
 /** Zod schema for control plane agents list request. */
 export const ControlPlaneAgentsListRequestSchema = lazySchema(
   getControlPlaneAgentsListRequestSchema,
@@ -255,22 +313,44 @@ export const getRuntimeAgentSkillSchema = defineSchema((v) =>
 /** Zod schema for runtime agent skill. */
 export const RuntimeAgentSkillSchema = lazySchema(getRuntimeAgentSkillSchema);
 
-/** Zod schema for get runtime suggestion. */
+/** Suggestion shape shared by the wire and configured schemas: inline prompt. */
+const suggestionInlinePromptShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("prompt"),
+    title: v.string().min(1),
+    prompt: v.string().min(1),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: prompt reference. */
+const suggestionPromptReferenceShape = (v: SchemaValidator) =>
+  v.object({
+    id: v.string().min(1),
+    type: v.literal("prompt"),
+  }).strict();
+
+/** Suggestion shape shared by the wire and configured schemas: task reference. */
+const suggestionTaskShape = (v: SchemaValidator) =>
+  v.object({
+    type: v.literal("task"),
+    id: v.string().min(1),
+  }).strict();
+
+/**
+ * Zod schema for get runtime suggestion. A prompt reference (`{ type: "prompt", id }`)
+ * is served resolved, carrying the prompt's `title` and `prompt` text. The bare
+ * reference stays valid for metadata from runtimes that do not resolve it.
+ */
 export const getRuntimeSuggestionSchema = defineSchema((v) =>
   v.union([
+    suggestionInlinePromptShape(v),
     v.object({
+      id: v.string().min(1),
       type: v.literal("prompt"),
       title: v.string().min(1),
       prompt: v.string().min(1),
     }).strict(),
-    v.object({
-      id: v.string().min(1),
-      type: v.literal("prompt"),
-    }).strict(),
-    v.object({
-      type: v.literal("task"),
-      id: v.string().min(1),
-    }).strict(),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
   ])
 );
 /** Zod schema for runtime suggestion. */
@@ -293,16 +373,31 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string().nullable().optional(),
     avatar_url: v.string().url().nullable().optional(),
+    /** @deprecated Ignored. The account publication controls availability. */
+    visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
+    /** Authored `listed`; absent means `true`. `false` marks a sub-agent. */
+    listed: v.boolean().optional(),
     model: v.string().nullable().optional(),
     version: v.string().nullable().optional(),
     skills: v.array(getRuntimeAgentSkillSchema()).optional(),
     suggestions: getRuntimeSuggestionsSchema().optional(),
     /**
      * The JSON Schema document of the agent's declared `outputSchema`, absent when it declares
-     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run
-     * (veryfront-issue-inbox#2108).
+     * none. The API hashes it into the run's `output_schema_sha256` when it admits the run.
      */
     output_schema: v.record(v.string(), v.unknown()).optional(),
+    schema_snapshot: v.object({
+      version: v.literal(1),
+      state: v.literal("captured"),
+      input: v.object({
+        schema: v.union([v.boolean(), v.record(v.string(), v.unknown())]),
+        sha256: v.string(),
+      }).nullable(),
+      output: v.object({
+        schema: v.union([v.boolean(), v.record(v.string(), v.unknown())]),
+        sha256: v.string(),
+      }).nullable(),
+    }).optional(),
   })
 );
 /** Zod schema for runtime agent. */
@@ -383,7 +478,11 @@ export type ControlPlaneClaims = InferSchema<ReturnType<typeof getControlPlaneCl
 
 /** Public API contract for runtime agent discovery deps. */
 export interface RuntimeAgentDiscoveryDeps {
-  ensureProjectDiscovery: (ctx: HandlerContext) => Promise<DiscoveryResult>;
+  ensureProjectDiscovery: (
+    ctx: HandlerContext,
+    assertCurrent?: () => Promise<void>,
+    options?: { agentEntrypoint?: { path: string } },
+  ) => Promise<DiscoveryResult>;
   getAgent: (id: string) => Agent | undefined;
   getAllAgentIds: () => string[];
 }
@@ -396,23 +495,73 @@ type SignedRequestClaims = {
   sub: string;
 } & Record<string, unknown>;
 
-function base64urlDecodeToBytes(input: string): ArrayBuffer {
-  const normalized = input
-    .replaceAll("-", "+")
-    .replaceAll("_", "/")
-    .padEnd(Math.ceil(input.length / 4) * 4, "=");
+function replaceLiteral(input: string, search: string, replacement: string): string {
+  let result = "";
+  let after = 0;
+  while (true) {
+    const index: number = apply(stringIndexOf, input, [search, after]);
+    if (index < 0) return result + apply(stringSlice, input, [after]);
+    result += apply(stringSlice, input, [after, index]) + replacement;
+    after = index + search.length;
+  }
+}
 
-  return toArrayBuffer(Uint8Array.from(atob(normalized), (char) => char.charCodeAt(0)));
+function removePemMarker(input: string, marker: string): string {
+  const index: number = apply(stringIndexOf, input, [marker]);
+  return index < 0
+    ? input
+    : apply(stringSlice, input, [0, index]) + apply(stringSlice, input, [index + marker.length]);
+}
+
+function splitCompactJws(jws: string): string[] {
+  const first: number = apply(stringIndexOf, jws, ["."]);
+  const second: number = apply(stringIndexOf, jws, [".", first + 1]);
+  if (first < 0 || second < 0 || apply(stringIndexOf, jws, [".", second + 1]) >= 0) return [];
+  return [
+    apply(stringSlice, jws, [0, first]),
+    apply(stringSlice, jws, [first + 1, second]),
+    apply(stringSlice, jws, [second + 1]),
+  ];
+}
+
+function decodeBase64(input: string): ArrayBuffer {
+  const binary = nativeAtob(input);
+  const buffer = new NativeArrayBuffer(binary.length);
+  const bytes = new PrivateUint8Array(buffer);
+  for (let index = 0; index < binary.length; index++) {
+    bytes[index] = apply(stringCharCodeAt, binary, [index]);
+  }
+  return buffer;
+}
+
+function base64urlDecodeToBytes(input: string): ArrayBuffer {
+  // Native atob accepts unpadded base64, including compact JWS segments.
+  return decodeBase64(replaceLiteral(replaceLiteral(input, "-", "+"), "_", "/"));
+}
+
+function base64urlEncodeDigest(buffer: ArrayBuffer): string {
+  const bytes = new PrivateUint8Array(buffer);
+  let binary = "";
+  for (let index = 0; index < privateByteLength(bytes); index++) {
+    binary += stringFromCharCode(bytes[index]!);
+  }
+  return replaceLiteral(
+    replaceLiteral(replaceLiteral(nativeBtoa(binary), "+", "-"), "/", "_"),
+    "=",
+    "",
+  );
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
+  const buffer = new NativeArrayBuffer(privateByteLength(bytes));
+  setPrivateBytes(new PrivateUint8Array(buffer), bytes);
   return buffer;
 }
 
 function parseCompactJwsPart<T>(encodedPart: string): T {
-  return JSON.parse(new TextDecoder().decode(base64urlDecodeToBytes(encodedPart))) as T;
+  return privateJsonParse(
+    createPrivateTextDecoder().decode(base64urlDecodeToBytes(encodedPart)),
+  ) as T;
 }
 
 function parseCompactJwsObject(
@@ -420,7 +569,7 @@ function parseCompactJwsObject(
   label: string,
 ): Record<string, unknown> {
   const value = parseCompactJwsPart<unknown>(encodedPart);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (value === null || typeof value !== "object" || arrayIsArray(value)) {
     throw new TypeError(`Compact JWS ${label} must be a JSON object`);
   }
   return value as Record<string, unknown>;
@@ -444,7 +593,7 @@ function readCompactJwsInteger(
 ): number {
   const descriptor = ObjectGetOwnPropertyDescriptor(value, field);
   const candidate = descriptor && "value" in descriptor ? descriptor.value : undefined;
-  if (typeof candidate !== "number" || !Number.isInteger(candidate)) {
+  if (typeof candidate !== "number" || !numberIsInteger(candidate)) {
     throw new TypeError(`Compact JWS field "${field}" must be an integer`);
   }
   return candidate;
@@ -454,7 +603,7 @@ function requireCanonicalSignedRequestMethod(value: string): string {
   if (
     value.length === 0 ||
     value.length > MAX_SIGNED_REQUEST_METHOD_CODE_UNITS ||
-    !SIGNED_REQUEST_METHOD_PATTERN.test(value)
+    apply(regexExec, SIGNED_REQUEST_METHOD_PATTERN, [value]) === null
   ) {
     throw new TypeError('Compact JWS field "request_method" must be a canonical HTTP method');
   }
@@ -477,10 +626,10 @@ function requireCanonicalSignedRequestPath(value: string): string {
     throw new TypeError('Compact JWS field "request_path" must be a canonical URL pathname');
   }
   if (
-    parsed.origin !== SIGNED_REQUEST_PATH_BASE ||
-    parsed.pathname !== value ||
-    parsed.search !== "" ||
-    parsed.hash !== ""
+    apply(urlOrigin, parsed, []) !== SIGNED_REQUEST_PATH_BASE ||
+    apply(urlPathname, parsed, []) !== value ||
+    apply(urlSearch, parsed, []) !== "" ||
+    apply(urlHash, parsed, []) !== ""
   ) {
     throw new TypeError('Compact JWS field "request_path" must be a canonical URL pathname');
   }
@@ -567,7 +716,7 @@ function parseDispatchSignatureClaims(encodedPayload: string): SignedRequestClai
 function parseControlPlaneSignatureClaims(encodedPayload: string): SignedRequestClaims {
   const { claims, base } = parseSignatureBaseClaims(encodedPayload);
   const surface = readCompactJwsString(claims, "surface");
-  if (!CONTROL_PLANE_SURFACES.includes(surface as ControlPlaneSurface)) {
+  if (surface !== "studio" && surface !== "channels" && surface !== "a2a" && surface !== "mcp") {
     throw new TypeError('Compact JWS field "surface" is not supported');
   }
   return {
@@ -584,12 +733,16 @@ function parseControlPlaneSignatureClaims(encodedPayload: string): SignedRequest
 }
 
 function pemToDer(pem: string, label: string): ArrayBuffer {
-  const body = pem
-    .replace(`-----BEGIN ${label}-----`, "")
-    .replace(`-----END ${label}-----`, "")
-    .replace(/\s/g, "");
-
-  return toArrayBuffer(Uint8Array.from(atob(body), (char) => char.charCodeAt(0)));
+  const unwrapped = removePemMarker(
+    removePemMarker(pem, `-----BEGIN ${label}-----`),
+    `-----END ${label}-----`,
+  );
+  let body = "";
+  for (let index = 0; index < unwrapped.length; index++) {
+    const character = unwrapped[index]!;
+    if (apply(regexExec, pemWhitespace, [character]) === null) body += character;
+  }
+  return decodeBase64(body);
 }
 
 let cachedEd25519PublicKey:
@@ -601,7 +754,7 @@ function importEd25519PublicKey(pem: string): Promise<CryptoKey> {
     return cachedEd25519PublicKey.promise;
   }
 
-  const promise = crypto.subtle.importKey(
+  const promise = hostImportKey(
     "spki",
     pemToDer(pem, "PUBLIC KEY"),
     "Ed25519",
@@ -618,8 +771,8 @@ function importEd25519PublicKey(pem: string): Promise<CryptoKey> {
 }
 
 async function sha256Base64url(body: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
-  return base64urlEncodeBytes(new Uint8Array(hash));
+  const hash = await hostDigest("SHA-256", toArrayBuffer(encodePrivateText(body)));
+  return base64urlEncodeDigest(hash);
 }
 
 async function verifySignedRequestJws<TClaims extends SignedRequestClaims>(
@@ -645,7 +798,7 @@ async function verifySignedRequestJws<TClaims extends SignedRequestClaims>(
     };
   },
 ): Promise<TClaims> {
-  const parts = jws.split(".");
+  const parts = splitCompactJws(jws);
   if (parts.length !== 3) {
     throw SECURITY_VIOLATION.create({ detail: "Control-plane signature must be a compact JWS" });
   }
@@ -663,10 +816,10 @@ async function verifySignedRequestJws<TClaims extends SignedRequestClaims>(
   const claims = options.claimsSchema.parse(parseCompactJwsPart(encodedPayload));
   const claimSnapshot = options.parseClaims(encodedPayload);
 
-  const signingInput = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+  const signingInput = toArrayBuffer(encodePrivateText(`${encodedHeader}.${encodedPayload}`));
   const signature = base64urlDecodeToBytes(encodedSignature);
   const publicKey = await importEd25519PublicKey(options.publicKeyPem);
-  const verified = await crypto.subtle.verify("Ed25519", publicKey, signature, signingInput);
+  const verified = await hostVerify("Ed25519", publicKey, signature, signingInput);
 
   if (!verified) {
     throw SECURITY_VIOLATION.create({ detail: "Control-plane signature verification failed" });
@@ -705,7 +858,7 @@ async function verifySignedRequestJws<TClaims extends SignedRequestClaims>(
     );
   }
 
-  const now = Math.floor(Date.now() / 1000);
+  const now = floor(dateNow() / 1000);
   if (claimSnapshot.exp <= now) {
     throw SECURITY_VIOLATION.create({ detail: "Control-plane signature expired" });
   }
@@ -789,23 +942,162 @@ function normalizeConfiguredSuggestions(value: unknown): unknown {
   };
 }
 
-/** Get browser-safe runtime metadata for an agent. */
-export function getRuntimeAgentPublicMetadata(
+/**
+ * What an agent may configure for one starter, after normalization. Unlike the
+ * wire schema it has no `{ type: "prompt", id, title, prompt }` shape: that is
+ * what the runtime serves for a resolved reference. Accepting it from config
+ * would replace the configured title and text with the registered prompt's.
+ */
+const getConfiguredSuggestionSchema = defineSchema((v) =>
+  v.union([
+    suggestionInlinePromptShape(v),
+    suggestionPromptReferenceShape(v),
+    suggestionTaskShape(v),
+  ])
+);
+const ConfiguredSuggestionSchema = lazySchema(getConfiguredSuggestionSchema);
+
+const suggestionLogger = agentLogger.component("agent-suggestions");
+
+/**
+ * Skips already logged, per agent instance, as prompt id to reason. The public
+ * metadata routes resolve starters on every request, so without this a skipped
+ * starter would log on each one. Keyed by the agent object so entries go away
+ * with it and a rediscovered project warns again.
+ */
+const loggedPromptSuggestionSkips = new WeakMap<Agent, Map<string, PromptSuggestionSkipReason>>();
+
+type PromptSuggestionSkipReason =
+  | "prompt-not-found"
+  | "prompt-requires-arguments"
+  | "prompt-no-suggestion";
+
+function skipPromptSuggestion(
+  agent: Agent,
+  agentId: string,
+  promptId: string,
+  reason: PromptSuggestionSkipReason,
+): undefined {
+  let logged = loggedPromptSuggestionSkips.get(agent);
+  if (logged?.get(promptId) === reason) return undefined;
+  if (!logged) {
+    logged = new Map();
+    loggedPromptSuggestionSkips.set(agent, logged);
+  }
+  logged.set(promptId, reason);
+
+  const detail = reason === "prompt-not-found"
+    ? "no prompt with this id is registered"
+    : reason === "prompt-requires-arguments"
+    ? "the prompt has a required argument"
+    : "the prompt has no suggestion";
+  suggestionLogger.warn(
+    `Agent "${agentId}" suggestion skipped: prompt "${promptId}" is not shown because ${detail}`,
+    { agentId, promptId, reason },
+  );
+  return undefined;
+}
+
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+/**
+ * Resolve a `{ type: "prompt", id }` suggestion against the current project's
+ * prompt registry. The chip sends the prompt's static `suggestion` text; the
+ * label is `mcp.title`, else `description`, else the id. The prompt is never
+ * rendered: the agent metadata routes are public, and a prompt's content can
+ * run project code and depend on the request.
+ */
+function resolvePromptSuggestion(
+  agent: Agent,
+  agentId: string,
+  promptId: string,
+): RuntimeSuggestion | undefined {
+  const registered = promptRegistry.get(promptId);
+  if (!registered) return skipPromptSuggestion(agent, agentId, promptId, "prompt-not-found");
+  if (registered.mcp?.arguments?.some((argument) => argument.required === true)) {
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-requires-arguments");
+  }
+  const text = nonBlank(registered.suggestion);
+  if (text === undefined) {
+    return skipPromptSuggestion(agent, agentId, promptId, "prompt-no-suggestion");
+  }
+  // Resolved, so a later skip of this starter is new and logs again.
+  loggedPromptSuggestionSkips.get(agent)?.delete(promptId);
+
+  return {
+    id: promptId,
+    type: "prompt",
+    title: nonBlank(registered.mcp?.title) ?? nonBlank(registered.description) ?? promptId,
+    prompt: text,
+  };
+}
+
+/**
+ * The wire schema only requires non-empty strings, but the browser rejects a
+ * whitespace-only id, title or prompt, and with it the whole agent response.
+ */
+function hasBlankField(suggestion: RuntimeSuggestion): boolean {
+  return Object.values(suggestion).some((value) =>
+    typeof value === "string" && value.trim().length === 0
+  );
+}
+
+/**
+ * Parse an agent's configured suggestions one entry at a time, so one bad
+ * entry is left out instead of dropping every suggestion the agent has.
+ */
+function resolveRuntimeSuggestions(
+  agent: Agent,
+  agentId: string,
+  configured: unknown,
+): RuntimeSuggestions | undefined {
+  const normalized = normalizeConfiguredSuggestions(configured);
+  if (!isRecord(normalized) || !Array.isArray(normalized.suggestions)) return undefined;
+  const envelope = RuntimeSuggestionsSchema.safeParse({ ...normalized, suggestions: [] });
+  if (!envelope.success) return undefined;
+
+  const entries = normalized.suggestions;
+  const resolved = entries.map((entry) => {
+    const parsed = ConfiguredSuggestionSchema.safeParse(entry);
+    if (!parsed.success || hasBlankField(parsed.data)) return undefined;
+    const suggestion = parsed.data;
+    if (suggestion.type === "prompt" && "id" in suggestion && suggestion.id !== undefined) {
+      return resolvePromptSuggestion(agent, agentId, suggestion.id);
+    }
+    return suggestion;
+  });
+  const suggestions = resolved.filter((entry): entry is RuntimeSuggestion => entry !== undefined);
+  if (
+    suggestions.length === 0 && entries.length > 0 && envelope.data.welcomeMessage === undefined
+  ) {
+    return undefined;
+  }
+
+  return { ...envelope.data, suggestions };
+}
+
+/**
+ * Get browser-safe runtime metadata for an agent. Prompt-reference suggestions
+ * resolve against the prompt registry of the current project scope, so call it
+ * inside the request's project context after project discovery.
+ */
+export async function getRuntimeAgentPublicMetadata(
   id: string,
   agent: Agent,
-): RuntimeAgentPublicMetadata {
+): Promise<RuntimeAgentPublicMetadata> {
   const rawConfig = agent.config;
-  const suggestionsParseResult = rawConfig.suggestions === undefined
-    ? null
-    : RuntimeSuggestionsSchema.safeParse(
-      normalizeConfiguredSuggestions(rawConfig.suggestions),
-    );
-  const suggestions = suggestionsParseResult?.success ? suggestionsParseResult.data : undefined;
+  const suggestions = rawConfig.suggestions === undefined
+    ? undefined
+    : resolveRuntimeSuggestions(agent, id, rawConfig.suggestions);
   const avatarUrl = typeof rawConfig.avatarUrl === "string" && rawConfig.avatarUrl.trim().length > 0
     ? rawConfig.avatarUrl
     : typeof rawConfig.avatar_url === "string" && rawConfig.avatar_url.trim().length > 0
     ? rawConfig.avatar_url
     : undefined;
+
+  const deliveredAvatarUrl = await resolveAgentAvatarUrlForDelivery(avatarUrl);
 
   return {
     id,
@@ -813,35 +1105,36 @@ export function getRuntimeAgentPublicMetadata(
       ? rawConfig.name
       : id,
     description: typeof rawConfig.description === "string" ? rawConfig.description : null,
-    ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
+    ...(deliveredAvatarUrl ? { avatar_url: deliveredAvatarUrl } : {}),
     ...(suggestions === undefined ? {} : { suggestions }),
   };
 }
 
-/**
- * The JSON Schema document of a declared agent `outputSchema`, resolved like the schema identity
- * helper does. `undefined` when none is declared or it cannot be converted; running such an agent
- * fails on its own, so the list stays usable.
- */
-function resolveDeclaredOutputSchemaDocument(outputSchema: unknown): JsonSchema | undefined {
-  try {
-    return resolveJsonSchemaDocument(outputSchema);
-  } catch {
-    return undefined;
-  }
-}
-
-function getRuntimeAgentMetadata(id: string, agent: Agent): RuntimeAgent {
-  const rawConfig = agent.config as { version?: unknown };
-  const publicMetadata = getRuntimeAgentPublicMetadata(id, agent);
-  const outputSchema = resolveDeclaredOutputSchemaDocument(agent.config.outputSchema);
-
+async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<RuntimeAgent> {
+  const config = agent.config;
+  const rawConfig = config as { version?: unknown };
+  const publicMetadata = await getRuntimeAgentPublicMetadata(id, agent);
+  // Detach each declaration before either hash awaits. A failed input conversion
+  // must not remove the legacy output document from an otherwise usable listing.
+  const inputCapture = snapshotRunSchemaPair({});
+  const outputCapture = snapshotRunSchemaPair({ outputSchema: config.outputSchema });
+  const inputPair = await inputCapture;
+  const outputPair = await outputCapture;
+  const pair = inputPair.state === "captured" && outputPair.state === "captured"
+    ? { version: 1, state: "captured", input: inputPair.input, output: outputPair.output }
+    : undefined;
+  const outputSchema = outputPair.state === "captured" ? outputPair.output?.schema : undefined;
   return RuntimeAgentSchema.parse({
     ...publicMetadata,
-    model: agent.config.model ?? null,
+    ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
+    ...(config.listed === undefined ? {} : { listed: config.listed }),
+    model: config.model ?? null,
     version: typeof rawConfig.version === "string" ? rawConfig.version : null,
     skills: resolveAgentSkills(agent),
-    ...(outputSchema === undefined ? {} : { output_schema: outputSchema }),
+    ...(outputSchema !== undefined && typeof outputSchema === "object"
+      ? { output_schema: outputSchema }
+      : {}),
+    ...(pair === undefined ? {} : { schema_snapshot: pair }),
   });
 }
 
@@ -852,10 +1145,12 @@ export async function listRuntimeAgents(
 ): Promise<RuntimeAgentListResponse> {
   await deps.ensureProjectDiscovery(ctx);
 
-  const agents = deps.getAllAgentIds()
-    .map((id) => ({ id, agent: deps.getAgent(id) }))
-    .filter((entry): entry is { id: string; agent: Agent } => Boolean(entry.agent))
-    .map(({ id, agent }) => getRuntimeAgentMetadata(id, agent))
+  const agents = (await Promise.all(
+    deps.getAllAgentIds()
+      .map((id) => ({ id, agent: deps.getAgent(id) }))
+      .filter((entry): entry is { id: string; agent: Agent } => Boolean(entry.agent))
+      .map(({ id, agent }) => getRuntimeAgentMetadata(id, agent)),
+  ))
     .sort((left, right) => left.name.localeCompare(right.name));
 
   return RuntimeAgentListResponseSchema.parse({ agents });
@@ -990,15 +1285,17 @@ async function verifySignedRequestJwsSignature(
     if (
       jws.length > MAX_SIGNATURE_JWS_CODE_UNITS ||
       options.publicKeyPem.length > MAX_SIGNATURE_PUBLIC_KEY_CODE_UNITS ||
-      !Number.isSafeInteger(options.maxAgeSeconds) ||
+      !numberIsSafeInteger(options.maxAgeSeconds) ||
       options.maxAgeSeconds < 0
     ) {
       return false;
     }
 
-    const parts = jws.split(".");
+    const parts = splitCompactJws(jws);
     if (parts.length !== 3) return false;
-    const [encodedHeader, encodedPayload, encodedSignature] = parts;
+    const encodedHeader = parts[0];
+    const encodedPayload = parts[1];
+    const encodedSignature = parts[2];
     if (!encodedHeader || !encodedPayload || !encodedSignature) return false;
 
     // Proxy authenticity checks must remain available before extension-backed
@@ -1007,10 +1304,10 @@ async function verifySignedRequestJwsSignature(
     parseSignatureProtectedHeader(encodedHeader);
     const claims = parseClaims(encodedPayload);
 
-    const signingInput = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+    const signingInput = toArrayBuffer(encodePrivateText(`${encodedHeader}.${encodedPayload}`));
     const signature = base64urlDecodeToBytes(encodedSignature);
     const publicKey = await importEd25519PublicKey(options.publicKeyPem);
-    const verified = await crypto.subtle.verify("Ed25519", publicKey, signature, signingInput);
+    const verified = await hostVerify("Ed25519", publicKey, signature, signingInput);
     if (!verified) return false;
 
     if (claims.iss !== "veryfront-api") return false;
@@ -1038,14 +1335,14 @@ async function verifySignedRequestJwsSignature(
       return false;
     }
     if (
-      !Number.isSafeInteger(claims.iat) ||
-      !Number.isSafeInteger(claims.exp) ||
+      !numberIsSafeInteger(claims.iat) ||
+      !numberIsSafeInteger(claims.exp) ||
       claims.exp <= claims.iat
     ) {
       return false;
     }
 
-    const now = Math.floor(Date.now() / 1000);
+    const now = floor(dateNow() / 1000);
     if (claims.exp <= now) return false;
     if (claims.iat > now + SIGNATURE_SKEW_SECONDS) return false;
     if (now - claims.iat > options.maxAgeSeconds) return false;

@@ -7,10 +7,12 @@ import { createWarningCollector } from "#veryfront/provider/shared/index.ts";
 import {
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
   resolveVeryfrontCloudOpenAITransport,
+  resolveVeryfrontCloudOpenAITransportPlan,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import {
   buildModelCallContextRequest,
   snapshotModelCallProviderOptions,
+  snapshotModelCallRequestProviderOptions,
 } from "#veryfront/runtime/model-call-context-request.ts";
 import { registerVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { buildOpenAIChatRequest } from "../../extensions/ext-llm-openai/src/openai-chat-request-builder.ts";
@@ -917,6 +919,122 @@ describe("model call request projection", () => {
     assertEquals(project("acme")?.reasoning?.enabled, true);
   });
 
+  it("records dropped reasoning when the catalog omits the function-tool capability", () => {
+    __resetVeryfrontCloudCatalogForTests();
+    for (const modelId of ["gpt-5.4", "gpt-5.5", "gpt-6-sol"]) {
+      const model = { provider: "veryfront-cloud", modelProvider: "openai", modelId };
+      const capability = resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(`openai/${modelId}`);
+      const plan = modelId === "gpt-6-sol"
+        ? resolveVeryfrontCloudOpenAITransportPlan("openai", modelId)
+        : { transport: "chat-completions", pinned: true };
+      if (modelId === "gpt-6-sol") assertEquals(plan.pinned, false);
+      // Match provider facts: adaptive plans do not set a pinned transport.
+      registerVeryfrontCloudModelFacts(model as never, () =>
+        ({
+          provider: "openai",
+          surface: "openai",
+          native: true,
+          transportPlan: plan,
+          ...(plan.pinned ? { openAITransport: plan.transport } : {}),
+          ...(capability === undefined ? {} : { openAIChatReasoningWithFunctionTools: capability }),
+        }) as never);
+      for (const useTools of [false, true]) {
+        const options: ModelRuntimeCallOptions = {
+          prompt,
+          reasoning: { enabled: true, effort: "medium" },
+          ...(useTools ? { tools } : {}),
+        };
+        const projected = buildModelCallContextRequest(model, options);
+        const body = buildOpenAIChatRequest(
+          modelId,
+          "veryfront-cloud",
+          options,
+          false,
+          createWarningCollector(),
+          capability === undefined ? {} : { reasoningWithFunctionTools: capability },
+        );
+        assertEquals(body.reasoning_effort, useTools ? undefined : "medium");
+        assertEquals(
+          projected?.reasoning,
+          useTools ? { enabled: false } : { enabled: true, effort: "medium" },
+        );
+      }
+    }
+  });
+
+  it("records dropped reasoning for a compatible provider whose catalog row disallows it", () => {
+    __resetVeryfrontCloudCatalogForTests();
+    for (const capability of [false, true]) {
+      const model = { provider: "veryfront-cloud", modelProvider: "acme", modelId: "reasoner" };
+      registerVeryfrontCloudModelFacts(model as never, () =>
+        ({
+          provider: "acme",
+          surface: "openai",
+          native: false,
+          transportPlan: { transport: "chat-completions", pinned: true },
+          openAITransport: "chat-completions",
+          openAIChatReasoningWithFunctionTools: capability,
+        }) as never);
+      for (const useTools of [false, true]) {
+        const options: ModelRuntimeCallOptions = {
+          prompt,
+          reasoning: { enabled: true, effort: "medium" },
+          ...(useTools ? { tools } : {}),
+        };
+        const body = buildOpenAIChatRequest(
+          "reasoner",
+          "veryfront-cloud",
+          options,
+          false,
+          createWarningCollector(),
+          { reasoningWithFunctionTools: capability },
+        );
+        const sent = body.reasoning_effort !== undefined;
+        assertEquals(sent, capability || !useTools);
+        assertEquals(buildModelCallContextRequest(model, options)?.reasoning?.enabled, sent);
+      }
+    }
+  });
+
+  it("reads only the veryfront-cloud option bucket for a compatible Cloud model", () => {
+    __resetVeryfrontCloudCatalogForTests();
+    const model = { provider: "veryfront-cloud", modelProvider: "acme", modelId: "reasoner" };
+    registerVeryfrontCloudModelFacts(model as never, () =>
+      ({
+        provider: "acme",
+        surface: "openai",
+        native: false,
+        transportPlan: { transport: "chat-completions", pinned: true },
+        openAITransport: "chat-completions",
+        openAIChatReasoningWithFunctionTools: false,
+        openAIDefaultReasoning: false,
+      }) as never);
+    for (
+      const providerOptions of [
+        { "openai-compatible": { tools: nativeTools } },
+        { "veryfront-cloud": { tools: nativeTools } },
+      ]
+    ) {
+      const options: ModelRuntimeCallOptions = {
+        prompt,
+        reasoning: { enabled: true, effort: "medium" },
+        providerOptions,
+      };
+      const body = buildOpenAIChatRequest(
+        "reasoner",
+        "veryfront-cloud",
+        options,
+        false,
+        createWarningCollector(),
+        { reasoningWithFunctionTools: false, defaultReasoning: false },
+      );
+      assertEquals(
+        buildModelCallContextRequest(model, options)?.reasoning?.enabled,
+        body.reasoning_effort !== undefined,
+      );
+    }
+  });
+
   for (const modelId of ["gpt-5.4", "gpt-5.5"]) {
     it(`matches ${modelId} Cloud Chat reasoning with and without function tools`, () => {
       const catalogId = `openai/${modelId}`;
@@ -1645,6 +1763,16 @@ describe("model call request projection", () => {
         },
         expected: 64_000,
       },
+      ...[
+        "claude-sonnet-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5",
+        "claude-fable-5-1",
+        "claude-fable-5-2",
+      ].map((modelId) => ({ modelId, options: { prompt }, expected: 128_000 })),
       ...[{}, { enabled: false }, { enabled: true, budgetTokens: 1024 }].map((reasoning) => ({
         modelId: "claude-synthetic",
         options: {
@@ -1652,7 +1780,7 @@ describe("model call request projection", () => {
           reasoning,
           providerOptions: { anthropic: { thinking: { type: "enabled", budget_tokens: 2048 } } },
         },
-        expected: 4096,
+        expected: 32_000,
       })),
     ];
     for (const { modelId, options, expected } of cases) {
@@ -2327,6 +2455,68 @@ describe("model call request projection", () => {
       options,
     );
   });
+
+  describe("document input on the auto transport", () => {
+    const documentPrompt: ModelRuntimeCallOptions["prompt"] = [{
+      role: "user",
+      content: [
+        { type: "text", text: "Synthetic request" },
+        {
+          type: "file",
+          url: "data:application/pdf;base64,JVBERi0=",
+          mediaType: "application/pdf",
+          filename: "request.pdf",
+        },
+      ],
+    }];
+    const providerOptions = { openai: { max_output_tokens: 666, max_tokens: 777 } };
+
+    it("projects Responses controls when a direct OpenAI model routes a document there", () => {
+      const options: ModelRuntimeCallOptions = {
+        prompt: documentPrompt,
+        maxOutputTokens: 100,
+        seed: 7,
+        providerOptions,
+      };
+      const projected = buildModelCallContextRequest({
+        provider: "openai",
+        modelProvider: "openai",
+        modelId: "gpt-4.1",
+        openAITransport: "auto",
+      }, options);
+      const body = buildOpenAIResponsesRequest(
+        "gpt-4.1",
+        "openai",
+        options,
+        false,
+        createWarningCollector(),
+      );
+      assertEquals(projected?.maxOutputTokens, body.max_output_tokens);
+      assertEquals(projected?.seed, undefined);
+    });
+
+    it("projects Responses controls when a managed OpenAI model routes a document there", () => {
+      const projected = buildModelCallContextRequest({
+        provider: "veryfront-cloud",
+        modelProvider: "openai",
+        modelId: "gpt-4o",
+      }, { prompt: documentPrompt, seed: 7, stopSequences: ["STOP"] });
+      assertEquals(projected?.seed, undefined);
+      assertEquals(projected?.stopSequences, undefined);
+    });
+
+    for (const modelProvider of ["mistral", "openai-compatible"]) {
+      it(`keeps Chat Completions controls for ${modelProvider}, which never routes documents`, () => {
+        const projected = buildModelCallContextRequest({
+          provider: modelProvider,
+          modelProvider,
+          modelId: "compatible-model",
+          openAITransport: "auto",
+        }, { prompt: documentPrompt, maxOutputTokens: 100, providerOptions });
+        assertEquals(projected?.maxOutputTokens, 777);
+      });
+    }
+  });
 });
 
 for (const provider of ["anthropic", "google", "openai"] as const) {
@@ -2404,4 +2594,108 @@ it("omits parallel tool control where native adapters ignore it", () => {
       ?.parallelToolCalls,
     undefined,
   );
+});
+
+describe("exact request provider options", () => {
+  it("owns and freezes every provider bucket including unselected data", () => {
+    const source = { anthropic: { thinking: { type: "adaptive" } }, other: { nested: [1, null] } };
+    const snapshot = snapshotModelCallRequestProviderOptions(source);
+    source.other.nested[0] = 2;
+    assertEquals(snapshot.other, { nested: [1, null] });
+    assert(Object.isFrozen(snapshot));
+    assert(Object.isFrozen(snapshot.other));
+  });
+
+  it("preserves native structured-output property order", () => {
+    const snapshot = snapshotModelCallRequestProviderOptions({
+      openai: {
+        response_format: {
+          json_schema: {
+            schema: {
+              properties: { reasoning: { type: "string" }, answer: { type: "string" } },
+            },
+          },
+        },
+      },
+    });
+    const serialized = JSON.stringify(snapshot);
+    assert(serialized.indexOf('"reasoning"') < serialized.indexOf('"answer"'));
+  });
+
+  it("rejects malformed ignored buckets without evaluating getters", () => {
+    let reads = 0;
+    const getter = Object.defineProperty({}, "ignored", {
+      enumerable: true,
+      get() {
+        reads++;
+        return {};
+      },
+    });
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    for (
+      const value of [
+        getter,
+        { ignored: null },
+        { ignored: [] },
+        { ignored: 1 },
+        { ignored: { value: undefined } },
+        { ignored: { value: Infinity } },
+        { ignored: cycle },
+        { ignored: { value: new Date() } },
+      ]
+    ) {
+      assertThrows(() => snapshotModelCallRequestProviderOptions(value), TypeError);
+    }
+    assertEquals(reads, 0);
+  });
+});
+
+it("bounds the entire exact provider record by depth, nodes, and encoded bytes", () => {
+  let deep: unknown = {};
+  for (let index = 0; index < 64; index++) deep = { nested: deep };
+  for (
+    const source of [
+      { ignored: deep },
+      { ignored: { values: Array(65_536).fill(null) } },
+      { ignored: { value: "x".repeat(8 * 1024 * 1024) } },
+    ]
+  ) assertThrows(() => snapshotModelCallRequestProviderOptions(source), TypeError);
+  assertEquals(
+    snapshotModelCallRequestProviderOptions({ arbitrary: { values: [null, true, 2, "text", {}] } }),
+    { arbitrary: { values: [null, true, 2, "text", {}] } },
+  );
+});
+
+it("accepts 16KiB UTF-8 provider option keys and rejects larger keys", () => {
+  const key = "é".repeat(8192);
+  assertEquals(snapshotModelCallRequestProviderOptions({ [key]: { [key]: true } }), {
+    [key]: { [key]: true },
+  });
+  assertThrows(() => snapshotModelCallRequestProviderOptions({ [key + "x"]: {} }), TypeError);
+  assertThrows(
+    () => snapshotModelCallRequestProviderOptions({ ignored: { [key + "x"]: true } }),
+    TypeError,
+  );
+});
+
+describe("model call no-tool choice", () => {
+  const anthropicModel = { provider: "anthropic", modelId: "claude-synthetic" };
+
+  it("sends the choice that lets the model call no tool when the call is not captured", () => {
+    const options = snapshotModelCallProviderOptions(anthropicModel, {
+      prompt,
+      tools,
+      toolChoice: "none",
+    });
+    const body = buildAnthropicMessagesRequest(
+      "claude-synthetic",
+      "anthropic",
+      options,
+      false,
+      createWarningCollector(),
+    );
+    assertEquals(options.toolChoice, "none");
+    assertEquals(body.tool_choice, { type: "none" });
+  });
 });

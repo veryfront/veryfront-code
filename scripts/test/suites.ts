@@ -64,11 +64,16 @@ export function hasDenoPermissionFlag(args: readonly string[]): boolean {
 }
 
 /**
- * Live inference providers no test process may reach. Lanes that record
- * against live services on purpose (test:record, test:tool-search-live,
- * test:local-inference) do not run through the suite runner and stay exempt.
+ * Live inference providers and Veryfront APIs no test process may reach. Lanes
+ * that record against live services on purpose (test:record,
+ * test:tool-search-live, test:local-inference) do not run through the suite
+ * runner and stay exempt. Without a base URL the framework falls back to
+ * production's API, so a test with a fixture token (vf_test) would otherwise
+ * call it and leave failed API key audits there.
  */
 export const PROVIDER_EGRESS_HOSTS: readonly string[] = Object.freeze([
+  "api.veryfront.com",
+  "api.veryfront.org",
   "api.openai.com",
   "api.anthropic.com",
   "generativelanguage.googleapis.com",
@@ -86,6 +91,7 @@ export const PROVIDER_EGRESS_DENY_NET = `--deny-net=${
 /** Provider credentials and endpoint overrides ordinary test lanes must not inherit. */
 export const PROVIDER_ENV_KEYS: readonly string[] = Object.freeze([
   "VERYFRONT_API_TOKEN",
+  "VERYFRONT_API_KEY",
   "VERYFRONT_API_BASE_URL",
   "VERYFRONT_API_URL",
   "VERYFRONT_PUBLIC_API_BASE_URL",
@@ -132,6 +138,19 @@ const GIT_REPOSITORY_ENV_KEYS: readonly string[] = Object.freeze([
   "GIT_WORK_TREE",
 ]);
 
+// Test hygiene: tests run against loopback servers with no outside proxy. The
+// egress guard refuses requests that a matching NO_PROXY would send around its
+// proxy, so an inherited NO_PROXY=localhost fails its tests; dropping NO_PROXY
+// alone would then send loopback traffic to an inherited HTTP(S)_PROXY.
+// Tradeoff: the test process cannot download modules through a proxy, so in a
+// proxy-only shell cache dependencies first (`deno install`).
+const PROXY_ENV_KEYS: readonly string[] = Object.freeze([
+  "ALL_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+]);
+
 export function buildTestProcessEnv(
   parentEnv: Readonly<Record<string, string>>,
   overrides: Readonly<Record<string, string>> = {},
@@ -142,6 +161,7 @@ export function buildTestProcessEnv(
   const scrubbed = new Set<string>([
     ...PROVIDER_ENV_KEYS,
     ...GIT_REPOSITORY_ENV_KEYS,
+    ...PROXY_ENV_KEYS,
   ]);
   for (const key of Object.keys(env)) {
     const normalizedKey = key.toUpperCase();
@@ -166,24 +186,72 @@ export const UNIT_CWD_FILES: readonly string[] = Object.freeze([
   "src/testing/cwd.test.ts",
 ]);
 
+/** Two files that share one process on purpose, to prove the cross-file working-directory lock. */
+export const UNIT_CWD_EXCLUSION_FILES: readonly string[] = Object.freeze([
+  "src/testing/cwd-exclusion-a.test.ts",
+  "src/testing/cwd-exclusion-b.test.ts",
+]);
+
 /** Tests that require a quiet process because they own process-global lifecycle or measurement. */
 export const UNIT_SERIAL_FILES: readonly string[] = Object.freeze([
   "extensions/ext-bundler-esbuild/src/esbuild-bundler.test.ts",
   "src/agent/child-run/result-summary.test.ts",
+  // Native watcher delivery is measured against a fixed deadline. Keep file-writing peers out.
+  "src/platform/adapters/runtime/deno/filesystem-adapter.test.ts",
   "src/platform/compat/process/command.test.ts",
   "src/transforms/mdx/esm-module-loader/utils/source-spans.test.ts",
 ]);
 
+/**
+ * Files that need a process of their own.
+ *
+ * A file that can change the working directory must be listed here, even when
+ * it uses `withCwd`. That includes a file that only reaches a change through
+ * code it imports, such as a command that changes into the project it creates.
+ * `tests/integration/ci/process-isolated-cwd.test.ts` enforces this.
+ *
+ * The working directory belongs to the whole process, and `withCwd` only
+ * orders the files that also take its lock. Any other file can
+ * read the working directory while it points at a temporary folder. esbuild,
+ * for example, records `process.cwd()` when its module loads and spawns every
+ * later service in that folder. Once the folder is removed, every bundle in
+ * that file fails.
+ */
 const PROCESS_ISOLATED_TEST_FILES = new Set([
   ...UNIT_CWD_FILES,
   ...UNIT_SERIAL_FILES,
+  "cli/commands/demo/demo.test.ts",
+  "cli/commands/deploy/command.integration.test.ts",
   "cli/commands/dev/dev-output.integration.test.ts",
+  "cli/commands/init/handler.test.ts",
+  "cli/commands/init/init-command.test.ts",
+  "cli/commands/init/init.integration.test.ts",
+  "cli/commands/up/command.test.ts",
+  "cli/router.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
+  "tests/integration/cli/commands/init-remote-template.test.ts",
+  "tests/integration/cli/commands/unlinked-project.test.ts",
+  "tests/integration/cli/integration/error-context.test.ts",
+  "tests/integration/cli/integration/exit-after-output.test.ts",
+  "tests/integration/cli/integration/init-handler-json.test.ts",
+  "tests/integration/cli/integration/interruption.test.ts",
   "tests/integration/cli/merge-preview.integration.test.ts",
+  "tests/integration/cli/knowledge-source-origin.test.ts",
+  "tests/integration/cli/knowledge-local-allocation.test.ts",
   "tests/integration/cli/studio-config.integration.test.ts",
   "tests/integration/cli/mcp/standalone-auth-scaffold.test.ts",
+  "tests/integration/integrations/generation-precondition.test.ts",
+  // The worker pool charges process RSS growth to active requests, including allocations by peers.
+  "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
+  "tests/integration/security/isolated-streaming-api-route.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
+  "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
+
+/** Whether a test file runs alone in its own Deno process. */
+export function isProcessIsolatedTestFile(file: string): boolean {
+  return PROCESS_ISOLATED_TEST_FILES.has(file);
+}
 
 /** Keep tests with process-wide state in their own process, including in coverage shards. */
 export function partitionDenoSuiteFiles(

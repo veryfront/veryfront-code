@@ -288,3 +288,10 @@ export function ensureConfirmPromptAvailable(options: {
 export function exitProcess(code: number): void {
   exit(code);
 }
+
+export {
+  exitProcessAfterOutput,
+  type QueuedOutputStream,
+  queuedOutputStreams,
+  setQueuedOutputStreamsForTesting,
+} from "./exit-after-output.ts";

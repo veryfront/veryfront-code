@@ -1,3 +1,5 @@
+import { encodePrivateText } from "#veryfront/security/private-text.ts";
+import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import type {
   ModelRuntimeCallOptions,
   RuntimeMetadata,
@@ -5,19 +7,27 @@ import type {
 } from "#veryfront/provider/types.ts";
 import {
   closeSchemaForOutputConfig,
+  promptHasDocumentInput,
+  routesOpenAIDocumentInputToResponses,
   unwrapToolInputSchema,
 } from "#veryfront/provider/shared/index.ts";
-import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader/json-snapshot.ts";
+import {
+  type JsonSnapshotValue,
+  snapshotJsonValue,
+  snapshotProviderJsonValue,
+} from "#veryfront/provider/runtime-loader/json-snapshot.ts";
 import {
   isOpenAIReasoningModel,
   rejectsOpenAISamplingParams,
   resolveOpenAIReasoningConfig,
 } from "#veryfront/provider/shared/openai-reasoning.ts";
 import {
+  currentVeryfrontCloudCatalogScopeKey,
+  readServedVeryfrontCloudCatalogModel,
   readVeryfrontCloudModelFacts,
   resolveVeryfrontCloudOpenAICallTransport,
   resolveVeryfrontCloudOpenAIChatFunctionToolReasoning,
-  resolveVeryfrontCloudOpenAITransport,
+  resolveVeryfrontCloudOpenAIDefaultReasoning,
   resolveVeryfrontCloudProviderRouting,
 } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import {
@@ -36,19 +46,25 @@ import {
 import type {
   ModelCallMessage,
   ModelCallRequest,
+  ModelCallRequestProviderOptions,
   ModelCallResponseFormat,
   ModelCallTool,
+  ModelCallToolChoice,
 } from "./model-call-context.ts";
 
 type ModelCallRuntimeMetadata = Pick<
   RuntimeMetadata,
-  "modelId" | "provider" | "modelProvider" | "openAITransport"
+  "modelId" | "provider" | "modelProvider" | "openAITransport" | "openAIResponsesDocumentInput"
 >;
 type ModelCallRequestSource =
   & Pick<ModelRuntimeCallOptions, keyof ModelCallRequest | "tools" | "responseFormat">
   & {
     providerOptions?: unknown;
+    /** Read only to see whether a document moves an `auto` request to Responses. */
+    prompt?: unknown;
   };
+
+type ModelCallOpenAITransport = "chat-completions" | "responses" | undefined;
 
 type SnapshotContainer = Record<PropertyKey, unknown> | readonly unknown[];
 
@@ -276,6 +292,28 @@ function readOwnEnumerableDataDescriptor(
     : undefined;
 }
 
+/**
+ * The neutral tool choice exact capture records: `"none"`, or the
+ * `{ type: "tool", toolName }` choice that names one tool as an owned copy.
+ * Undefined for any other tool choice.
+ */
+export function readModelCallToolChoice(value: unknown): ModelCallToolChoice | undefined {
+  if (value === "none") return "none";
+  if (value === null || typeof value !== "object" || ArrayIsArray(value)) return undefined;
+  let keys: PropertyKey[];
+  try {
+    keys = reflectOwnKeys(value as SnapshotContainer);
+  } catch {
+    return undefined;
+  }
+  if (keys.length !== 2) return undefined;
+  const type = readOwnEnumerableDataDescriptor(value, "type")?.value;
+  const toolName = readOwnEnumerableDataDescriptor(value, "toolName")?.value;
+  return type === "tool" && typeof toolName === "string" && toolName.length > 0
+    ? { type: "tool", toolName }
+    : undefined;
+}
+
 function readOwnDataDescriptor(
   value: unknown,
   key: PropertyKey,
@@ -443,10 +481,19 @@ function requestUsesOpenAIHostedTool(options: ModelCallRequestSource): boolean {
     );
 }
 
+/** Whether a request moves to Responses on an unpinned `auto` transport. */
+function requestRequiresOpenAIResponses(
+  options: ModelCallRequestSource,
+  documentsOnResponses: boolean,
+): boolean {
+  return requestUsesOpenAIHostedTool(options) ||
+    (documentsOnResponses && promptHasDocumentInput(options.prompt));
+}
+
 function managedOpenAITransport(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
-): "chat-completions" | "responses" | undefined {
+): ModelCallOpenAITransport {
   if (model.provider !== "veryfront-cloud" || !model.modelId) return undefined;
   const provider = resolveModelCallProvider(model);
   if (provider === undefined) return undefined;
@@ -454,26 +501,35 @@ function managedOpenAITransport(
   // against the call is the one the request is built with. A provider that is
   // not native to the OpenAI surface never reaches the Responses transport,
   // whatever its model IDs look like.
-  const usesHostedTool = requestUsesOpenAIHostedTool(options);
+  // The unpinned plan builds the adaptive runtime as "veryfront-cloud".
+  const requiresResponses = requestRequiresOpenAIResponses(
+    options,
+    routesOpenAIDocumentInputToResponses("veryfront-cloud"),
+  );
   const built = readVeryfrontCloudModelFacts(model);
   if (built) {
     if (built.transportPlan.pinned) return built.transportPlan.transport;
-    return usesHostedTool ? "responses" : "chat-completions";
+    return requiresResponses ? "responses" : "chat-completions";
   }
-  return resolveVeryfrontCloudOpenAICallTransport(provider, model.modelId, usesHostedTool);
+  return resolveVeryfrontCloudOpenAICallTransport(provider, model.modelId, requiresResponses);
 }
 
 function directOpenAITransport(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
-): "chat-completions" | "responses" | undefined {
+): ModelCallOpenAITransport {
   if (typeof model.modelId !== "string") return undefined;
   if (model.openAITransport === "chat-completions" || model.openAITransport === "responses") {
     return model.openAITransport;
   }
   if (model.openAITransport !== "auto" || !usesOpenAIBuilder(model)) return undefined;
-  return isOpenAIReasoningModel(model.modelId, openAIProviderName(model)) ||
-      requestUsesOpenAIHostedTool(options)
+  const providerName = openAIProviderName(model);
+  // The runtime records its base URL decision; a model without it uses the default URL.
+  const documentsOnResponses = typeof model.openAIResponsesDocumentInput === "boolean"
+    ? model.openAIResponsesDocumentInput
+    : routesOpenAIDocumentInputToResponses(providerName);
+  return isOpenAIReasoningModel(model.modelId, providerName) ||
+      requestRequiresOpenAIResponses(options, documentsOnResponses)
     ? "responses"
     : "chat-completions";
 }
@@ -481,7 +537,7 @@ function directOpenAITransport(
 function resolveOpenAIContextTransport(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
-): "chat-completions" | "responses" | undefined {
+): ModelCallOpenAITransport {
   return managedOpenAITransport(model, options) ?? directOpenAITransport(model, options);
 }
 
@@ -491,6 +547,8 @@ function openAIProviderName(model: ModelCallRuntimeMetadata): string {
 }
 
 function openAIProviderBucketNames(model: ModelCallRuntimeMetadata): readonly string[] {
+  // Every Cloud construction path builds as "veryfront-cloud", so a Cloud model
+  // reads the "openai" and "veryfront-cloud" buckets, matching the Chat builder.
   const providerName = openAIProviderName(model);
   return providerName === "openai" ? ["openai-compatible", "openai"] : ["openai", providerName];
 }
@@ -588,7 +646,7 @@ function resolveOpenAIMaxOutputTokens(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
   responsesProviderOptions: Record<string, unknown>,
-  transport: "chat-completions" | "responses" | undefined,
+  transport: ModelCallOpenAITransport,
 ): number | undefined {
   const responsesMaxOutputTokens = ownNumberControl(responsesProviderOptions, "max_output_tokens");
   if (transport === "responses") {
@@ -646,7 +704,7 @@ function readNativeOpenAIResponseFormat(value: unknown): ModelCallResponseFormat
 function resolveOpenAIResponseFormat(
   options: ModelCallRequestSource,
   providerOptions: Record<string, unknown>,
-  transport: "chat-completions" | "responses" | undefined,
+  transport: ModelCallOpenAITransport,
 ): ModelCallResponseFormat | undefined {
   if (transport === "chat-completions" && ObjectHasOwn(providerOptions, "response_format")) {
     return readNativeOpenAIResponseFormat(providerOptions.response_format);
@@ -704,6 +762,29 @@ function isArrayIndexKey(key: string, length: number): boolean {
   return numberIsInteger(index) && index >= 0 && index < length && NativeString(index) === key;
 }
 
+function specialProviderOptionSnapshot(
+  providerName: string,
+  value: unknown,
+): { present: boolean; value: unknown } {
+  if (isBoxedBigInt(value)) {
+    throw new TypeError(`Provider options for "${providerName}" must contain JSON-safe values`);
+  }
+  const boxedBoolean = readBoxedBoolean(value);
+  if (boxedBoolean !== undefined) return { present: true, value: boxedBoolean };
+  const boxedNumber = readBoxedNumber(value);
+  if (boxedNumber !== undefined) {
+    if (numberIsFinite(boxedNumber)) return { present: true, value: boxedNumber };
+    throw new TypeError(`Provider options for "${providerName}" must contain JSON-safe values`);
+  }
+  const boxedString = readBoxedString(value);
+  if (boxedString !== undefined) return { present: true, value: boxedString };
+  const dateJson = readDateJsonValue(value);
+  if (dateJson.present) return dateJson;
+  const urlHref = readUrlHref(value);
+  if (urlHref !== undefined) return { present: true, value: urlHref };
+  return { present: false, value: undefined };
+}
+
 function snapshotProviderOptionValue(
   providerName: string,
   value: unknown,
@@ -727,22 +808,8 @@ function snapshotProviderOptionValue(
   if (typeof value !== "object") {
     throw new TypeError(`Provider options for "${providerName}" must contain JSON-safe values`);
   }
-  if (isBoxedBigInt(value)) {
-    throw new TypeError(`Provider options for "${providerName}" must contain JSON-safe values`);
-  }
-  const boxedBoolean = readBoxedBoolean(value);
-  if (boxedBoolean !== undefined) return boxedBoolean;
-  const boxedNumber = readBoxedNumber(value);
-  if (boxedNumber !== undefined) {
-    if (numberIsFinite(boxedNumber)) return boxedNumber;
-    throw new TypeError(`Provider options for "${providerName}" must contain JSON-safe values`);
-  }
-  const boxedString = readBoxedString(value);
-  if (boxedString !== undefined) return boxedString;
-  const dateJson = readDateJsonValue(value);
-  if (dateJson.present) return dateJson.value;
-  const urlHref = readUrlHref(value);
-  if (urlHref !== undefined) return urlHref;
+  const special = specialProviderOptionSnapshot(providerName, value);
+  if (special.present) return special.value;
   const container = value as SnapshotContainer;
   if (depth >= MaxProviderOptionSnapshotDepth) {
     throw new TypeError(`Provider options for "${providerName}" exceeded the snapshot depth limit`);
@@ -998,48 +1065,71 @@ function readModelCallInputString(container: SnapshotContainer, key: string): st
   return typeof descriptor?.value === "string" ? descriptor.value : undefined;
 }
 
+type ModelCallInputChildPath = { path: ModelCallInputPath; semanticRoot: boolean };
+
+function promptMessageChildPath(
+  container: SnapshotContainer,
+  key: PropertyKey,
+): ModelCallInputChildPath {
+  const path = "promptMessage";
+  const role = readModelCallInputString(container, "role");
+  if (key === "content" && (role === "user" || role === "assistant" || role === "tool")) {
+    return { path: "messageContentArray", semanticRoot: false };
+  }
+  if (key === "providerToolCalls") return { path: "providerToolCallsArray", semanticRoot: false };
+  if (role === "system" && key === "providerOptions") return { path, semanticRoot: true };
+  if (key === "providerMetadata") return { path, semanticRoot: true };
+  return { path: "opaque", semanticRoot: false };
+}
+
+function messageContentChildPath(
+  container: SnapshotContainer,
+  key: PropertyKey,
+): ModelCallInputChildPath {
+  const path = "messageContentPart";
+  const type = readModelCallInputString(container, "type");
+  if (type === "tool-call" && key === "input") return { path, semanticRoot: true };
+  if (type === "tool-result" && key === "result") return { path, semanticRoot: true };
+  if (type === "tool-result" && key === "output") {
+    return { path: "toolOutput", semanticRoot: false };
+  }
+  return { path: "opaque", semanticRoot: false };
+}
+
+function toolDefinitionChildPath(
+  container: SnapshotContainer,
+  key: PropertyKey,
+): ModelCallInputChildPath {
+  const path = "toolDefinition";
+  const type = readModelCallInputString(container, "type");
+  if (type === "function" && key === "inputSchema") return { path, semanticRoot: true };
+  if (type === "provider" && key === "args") return { path, semanticRoot: true };
+  return { path: "opaque", semanticRoot: false };
+}
+
 function childModelCallInputPath(
   path: ModelCallInputPath,
   container: SnapshotContainer,
   key: PropertyKey,
-): { path: ModelCallInputPath; semanticRoot: boolean } {
+): ModelCallInputChildPath {
   if (path === "semantic" || path === "opaque") return { path, semanticRoot: false };
-  if (path === "promptArray" && typeof key === "string" && key !== "length") {
-    return { path: "promptMessage", semanticRoot: false };
-  }
-  if (path === "messageContentArray" && typeof key === "string" && key !== "length") {
-    return { path: "messageContentPart", semanticRoot: false };
-  }
-  if (path === "providerToolCallsArray" && typeof key === "string" && key !== "length") {
-    return { path: "providerToolCall", semanticRoot: false };
-  }
-  if (path === "toolsArray" && typeof key === "string" && key !== "length") {
-    return { path: "toolDefinition", semanticRoot: false };
-  }
-  if (path === "promptMessage") {
-    const role = readModelCallInputString(container, "role");
-    if (key === "content" && (role === "user" || role === "assistant" || role === "tool")) {
-      return { path: "messageContentArray", semanticRoot: false };
-    }
-    if (key === "providerToolCalls") return { path: "providerToolCallsArray", semanticRoot: false };
-    if (role === "system" && key === "providerOptions") return { path, semanticRoot: true };
-  }
-  if (path === "messageContentPart") {
-    const type = readModelCallInputString(container, "type");
-    if (type === "tool-call" && key === "input") return { path, semanticRoot: true };
-    if (type === "tool-result" && key === "result") return { path, semanticRoot: true };
-    if (type === "tool-result" && key === "output") {
-      return { path: "toolOutput", semanticRoot: false };
+  if (typeof key === "string" && key !== "length") {
+    switch (path) {
+      case "promptArray":
+        return { path: "promptMessage", semanticRoot: false };
+      case "messageContentArray":
+        return { path: "messageContentPart", semanticRoot: false };
+      case "providerToolCallsArray":
+        return { path: "providerToolCall", semanticRoot: false };
+      case "toolsArray":
+        return { path: "toolDefinition", semanticRoot: false };
     }
   }
+  if (path === "promptMessage") return promptMessageChildPath(container, key);
+  if (path === "messageContentPart") return messageContentChildPath(container, key);
   if (path === "toolOutput" && key === "value") return { path, semanticRoot: true };
   if (path === "providerToolCall" && key === "input") return { path, semanticRoot: true };
-  if (path === "promptMessage" && key === "providerMetadata") return { path, semanticRoot: true };
-  if (path === "toolDefinition") {
-    const type = readModelCallInputString(container, "type");
-    if (type === "function" && key === "inputSchema") return { path, semanticRoot: true };
-    if (type === "provider" && key === "args") return { path, semanticRoot: true };
-  }
+  if (path === "toolDefinition") return toolDefinitionChildPath(container, key);
   return { path: "opaque", semanticRoot: false };
 }
 
@@ -1206,6 +1296,17 @@ function snapshotModelCallMutableArray(
   return snapshot as ModelCallMessage[] | ModelCallTool[];
 }
 
+/** Preserve bounded JSON-object assistant replay metadata for exact private capture. */
+export function snapshotModelCallAssistantProviderMetadata(
+  value: unknown,
+): Record<string, unknown> {
+  const snapshot = snapshotProviderJsonValue(value);
+  if (snapshot === null || typeof snapshot !== "object" || ArrayIsArray(snapshot)) {
+    throw new TypeError("Assistant provider metadata must be a JSON object");
+  }
+  return snapshot as Record<string, unknown>;
+}
+
 export function snapshotModelCallContextMessages(
   value: ModelCallMessage[],
 ): ModelCallMessage[] {
@@ -1238,13 +1339,51 @@ function snapshotNeutralReasoning(reasoning: RuntimeReasoningOption): RuntimeRea
   return output;
 }
 
+const MODEL_CALL_PROVIDER_OPTIONS_MAX_KEY_BYTES = 16 * 1024;
+
+function assertProviderOptionKeyLengths(value: JsonSnapshotValue): void {
+  if (value === null || typeof value !== "object") return;
+  if (ArrayIsArray(value)) {
+    forEachPrivateArray(value, assertProviderOptionKeyLengths);
+    return;
+  }
+  const record = value as Readonly<Record<string, JsonSnapshotValue>>;
+  forEachPrivateArray(objectKeys(record), (key) => {
+    if (privateByteLength(encodePrivateText(key)) > MODEL_CALL_PROVIDER_OPTIONS_MAX_KEY_BYTES) {
+      throw new TypeError("Model call provider option keys must not exceed 16384 UTF-8 bytes");
+    }
+    assertProviderOptionKeyLengths(record[key]!);
+  });
+}
+
+/** Snapshot the complete data-only JSON record before exact capture can await persistence. */
+export function snapshotModelCallRequestProviderOptions(
+  value: unknown,
+): ModelCallRequestProviderOptions {
+  // Exact audit data must never use the edge structured-clone accessor fallback.
+  const snapshot = snapshotJsonValue(value, { sortObjectKeys: false });
+  assertProviderOptionKeyLengths(snapshot);
+  if (snapshot === null || typeof snapshot !== "object" || ArrayIsArray(snapshot)) {
+    throw new TypeError("Model call provider options must be a JSON object");
+  }
+  forEachPrivateArray(objectKeys(snapshot as Record<string, unknown>), (name) => {
+    const bucket = (snapshot as Record<string, unknown>)[name];
+    if (bucket === null || typeof bucket !== "object" || ArrayIsArray(bucket)) {
+      throw new TypeError("Model call provider option buckets must be JSON objects");
+    }
+  });
+  return snapshot as ModelCallRequestProviderOptions;
+}
+
 export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCallOptions>(
   model: ModelCallRuntimeMetadata,
   options: TOptions,
+  exactCapture = false,
 ): TOptions {
   const responseFormat = snapshotResponseFormat(options.responseFormat);
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
+  const recordedToolChoice = readModelCallToolChoice(options.toolChoice);
   const neutralOptions = {
     ...options,
     prompt: snapshotModelCallInput("prompt", options.prompt),
@@ -1258,7 +1397,15 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
     ...(options.reasoning === undefined
       ? {}
       : { reasoning: snapshotNeutralReasoning(options.reasoning) }),
+    // The recorded and the dispatched choice must be the same owned copy.
+    ...(recordedToolChoice === undefined ? {} : { toolChoice: recordedToolChoice }),
   };
+  if (exactCapture && options.providerOptions !== undefined) {
+    return {
+      ...neutralOptions,
+      providerOptions: snapshotModelCallRequestProviderOptions(options.providerOptions),
+    } as TOptions;
+  }
   if (!usesOpenAIBuilder(model) && protocol !== "google" && protocol !== "anthropic") {
     return neutralOptions;
   }
@@ -1314,9 +1461,59 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
 export function buildModelCallContextRequest(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
+  exactCapture = false,
 ): ModelCallRequest | undefined {
   const reasoning = resolvePersistedReasoning(model, options);
-  return buildModelCallRequest(resolvePersistedControls(model, options), reasoning);
+  const request = buildModelCallRequest(resolvePersistedControls(model, options), reasoning);
+  if (!exactCapture) return request;
+  // Exact capture refuses any other tool choice before it records the request.
+  const toolChoice = readModelCallToolChoice(options.toolChoice);
+  if (options.providerOptions === undefined && toolChoice === undefined) return request;
+  return {
+    ...request,
+    ...(toolChoice === undefined ? {} : { toolChoice }),
+    ...(options.providerOptions === undefined
+      ? {}
+      : { providerOptions: options.providerOptions as ModelCallRequestProviderOptions }),
+  };
+}
+
+function resolveOpenAIParallelToolCalls(
+  providerOptions: Record<string, unknown>,
+  options: ModelCallRequestSource,
+): boolean | undefined {
+  if (ObjectHasOwn(providerOptions, "parallel_tool_calls")) {
+    return typeof providerOptions.parallel_tool_calls === "boolean"
+      ? providerOptions.parallel_tool_calls
+      : undefined;
+  }
+  return options.parallelToolCalls;
+}
+
+function resolveOpenAISeed(
+  providerOptions: Record<string, unknown>,
+  options: ModelCallRequestSource,
+  transport: ModelCallOpenAITransport,
+): number | undefined {
+  if (ObjectHasOwn(providerOptions, "seed")) return numberControl(providerOptions.seed);
+  if (transport === "responses") return undefined;
+  return options.seed;
+}
+
+function resolveOpenAIStops(
+  providerOptions: Record<string, unknown>,
+  options: ModelCallRequestSource,
+  transport: ModelCallOpenAITransport,
+): ModelCallRequestSource["stopSequences"] {
+  if (ObjectHasOwn(providerOptions, "stop")) {
+    if (transport !== "responses" && typeof providerOptions.stop === "string") {
+      return [providerOptions.stop];
+    }
+    return stopControl(providerOptions.stop);
+  }
+  if (transport === "responses") return undefined;
+  if (options.stopSequences?.length) return options.stopSequences;
+  return undefined;
 }
 
 function resolvePersistedControls(
@@ -1339,26 +1536,10 @@ function resolvePersistedControls(
     ...options,
     maxOutputTokens: resolveOpenAIMaxOutputTokens(model, options, providerOptions, transport),
     responseFormat: resolveOpenAIResponseFormat(options, providerOptions, transport),
-    parallelToolCalls: ObjectHasOwn(providerOptions, "parallel_tool_calls")
-      ? typeof providerOptions.parallel_tool_calls === "boolean"
-        ? providerOptions.parallel_tool_calls
-        : undefined
-      : options.parallelToolCalls,
+    parallelToolCalls: resolveOpenAIParallelToolCalls(providerOptions, options),
     topK: numberControl(providerOptions.top_k),
-    seed: ObjectHasOwn(providerOptions, "seed")
-      ? numberControl(providerOptions.seed)
-      : transport === "responses"
-      ? undefined
-      : options.seed,
-    stopSequences: ObjectHasOwn(providerOptions, "stop")
-      ? transport !== "responses" && typeof providerOptions.stop === "string"
-        ? [providerOptions.stop]
-        : stopControl(providerOptions.stop)
-      : transport === "responses"
-      ? undefined
-      : options.stopSequences?.length
-      ? options.stopSequences
-      : undefined,
+    seed: resolveOpenAISeed(providerOptions, options, transport),
+    stopSequences: resolveOpenAIStops(providerOptions, options, transport),
   };
   forEachPrivateArray(
     [
@@ -1371,24 +1552,31 @@ function resolvePersistedControls(
       const field = fieldPair[0];
       const nativeField = fieldPair[1];
       // Native options merge after neutral filtering in both OpenAI builders.
-      const value = ObjectHasOwn(providerOptions, nativeField)
-        ? providerOptions[nativeField]
-        : dropSampling ||
-            (transport === "responses" &&
-              (field === "presencePenalty" || field === "frequencyPenalty"))
-        ? undefined
-        : options[field];
+      let value: unknown;
+      if (ObjectHasOwn(providerOptions, nativeField)) value = providerOptions[nativeField];
+      else if (
+        dropSampling || (transport === "responses" &&
+          (field === "presencePenalty" || field === "frequencyPenalty"))
+      ) value = undefined;
+      else value = options[field];
       effective[field] = typeof value === "number" ? value : undefined;
     },
   );
   return effective;
 }
 
+const CLAUDE_5_MODEL_ID = /claude-(?:opus|sonnet|haiku|fable|mythos)-5(?:-|$)/i;
+
 function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   maxOutputTokens: number;
   isKnownModel: boolean;
 } {
-  if (!modelId) return { maxOutputTokens: 4096, isKnownModel: false };
+  if (!modelId) return { maxOutputTokens: 32_000, isKnownModel: false };
+  // Every Claude 5 model (Opus, Sonnet, Haiku, Fable, Mythos) documents 128K max output:
+  // https://platform.claude.com/docs/en/about-claude/models/overview
+  if (regexpTest(CLAUDE_5_MODEL_ID, modelId)) {
+    return { maxOutputTokens: 128_000, isKnownModel: true };
+  }
   if (
     stringIncludes(modelId, "claude-opus-4-8") ||
     stringIncludes(modelId, "claude-opus-4-7") ||
@@ -1418,7 +1606,9 @@ function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   if (stringIncludes(modelId, "claude-3-haiku")) {
     return { maxOutputTokens: 4096, isKnownModel: true };
   }
-  return { maxOutputTokens: 4096, isKnownModel: false };
+  // Unlisted id: 32K fits every current Claude model's documented ceiling (Opus 4/4.1
+  // are the lowest at 32K), where 4K would cut long replies. It is not a cap.
+  return { maxOutputTokens: 32_000, isKnownModel: false };
 }
 
 function resolveAnthropicNeutralThinkingBudget(
@@ -1562,19 +1752,17 @@ function resolveAnthropicControls(
       const field = entry[0];
       const nativeField = entry[1];
       const native = readProviderControl(model, options, nativeField);
-      effective[field] = native
-        ? numberControl(native.value)
-        : !thinkingEnabled && (field === "temperature" || field === "topP")
-        ? options[field]
-        : undefined;
+      if (native) effective[field] = numberControl(native.value);
+      else if (!thinkingEnabled && (field === "temperature" || field === "topP")) {
+        effective[field] = options[field];
+      } else effective[field] = undefined;
     },
   );
   const stops = readProviderControl(model, options, "stop_sequences");
-  effective.stopSequences = stops
-    ? stopControl(stops.value)
-    : options.stopSequences?.length
-    ? slicePrivateArray(options.stopSequences, 0, 4)
-    : undefined;
+  if (stops) effective.stopSequences = stopControl(stops.value);
+  else if (options.stopSequences?.length) {
+    effective.stopSequences = slicePrivateArray(options.stopSequences, 0, 4);
+  } else effective.stopSequences = undefined;
   // Native Anthropic options merge after the neutral request body, so a raw
   // max_tokens override is the effective output limit recorded for replay.
   effective.maxOutputTokens = resolveAnthropicMaxOutputTokens(model, options);
@@ -1680,6 +1868,20 @@ function resolveGoogleControls(
   return effective;
 }
 
+function responseFormatStrictFields(
+  responseFormat: Extract<
+    NonNullable<ModelCallRequestSource["responseFormat"]>,
+    { type: "json_schema" }
+  >,
+  options: { responsesJsonSchemaStrictDefault?: boolean },
+): { strict?: boolean } {
+  if (responseFormat.strict === undefined) {
+    if (options.responsesJsonSchemaStrictDefault) return { strict: false };
+    return {};
+  }
+  return { strict: responseFormat.strict };
+}
+
 function snapshotResponseFormat(
   responseFormat: ModelCallRequestSource["responseFormat"],
   options: { responsesJsonSchemaStrictDefault?: boolean } = {},
@@ -1702,9 +1904,7 @@ function snapshotResponseFormat(
     ...(responseFormat.description === undefined
       ? {}
       : { description: responseFormat.description }),
-    ...(responseFormat.strict === undefined
-      ? options.responsesJsonSchemaStrictDefault ? { strict: false } : {}
-      : { strict: responseFormat.strict }),
+    ...responseFormatStrictFields(responseFormat, options),
   };
 }
 
@@ -1719,17 +1919,23 @@ function snapshotOpenAICaptureResponseFormat(
   return snapshot;
 }
 
-function buildModelCallRequest(
-  options: ModelCallRequestSource,
+function projectModelCallReasoning(
   reasoning: RuntimeReasoningOption | undefined,
-): ModelCallRequest | undefined {
-  const projectedReasoning = reasoning
+) {
+  return reasoning
     ? {
       ...(reasoning.enabled !== undefined ? { enabled: reasoning.enabled } : {}),
       ...(reasoning.effort !== undefined ? { effort: reasoning.effort } : {}),
       ...(reasoning.budgetTokens !== undefined ? { budgetTokens: reasoning.budgetTokens } : {}),
     }
     : undefined;
+}
+
+function buildModelCallRequest(
+  options: ModelCallRequestSource,
+  reasoning: RuntimeReasoningOption | undefined,
+): ModelCallRequest | undefined {
+  const projectedReasoning = projectModelCallReasoning(reasoning);
   const request: ModelCallRequest = {
     ...(options.maxOutputTokens !== undefined ? { maxOutputTokens: options.maxOutputTokens } : {}),
     ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
@@ -1756,7 +1962,23 @@ function buildModelCallRequest(
   return objectKeys(request).length > 0 ? request : undefined;
 }
 
-/** Resolve the canonical provider recorded by the existing durable contract. */
+/**
+ * Served surface of a Veryfront Cloud model. A model built here carries its
+ * facts; a managed hosted proxy registers none, so its run scope's received
+ * catalog names the surface instead.
+ */
+function resolveServedSurface(model: ModelCallRuntimeMetadata): string | undefined {
+  const facts = readVeryfrontCloudModelFacts(model);
+  if (facts) return facts.surface;
+  if (model.provider !== "veryfront-cloud" || typeof model.modelId !== "string") {
+    return undefined;
+  }
+  const scopeKey = currentVeryfrontCloudCatalogScopeKey();
+  return scopeKey
+    ? readServedVeryfrontCloudCatalogModel(scopeKey, model.modelId)?.surface
+    : undefined;
+}
+
 /**
  * The wire protocol a model's request is built for. A Veryfront Cloud model
  * speaks the surface it settled on, so a newly served provider on the Anthropic
@@ -1764,16 +1986,64 @@ function buildModelCallRequest(
  * `google/*`. Other models are identified by their provider name.
  */
 function resolveModelCallProtocol(model: ModelCallRuntimeMetadata): string | undefined {
-  const surface = readVeryfrontCloudModelFacts(model)?.surface;
+  const surface = resolveServedSurface(model);
   if (surface === "anthropic" || surface === "google") return surface;
   return resolveModelCallProvider(model);
 }
 
+/**
+ * Thinking tokens an Anthropic budget adds on top of `maxOutputTokens`, or
+ * `undefined` when the effective budget is invalid. Adaptive thinking stays
+ * within `maxOutputTokens` and adds nothing.
+ */
+export function resolveAdditiveReasoningOutputTokens(
+  model: ModelCallRuntimeMetadata,
+  options: Pick<ModelCallRequestSource, "reasoning"> & { providerOptions?: unknown },
+): number | undefined {
+  // The served surface decides the builder, so a custom provider on the
+  // Anthropic surface adds its thinking budget like `anthropic/*`.
+  if (resolveModelCallProtocol(model) !== "anthropic") return 0;
+  // Use the builder's own resolution, including the dispatched provider bucket.
+  if (options.reasoning?.enabled === true) {
+    return resolveAnthropicNeutralThinkingBudget(options.reasoning);
+  }
+  const source = options as ModelCallRequestSource;
+  const thinking = readProviderControl(model, source, "thinking")?.value;
+  if (
+    thinking && typeof thinking === "object" && !ArrayIsArray(thinking) &&
+    readOwnEnumerableDataDescriptor(thinking, "type")?.value === "enabled"
+  ) {
+    return resolveAnthropicProviderThinkingBudget(model, source);
+  }
+  return 0;
+}
+
+/** Resolve the canonical provider recorded by the existing durable contract. */
 export function resolveModelCallProvider(model: ModelCallRuntimeMetadata): string | undefined {
   if (typeof model.modelProvider === "string" && model.modelProvider !== "") {
     return model.modelProvider;
   }
   return model.provider === "veryfront-cloud" ? undefined : model.provider;
+}
+
+function resolveOpenAIPersistedReasoning(
+  model: ModelCallRuntimeMetadata,
+  options: ModelCallRequestSource,
+): RuntimeReasoningOption | undefined {
+  const neutral = resolveOpenAINeutralReasoning(model, options);
+  const transport = resolveOpenAIContextTransport(model, options);
+  if (!transport) return neutral;
+  if (suppressOpenAIFunctionToolReasoning(model, options)) return { enabled: false };
+  const native = openAIProviderOptions(model, options);
+  const field = transport === "responses" ? "reasoning" : "reasoning_effort";
+  if (!ObjectHasOwn(native, field)) return neutral;
+  const effort = transport === "responses"
+    ? readOwnEnumerableDataDescriptor(native.reasoning, "effort")?.value
+    : native.reasoning_effort;
+  if (effort === "none") return { enabled: false };
+  return effort === "low" || effort === "medium" || effort === "high" || effort === "max"
+    ? { enabled: true, effort }
+    : undefined;
 }
 
 function resolvePersistedReasoning(
@@ -1782,20 +2052,7 @@ function resolvePersistedReasoning(
 ): RuntimeReasoningOption | undefined {
   if (resolveModelCallProtocol(model) === "google") return resolveGoogleReasoning(model, options);
   if (usesOpenAIBuilder(model) && typeof model.modelId === "string") {
-    const neutral = resolveOpenAINeutralReasoning(model, options);
-    const transport = resolveOpenAIContextTransport(model, options);
-    if (!transport) return neutral;
-    if (suppressOpenAIFunctionToolReasoning(model, options)) return { enabled: false };
-    const native = openAIProviderOptions(model, options);
-    const field = transport === "responses" ? "reasoning" : "reasoning_effort";
-    if (!ObjectHasOwn(native, field)) return neutral;
-    const effort = transport === "responses"
-      ? readOwnEnumerableDataDescriptor(native.reasoning, "effort")?.value
-      : native.reasoning_effort;
-    if (effort === "none") return { enabled: false };
-    return effort === "low" || effort === "medium" || effort === "high" || effort === "max"
-      ? { enabled: true, effort }
-      : undefined;
+    return resolveOpenAIPersistedReasoning(model, options);
   }
 
   return resolveNonOpenAIReasoning(model, options);
@@ -1805,17 +2062,14 @@ function suppressOpenAIFunctionToolReasoning(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
 ): boolean {
-  // The capability is recorded for OpenAI's own models. Another provider on the
-  // same wire surface builds its request without it, so the recorded context
-  // must not apply it either.
-  if (resolveModelCallProvider(model) !== "openai" || model.provider !== "veryfront-cloud") {
-    return false;
-  }
-  const catalogId = `openai/${model.modelId}`;
+  // Every Cloud model on the Chat wire, OpenAI's own or a compatible provider,
+  // is built with the catalog's function-tool reasoning capability, so the
+  // recorded context applies the same capability.
+  const provider = resolveModelCallProvider(model);
+  if (provider === undefined || model.provider !== "veryfront-cloud") return false;
+  const catalogId = `${provider}/${model.modelId}`;
   const built = readVeryfrontCloudModelFacts(model);
-  const openAITransport = built
-    ? built.openAITransport
-    : resolveVeryfrontCloudOpenAITransport(catalogId);
+  const openAITransport = resolveOpenAIContextTransport(model, options);
   const reasoningWithFunctionTools = built
     ? built.openAIChatReasoningWithFunctionTools
     : resolveVeryfrontCloudOpenAIChatFunctionToolReasoning(catalogId);
@@ -1842,18 +2096,44 @@ function suppressOpenAIFunctionToolReasoning(
   return false;
 }
 
+/**
+ * The native tool list an OpenAI builder sends in place of the neutral tools,
+ * when the selected native option bucket owns a `tools` value. That value,
+ * including `[]` or `undefined`, replaces the neutral list on the wire.
+ */
+export function resolveModelCallNativeTools(
+  model: ModelCallRuntimeMetadata,
+  options: ModelCallRequestSource,
+): { readonly value: unknown } | undefined {
+  if (!usesOpenAIBuilder(model)) return undefined;
+  const providerOptions = openAIProviderOptions(model, options);
+  return ObjectHasOwn(providerOptions, "tools") ? { value: providerOptions.tools } : undefined;
+}
+
 function resolveOpenAINeutralReasoning(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
 ): RuntimeReasoningOption | undefined {
   if (suppressOpenAIFunctionToolReasoning(model, options)) return { enabled: false };
   if (!model.modelId) return options.reasoning;
+  if (options.reasoning === undefined && openAIDefaultReasoning(model) === false) {
+    return undefined;
+  }
   const reasoning = resolveOpenAIReasoningConfig(
     model.modelId,
     openAIProviderName(model),
     options.reasoning,
   );
   return reasoning ? { enabled: true, effort: reasoning.effort } : options.reasoning;
+}
+
+/** Match the Cloud OpenAI builders: a non-OpenAI vendor gets no default reasoning. */
+function openAIDefaultReasoning(model: ModelCallRuntimeMetadata): false | undefined {
+  if (model.provider !== "veryfront-cloud") return undefined;
+  const built = readVeryfrontCloudModelFacts(model);
+  if (built) return built.openAIDefaultReasoning;
+  const provider = resolveModelCallProvider(model);
+  return provider === undefined ? undefined : resolveVeryfrontCloudOpenAIDefaultReasoning(provider);
 }
 
 function resolveNonOpenAIReasoning(
@@ -1903,6 +2183,13 @@ function resolveNonOpenAIReasoning(
   };
 }
 
+function googleReasoningEffortBudget(neutral: RuntimeReasoningOption | undefined): number {
+  if (neutral?.effort === "low") return 512;
+  if (neutral?.effort === "high") return 8192;
+  if (neutral?.effort === "max") return -1;
+  return 2048;
+}
+
 function resolveGoogleReasoning(
   model: ModelCallRuntimeMetadata,
   options: ModelCallRequestSource,
@@ -1913,14 +2200,7 @@ function resolveGoogleReasoning(
   const budget = readOwnEnumerableDataDescriptor(thinking, "thinkingBudget")?.value;
   if (typeof budget !== "number" || !numberIsSafeInteger(budget) || budget < -1) return undefined;
   const neutral = options.reasoning;
-  const neutralBudget = neutral?.budgetTokens ??
-    (neutral?.effort === "low"
-      ? 512
-      : neutral?.effort === "high"
-      ? 8192
-      : neutral?.effort === "max"
-      ? -1
-      : 2048);
+  const neutralBudget = neutral?.budgetTokens ?? googleReasoningEffortBudget(neutral);
   if (
     neutral?.enabled === true && budget === neutralBudget &&
     readOwnEnumerableDataDescriptor(thinking, "includeThoughts")?.value === true

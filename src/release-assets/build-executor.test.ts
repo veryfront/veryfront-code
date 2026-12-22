@@ -243,6 +243,47 @@ describe("release asset build executor", () => {
     await stopEsbuild();
   });
 
+  it("uses prepared React authority for release browser transforms", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const selected: Array<string | undefined> = [];
+    const adapter = {
+      moduleLoader: {
+        importModule: () => Promise.resolve({ default: { version: "19.2.3" } }),
+      },
+    } as unknown as RuntimeAdapter;
+    const client = makeClient([
+      { path: "pages/index.tsx", content: "export default () => null;" },
+    ], rec);
+    const input = {
+      ...baseInput(client, (source, _path, _dir, transformAdapter, options) => {
+        assertEquals(transformAdapter.moduleLoader, adapter.moduleLoader);
+        selected.push(options.reactVersion);
+        return Promise.resolve(source);
+      }),
+      adapter,
+      loadConfig: releaseConfigLoader({ react: { version: "^19.2.0" } }),
+    };
+    const result = await runReleaseAssetBuild(input, await tmp());
+    assertEquals(result.success, true, result.error);
+    assert(selected.length > 0);
+    assertEquals([...new Set(selected)], ["19.2.3"]);
+    selected.length = 0;
+    const rejectedRecord: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const rejected = await runReleaseAssetBuild({
+      ...input,
+      client: makeClient(
+        [{ path: "pages/index.tsx", content: "export default () => null;" }],
+        rejectedRecord,
+      ),
+      loadConfig: releaseConfigLoader({ react: { version: "19.2.4" } }),
+    }, await tmp());
+    assertEquals(rejected.success, false);
+    assertStringIncludes(rejected.error ?? "", "Prepared React runtime version");
+    assertEquals(selected, []);
+    assertEquals(rejectedRecord.manifest, null);
+    assertEquals(rejectedRecord.uploads, []);
+  });
+
   it("assembles a ready manifest from the module closure", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
     const files = [
@@ -1361,6 +1402,47 @@ describe("release asset build executor", () => {
     assertEquals(manifest.modules["app/tsx-client.tsx"], undefined);
   });
 
+  it("redacts paths outside the project and keeps project paths readable", () => {
+    const cases: Array<[string, string]> = [
+      ["/tmp/vf-release-1/app/x.tsx:1:5", "<path>"],
+      ["../../tmp/vf-release-1/app/x.tsx:1:5", "<path>"],
+      ["at ../x.ts", "at <path>"],
+      ["~/work/secret", "<path>"],
+      ["file:///srv/x", "file:<path>"],
+      ["10.0.0.5:5432/db", "10.0.0.5:5432<path>"],
+      ["host:1/x", "host:1<path>"],
+      ["app/page.tsx", "app/page.tsx"],
+      ["cannot find './components/Hero'", "cannot find './components/Hero'"],
+      ["pages/index.tsx:1:5", "pages/index.tsx:1:5"],
+    ];
+    for (const [message, expected] of cases) {
+      assertEquals(
+        releaseAssetBuildInternals.sanitizeError(new Error(message)),
+        expected,
+        message,
+      );
+    }
+  });
+
+  it("names each failed file once with its cause and caps the summary at 3 lines", () => {
+    const reasons = new Map([
+      ["app/page.tsx", "cannot find './components/Hero'"],
+      ["app/b.tsx", "Expected ';'"],
+    ]);
+    assertEquals(
+      releaseAssetBuildInternals.describeCoverageFailures([
+        "module-rewrite-failed:app/page.tsx",
+        "closure-missing:app/page.tsx",
+        "module-transform-failed:app/a.tsx",
+        "module-transform-failed:app/b.tsx",
+        "coverage-failures:detail-limit-exceeded",
+      ], reasons),
+      "Release asset coverage is incomplete: " +
+        "app/page.tsx: cannot find './components/Hero', " +
+        "module-transform-failed:app/a.tsx, app/b.tsx: Expected ';' (+1 more)",
+    );
+  });
+
   it("strips a Windows materialization root before hosted extension lookup", () => {
     assertEquals(
       releaseAssetBuildInternals.releaseLogicalPathFromMaterializedPath(
@@ -1438,21 +1520,39 @@ describe("release asset build executor", () => {
 
   it("drops a server route with an unresolved cross-project import", async () => {
     const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
-    const result = await runReleaseAssetBuild(
-      baseInput(
-        makeClient([
-          {
-            path: "app/page.tsx",
-            content: 'import "demo/@/components/Card"; export default () => null;',
-          },
-          { path: "pages/ok.tsx", content: "export default () => null;" },
-        ], rec),
-        (source) => Promise.resolve(source),
-      ),
-      await tmp(),
-    );
+    const records: Array<{ message: string; context?: Record<string, unknown> }> = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.component === "release-asset-build") records.push(entry);
+    });
+    let result: ReleaseAssetBuildResult;
+    try {
+      result = await runReleaseAssetBuild(
+        baseInput(
+          makeClient([
+            {
+              path: "app/page.tsx",
+              content: 'import "demo/@/components/Card"; import "app/missing.ts"; ' +
+                "export default () => null;",
+            },
+            { path: "pages/ok.tsx", content: "export default () => null;" },
+          ], rec),
+          (source) => Promise.resolve(source),
+        ),
+        await tmp(),
+      );
+    } finally {
+      unsubscribe();
+    }
 
     assertEquals(result.success, true, result.error);
+    const failure = records.find((entry) =>
+      entry.message === "Server module import parse failed during release asset build" &&
+      entry.context?.path === "app/page.tsx"
+    );
+    assertEquals(
+      failure?.context?.error,
+      "cannot find 'demo/@/components/Card', 'app/missing.ts'",
+    );
     const manifest = parseReleaseAssetManifest(rec.manifest);
     assertExists(manifest);
     assertEquals(manifest.routes["/"], undefined);
@@ -2700,7 +2800,7 @@ describe("release asset build executor", () => {
       entry.message === "Server module import parse failed during release asset build" &&
       entry.context?.path === "app/page.tsx"
     );
-    assertStringIncludes(String(failure?.context?.error), "1 unresolved project import(s)");
+    assertEquals(failure?.context?.error, "cannot find 'app/missing.ts'");
   });
 
   it("drops a server route with a computed dynamic import", async () => {
@@ -3710,6 +3810,32 @@ describe("release asset build executor", () => {
     );
 
     assertCoverageFailure(result, rec, "module-transform-failed:pages/");
+  });
+
+  it("reports the failing file and its cause, with absolute paths redacted", async () => {
+    const rec: Recorded = { began: false, uploads: [], manifest: null, states: [] };
+    const client = makeClient([
+      { path: "pages/index.tsx", content: "export default () => null;" },
+    ], rec);
+
+    const result = await runReleaseAssetBuild(
+      baseInput(
+        client,
+        () =>
+          Promise.reject(
+            new Error("Expected ';' in pages/index.tsx at /tmp/vf-release-1/pages/index.tsx:1:5"),
+          ),
+      ),
+      await tmp(),
+    );
+
+    assertCoverageFailure(result, rec, "module-transform-failed:pages/index.tsx");
+    assertEquals(
+      result.error,
+      "Release asset coverage is incomplete: " +
+        "pages/index.tsx: Expected ';' in pages/index.tsx at <path>",
+    );
+    assertEquals(rec.states[0]?.error, result.error);
   });
 
   it("still fails closed when every page is unbuildable", async () => {

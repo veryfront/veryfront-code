@@ -49,6 +49,9 @@ export interface MetricsInstruments {
   dependencyArtifactBuildBytes: Histogram | null;
   dependencyArtifactBuildAssetCount: Histogram | null;
   dependencyArtifactBuildExternalImportCount: Histogram | null;
+  releaseAssetBuildCounter: Counter | null;
+  releaseAssetBuildDuration: Histogram | null;
+  releaseAssetBuildDependencyCount: Histogram | null;
 
   dataFetchDuration: Histogram | null;
   dataFetchCounter: Counter | null;
@@ -61,6 +64,7 @@ export interface MetricsInstruments {
   heapUsageGauge: ObservableGauge | null;
   heapTotalGauge: ObservableGauge | null;
   heapPercentGauge: ObservableGauge | null;
+  eventLoopMaxLagGauge: ObservableGauge | null;
 
   errorCounter: Counter | null;
 

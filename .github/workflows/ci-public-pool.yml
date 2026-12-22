@@ -1,6 +1,6 @@
 name: CI public pool
 
-# Test, lint and coverage jobs that CI/CD can run on the self-hosted
+# Test, lint, coverage and CodeQL analysis jobs that can run on the self-hosted
 # `veryfront-public` pool. Callers must use this workflow pinned to main:
 #
 #   uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -13,12 +13,20 @@ name: CI public pool
 # CI_RUNNER_PUBLIC is `veryfront-public` and the event is a push to main, a
 # merge group, or a same-repository pull request not authored by Dependabot.
 # Every other case, including an unset variable and fork pull requests, selects
-# `ubuntu-latest`. These jobs hold no secrets and a read-only token, and need
+# `ubuntu-24.04`. These jobs hold no secrets and a read-only token, and need
 # no root or Docker. The contract is pinned by
 # tests/integration/ci/workflow-runners.test.ts.
+# CodeQL also permits a main dispatch for its canary; SARIF upload stays hosted.
 
 on:
   workflow_call:
+    outputs:
+      codeql-artifact-name:
+        description: Artifact produced by the successful scan attempt
+        value: ${{ jobs.codeql.outputs.artifact-name }}
+      codeql-source-root:
+        description: Source checkout root used by the read-only CodeQL scan
+        value: ${{ jobs.codeql.outputs.source-root }}
     inputs:
       job:
         description: Job to run
@@ -57,7 +65,7 @@ jobs:
   ci:
     name: "source check (${{ inputs.check }})"
     if: ${{ inputs.job == 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
@@ -107,7 +115,7 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ inputs.check == 'lint' }}
         with:
           node-version: "24"
@@ -152,7 +160,7 @@ jobs:
   coverage-shards:
     name: "coverage shard ${{ inputs.shard }}/16"
     if: ${{ inputs.job == 'coverage-shards' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
@@ -175,7 +183,7 @@ jobs:
       - name: Include CLI, dependency history, and runtime security integration coverage
         if: inputs.shard == 1
         run: |
-          rm -rf coverage-history coverage-cli
+          rm -rf coverage-history coverage-cli coverage-canonical
           deno task test:file --coverage=coverage-history \
             tests/integration/semantic-unit-boundary/src/platform/adapters/fs/veryfront/dependency-metadata-history.test.ts \
             tests/integration/semantic-unit-boundary/src/platform/adapters/veryfront-api-client/dependency-metadata-history.test.ts \
@@ -188,13 +196,33 @@ jobs:
             tests/integration/observability/project-provider.test.ts \
             tests/integration/observability/project-http-lifecycle.test.ts \
             tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-probe.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/agent-worker-runtime-ownership-probe.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-attribution-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/src/utils/header-identity-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/response-cleanup-intrinsics.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-startup.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-process-target-startup.test.ts \
+            tests/integration/semantic-unit-boundary/src/agent/service/runtime-identity-env-file-startup.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-index-probe.test.ts \
+            tests/integration/semantic-unit-boundary/server/handlers/request/project-run-runtime-ownership-okf-inspector.test.ts \
             tests/integration/semantic-unit-boundary/cli/commands/knowledge/indexing.test.ts
+          # This workflow runs from main while checking PR source. Keep the
+          # measured protocol tests opt-in until their feature branch lands.
+          if [[ -f tests/integration/agent/canonical-tool-policy.test.ts || -f tests/integration/agent/installed-agent-service.execution.test.ts ]]; then
+            test -f tests/integration/agent/canonical-tool-policy.test.ts
+            test -f tests/integration/agent/installed-agent-service.execution.test.ts
+            DENO_COVERAGE_DIR="$PWD/coverage-canonical" deno task test:file --coverage=coverage-canonical \
+              tests/integration/agent/canonical-tool-policy.test.ts \
+              tests/integration/agent/installed-agent-service.execution.test.ts
+            mkdir -p coverage-shard-1/canonical
+            deno coverage coverage-canonical --include=src/ --exclude=/tests/ --exclude=/__tests__/ --lcov > coverage-shard-1/canonical/lcov.info
+          fi
           # The CLI regression changes cwd, so give it a separate process.
           deno task test:file --coverage=coverage-cli \
             tests/integration/cli/merge-preview.integration.test.ts \
             tests/integration/cli/production-startup-cache.integration.test.ts
           # Kept as separate reports: block ids are normalized only when every
-          # report is merged at once (coverage gate and Sonar), so an early
+          # report is merged at once (coverage gate and merged coverage report), so an early
           # merge here must not rewrite them.
           mkdir -p coverage-shard-1/history coverage-shard-1/cli
           deno coverage coverage-history --include=src/ --include=cli/ --exclude=/tests/ --exclude=/__tests__/ --lcov > coverage-shard-1/history/lcov.info
@@ -212,7 +240,7 @@ jobs:
   coverage-node-executor:
     name: "native executor coverage"
     if: ${{ inputs.job == 'coverage-node-executor' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,7 +248,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           package-manager-cache: false
@@ -242,7 +270,7 @@ jobs:
   coverage-integration-client:
     name: "integration client coverage"
     if: ${{ inputs.job == 'coverage-integration-client' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,7 +280,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -269,7 +297,7 @@ jobs:
   tests-node:
     name: "tests (node shard ${{ inputs.shard }}/4)"
     if: ${{ inputs.job == 'tests-node' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
@@ -285,7 +313,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -298,13 +326,12 @@ jobs:
   # Sandbox worker generation and prepared-module encoding on the minimum
   # supported Node. Only Node 22/24 lack the Uint8Array proposal methods
   # (toHex/toBase64) whose use shipped the #732 defect class; the full node
-  # suite above covers Node 24, this leg pins the floor
-  # (veryfront-issue-inbox#751).
+  # suite above covers Node 24, this leg pins the floor.
 
   tests-node-sandbox:
     name: "tests (node sandbox, minimum Node)"
     if: ${{ inputs.job == 'tests-node-sandbox' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -321,7 +348,7 @@ jobs:
             import { MINIMUM_NODE_VERSION } from "./scripts/build/runtime-support.ts";
             console.log(`version=${MINIMUM_NODE_VERSION}`);
           ' >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.node-version.outputs.version }}
           package-manager-cache: false
@@ -332,7 +359,7 @@ jobs:
   tests-bun:
     name: "tests (bun)"
     if: ${{ inputs.job == 'tests-bun' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -342,13 +369,42 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.3.6"
+      - name: Install pinned Bun
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+            echo "Unsupported Bun install platform" >&2
+            exit 1
+          fi
+          bun_dir="${RUNNER_TEMP}/veryfront-bun-1.3.6"
+          mkdir -p "${bun_dir}"
+          archive="$(mktemp "${RUNNER_TEMP}/bun-archive.XXXXXX")"
+          trap 'rm -f "${archive}"' EXIT
+          # This is Bun's official npm distribution. Its binary is byte-identical
+          # to bun-v1.3.6/bun-linux-x64.zip; the digest is reviewed in this repo.
+          curl --fail --location --proto "=https" --proto-redir "=https" \
+            --show-error --remove-on-error --connect-timeout 20 --max-time 60 \
+            --retry 2 --retry-delay 8 --retry-all-errors --retry-max-time 120 \
+            "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.3.6.tgz" \
+            --output "${archive}"
+          actual_sha256="$(node -e "const fs=require('node:fs');const crypto=require('node:crypto');process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(0)).digest('hex'))" < "${archive}")"
+          if [ "${actual_sha256}" != "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb" ]; then
+            echo "Bun archive checksum mismatch" >&2
+            exit 1
+          fi
+          tar -xzf "${archive}" -C "${bun_dir}" --strip-components=2 package/bin/bun
+          chmod +x "${bun_dir}/bun"
+          if [ "$("${bun_dir}/bun" --version)" != "1.3.6" ]; then
+            echo "Bun version mismatch" >&2
+            exit 1
+          fi
+          echo "${bun_dir}" >> "${GITHUB_PATH}"
       - uses: ./.github/actions/restore-npm-workspace
       - name: Run Bun runtime suite
         run: node --test tests/bun/runner-args.test.mjs tests/bun/workspace-packages.test.mjs && node ./tests/bun/run-tests.mjs --suite=runtime:bun
@@ -356,7 +412,7 @@ jobs:
   tests-runtime-critical-flow:
     name: "tests (runtime critical flow: ${{ inputs.runtime }})"
     if: ${{ inputs.job == 'tests-runtime-critical-flow' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
@@ -372,14 +428,43 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Install pinned Bun
         if: ${{ inputs.runtime == 'bun' }}
-        with:
-          bun-version: "1.3.6"
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+            echo "Unsupported Bun install platform" >&2
+            exit 1
+          fi
+          bun_dir="${RUNNER_TEMP}/veryfront-bun-1.3.6"
+          mkdir -p "${bun_dir}"
+          archive="$(mktemp "${RUNNER_TEMP}/bun-archive.XXXXXX")"
+          trap 'rm -f "${archive}"' EXIT
+          # This is Bun's official npm distribution. Its binary is byte-identical
+          # to bun-v1.3.6/bun-linux-x64.zip; the digest is reviewed in this repo.
+          curl --fail --location --proto "=https" --proto-redir "=https" \
+            --show-error --remove-on-error --connect-timeout 20 --max-time 60 \
+            --retry 2 --retry-delay 8 --retry-all-errors --retry-max-time 120 \
+            "https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.3.6.tgz" \
+            --output "${archive}"
+          actual_sha256="$(node -e "const fs=require('node:fs');const crypto=require('node:crypto');process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(0)).digest('hex'))" < "${archive}")"
+          if [ "${actual_sha256}" != "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb" ]; then
+            echo "Bun archive checksum mismatch" >&2
+            exit 1
+          fi
+          tar -xzf "${archive}" -C "${bun_dir}" --strip-components=2 package/bin/bun
+          chmod +x "${bun_dir}/bun"
+          if [ "$("${bun_dir}/bun" --version)" != "1.3.6" ]; then
+            echo "Bun version mismatch" >&2
+            exit 1
+          fi
+          echo "${bun_dir}" >> "${GITHUB_PATH}"
       - name: Download canonical npm compatibility artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -393,7 +478,7 @@ jobs:
   tests-npm-install-smoke:
     name: "tests (npm install smoke: Node ${{ inputs.node-version }})"
     if: ${{ inputs.job == 'tests-npm-install-smoke' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
@@ -409,7 +494,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
           package-manager-cache: false
@@ -438,7 +523,7 @@ jobs:
   tests-sentry-runtime-packages:
     name: "tests (sentry runtime packages)"
     if: ${{ inputs.job == 'tests-sentry-runtime-packages' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}
+    runs-on: ${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -448,7 +533,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -459,10 +544,48 @@ jobs:
   # CI: Split Mode Test
   # ============================================
 
+  # Scan with the pool's read-only token; the caller uploads SARIF on a hosted runner.
+  codeql:
+    name: CodeQL scan
+    outputs:
+      artifact-name: codeql-sarif-${{ github.run_id }}-${{ github.run_attempt }}
+      source-root: ${{ github.workspace }}
+    if: ${{ inputs.job == 'codeql' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'veryfront-public' || inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Minimal public images do not put Node on PATH; the TypeScript extractor needs it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        timeout-minutes: 3
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+      - id: analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          output: dist/codeql-results
+          upload: never
+          upload-database: false
+      - name: Store analysis results for the hosted upload
+        if: ${{ success() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codeql-sarif-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/codeql-results/*.sarif
+          retention-days: 1
+          if-no-files-found: error
+
   # A caller that names no known job must fail rather than skip every job.
   unknown-job:
-    if: ${{ !contains(fromJSON('["ci","coverage-shards","coverage-node-executor","coverage-integration-client","tests-node","tests-node-sandbox","tests-bun","tests-runtime-critical-flow","tests-npm-install-smoke","tests-sentry-runtime-packages"]'), inputs.job) }}
-    runs-on: ubuntu-latest
+    if: ${{ !contains(fromJSON('["ci","codeql","coverage-shards","coverage-node-executor","coverage-integration-client","tests-node","tests-node-sandbox","tests-bun","tests-runtime-critical-flow","tests-npm-install-smoke","tests-sentry-runtime-packages"]'), inputs.job) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Reject unknown job

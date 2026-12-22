@@ -28,7 +28,6 @@ import {
   unbrand,
 } from "./http-cache-types.ts";
 import {
-  asBundleHash,
   assertLocal,
   assertPortable,
   CACHE_DIR_TOKEN,
@@ -44,11 +43,17 @@ import {
   isValidServerExternalPackageName,
   MAX_SERVER_EXTERNAL_PACKAGE_COUNT,
 } from "#veryfront/config/server-external-packages.ts";
-
-const logger = rendererLogger.component("http-cache-wrapper");
+import {
+  enqueueDistributedWrites,
+  readDistributedKey,
+  readDistributedKeysDirect,
+  settleDistributedWritesBeforeDelete,
+} from "./http-cache-batcher.ts";
 
 /** Maximum number of keys per batch request to distributed cache API */
 const BATCH_FETCH_CHUNK_SIZE = 100;
+
+const logger = rendererLogger.component("http-cache-wrapper");
 
 /** Lazy-loaded distributed cache backend for cross-pod sharing */
 const getDistributedCache = createDistributedCacheAccessor(
@@ -60,11 +65,9 @@ let testDistributedCacheAccessor: (() => Promise<CacheBackend | null>) | null = 
 let testDistributedCacheFallbackAccessor: (() => Promise<CacheBackend | null>) | null = null;
 
 function resolveDistributedCache(): Promise<CacheBackend | null> {
-  return testDistributedCacheAccessor
-    ? testDistributedCacheAccessor()
-    : testDistributedCacheFallbackAccessor
-    ? testDistributedCacheFallbackAccessor()
-    : getDistributedCache();
+  if (testDistributedCacheAccessor) return testDistributedCacheAccessor();
+  if (testDistributedCacheFallbackAccessor) return testDistributedCacheFallbackAccessor();
+  return getDistributedCache();
 }
 
 function parseStringRecord(value: unknown): Record<string, string> | undefined {
@@ -102,6 +105,7 @@ interface HttpCacheIdentityReference {
   url: string;
   reactVersion?: string;
   serverExternalPackages?: readonly string[];
+  localReact?: boolean;
   importMapFingerprint: string;
 }
 
@@ -120,6 +124,34 @@ function parseServerExternalPackages(value: unknown): readonly string[] | null |
   return canonicalizeServerExternalPackages(packages as string[]);
 }
 
+function parseIdentityImportMap(
+  parsed: Record<string, unknown>,
+  serverExternalPackages: readonly string[] | undefined,
+): HttpCacheIdentityMetadata | HttpCacheIdentityReference | null {
+  // Backward compatibility for v2 records written before import maps were shared.
+  if (parsed.importMap !== undefined) {
+    const importMap = parseImportMap(parsed.importMap);
+    return importMap
+      ? {
+        url: parsed.url as string,
+        reactVersion: parsed.reactVersion as string | undefined,
+        ...(parsed.localReact === true ? { localReact: true } : {}),
+        ...(serverExternalPackages ? { serverExternalPackages } : {}),
+        importMap,
+      }
+      : null;
+  }
+
+  if (typeof parsed.importMapFingerprint !== "string") return null;
+  return {
+    url: parsed.url as string,
+    reactVersion: parsed.reactVersion as string | undefined,
+    ...(parsed.localReact === true ? { localReact: true } : {}),
+    ...(serverExternalPackages ? { serverExternalPackages } : {}),
+    importMapFingerprint: parsed.importMapFingerprint,
+  };
+}
+
 function parseIdentityMetadata(
   value: string,
 ): HttpCacheIdentityMetadata | HttpCacheIdentityReference | null {
@@ -127,29 +159,11 @@ function parseIdentityMetadata(
     const parsed = JSON.parse(value) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object" || typeof parsed.url !== "string") return null;
     if (parsed.reactVersion !== undefined && typeof parsed.reactVersion !== "string") return null;
+    if (parsed.localReact !== undefined && typeof parsed.localReact !== "boolean") return null;
     const serverExternalPackages = parseServerExternalPackages(parsed.serverExternalPackages);
     if (serverExternalPackages === null) return null;
 
-    // Backward compatibility for v2 records written before import maps were shared.
-    if (parsed.importMap !== undefined) {
-      const importMap = parseImportMap(parsed.importMap);
-      return importMap
-        ? {
-          url: parsed.url,
-          reactVersion: parsed.reactVersion as string | undefined,
-          ...(serverExternalPackages ? { serverExternalPackages } : {}),
-          importMap,
-        }
-        : null;
-    }
-
-    if (typeof parsed.importMapFingerprint !== "string") return null;
-    return {
-      url: parsed.url,
-      reactVersion: parsed.reactVersion as string | undefined,
-      ...(serverExternalPackages ? { serverExternalPackages } : {}),
-      importMapFingerprint: parsed.importMapFingerprint,
-    };
+    return parseIdentityImportMap(parsed, serverExternalPackages);
   } catch {
     return null;
   }
@@ -239,20 +253,10 @@ async function readBatch(
   keys: readonly string[],
 ): Promise<Map<string, string>> {
   const values = new Map<string, string>();
-  for (let i = 0; i < keys.length; i += BATCH_FETCH_CHUNK_SIZE) {
-    const chunk = keys.slice(i, i + BATCH_FETCH_CHUNK_SIZE);
-    try {
-      const chunkValues = distributed.getBatch ? await distributed.getBatch(chunk) : new Map(
-        await Promise.all(
-          chunk.map(async (key) => [key, await distributed.get(key)] as const),
-        ),
-      );
-      for (const [key, value] of chunkValues) {
-        if (value) values.set(key, value);
-      }
-    } catch (error) {
-      logger.debug("Batch recovery identity read failed", { error });
-    }
+  for (
+    const [key, value] of await readDistributedKeysDirect(distributed, keys, BATCH_FETCH_CHUNK_SIZE)
+  ) {
+    if (value) values.set(key, value);
   }
   return values;
 }
@@ -337,15 +341,17 @@ function detokenize(code: PortableModuleCode | string): LocalModuleCode {
   return brand<LocalModuleCode>(result);
 }
 
+function compressedCachePayload(content: string): string | null {
+  if (content.startsWith("gz:")) return content.slice(3);
+  if (content.startsWith("gzip:")) return content.slice(5);
+  return null;
+}
+
 /**
  * Decode potentially gzip-compressed cache content.
  */
 function decodeGzip(content: string): DecodeResult {
-  const base64Data = content.startsWith("gz:")
-    ? content.slice(3)
-    : content.startsWith("gzip:")
-    ? content.slice(5)
-    : null;
+  const base64Data = compressedCachePayload(content);
 
   if (!base64Data) {
     return { code: content, wasGzipped: false, decodeFailed: false };
@@ -355,7 +361,7 @@ function decodeGzip(content: string): DecodeResult {
     const binaryString = atob(base64Data);
     const bytes = new Uint8Array(binaryString.length);
     for (let i = 0; i < binaryString.length; i++) {
-      bytes[i] = binaryString.charCodeAt(i);
+      bytes[i] = binaryString.codePointAt(i)!;
     }
 
     const decompressed = gunzipSync(bytes);
@@ -380,6 +386,33 @@ interface GetCodeResult {
   wasGzipped: boolean;
   /** Reason for null result, if applicable */
   failReason?: "not_found" | "gzip_decode_failed" | "html_content" | "error";
+}
+
+function appendRecoveredBatchCodes(
+  chunkResults: ReadonlyMap<string, string | null>,
+  keyToHash: Map<string | undefined, string>,
+  results: Map<string, LocalModuleCode>,
+): void {
+  for (const [key, rawCode] of chunkResults) {
+    if (!rawCode) continue;
+
+    const hash = keyToHash.get(key);
+    if (!hash) continue;
+
+    const decoded = decodeGzip(rawCode);
+    if (decoded.decodeFailed || looksLikeHtml(decoded.code)) continue;
+
+    // CRITICAL: Always detokenize before returning
+    const localCode = detokenize(decoded.code);
+
+    try {
+      assertLocal(localCode);
+      results.set(hash, localCode);
+    } catch {
+      /* expected: detokenization may be incomplete for some items */
+      logger.warn("Batch item failed assertion", { hash });
+    }
+  }
 }
 
 /**
@@ -409,7 +442,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      const rawCode = await distributed.get(distributedKey("code", hashStr));
+      const rawCode = await readDistributedKey(distributed, distributedKey("code", hashStr));
       if (!rawCode) {
         return { code: null, wasGzipped: false, failReason: "not_found" };
       }
@@ -465,7 +498,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      const rawCode = await distributed.get(distributedKey("url", hashStr));
+      const rawCode = await readDistributedKey(distributed, distributedKey("url", hashStr));
       if (!rawCode) {
         return { code: null, wasGzipped: false, failReason: "not_found" };
       }
@@ -497,6 +530,9 @@ class HttpBundleCache {
    * Store module code in distributed cache.
    * ALWAYS tokenizes LocalModuleCode before storing.
    *
+   * The writes are queued and sent in batches after this returns, so a render
+   * never waits on the distributed cache. A failed write is logged and dropped.
+   *
    * @param hash - Bundle hash
    * @param code - Local module code to store
    * @param url - Original URL for reverse lookup
@@ -525,34 +561,35 @@ class HttpBundleCache {
       const portableStr = unbrand(portableCode);
 
       const writes = [
-        distributed.set(distributedKey("url", hashStr), portableStr, ttl),
-        distributed.set(distributedKey("code", hashStr), portableStr, ttl),
-        distributed.set(distributedKey("hash", hashStr), urlStr, ttl),
+        { key: distributedKey("url", hashStr), value: portableStr, ttl },
+        { key: distributedKey("code", hashStr), value: portableStr, ttl },
+        { key: distributedKey("hash", hashStr), value: urlStr, ttl },
       ];
       if (identityMetadata) {
         const importMapFingerprint = identityMetadata.importMapFingerprint ??
           await fingerprintImportMap(identityMetadata.importMap);
         writes.push(
-          distributed.set(
-            distributedKey("import-map", importMapFingerprint),
-            JSON.stringify(identityMetadata.importMap),
+          {
+            key: distributedKey("import-map", importMapFingerprint),
+            value: JSON.stringify(identityMetadata.importMap),
             ttl,
-          ),
-          distributed.set(
-            distributedKey("identity", hashStr),
-            JSON.stringify({
+          },
+          {
+            key: distributedKey("identity", hashStr),
+            value: JSON.stringify({
               url: identityMetadata.url,
               reactVersion: identityMetadata.reactVersion,
               serverExternalPackages: identityMetadata.serverExternalPackages,
+              localReact: identityMetadata.localReact,
               importMapFingerprint,
             }),
             ttl,
-          ),
+          },
         );
       }
-      await Promise.all(writes);
+      enqueueDistributedWrites(distributed, writes);
 
-      logger.debug("Stored code in distributed cache", { hash: hashStr });
+      logger.debug("Queued code for distributed cache", { hash: hashStr });
     } catch (error) {
       if (error instanceof VeryfrontError && error.slug === "cache-invariant-violation") {
         throw error;
@@ -581,34 +618,11 @@ class HttpBundleCache {
     const keyToHash = new Map(hashStrs.map((h, i) => [codeKeys[i], h]));
 
     try {
-      for (let i = 0; i < codeKeys.length; i += BATCH_FETCH_CHUNK_SIZE) {
-        const chunk = codeKeys.slice(i, i + BATCH_FETCH_CHUNK_SIZE);
-
-        const chunkResults = distributed.getBatch ? await distributed.getBatch(chunk) : new Map(
-          await Promise.all(chunk.map(async (key) => [key, await distributed.get(key)] as const)),
-        );
-
-        for (const [key, rawCode] of chunkResults) {
-          if (!rawCode) continue;
-
-          const hash = keyToHash.get(key);
-          if (!hash) continue;
-
-          const decoded = decodeGzip(rawCode);
-          if (decoded.decodeFailed || looksLikeHtml(decoded.code)) continue;
-
-          // CRITICAL: Always detokenize before returning
-          const localCode = detokenize(decoded.code);
-
-          try {
-            assertLocal(localCode);
-            results.set(hash, localCode);
-          } catch (_) {
-            /* expected: detokenization may be incomplete for some items */
-            logger.warn("Batch item failed assertion", { hash });
-          }
-        }
-      }
+      appendRecoveredBatchCodes(
+        await readDistributedKeysDirect(distributed, codeKeys, BATCH_FETCH_CHUNK_SIZE),
+        keyToHash,
+        results,
+      );
     } catch (error) {
       logger.debug("Batch get failed", { error });
     }
@@ -629,7 +643,7 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
-      return await distributed.get(distributedKey("hash", hashStr));
+      return await readDistributedKey(distributed, distributedKey("hash", hashStr));
     } catch (_) {
       /* expected: distributed cache may be unavailable */
       return null;
@@ -645,12 +659,13 @@ class HttpBundleCache {
 
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
     try {
-      const raw = await distributed.get(distributedKey("identity", hashStr));
+      const raw = await readDistributedKey(distributed, distributedKey("identity", hashStr));
       if (!raw) return null;
       const parsed = parseIdentityMetadata(raw);
       if (!parsed || "importMap" in parsed) return parsed;
 
-      const rawImportMap = await distributed.get(
+      const rawImportMap = await readDistributedKey(
+        distributed,
         distributedKey("import-map", parsed.importMapFingerprint),
       );
       const importMap = await parseVerifiedImportMap(rawImportMap, parsed.importMapFingerprint);
@@ -717,13 +732,13 @@ class HttpBundleCache {
     const hashStr = typeof hash === "string" ? hash : unbrand(hash);
 
     try {
+      const keys = ["url", "code", "hash", "identity"].map((prefix) =>
+        distributedKey(prefix, hashStr)
+      );
+      // A write queued or sent before this delete must not bring the bundle back.
+      await settleDistributedWritesBeforeDelete(distributed, keys);
       // Delete all keys associated with this hash
-      await Promise.all([
-        distributed.del(distributedKey("url", hashStr)),
-        distributed.del(distributedKey("code", hashStr)),
-        distributed.del(distributedKey("hash", hashStr)),
-        distributed.del(distributedKey("identity", hashStr)),
-      ]);
+      await Promise.all(keys.map((key) => distributed.del(key)));
 
       logger.info("Deleted bundle from distributed cache", { hash: hashStr });
       return true;
@@ -752,4 +767,6 @@ export const httpBundleCache = new HttpBundleCache();
  * Re-export transformation functions for use in migration.
  * These should eventually be removed once all code uses the wrapper.
  */
-export { asBundleHash, detokenize, tokenize };
+export { asBundleHash } from "./http-cache-invariants.ts";
+export { flushDistributedWrites as flushHttpBundleCacheWrites } from "./http-cache-batcher.ts";
+export { detokenize, tokenize };

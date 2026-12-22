@@ -5,6 +5,7 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "#std/assert";
+import { checkPrime, checkPrimeSync } from "node:crypto";
 import { describe, it } from "#std/testing/bdd";
 import { parse } from "#std/yaml/parse";
 import { planIntegrationShard, planSuiteFiles } from "../test/run-suite.ts";
@@ -193,6 +194,7 @@ retries=0
 retry_delay=0
 retry_max_time=0
 retry_all_errors=0
+authorization=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --retry) retries="$2"; shift 2 ;;
@@ -201,13 +203,20 @@ while [ "$#" -gt 0 ]; do
     --retry-all-errors) retry_all_errors=1; shift ;;
     --output) output="$2"; shift 2 ;;
     --write-out) shift 2 ;;
+    "Authorization: Bearer fixture-not-a-credential") authorization=1; shift ;;
+    Authorization:*) exit 98 ;;
     https://*) url="$1"; shift ;;
     *) shift ;;
   esac
 done
 
 case "\${url}" in
-  *.zip) fault="\${VF_TEST_ZIP_FAULT}"; fault_seconds="\${VF_TEST_ZIP_FAULT_SECONDS}" ;;
+  https://api.github.com/repos/denoland/deno/releases/assets/568461950)
+    [ "\${VF_TEST_LINUX_FALLBACK}" = "enabled" ] || exit 22
+    [ "\${authorization}" = "\${VF_TEST_EXPECT_AUTH}" ] || exit 97
+    fault="none"; fault_seconds=0 ;;
+  *.zip) [ "\${authorization}" = 0 ] || exit 96
+    fault="\${VF_TEST_ZIP_FAULT}"; fault_seconds="\${VF_TEST_ZIP_FAULT_SECONDS}" ;;
   *)
     # The pinned digests live in the repository, so the installer has exactly
     # one legitimate download: the archive. Any other fetch — the unpublished
@@ -266,8 +275,8 @@ for arg in "$@"; do
   prev="\${arg}"
 done
 mkdir -p "\${dest}"
-printf '#!/usr/bin/env bash\\necho "deno 2.7.7 (stub)"\\n' > "\${dest}/deno"
-printf '#!/usr/bin/env bash\\necho "deno 2.7.7 (stub)"\\n' > "\${dest}/deno.exe"
+printf '#!/usr/bin/env bash\\necho "deno 2.9.7 (stub)"\\n' > "\${dest}/deno"
+printf '#!/usr/bin/env bash\\necho "deno 2.9.7 (stub)"\\n' > "\${dest}/deno.exe"
 `;
 
 const STUB_ARCHIVE_BODY = "stub-deno-archive-payload";
@@ -290,8 +299,8 @@ async function sha256Hex(text: string): Promise<string> {
  * (rather than the comparison) keeps the fail-closed comparison itself, and
  * everything around it, exactly as committed.
  */
-async function stubPinnedInstallerScript(): Promise<string> {
-  const install = await installerScript();
+async function stubPinnedInstallerScript(install = ""): Promise<string> {
+  install ||= await installerScript();
   const pins = install.match(/archive_sha256="[0-9a-f]{64}"/g) ?? [];
   assert(
     pins.length > 0,
@@ -304,9 +313,20 @@ async function stubPinnedInstallerScript(): Promise<string> {
 }
 
 async function runInstaller(
-  { archive = "ok", archiveOutage }: {
+  {
+    archive = "ok",
+    archiveOutage,
+    linuxFallback = false,
+    expiredBudget = false,
+    apiAuth = false,
+    install,
+  }: {
     archive?: ArchiveMode;
     archiveOutage?: Outage;
+    linuxFallback?: boolean;
+    expiredBudget?: boolean;
+    apiAuth?: boolean;
+    install?: string;
   } = {},
 ): Promise<InstallerResult> {
   const root = await Deno.makeTempDir({ prefix: "setup-deno-installer-" });
@@ -316,9 +336,16 @@ async function runInstaller(
     await Deno.mkdir(`${root}/runner-temp`);
     await Deno.writeTextFile(`${bin}/curl`, CURL_STUB, { mode: 0o755 });
     await Deno.writeTextFile(`${bin}/unzip`, UNZIP_STUB, { mode: 0o755 });
+    if (linuxFallback) {
+      await Deno.writeTextFile(
+        `${bin}/uname`,
+        '#!/usr/bin/env bash\nif [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n',
+        { mode: 0o755 },
+      );
+    }
     await Deno.writeTextFile(
       `${root}/install.sh`,
-      await stubPinnedInstallerScript(),
+      await stubPinnedInstallerScript(install),
     );
     await Deno.writeTextFile(`${root}/github-path`, "");
     // Exporting inside the wrapper keeps the test free of --allow-env.
@@ -329,10 +356,21 @@ async function runInstaller(
         `export PATH="${bin}:\${PATH}"`,
         `export RUNNER_TEMP="${root}/runner-temp"`,
         `export GITHUB_PATH="${root}/github-path"`,
+        `export GH_TOKEN="${apiAuth ? "fixture-not-a-credential" : ""}"`,
+        `export VF_TEST_EXPECT_AUTH="${apiAuth ? "1" : "0"}"`,
         `export VF_TEST_ARCHIVE_MODE="${archive}"`,
+        `export VF_TEST_LINUX_FALLBACK="${
+          linuxFallback ? "enabled" : "disabled"
+        }"`,
         `export VF_TEST_ARCHIVE_BODY="${STUB_ARCHIVE_BODY}"`,
         `export VF_TEST_ZIP_FAULT="${archiveOutage?.kind ?? "none"}"`,
         `export VF_TEST_ZIP_FAULT_SECONDS="${archiveOutage?.seconds ?? 0}"`,
+        ...(expiredBudget
+          ? [
+            'curl() { local status=0; command curl "$@" || status=$?; if [ "$status" -ne 0 ]; then SECONDS=$((SECONDS + 300)); fi; return "$status"; }',
+            "export -f curl",
+          ]
+          : []),
         `exec bash "${root}/install.sh"`,
         "",
       ].join("\n"),
@@ -354,6 +392,99 @@ async function runInstaller(
 }
 
 describe("setup-deno installer resilience", () => {
+  it("authenticates only the official API fallback and never logs the token", async () => {
+    const result = await runInstaller({
+      apiAuth: true,
+      linuxFallback: true,
+      archiveOutage: { kind: "http-503", seconds: "forever" },
+    });
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(
+      (result.stdout + result.stderr).includes("fixture-not-a-credential"),
+      false,
+    );
+    const install = await installerScript();
+    assertEquals(install.includes("--location-trusted"), false);
+    const action = await parseYamlFile(ACTION_PATH);
+    const steps = asSteps(asRecord(action.runs, "action runs").steps, "steps");
+    const step = steps.find((step) => step.name === "Install pinned Deno");
+    assert(step);
+    assertEquals(
+      asRecord(step.env, "installer env").GH_TOKEN,
+      "${{ github.token }}",
+    );
+  });
+
+  it("refuses even an available official fallback after the shared deadline expires", async () => {
+    const result = await runInstaller({
+      linuxFallback: true,
+      expiredBudget: true,
+      archiveOutage: { kind: "http-503", seconds: "forever" },
+    });
+    assert(
+      result.code !== 0,
+      "expired primary budget must not grant another download window",
+    );
+    assertStringIncludes(result.stderr, "Failed to download Deno archive");
+    assertEquals(result.stdout.includes("deno 2.9.7 (stub)"), false);
+  });
+
+  it("bounds the Linux fallback inside the original total deadline without a second retry window", async () => {
+    const install = await installerScript();
+    const fallback = curlInvocation(
+      install,
+      "https://api.github.com/repos/denoland/deno/releases/assets/568461950",
+    );
+    assertStringIncludes(install, "download_deadline=$((SECONDS + 270))");
+    assertStringIncludes(
+      install,
+      "remaining_seconds=$((download_deadline - SECONDS))",
+    );
+    assertStringIncludes(install, '[ "${version}" != "2.9.7" ]');
+    assertStringIncludes(
+      install,
+      '[ "${archive}" != "deno-x86_64-unknown-linux-gnu.zip" ]',
+    );
+    assertStringIncludes(install, '[ "${remaining_seconds}" -le 0 ]');
+    assertEquals(curlNumber(fallback, "--retry"), 0);
+    assertStringIncludes(fallback, '--max-time "${remaining_seconds}"');
+    assertStringIncludes(fallback, '--proto "=https"');
+    assertStringIncludes(fallback, '--proto-redir "=https"');
+    assertStringIncludes(
+      install,
+      'api_headers=(--header "Accept: application/octet-stream")',
+    );
+    assertStringIncludes(fallback, '"${api_headers[@]}"');
+    assert(
+      install.indexOf("actual_sha256=") >
+        install.indexOf("releases/assets/568461950"),
+    );
+  });
+
+  it("recovers a failed canonical Linux download using only the pinned official API asset", async () => {
+    const result = await runInstaller({
+      linuxFallback: true,
+      archiveOutage: { kind: "http-503", seconds: "forever" },
+    });
+    assertEquals(result.code, 0, result.stderr);
+    assertStringIncludes(result.stdout, "deno 2.9.7 (stub)");
+    assertStringIncludes(
+      result.stderr,
+      "Primary Deno download failed; trying the pinned official API asset",
+    );
+  });
+
+  it("rejects corrupt bytes from the official API fallback before executing Deno", async () => {
+    const result = await runInstaller({
+      linuxFallback: true,
+      archive: "corrupt",
+      archiveOutage: { kind: "http-503", seconds: "forever" },
+    });
+    assert(result.code !== 0);
+    assertStringIncludes(result.stderr, "Deno archive checksum mismatch");
+    assertEquals(result.stdout.includes("deno 2.9.7 (stub)"), false);
+  });
+
   // The happy path doubles as the single-download contract: the curl stub
   // hard-fails any URL other than the archive, so this passing proves the
   // installer no longer fetches the unpublished checksums.txt manifest or the
@@ -366,7 +497,7 @@ describe("setup-deno installer resilience", () => {
       0,
       `installer must succeed with only the archive download\n${result.stderr}`,
     );
-    assertStringIncludes(result.stdout, "deno 2.7.7 (stub)");
+    assertStringIncludes(result.stdout, "deno 2.9.7 (stub)");
   });
 
   // The point of pinning in-repo: a tampered archive fails no matter what the
@@ -378,7 +509,7 @@ describe("setup-deno installer resilience", () => {
     assert(result.code !== 0, "a tampered archive must fail the job");
     assertStringIncludes(result.stderr, "Deno archive checksum mismatch");
     assertEquals(
-      result.stdout.includes("deno 2.7.7 (stub)"),
+      result.stdout.includes("deno 2.9.7 (stub)"),
       false,
       "no Deno may be installed from an unverified archive",
     );
@@ -398,7 +529,7 @@ describe("setup-deno installer resilience", () => {
       0,
       `a dead connection on the archive must be retried, not fatal\n${result.stderr}`,
     );
-    assertStringIncludes(result.stdout, "deno 2.7.7 (stub)");
+    assertStringIncludes(result.stdout, "deno 2.9.7 (stub)");
   });
 
   it(`retries the required archive download across a ${SURVIVABLE_OUTAGE_SECONDS}s upstream outage`, async () => {
@@ -411,7 +542,7 @@ describe("setup-deno installer resilience", () => {
       0,
       `the archive retry window must outlast a ${SURVIVABLE_OUTAGE_SECONDS}s outage\n${result.stderr}`,
     );
-    assertStringIncludes(result.stdout, "deno 2.7.7 (stub)");
+    assertStringIncludes(result.stdout, "deno 2.9.7 (stub)");
   });
 
   // The guard that keeps this from becoming "make CI never fail". The
@@ -432,7 +563,7 @@ describe("setup-deno installer resilience", () => {
         "Failed to download Deno archive for",
       );
       assertEquals(
-        result.stdout.includes("deno 2.7.7 (stub)"),
+        result.stdout.includes("deno 2.9.7 (stub)"),
         false,
         "no Deno may be installed when verification inputs are missing",
       );
@@ -583,7 +714,7 @@ describe("setup-deno CI contract", () => {
     const cacheKey = String(cacheInputs.key);
     assertStringIncludes(cacheKey, "${{ runner.os }}");
     assertStringIncludes(cacheKey, "${{ runner.arch }}");
-    assertStringIncludes(cacheKey, "2.7.7");
+    assertStringIncludes(cacheKey, "2.9.7");
     assertStringIncludes(cacheKey, "veryfront-deno-v2-");
     for (
       const dependencyInput of [
@@ -614,7 +745,7 @@ describe("setup-deno CI contract", () => {
     );
     assert(installStep, "setup-deno must install Deno explicitly");
     const install = String(installStep.run);
-    assertStringIncludes(install, 'version="2.7.7"');
+    assertStringIncludes(install, 'version="2.9.7"');
     assertStringIncludes(install, "--remove-on-error");
     assertStringIncludes(
       install,
@@ -625,12 +756,15 @@ describe("setup-deno CI contract", () => {
     // checksum may be downloaded at all — Deno publishes no checksums.txt
     // manifest (the URL 404s on every real release), and the per-archive
     // .sha256sum assets ship from the same origin as the archives themselves,
-    // so fetching either would add no integrity. The archive is the one and
-    // only URL the installer may touch.
+    // so fetching either would add no integrity. Both allowed URLs serve the
+    // same pinned archive; neither can replace its local checksum anchor.
     assertEquals(
       install.match(/https:\/\/[^\s"']+/g),
-      ["https://github.com/denoland/deno/releases/download/v${version}/${archive}"],
-      "the installer must download exactly one URL: the pinned-version archive",
+      [
+        "https://github.com/denoland/deno/releases/download/v${version}/${archive}",
+        "https://api.github.com/repos/denoland/deno/releases/assets/568461950",
+      ],
+      "only the pinned archive and its pinned official API asset may be downloaded",
     );
     assertEquals(
       install.includes("falling back"),
@@ -1022,6 +1156,50 @@ jobs:
       "deno task docs:api-reference:check",
       "the lint shard owns the generated API reference staleness check",
     );
+    // `docs:validate` is a local task. These two of its checks once failed on
+    // main for weeks because no CI job ran them.
+    const lintChain = String(tasks["lint:ci"]).split(" && ");
+    for (
+      const command of [
+        "deno run --allow-read scripts/docs/validate-api-reference.ts",
+        "deno task docs:check-links",
+      ]
+    ) {
+      assertEquals(
+        lintChain.filter((entry) => entry === command).length,
+        1,
+        `the lint shard must run "${command}" once`,
+      );
+      assertStringIncludes(
+        String(tasks["docs:validate"]),
+        command === "deno task docs:check-links"
+          ? String(tasks["docs:check-links"])
+          : command,
+        `docs:validate must keep running "${command}"`,
+      );
+    }
+    // These lints are part of `verify:quick`, which no CI job runs. Without
+    // them in the lint shard, new violations merge unnoticed.
+    for (
+      const command of [
+        "deno task lint:cli-boundary",
+        "deno task lint:style",
+        "deno task lint:wildcard-exports",
+        "deno task lint:barrel-jsdoc",
+        "deno task lint:ban-zod",
+      ]
+    ) {
+      assertEquals(
+        lintChain.filter((entry) => entry === command).length,
+        1,
+        `the lint shard must run "${command}" once`,
+      );
+      assertEquals(
+        String(tasks["verify:quick"]).split(" && ").includes(command),
+        true,
+        `verify:quick must keep running "${command}"`,
+      );
+    }
 
     const coverageShards = asRecord(
       asRecord(ci.jobs, "cicd jobs")["coverage-shards"],
@@ -1073,7 +1251,7 @@ jobs:
     );
     assertEquals(
       nodeSetup.uses,
-      "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     );
     const nodeOptions = asRecord(nodeSetup.with, "coverage Node setup options");
     assertEquals(nodeOptions["node-version"], "24");
@@ -1115,7 +1293,7 @@ jobs:
     );
     // Runner images route the archive through `mirror+file:` lists whose
     // first entry is the azure mirror; rewriting only the sources files left
-    // that mirror in charge when it throttled .deb downloads (inbox #2483).
+    // that mirror in charge when it throttled .deb downloads.
     assertStringIncludes(aptSetup, "mirror\\+file:");
     assertStringIncludes(
       aptSetup,
@@ -1271,7 +1449,7 @@ describe("parallel integration workflow contract", () => {
     const strategy = asRecord(job.strategy, "integration strategy");
     assertEquals(
       strategy["fail-fast"],
-      "${{ github.event_name == 'merge_group' }}",
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
     );
     assertEquals(asRecord(strategy.matrix, "integration matrix").shard, [
       1,
@@ -1344,7 +1522,10 @@ describe("parallel integration workflow contract", () => {
     const gate = asRecord(jobs.tests, "required integration gate");
     assertEquals(gate.name, "tests (integration)");
     assertEquals(gate.needs, ["tested-run", "tests-integration"]);
-    assertEquals(gate.if, "${{ always() }}");
+    assertEquals(
+      gate.if,
+      "${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+    );
     const step = asSteps(gate.steps, "gate steps")[0];
     assertEquals(
       asRecord(step.env, "gate env").INTEGRATION_RESULT,
@@ -1379,5 +1560,257 @@ describe("parallel integration workflow contract", () => {
     const mergeGate = asRecord(jobs["quality-gate-merge"], "merge gate");
     assert(Array.isArray(mergeGate.needs));
     assert(mergeGate.needs.includes("ci") && mergeGate.needs.includes("tests"));
+  });
+});
+
+// GHSA-9xg4-qhm4-g43w: default/zero checks must still run Miller-Rabin rounds.
+// These synthetic composites exercise the compiler runtime without network or credentials.
+describe("compiler runtime security", () => {
+  const composite = 17881n * 17891n;
+  function checkPrimeAsync(checks?: number): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      const callback = (error: Error | null, result: boolean) => {
+        if (error) reject(error);
+        else resolve(result);
+      };
+      if (checks === undefined) checkPrime(composite, callback);
+      else checkPrime(composite, { checks }, callback);
+    });
+  }
+
+  it("rejects a composite with the synchronous default", () => {
+    assertEquals(checkPrimeSync(composite), false);
+  });
+  it("rejects a composite with synchronous zero checks", () => {
+    assertEquals(checkPrimeSync(composite, { checks: 0 }), false);
+  });
+  it("rejects a composite with the asynchronous default", async () => {
+    assertEquals(await checkPrimeAsync(), false);
+  });
+  it("rejects a composite with asynchronous zero checks", async () => {
+    assertEquals(await checkPrimeAsync(0), false);
+  });
+  it("still accepts a known prime", () => {
+    assertEquals(checkPrimeSync(17881n), true);
+  });
+});
+
+async function bunInstallerScript(): Promise<string> {
+  const workflow = await parseYamlFile(".github/workflows/ci-public-pool.yml");
+  const jobs = asRecord(workflow.jobs, "public jobs");
+  const scripts = ["tests-bun", "tests-runtime-critical-flow"].map((name) => {
+    const steps = asSteps(asRecord(jobs[name], name).steps, name);
+    const step = steps.find((step) => step.name === "Install pinned Bun");
+    assert(
+      step,
+      `${name} must embed its pinned installer for older caller checkouts`,
+    );
+    return String(step.run);
+  });
+  assertEquals(scripts[0], scripts[1]);
+  return scripts[0];
+}
+
+async function runBunInstaller(
+  mode: "ok" | "corrupt" | "transport" | "version",
+) {
+  const root = await Deno.makeTempDir({ prefix: "setup-bun-proof-" });
+  try {
+    const bin = `${root}/bin`;
+    await Deno.mkdir(`${root}/package/bin`, { recursive: true });
+    await Deno.mkdir(bin);
+    await Deno.writeTextFile(
+      `${root}/package/bin/bun`,
+      `#!/usr/bin/env bash\necho '${mode === "version" ? "9.9.9" : "1.3.6"}'\n`,
+      { mode: 0o755 },
+    );
+    const packed = await new Deno.Command("bash", {
+      args: [
+        "-c",
+        'tar -czf "$1" -C "$2" package/bin/bun',
+        "fixture",
+        `${root}/fixture.tgz`,
+        root,
+      ],
+    }).output();
+    assertEquals(packed.code, 0);
+    const bytes = await Deno.readFile(`${root}/fixture.tgz`);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const digest = Array.from(hash).map((v) => v.toString(16).padStart(2, "0"))
+      .join("");
+    const script = (await bunInstallerScript()).replace(
+      "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb",
+      digest,
+    );
+    await Deno.writeTextFile(`${root}/install.sh`, script);
+    await Deno.writeTextFile(
+      `${bin}/uname`,
+      '#!/usr/bin/env bash\nif [ "$1" = -s ]; then echo Linux; else echo x86_64; fi\n',
+      { mode: 0o755 },
+    );
+    await Deno.writeTextFile(
+      `${bin}/curl`,
+      `#!/usr/bin/env bash
+set -eu
+case "$*" in *https://registry.npmjs.org/@oven/bun-linux-x64/-/bun-linux-x64-1.3.6.tgz*) ;; *) exit 99 ;; esac
+${mode === "transport" ? "exit 22" : ""}
+while [ "$1" != --output ]; do shift; done
+${
+        mode === "corrupt"
+          ? 'printf tampered > "$2"'
+          : `cp '${root}/fixture.tgz' "$2"`
+      }
+`,
+      { mode: 0o755 },
+    );
+    await Deno.writeTextFile(
+      `${root}/wrapper.sh`,
+      `#!/usr/bin/env bash
+export PATH="${bin}:$PATH"
+export RUNNER_TEMP="${root}"
+export GITHUB_PATH="${root}/github-path"
+exec bash '${root}/install.sh'
+`,
+    );
+    const result = await new Deno.Command("bash", {
+      args: [`${root}/wrapper.sh`],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    let exposed = false;
+    try {
+      exposed = (await Deno.readTextFile(`${root}/github-path`)).includes(
+        "veryfront-bun-1.3.6",
+      );
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return {
+      code: result.code,
+      stderr: new TextDecoder().decode(result.stderr),
+      exposed,
+    };
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+}
+
+describe("official Bun npm bootstrap", () => {
+  it("routes both Bun jobs through the same pinned installer after Node setup", async () => {
+    const workflow = await parseYamlFile(
+      ".github/workflows/ci-public-pool.yml",
+    );
+    const jobs = asRecord(workflow.jobs, "public jobs");
+    for (const name of ["tests-bun", "tests-runtime-critical-flow"]) {
+      const steps = asSteps(asRecord(jobs[name], name).steps, name);
+      const index = steps.findIndex((step) =>
+        step.name === "Install pinned Bun"
+      );
+      assert(index > 0);
+      assertStringIncludes(
+        String(steps[index - 1].uses),
+        "actions/setup-node@",
+      );
+      assertEquals(steps[index]["timeout-minutes"], 5);
+    }
+    const action = await bunInstallerScript();
+    assertEquals(action.includes("GITHUB_WORKSPACE"), false);
+    assertStringIncludes(action, '--proto "=https" --proto-redir "=https"');
+    assertStringIncludes(action, "--max-time 60");
+    assertStringIncludes(action, "--retry-max-time 120");
+    assertStringIncludes(action, "--retry 2");
+    assertStringIncludes(
+      action,
+      "1f5df33674ab591d4fa96cb6cd6f94ada36bb4e5ba8090958b8e63a8d8e997bb",
+    );
+    assertEquals(action.includes("npm install"), false);
+  });
+
+  it("installs a verified npm archive with real hashing and extraction", async () => {
+    const result = await runBunInstaller("ok");
+    assertEquals(result.code, 0, result.stderr);
+    assertEquals(result.exposed, true);
+  });
+
+  it("never exposes Bun after transport, checksum or version failure", async () => {
+    for (const mode of ["transport", "corrupt", "version"] as const) {
+      const result = await runBunInstaller(mode);
+      assert(result.code !== 0, mode);
+      assertEquals(result.exposed, false, mode);
+      if (mode === "corrupt") {
+        assertStringIncludes(result.stderr, "checksum mismatch");
+      }
+      if (mode === "version") {
+        assertStringIncludes(result.stderr, "version mismatch");
+      }
+    }
+  });
+});
+
+describe("registry Docker Deno bootstrap", () => {
+  it("copies the authoritative installer into every actual generated Dockerfile", async () => {
+    const workflow = await parseYamlFile(".github/workflows/cicd.yml");
+    const jobs = asRecord(workflow.jobs, "CI jobs");
+    let count = 0;
+    for (const value of Object.values(jobs)) {
+      const job = asRecord(value, "job");
+      if (!Array.isArray(job.steps)) continue;
+      for (const step of asSteps(job.steps, "steps")) {
+        if (step.name !== "Build registry validation image") continue;
+        count++;
+        const source = String(step.run);
+        const beforeDocker = source.split("          FROM")[0];
+        // Execute the actual shell context generator, stopping before Docker.
+        const root = await Deno.makeTempDir({ prefix: "registry-deno-proof-" });
+        try {
+          const prefix = source.slice(
+            0,
+            source.indexOf('cat > "$build_context/Dockerfile"'),
+          );
+          const code =
+            `${prefix}\ncp "$build_context/install-deno.sh" '${root}/generated.sh'\n`;
+          const result = await new Deno.Command("bash", {
+            args: ["-c", code],
+            stdout: "piped",
+            stderr: "piped",
+          }).output();
+          assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
+          assertEquals(
+            (await Deno.readTextFile(`${root}/generated.sh`)).trimEnd(),
+            (await installerScript()).trimEnd(),
+          );
+          const generated = await Deno.readTextFile(`${root}/generated.sh`);
+          const recovered = await runInstaller({
+            install: generated,
+            linuxFallback: true,
+            archiveOutage: { kind: "http-503", seconds: "forever" },
+          });
+          assertEquals(recovered.code, 0, recovered.stderr);
+          const corrupt = await runInstaller({
+            install: generated,
+            linuxFallback: true,
+            archive: "corrupt",
+            archiveOutage: { kind: "http-503", seconds: "forever" },
+          });
+          assert(corrupt.code !== 0);
+          assertStringIncludes(corrupt.stderr, "checksum mismatch");
+          assertStringIncludes(
+            source,
+            "COPY install-deno.sh /tmp/install-deno.sh",
+          );
+          assertStringIncludes(
+            source,
+            "GITHUB_PATH=/tmp/deno-path bash /tmp/install-deno.sh",
+          );
+          assertEquals(beforeDocker.includes("releases/download"), false);
+        } finally {
+          await Deno.remove(root, { recursive: true });
+        }
+      }
+    }
+    // RC release-asset validation, RC npm validation and stable validation.
+    assertEquals(count, 3);
+    // The exact same generated shell is exercised against canonical failure,
+    // official fallback success and corrupt fallback rejection above.
   });
 });

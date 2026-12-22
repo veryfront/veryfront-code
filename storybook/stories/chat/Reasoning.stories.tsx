@@ -16,7 +16,7 @@ const importCode = `import { Reasoning } from "veryfront/chat"`;
 const compositionTree =
   `Reasoning  <- render it: <Reasoning text={…} /> (collapsible disclosure)
 Reasoning.Root  <- or compose it: context (text, streaming, open state)
-  +-- Reasoning.Trigger  <- "Thinking…" shimmer / "Thought process" + chevron
+  +-- Reasoning.Trigger  <- "Thinking…" shimmer / "Thought for N seconds" + chevron
   +-- Reasoning.Content  <- reasoning body when open (or your own children)`;
 
 function ReasoningDocsPage() {

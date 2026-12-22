@@ -23,9 +23,11 @@ import {
   agentManualPauseBoundary,
   type AgentPauseCheckpoint,
   getAgentPauseCheckpointSchema,
+  isAgentManualPauseBoundary,
   parseAgentPauseCheckpoint,
 } from "../runtime/manual-pause.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
+import { hostedRunProjectId } from "./hosted-project-id.ts";
 
 const getAckSchema = defineSchema((v) => v.object({ stop: v.boolean() }).strict());
 const getLoadSchema = defineSchema((v) =>
@@ -33,6 +35,16 @@ const getLoadSchema = defineSchema((v) =>
     stop: v.boolean(),
     checkpoint: v.union([v.null(), getAgentPauseCheckpointSchema()]),
     pauseRequested: v.boolean().optional(),
+  })
+    .strict()
+);
+// A control plane that names the pending request lets a refusal withdraw only that request.
+const getPauseRequestSchema = defineSchema((v) =>
+  v.object({
+    stop: v.boolean(),
+    checkpoint: v.null(),
+    pauseRequested: v.boolean().optional(),
+    pause_requested_at: v.union([v.null(), v.string().min(1).max(64)]).optional(),
   })
     .strict()
 );
@@ -156,6 +168,16 @@ export function createRunBoundAgentManualPause(input: {
     }
     return undefined;
   };
+  const restoreRejectedPauseState = (
+    mayCommitPause: boolean,
+    response: Response | undefined,
+    previouslyStopped: boolean,
+  ): void => {
+    if (mayCommitPause && response) {
+      const status = apply(responseStatus, response, []) as number;
+      if (status >= 400 && status < 500) state.stopped = previouslyStopped;
+    }
+  };
   const request = async <T>(
     suffix: string,
     body: string | undefined,
@@ -180,10 +202,7 @@ export function createRunBoundAgentManualPause(input: {
           }
           : undefined,
       );
-      if (mayCommitPause && response) {
-        const status = apply(responseStatus, response, []) as number;
-        if (status >= 400 && status < 500) state.stopped = previouslyStopped;
-      }
+      restoreRejectedPauseState(mayCommitPause, response, previouslyStopped);
       const settled = await settle(response, parse);
       if (settled) return settled.value;
       checkLifetime();
@@ -253,6 +272,39 @@ export function createRunBoundAgentManualPause(input: {
         );
       }
     },
+    async refuse(continuationBytes: number) {
+      try {
+        const boundary = await request(
+          "pause-checkpoint?boundary=true&pause_request=true",
+          undefined,
+          (value) => getPauseRequestSchema().parse(value),
+        );
+        if (boundary.stop) {
+          state.stopped = true;
+          throw agentManualPauseBoundary();
+        }
+        // No pending request (or a control plane that cannot name it): nothing to refuse.
+        if (typeof boundary.pause_requested_at !== "string") return false;
+        const reply = await request(
+          "pause-ack",
+          privateJsonStringify({
+            checkpoint: null,
+            refused: "continuation_too_large",
+            continuation_bytes: continuationBytes,
+            pause_requested_at: boundary.pause_requested_at,
+          })!,
+          (value) => getAckSchema().parse(value),
+        );
+        if (reply.stop) return false;
+      } catch (error) {
+        if (isAgentManualPauseBoundary(error) || lifetime().aborted) throw error;
+        // A control plane without typed refusals rejects it; keep holding at this boundary.
+        return false;
+      }
+      state.stopped = false;
+      state.requiresCheckpoint = false;
+      return true;
+    },
     persisted(succeeded: boolean) {
       recordHostedAgentPausePersistence(capability, succeeded);
     },
@@ -311,7 +363,10 @@ export function registerHostedAgentPauseCredential(
   request: ParsedHostedChatRequest,
   token: string | undefined,
 ): void {
-  if (!token || token.length > 16384 || !request.projectId || !request.durableRootRun?.runId) {
+  if (
+    !token || token.length > 16384 ||
+    !hostedRunProjectId(request) || !request.durableRootRun?.runId
+  ) {
     return;
   }
   credentials.set(request, { token, runId: request.durableRootRun.runId });

@@ -1,5 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertInstanceOf,
+  assertNotEquals,
+} from "#veryfront/testing/assert.ts";
+import { FakeTime } from "#std/testing/time";
+import { TransformTreeTimeoutError } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import {
@@ -55,6 +62,53 @@ describe("modules/react-loader/ssr-module-loader/vf-module-resolver", () => {
     it("returns empty array when code has no /_vf_modules imports", async () => {
       const code = `import x from "./local.js";`;
       assertEquals(await findVfModuleImports(code), []);
+    });
+  });
+
+  describe("resolveVfModuleImports deadline", () => {
+    it("fails the transform when module resolution passes its deadline", async () => {
+      using time = new FakeTime();
+      const lookupStarted = Promise.withResolvers<void>();
+      const releaseLookup = Promise.withResolvers<void>();
+      // A project source lookup that does not answer before the deadline.
+      const adapter = {
+        env: { get: (_key: string) => undefined },
+        fs: {
+          resolveFile: async () => {
+            lookupStarted.resolve();
+            await releaseLookup.promise;
+            return null;
+          },
+          readFile: () => Promise.reject(new Error("not reached")),
+        },
+      } as unknown as RuntimeAdapter;
+      const code = `import { used } from "/_vf_modules/slow.js";\nexport default used;`;
+
+      try {
+        const pending = resolveVfModuleImports(code, {
+          filePath: "/virtual-deadline/page.tsx",
+          projectId: "deadline-project",
+          contentSourceId: "release-deadline",
+          adapter,
+          projectDir: "/virtual-deadline",
+          dev: false,
+        }).then(
+          (resolved) => ({ resolved }),
+          (error: unknown) => ({ error }),
+        );
+        await lookupStarted.promise;
+        await time.tickAsync(30_001);
+
+        const outcome = await pending;
+        assert(
+          "error" in outcome,
+          "a transform past its deadline must not return code with unresolved imports",
+        );
+        assertInstanceOf(outcome.error, TransformTreeTimeoutError);
+      } finally {
+        releaseLookup.resolve();
+        clearModulePathCache();
+      }
     });
   });
 });

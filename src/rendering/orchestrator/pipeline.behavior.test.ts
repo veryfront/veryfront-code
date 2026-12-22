@@ -6,6 +6,11 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { profilePhase } from "#veryfront/observability";
+import {
+  getCSSImportReferences,
+  registerCSSImport,
+} from "#veryfront/modules/react-loader/css-import-collector.ts";
 import { FakeTime } from "#std/testing/time";
 import { RenderPipeline, type RenderPipelineConfig } from "./pipeline.ts";
 import type { RenderOptions, RenderResult } from "./types.ts";
@@ -1006,6 +1011,87 @@ describe("RenderPipeline behavior", () => {
     });
   });
 
+  describe("render cache and data functions", () => {
+    function createCachingPipeline(pagePath: string) {
+      const store = new Map<string, RenderResult>();
+      const pipeline = createPipeline(pagePath, {
+        cacheCoordinator: {
+          checkCache: async (_slug: string, cacheKey?: string) => {
+            const cachedResult = cacheKey ? store.get(cacheKey) : undefined;
+            return cachedResult ? { cachedResult } : null;
+          },
+          persistResult: async (result: RenderResult, _slug: string, cacheKey?: string) => {
+            if (cacheKey) store.set(cacheKey, result);
+          },
+        } as any,
+      });
+      return { pipeline, store };
+    }
+
+    const renderTwice = async (pipeline: RenderPipeline, slug: string) => {
+      const render = () =>
+        pipeline.renderPage(slug, {
+          request: new Request(`http://localhost${slug}`),
+          url: new URL(`http://localhost${slug}`),
+        });
+      const first = await render();
+      // Persistence is fire-and-forget; let it land before the second lookup.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const second = await render();
+      return [first, second] as const;
+    };
+
+    it("runs getServerData on every request and never caches its render", async () => {
+      const { pipeline, store } = createCachingPipeline("/project/pages/server-data.tsx");
+      let runs = 0;
+      (pipeline as any).loadModule = async () => ({
+        getServerData: () => ({ props: { run: ++runs } }),
+      });
+
+      const [first, second] = await renderTwice(pipeline, "/server-data");
+
+      assertEquals(runs, 2);
+      assertEquals(store.size, 0);
+      assertEquals(first.serverData, true);
+      assertEquals(second.serverData, true);
+    });
+
+    it("does not cache a page whose layout runs getServerData", async () => {
+      const layoutPath = "/project/layouts/root.tsx";
+      const { pipeline, store } = createCachingPipeline("/project/pages/static-page.tsx");
+      (pipeline as any).config.layoutOrchestrator = {
+        ...(pipeline as any).config.layoutOrchestrator,
+        collectLayouts: async () => ({
+          layoutBundle: undefined,
+          nestedLayouts: [{ kind: "tsx", componentPath: layoutPath }],
+        }),
+      };
+      let runs = 0;
+      (pipeline as any).loadModule = async (path: string) =>
+        path === layoutPath ? { getServerData: () => ({ props: { run: ++runs } }) } : {};
+
+      await renderTwice(pipeline, "/static-page");
+
+      assertEquals(runs, 2);
+      assertEquals(store.size, 0);
+    });
+
+    it("still serves a getStaticData page from the render cache", async () => {
+      const { pipeline, store } = createCachingPipeline("/project/pages/static-data.tsx");
+      let runs = 0;
+      (pipeline as any).loadModule = async () => ({
+        getStaticData: () => ({ props: { run: ++runs } }),
+      });
+
+      const [first, second] = await renderTwice(pipeline, "/static-data");
+
+      assertEquals(runs, 1);
+      assertEquals(store.size, 1);
+      assertEquals(first.serverData, undefined);
+      assertEquals(second, first);
+    });
+  });
+
   it("merges layout and page response metadata and does not cache cookies", async () => {
     const pagePath = "/project/pages/response-metadata.tsx";
     const rootLayoutPath = "/project/layouts/root.tsx";
@@ -1486,6 +1572,72 @@ describe("RenderPipeline behavior", () => {
     assertEquals(sourceRefreshes, 0, "a released source must not flush its source snapshot");
   });
 
+  it("keeps CSS imports and profiling isolated across interleaved render attempts", async () => {
+    Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const observedCss = new Map<string, string[]>();
+    const pipeline = createPipeline("/project/pages/interleaved.mdx", {
+      pageResolver: {
+        resolvePage: (slug: string) =>
+          profilePhase(`test.pipeline.${slug.slice(1)}`, async () => {
+            registerCSSImport(`/project/${slug.slice(1)}.css`);
+            if (slug === "/first") {
+              firstStarted.resolve();
+              await releaseFirst.promise;
+            }
+            return { entity: { path: "/project/pages/interleaved.mdx", frontmatter: {} } };
+          }),
+      } as RenderPipelineConfig["pageResolver"],
+      ssrOrchestrator: {
+        performSSRRendering: async (
+          _element: unknown,
+          context: { slug: string; cssImports: { readPath: string }[] },
+        ) => {
+          observedCss.set(context.slug, context.cssImports.map((entry) => entry.readPath));
+          return {
+            fullHtml: "<!doctype html><html><body>isolated</body></html>",
+            finalStream: null,
+            ssrHash: "interleaved",
+          };
+        },
+      } as unknown as RenderPipelineConfig["ssrOrchestrator"],
+    });
+    const render = (slug: string) =>
+      runWithRequestProfiling({ category: "html", method: "GET", pathname: slug }, async () => {
+        await pipeline.renderPage(slug, {
+          delivery: "string",
+          skipCacheCheck: true,
+          skipCachePersist: true,
+        });
+        return finalizeRequestProfiling(200);
+      });
+    const firstRender = render("/first");
+    try {
+      await Promise.race([
+        firstStarted.promise,
+        firstRender.then(() => {
+          throw new Error("First render ended before reaching its barrier");
+        }),
+      ]);
+      const secondProfile = await render("/second");
+      assert(secondProfile);
+      assert("test.pipeline.second" in secondProfile.phases);
+      assertEquals("test.pipeline.first" in secondProfile.phases, false);
+      releaseFirst.resolve();
+      const firstProfile = await firstRender;
+      assert(firstProfile);
+      assert("test.pipeline.first" in firstProfile.phases);
+      assertEquals("test.pipeline.second" in firstProfile.phases, false);
+      assertEquals(observedCss.get("/first"), ["/project/first.css"]);
+      assertEquals(observedCss.get("/second"), ["/project/second.css"]);
+      assertEquals(getCSSImportReferences(), []);
+    } finally {
+      releaseFirst.resolve();
+      await firstRender.catch(() => {});
+    }
+  });
+
   it("renderPage emits request-profiler timings for pipeline stages", async () => {
     Deno.env.set("VERYFRONT_ENABLE_SERVER_TIMING", "1");
     const slug = "/behavior-profile-render";
@@ -1610,6 +1762,34 @@ describe("RenderPipeline behavior", () => {
       assertEquals(buildFailureFlag(error), false);
       assertEquals(tenantBuildFailureFlag(error), false);
     });
+  });
+
+  it("resolvePageData reports page data that came from getServerData", async () => {
+    const projectId = "proj-server-data-page";
+    const serverPipeline = createPipeline("/project/pages/server-page-data.tsx");
+    primeCssCache("/server-page-data", projectId);
+    (serverPipeline as any).loadModule = async () => ({
+      getServerData: () => ({ props: { fresh: true } }),
+    });
+    const staticPipeline = createPipeline("/project/pages/static-page-data.tsx");
+    primeCssCache("/static-page-data", projectId);
+    (staticPipeline as any).loadModule = async () => ({
+      getStaticData: () => ({ props: { fresh: false } }),
+    });
+    const resolve = (pipeline: RenderPipeline, slug: string) =>
+      pipeline.resolvePageData(slug, {
+        projectId,
+        request: new Request(`http://localhost${slug}`),
+        url: new URL(`http://localhost${slug}`),
+      });
+
+    const serverData = await resolve(serverPipeline, "/server-page-data");
+    const staticData = await resolve(staticPipeline, "/static-page-data");
+
+    assertEquals(serverData.props, { fresh: true });
+    assertEquals(serverData.serverData, true);
+    assertEquals(staticData.props, { fresh: false });
+    assertEquals(staticData.serverData, undefined);
   });
 
   it("resolvePageData surfaces notFound from data hooks", async () => {

@@ -15,6 +15,7 @@ import {
   AlertIcon,
   AppShell,
   Button,
+  buttonVariants,
   Card,
   CardContent,
   CardHeader,
@@ -24,6 +25,7 @@ import {
   type ContextMenuItemProps,
   ContextMenuTrigger,
   type ContextMenuTriggerProps,
+  cva,
   DrawerContent,
   type DrawerContentProps,
   useAppShell,
@@ -153,3 +155,25 @@ export function ContextMenuSlottedRefsDemo(): React.ReactElement {
 }
 
 void compatibleContextMenuTriggerProps;
+
+/**
+ * Variant functions accept an explicit `undefined` class under
+ * `exactOptionalPropertyTypes`: the usual wrapper forwards its own optional
+ * `className` straight through.
+ */
+const fixtureVariants = cva("base", {
+  variants: { tone: { plain: "plain" } },
+  compoundVariants: [{ tone: "plain", className: undefined }],
+});
+
+export function VariantClassForwardingDemo(
+  { className }: { className?: string },
+): React.ReactElement {
+  return (
+    <div
+      className={`${buttonVariants({ variant: "ghost", className })} ${
+        fixtureVariants({ tone: "plain", class: className })
+      }`}
+    />
+  );
+}

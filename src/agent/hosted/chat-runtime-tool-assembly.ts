@@ -1,4 +1,13 @@
-import { retainTrustedSkillLoaderAliases } from "../platform-host-tools.ts";
+import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformSelector,
+  resolveRenamedPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
+  canonicalPlatformHostTools,
+  retainTrustedSkillLoaderAliases,
+} from "../platform-host-tools.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -7,9 +16,13 @@ import {
   withPlatformMcpPolicyAliases,
 } from "../platform-mcp-tool-source.ts";
 import { applySourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
-import { isToolAllowedBySourcePolicy } from "#veryfront/tool/platform-tool-policy.ts";
+import {
+  isReservedPlatformToolName,
+  isToolAllowedBySourcePolicy,
+} from "#veryfront/tool/platform-tool-policy.ts";
 import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -47,6 +60,7 @@ import {
   markRuntimeProviderSchemaHiddenTool,
 } from "../runtime/local-tool.ts";
 import { selectProviderCompatibleToolNames } from "../runtime/provider-tool-compat.ts";
+import type { ProviderToolSchemaTarget } from "../runtime/model-resolution.ts";
 import { getProviderNativeToolNames } from "../runtime/provider-native-tool-inventory.ts";
 import { flattenSystemInstructions, withRuntimeToolInventory } from "../runtime/tool-inventory.ts";
 import {
@@ -64,7 +78,10 @@ import {
   type SourceIntegrationPolicyManifest,
 } from "#veryfront/integrations/source-policy.ts";
 import type { RuntimeToolDiscoveryContext } from "../runtime/tool-discovery-context.ts";
-import type { RuntimeToolLoadingMode } from "../runtime/runtime-tool-config.ts";
+import {
+  type RuntimeToolLoadingMode,
+  snapshotConfiguredToolBootstrapNames,
+} from "../runtime/runtime-tool-config.ts";
 import { TOOL_SEARCH_TOOL_NAME } from "../runtime/tool-exposure.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
@@ -75,6 +92,7 @@ import {
   FORM_INPUT_TOOL_ID,
   LOAD_SKILL_TOOL_ID,
 } from "../platform-tool-names.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const arrayIncludes = Array.prototype.includes;
@@ -84,7 +102,7 @@ const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectSetPrototypeOf = Object.setPrototypeOf;
 const objectHasOwn = Object.hasOwn;
 const objectKeys = Object.keys;
-const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "search_knowledge";
+const FRAMEWORK_KNOWLEDGE_TOOL_NAME = "veryfront__search_knowledge";
 
 function ownEntries<T>(value: Record<string, T>): Array<[string, T]> {
   return apply(objectEntries, Object, [value]) as Array<[string, T]>;
@@ -209,14 +227,22 @@ export type HostedChatRuntimeToolAssemblyResult = {
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   runtimeTools: ToolSet;
   remoteToolSources: RemoteToolSource[];
+  /** Release only the remote sources created by this assembly. */
+  closeRemoteToolSources?: () => Promise<void>;
   /** API-backed source used for framework research artifact mirroring. */
   researchArtifactRemoteToolSource?: RemoteToolSource;
   localToolNames: string[];
   remoteToolNames: string[];
+  /** Names observed on the authenticated Veryfront API source, not on project-configured sources. */
+  trustedPlatformRemoteToolNames?: string[];
   providerToolNames: string[];
   availableToolNames: string[];
   modelVisibleToolNames?: string[];
   toolLoadingMode: RuntimeToolLoadingMode;
+  /** Tool schema target the assembly's eager preselection was capped for. */
+  toolSchemaTarget?: ProviderToolSchemaTarget;
+  /** Tool-limit slots eager preselection kept for runtime-appended schemas. */
+  reservedToolSlots?: number;
   compatibleRemoteToolNames: string[];
   systemInstructions: string;
   /** Structured system messages preserved for provider dispatch. */
@@ -238,6 +264,15 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
   apiUrl: string;
   apiMcpUrl: string;
   studioMcpUrl?: string | null;
+  /**
+   * Set for a run that resolves Studio project references itself (one with a
+   * delegated user grant): Studio MCP requests then tell Studio to skip its
+   * own lookup with the run token. Valid only together with a
+   * `prepareRemoteToolInput` that resolves the project of `studio_open_project`
+   * and `studio_navigate` before forwarding; otherwise Studio would skip the
+   * lookup for a reference nobody resolved.
+   */
+  studioProjectReferencesResolved?: boolean;
   mcpServers?: readonly AgentServiceMcpServerConfig[];
   /**
    * Integration tools the control plane resolved for this run, already verified
@@ -260,13 +295,33 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
    */
   providerNativeToolNames?: readonly string[];
   /**
+   * Runtime model ID and gateway wire surface the run converts tool schemas
+   * for, resolved where the run's routing and served catalog are known. Eager
+   * preselection applies that target's tool limit. Defaults to
+   * `taskContext.model` as written.
+   */
+  toolSchemaTarget?: ProviderToolSchemaTarget;
+  /**
+   * Slots under the tool limit kept for schemas the runtime appends after
+   * preselection, such as the tool-result reader.
+   */
+  reservedToolSlots?: number;
+  /**
    * Include runtime-essential tools when `allowedToolNames` is an empty set.
    * Non-empty selectors remain restrictive.
    */
   includeRuntimeEssentialToolsWhenEmpty?: boolean;
+  /**
+   * The agent declared `tools: false`. Provider-native tools stay
+   * provider-native: no host fallback (such as the local `web_fetch`) is added.
+   */
+  closedToolSelector?: boolean;
   sourceProviderToolNames?: readonly string[];
   /** Authored tool schema loading mode, resolved before legacy selector defaults. */
   toolLoading?: RuntimeToolLoadingMode;
+  /** Exact authored startup schemas, constrained by the authorized catalog. */
+  bootstrapTools?: AgentConfig["bootstrapTools"];
+  optionalBootstrapTools?: AgentConfig["optionalBootstrapTools"];
   /** Authored framework knowledge selector supplied by trusted agent config. */
   knowledge?: AgentConfig["knowledge"];
   projectScopedRemoteToolOptions?: ProjectScopedRemoteToolOptions;
@@ -289,7 +344,7 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
    * sources. Deprecated: no framework path populates this. It is retained
    * because `PrepareHostedChatRuntimeToolAssemblyInput` is public API.
    *
-   * @deprecated Use `tool_search` deferred loading. See
+   * @deprecated Use `veryfront__tool_search` deferred loading. See
    * `docs/architecture/28-model-driven-tool-discovery.md`.
    */
   toolDiscoveryContext?: RuntimeToolDiscoveryContext;
@@ -307,6 +362,7 @@ export type PrepareFacadedHostedChatRuntimeToolAssemblyInput<
     | "apiUrl"
     | "apiMcpUrl"
     | "studioMcpUrl"
+    | "studioProjectReferencesResolved"
     | "mcpServers"
     | "createRemoteToolSource"
     | "preloadLatestConversationUserText"
@@ -372,9 +428,12 @@ function withoutDeniedHostTools(
   const platformDenied = createPrivateSet(
     filterValues(
       withPlatformMcpPolicyAliases({
-        deny: filterValues(deniedToolNames, (name) => !projectToolNames.has(name)),
+        deny: platformDeniedToolNameCandidates(deniedToolNames, projectToolNames),
       })?.deny ?? [],
-      (name) => denied.has(name) || !explicitAllowedToolNames?.has(name),
+      // An explicit selection never lifts a denial of a renamed platform tool.
+      (name) =>
+        renamedPlatformToolNameCounterpart(name) !== undefined || denied.has(name) ||
+        !explicitAllowedToolNames?.has(name),
     ),
   );
   return recordFromEntries(
@@ -408,9 +467,12 @@ function withoutDeniedRemoteTool(
   const exactDenied = createPrivateSet(exactDeny);
   const platformDeny = filterValues(
     withPlatformMcpPolicyAliases({
-      deny: filterValues(exactDeny, (name) => !projectToolNames?.has(name)),
+      deny: platformDeniedToolNameCandidates(exactDeny, projectToolNames),
     })?.deny ?? [],
     (name) => {
+      // An explicit selection never lifts a denial of a renamed platform tool:
+      // a denial of either name, in either spelling, holds under both names.
+      if (renamedPlatformToolNameCounterpart(name) !== undefined) return true;
       const canonicalName = `veryfront__${platformMcpLegacyName(name)}`;
       if (
         innerBoundary && explicitAllowedToolNames?.has(canonicalName) &&
@@ -776,7 +838,7 @@ function withHostedKnowledgeExecutionContext(
   const releaseId = knowledgeContextValue(taskContext, "releaseId");
   const environmentName = knowledgeContextValue(taskContext, "environmentName");
   const apiUrl = knowledgeContextValue(taskContext, "apiUrl");
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     authToken: typeof authToken === "string" && authToken ? authToken : undefined,
     apiUrl: typeof apiUrl === "string" && apiUrl ? apiUrl : undefined,
@@ -788,18 +850,19 @@ function withHostedKnowledgeExecutionContext(
       ? environmentName
       : undefined,
     branch: branch ?? null,
-  };
+  });
 }
 
 function createHostedKnowledgeSource(
   knowledge: AgentConfig["knowledge"] | undefined,
   getTaskContext: () => HostedKnowledgeSourceContext,
+  agentId: string | undefined,
 ): RemoteToolSource | undefined {
   const source = createAgentKnowledgeSource({
     system: "",
     tools: true,
     knowledge,
-  });
+  }, agentId);
   if (source === undefined) return undefined;
   return inheritAgentKnowledgeSource(source, {
     ...source,
@@ -831,6 +894,126 @@ function assertNoLocalFrameworkKnowledgeToolShadow(input: {
   });
 }
 
+/**
+ * Selectors in the reserved platform namespace name a platform tool, so a
+ * selector for the previous name of a renamed tool reads as its current name.
+ * A bare selector may name a project tool or a tool of another server and is
+ * kept exactly as written. A trusted host binding that carries either name of
+ * the pair is the tool served, so the selector resolves to the name it carries.
+ */
+function currentHostedAllowedToolNames(
+  toolNames: HostedChatRuntimeAllowedToolNames | undefined,
+  localTools: HostToolSet,
+): HostedChatRuntimeAllowedToolNames | undefined {
+  const names = normalizeHostedRuntimeAllowedToolNames(toolNames);
+  if (names === null) return toolNames;
+  const trustedBindings = createPrivateSet(trustedHostToolNames(localTools));
+  const isTrustedBinding = (name: string) => trustedBindings.has(name);
+  const current = createPrivateSet<string>();
+  for (const name of names) {
+    current.add(resolveRenamedPlatformSelector(name, isTrustedBinding, isTrustedBinding));
+  }
+  return current;
+}
+
+/**
+ * The other names of the renamed platform tools that trusted host bindings
+ * carry. A binding serves its tool, so the platform catalog does not serve the
+ * same tool again under the other name of the pair.
+ */
+function renamedNamesServedByHostBindings(localTools: HostToolSet): string[] {
+  const served: string[] = [];
+  forEachPrivateArray(trustedHostToolNames(localTools), (name) => {
+    const counterpart = isReservedPlatformToolName(name)
+      ? renamedPlatformToolNameCounterpart(name)
+      : undefined;
+    if (counterpart !== undefined && !hasOwn(localTools, counterpart)) {
+      served[served.length] = counterpart;
+    }
+  });
+  return served;
+}
+
+/** Hide from the trusted platform sources the tools that host bindings serve. */
+function withoutHostBoundRenamedTools(
+  sources: RemoteToolSource[],
+  localTools: HostToolSet,
+): RemoteToolSource[] {
+  const deny = renamedNamesServedByHostBindings(localTools);
+  if (deny.length === 0) return sources;
+  return mapValues(
+    sources,
+    (source) =>
+      hasTrustedPlatformSource(source)
+        ? wrapRemoteToolSourceWithMcpPolicy(source, { deny })
+        : source,
+  );
+}
+
+/**
+ * The selectors as the trusted platform catalog serves them. A selector for
+ * the current name of a renamed platform tool becomes the previous name when
+ * the trusted platform catalog lists the tool only under that name. Every
+ * other selector is kept exactly as written.
+ */
+function catalogListedAllowedToolNames(
+  allowedToolNames: ReadonlySet<string> | null,
+  authorizedToolNames: readonly string[],
+  trustedPlatformRemoteToolNames: readonly string[],
+): ReadonlySet<string> | null {
+  if (allowedToolNames === null) return null;
+  const listed = createPrivateSet<string>();
+  for (const name of allowedToolNames) {
+    listed.add(
+      resolveRenamedPlatformToolName(
+        name,
+        (candidate) =>
+          candidate === name
+            ? includesValue(authorizedToolNames, candidate)
+            : includesValue(trustedPlatformRemoteToolNames, candidate),
+      ),
+    );
+  }
+  return listed;
+}
+
+/**
+ * The selectors one remote source is held to. On the trusted platform source a
+ * selector for either name of a renamed tool admits that tool. Every other
+ * source is held to the exact names.
+ */
+function allowedToolNamesForSource(
+  source: RemoteToolSource,
+  allowedToolNames: ReadonlySet<string> | null,
+): ReadonlySet<string> | null {
+  if (allowedToolNames === null || !hasTrustedPlatformSource(source)) return allowedToolNames;
+  return createPrivateSet(withRenamedPlatformToolNames([...allowedToolNames]));
+}
+
+/**
+ * Denied names that may apply to a platform tool. A denial that names a
+ * project tool applies to that tool, not to a platform tool of the same name.
+ * The other name of a renamed platform tool is always a platform name, so it
+ * is kept: a denial of either name denies the platform tool under both.
+ */
+function platformDeniedToolNameCandidates(
+  deniedToolNames: readonly string[],
+  projectToolNames: ReadonlySet<string> | undefined,
+): string[] {
+  const candidates: string[] = [];
+  for (let index = 0; index < deniedToolNames.length; index++) {
+    const name = deniedToolNames[index];
+    if (name === undefined) continue;
+    if (!projectToolNames?.has(name)) {
+      candidates[candidates.length] = name;
+      continue;
+    }
+    const renamed = renamedPlatformToolNameCounterpart(name);
+    if (renamed !== undefined) candidates[candidates.length] = renamed;
+  }
+  return candidates;
+}
+
 async function prepareHostedChatRuntimeToolAssemblyInternal<
   TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
 >(
@@ -840,7 +1023,10 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   configDerivedSelector: boolean,
 ): Promise<FacadedHostedChatRuntimeToolAssemblyResult> {
   const projectToolNames = createPrivateSet<string>();
-  for (const name of ownKeys(input.localTools)) {
+  const projectToolKeys = ownKeys(input.localTools);
+  for (let index = 0; index < projectToolKeys.length; index++) {
+    if (!objectHasOwn(projectToolKeys, index)) continue;
+    const name = projectToolKeys[index]!;
     const definition = ownDataValue(input.localTools, name);
     if (typeof definition !== "object" || definition === null) continue;
     const owner = ownDataValue(definition, "ownerAgentId");
@@ -856,27 +1042,40 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       ) projectToolNames.add(shortName);
     }
   }
+  // Denials stay exactly as written: the platform filters below apply a
+  // denial of either name of a renamed platform tool to the platform tool only.
+  const requestedAllowedToolNames = currentHostedAllowedToolNames(
+    input.allowedToolNames,
+    input.localTools,
+  );
+  const deniedToolNames = input.deniedToolNames;
   let knowledgeSource: RemoteToolSource | undefined;
   if ("remoteToolSources" in input) {
     const brokerKnowledgeContext = input.hostedKnowledgeContext;
     knowledgeSource = brokerKnowledgeContext === undefined
       ? undefined
-      : createHostedKnowledgeSource(input.knowledge, () => brokerKnowledgeContext);
+      : createHostedKnowledgeSource(
+        input.knowledge,
+        () => brokerKnowledgeContext,
+        input.taskContext.agentId,
+      );
   } else {
     knowledgeSource = createHostedKnowledgeSource(input.knowledge, () => ({
       ...input.taskContext,
       apiUrl: input.apiUrl,
-    }));
+    }), input.taskContext.agentId);
   }
-  const explicitAllowedToolNames = normalizeHostedRuntimeAllowedToolNames(input.allowedToolNames);
+  const explicitAllowedToolNames = normalizeHostedRuntimeAllowedToolNames(
+    requestedAllowedToolNames,
+  );
   const authorizedLocalTools = withoutDeniedHostTools(
-    applyHostedHostToolPolicy(input.localTools, input.hostToolPolicy, input.deniedToolNames),
-    input.deniedToolNames,
+    applyHostedHostToolPolicy(input.localTools, input.hostToolPolicy, deniedToolNames),
+    deniedToolNames,
     projectToolNames,
     explicitAllowedToolNames,
   );
   const ownerScopedAllowedToolNames = resolveOwnerScopedToolNames({
-    toolNames: input.allowedToolNames,
+    toolNames: requestedAllowedToolNames,
     agentId: input.taskContext.agentId,
     localTools: authorizedLocalTools,
   });
@@ -914,6 +1113,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     (entry) => isToolAllowedBySourcePolicy(entry[0], input.sourceIntegrationPolicy, entry[1]),
   );
   if (
+    input.closedToolSelector !== true &&
     !hasOwn(selectedLocalTools, "web_fetch") &&
     shouldIncludeHostedWebFetchFallback({
       localTools: postFormInputLocalTools,
@@ -932,9 +1132,9 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       );
     }
   }
-  const sortedLocalTools = recordFromEntries(
+  const sortedLocalTools = canonicalPlatformHostTools(recordFromEntries(
     sortValues(sortedLocalToolEntries, (left, right) => compareStrings(left[0], right[0])),
-  );
+  ));
   const localHostTools = input.traceLocalTools
     ? traceHostTools(sortedLocalTools, input.traceLocalTools)
     : sortedLocalTools;
@@ -944,13 +1144,14 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
 
   const configuredRemoteToolSources = "remoteToolSources" in input
     ? mapValues(input.remoteToolSources, (source) => {
+      const sourceAllowedToolNames = allowedToolNamesForSource(source, allowedToolNames);
       const sourceOptions: Parameters<typeof createHostedProjectRemoteToolSource>[0] = {
         source: withoutDeniedRemoteTool(
           wrapRemoteToolSourceWithMcpPolicy(
             source,
-            allowedToolNames === null ? undefined : { allow: [...allowedToolNames] },
+            sourceAllowedToolNames === null ? undefined : { allow: [...sourceAllowedToolNames] },
           ),
-          input.deniedToolNames,
+          deniedToolNames,
           projectToolNames,
           undefined,
           false,
@@ -958,7 +1159,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
         ),
         defaultProjectId: () => activeProjectId(input.taskContext),
         getActiveBranchId: () => activeBranchId(input.taskContext),
-        allowedToolNames,
+        allowedToolNames: sourceAllowedToolNames,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
         prepareToolInput: input.prepareRemoteToolInput,
         shouldRetryWithTool: input.shouldRetryWithRemoteTool,
@@ -972,6 +1173,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       authToken: input.taskContext.authToken,
       apiMcpUrl: input.apiMcpUrl,
       studioMcpUrl: input.studioMcpUrl,
+      studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
       mcpServers: augmentVeryfrontApiMcpServerPolicy(
         input.mcpServers,
         input.serverResolvedIntegrationToolNames,
@@ -983,7 +1185,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       createRemoteToolSource: (config, server) =>
         withoutDeniedRemoteTool(
           createRemoteToolSource!(config, server),
-          input.deniedToolNames,
+          deniedToolNames,
           projectToolNames,
           server?.kind === "veryfront-api",
           true,
@@ -1003,11 +1205,14 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       onSteeringMutation: input.onSteeringMutation,
       onStudioProjectSwitch: input.onStudioProjectSwitch,
     });
-  const filteredConfiguredRemoteToolSources = withoutDeniedRemoteTools(
-    configuredRemoteToolSources,
-    input.deniedToolNames,
-    projectToolNames,
-    explicitAllowedToolNames,
+  const filteredConfiguredRemoteToolSources = withoutHostBoundRenamedTools(
+    withoutDeniedRemoteTools(
+      configuredRemoteToolSources,
+      deniedToolNames,
+      projectToolNames,
+      explicitAllowedToolNames,
+    ),
+    sortedLocalTools,
   );
   const knowledgeRemoteToolSources = knowledgeSource === undefined ? [] : withoutDeniedRemoteTools(
     [
@@ -1029,7 +1234,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
         }),
       ),
     ],
-    input.deniedToolNames,
+    deniedToolNames,
     projectToolNames,
     explicitAllowedToolNames,
   );
@@ -1046,10 +1251,24 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     knowledgeRemoteToolSources,
     remoteToolListOptions,
   );
-  const configuredRemoteToolNames = await listProjectScopedRemoteToolNames(
-    filteredConfiguredRemoteToolSources,
-    remoteToolListOptions,
-  );
+  // List per source, in the same order as one combined listing, so names
+  // observed on the trusted platform source can be distinguished.
+  const configuredRemoteToolNames: string[] = [];
+  const trustedPlatformRemoteToolNames: string[] = [];
+  for (let index = 0; index < filteredConfiguredRemoteToolSources.length; index++) {
+    const source = filteredConfiguredRemoteToolSources[index]!;
+    const sourceNames = await listProjectScopedRemoteToolNames([source], remoteToolListOptions);
+    const trusted = hasTrustedPlatformSource(source);
+    for (let nameIndex = 0; nameIndex < sourceNames.length; nameIndex++) {
+      const name = sourceNames[nameIndex]!;
+      if (!includesValue(configuredRemoteToolNames, name)) {
+        configuredRemoteToolNames[configuredRemoteToolNames.length] = name;
+      }
+      if (trusted && !includesValue(trustedPlatformRemoteToolNames, name)) {
+        trustedPlatformRemoteToolNames[trustedPlatformRemoteToolNames.length] = name;
+      }
+    }
+  }
   if (includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)) {
     assertNoLocalFrameworkKnowledgeToolShadow({
       knowledgeSource,
@@ -1083,7 +1302,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // Explicit denials also bind provider-native tools: a denied name must not
   // reach the model through the provider channel after the host and remote
   // paths filtered it out.
-  const deniedProviderToolNames = createPrivateSet(input.deniedToolNames ?? []);
+  const deniedProviderToolNames = createPrivateSet(deniedToolNames ?? []);
   const selectedProviderToolNames = filterValues(
     providerNativeToolNames,
     (toolName) =>
@@ -1103,7 +1322,8 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // cannot advertise capabilities that the runtime cannot execute.
   const localRuntimeTools = createToolsFromHostDefinitions(localHostTools);
   const localToolNames = ownKeys(localRuntimeTools);
-  const toolSearchDenied = deniedProviderToolNames.has(TOOL_SEARCH_TOOL_NAME);
+  const toolSearchDenied = deniedProviderToolNames.has(TOOL_SEARCH_TOOL_NAME) ||
+    deniedProviderToolNames.has("tool_search");
   const requestedToolLoadingMode: RuntimeToolLoadingMode = input.toolLoading ??
     (normalizedAllowedToolNames === null && !toolSearchDenied ? "deferred" : "eager");
   const toolLoadingMode: RuntimeToolLoadingMode = requestedToolLoadingMode === "deferred" &&
@@ -1143,17 +1363,90 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // Deferred mode sends only bootstrap/search plus explicitly loaded schemas to
   // the model, so the provider schema limit must not truncate its searchable or
   // executable authorization catalog. Eager mode still needs an up-front cap.
+  // A startup name stored under either name of a renamed platform tool selects
+  // the tool the authorized catalog lists under the other name.
+  const isAuthorizedToolName = (name: string) => includesValue(authorizedToolNames, name);
+  const configuredBootstrapNames = mapValues(
+    snapshotConfiguredToolBootstrapNames(input.bootstrapTools),
+    (name) => resolveRenamedPlatformToolName(name, isAuthorizedToolName),
+  );
+  const configuredOptionalBootstrapNames = mapValues(
+    snapshotConfiguredToolBootstrapNames(input.optionalBootstrapTools, "optionalBootstrapTools"),
+    (name) => resolveRenamedPlatformToolName(name, isAuthorizedToolName),
+  );
+  // An agent with a knowledge scope answers from that knowledge, so deferred
+  // mode shows its knowledge search from the first step instead of behind
+  // tool search. The name comes only from the knowledge source listing, which
+  // already applied the allow and deny selectors, and the optional bootstrap
+  // path below still requires it to be in the authorized catalog.
+  const optionalBootstrapNames = toolLoadingMode === "deferred" &&
+      includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME) &&
+      !includesValue(configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
+    ? [...configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME]
+    : configuredOptionalBootstrapNames;
   const availableToolNames = toolLoadingMode === "deferred"
     ? authorizedToolNames
     : selectProviderCompatibleToolNames(providerVisibleAuthorizedToolNames, {
-      model: input.taskContext.model,
-      requiredToolNames: [...eagerBootstrapToolNames, ...providerVisibleLocalToolNames],
+      ...(input.toolSchemaTarget ?? { model: input.taskContext.model }),
+      reservedToolSlots: input.reservedToolSlots,
+      requiredToolNames: [
+        ...configuredBootstrapNames,
+        ...eagerBootstrapToolNames,
+        ...providerVisibleLocalToolNames,
+        // Best-effort startup priorities follow the existing mandatory schemas.
+        // Selection only retains names from the authorized provider-visible catalog.
+        ...optionalBootstrapNames,
+      ],
     });
   const bootstrapToolNames = selectHostedRuntimeBootstrapToolNames({
     toolNames: availableToolNames,
     runtimeTools: localRuntimeTools,
     explicitAllowedToolNames: bootstrapAllowedToolNames,
   });
+  if (configuredBootstrapNames.length > 0) {
+    for (let index = 0; index < configuredBootstrapNames.length; index++) {
+      const name = configuredBootstrapNames[index]!;
+      const localTool = localRuntimeTools[name];
+      if (
+        !includesValue(authorizedToolNames, name) ||
+        (localTool !== undefined && isRuntimeProviderSchemaHiddenTool(localTool))
+      ) {
+        throw CONFIG_INVALID.create({
+          detail: "bootstrapTools contains a tool outside the authorized executable catalog",
+        });
+      }
+      if (!includesValue(bootstrapToolNames, name)) {
+        bootstrapToolNames[bootstrapToolNames.length] = name;
+      }
+    }
+    sortValues(bootstrapToolNames, compareStrings);
+  }
+  if (optionalBootstrapNames.length > 0) {
+    const candidates = [...bootstrapToolNames];
+    for (let index = 0; index < optionalBootstrapNames.length; index++) {
+      const name = optionalBootstrapNames[index]!;
+      const localTool = localRuntimeTools[name];
+      if (
+        includesValue(availableToolNames, name) &&
+        (localTool === undefined || !isRuntimeProviderSchemaHiddenTool(localTool)) &&
+        !includesValue(candidates, name)
+      ) candidates[candidates.length] = name;
+    }
+    const selected = selectProviderCompatibleToolNames(candidates, {
+      ...(input.toolSchemaTarget ?? { model: input.taskContext.model }),
+      requiredToolNames: bootstrapToolNames,
+      // Preserve slots for discovery and at least one discovered schema.
+      reservedToolSlots: (input.reservedToolSlots ?? 0) +
+        (toolLoadingMode === "deferred" && !toolSearchDenied ? 2 : 0),
+    });
+    for (let index = 0; index < selected.length; index++) {
+      const name = selected[index]!;
+      if (!includesValue(bootstrapToolNames, name)) {
+        bootstrapToolNames[bootstrapToolNames.length] = name;
+      }
+    }
+    sortValues(bootstrapToolNames, compareStrings);
+  }
   const compatibleToolNames = createPrivateSet(availableToolNames);
   const compatibleLocalRuntimeTools = toolLoadingMode === "deferred"
     ? hideUnselectedHostedRuntimeSkillLoaderSchema(localRuntimeTools, bootstrapToolNames)
@@ -1229,7 +1522,11 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     : preparedInstructions;
 
   const result: FacadedHostedChatRuntimeToolAssemblyResult = {
-    normalizedAllowedToolNames,
+    normalizedAllowedToolNames: catalogListedAllowedToolNames(
+      normalizedAllowedToolNames,
+      authorizedToolNames,
+      trustedPlatformRemoteToolNames,
+    ),
     authorizedToolNames,
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     runtimeTools: compatibleLocalRuntimeTools,
@@ -1237,10 +1534,15 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     ...(researchArtifactRemoteToolSource === undefined ? {} : { researchArtifactRemoteToolSource }),
     localToolNames: compatibleLocalToolNames,
     remoteToolNames,
+    trustedPlatformRemoteToolNames,
     providerToolNames: compatibleProviderToolNames,
     availableToolNames,
     modelVisibleToolNames,
     toolLoadingMode,
+    ...(input.toolSchemaTarget === undefined ? {} : { toolSchemaTarget: input.toolSchemaTarget }),
+    ...(input.reservedToolSlots === undefined
+      ? {}
+      : { reservedToolSlots: input.reservedToolSlots }),
     compatibleRemoteToolNames,
     systemInstructions,
     ...(systemMessages === undefined ? {} : { systemMessages }),
@@ -1249,13 +1551,33 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   return result;
 }
 
+async function prepareOwnedHostedChatRuntimeToolAssembly<
+  TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
+>(
+  input: PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
+  configDerivedSelector: boolean,
+): Promise<HostedChatRuntimeToolAssemblyResult> {
+  const owner = createRemoteToolSourceOwner();
+  const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
+  try {
+    const result = await prepareHostedChatRuntimeToolAssemblyInternal({
+      ...input,
+      createRemoteToolSource: (config, server) => owner.own(createSource(config, server)),
+    }, configDerivedSelector);
+    result.closeRemoteToolSources = owner.dispose;
+    return result;
+  } catch (error) {
+    return await owner.fail(error);
+  }
+}
+
 /** Prepare hosted chat runtime tool assembly. */
 export function prepareHostedChatRuntimeToolAssembly<
   TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
 >(
   input: PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
-  return prepareHostedChatRuntimeToolAssemblyInternal(input, false);
+  return prepareOwnedHostedChatRuntimeToolAssembly(input, false);
 }
 
 /** @internal Prepare an assembly whose selector provenance was verified by the hosted runtime. */
@@ -1264,7 +1586,7 @@ export function prepareConfigDerivedHostedChatRuntimeToolAssembly<
 >(
   input: PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
-  return prepareHostedChatRuntimeToolAssemblyInternal(
+  return prepareOwnedHostedChatRuntimeToolAssembly(
     input,
     input.includeRuntimeEssentialToolsWhenEmpty === true,
   );

@@ -1,3 +1,4 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -5,8 +6,97 @@ import { PERMISSION_DENIED } from "#veryfront/errors";
 import { HTTP_GATEWAY_TIMEOUT } from "./request-utils.ts";
 import { withRequestTimeout } from "./timeout-manager.ts";
 
+import { ControlPlaneRequestError } from "#veryfront/internal-agents/control-plane-auth.ts";
+import { InternalAgentRequestBodyTooLargeError } from "#veryfront/internal-agents/request-body.ts";
+
 describe("timeout-manager", () => {
   describe("withRequestTimeout", () => {
+    for (
+      const failure of [
+        new ControlPlaneRequestError(400, "private exception detail"),
+        new ControlPlaneRequestError(401, "private signature detail"),
+        new InternalAgentRequestBodyTooLargeError(),
+      ]
+    ) {
+      it(`logs a safe reason when execute ingress refuses ${failure.status}`, async () => {
+        const entries: Array<{ level: string; context?: Record<string, unknown> }> = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+          if (entry.message === "Project run execute refused") entries.push(entry);
+        });
+        try {
+          const { response, error } = await withRequestTimeout(
+            async () => {
+              throw failure;
+            },
+            "/api/control-plane/runs/private-run-id/execute",
+            "POST",
+          );
+          assertEquals(response.status, failure.status);
+          assertEquals(error, undefined);
+          assertEquals(entries.map(({ level, context }) => ({ level, context })), [{
+            level: "warn",
+            context: {
+              reasonCode: failure.status === 413 ? "body_too_large" : "control_plane_rejected",
+              phase: "ingress",
+              status: failure.status,
+            },
+          }]);
+        } finally {
+          unsubscribe();
+        }
+      });
+    }
+
+    it("does not report expected execute ingress rejections as application faults", async () => {
+      for (
+        const failure of [
+          new ControlPlaneRequestError(400, "Invalid project run execute request"),
+          new ControlPlaneRequestError(401, "Invalid control-plane signature"),
+          new InternalAgentRequestBodyTooLargeError(),
+        ]
+      ) {
+        const { response, error } = await withRequestTimeout(
+          async () => {
+            throw failure;
+          },
+          "/api/control-plane/runs/run/execute",
+          "POST",
+        );
+        assertEquals(response.status, failure.status);
+        assertEquals(await response.json(), { error: failure.message });
+        assertEquals(error, undefined);
+      }
+    });
+
+    it("keeps typed ingress errors opaque outside execute and ignores arbitrary status", async () => {
+      for (
+        const [path, method, failure] of [
+          ["/other", "POST", new ControlPlaneRequestError(401, "private detail")],
+          [
+            "/api/control-plane/runs/run/execute",
+            "GET",
+            new ControlPlaneRequestError(401, "private detail"),
+          ],
+          [
+            "/api/control-plane/runs/run/execute",
+            "POST",
+            Object.assign(new Error("private detail"), { status: 401 }),
+          ],
+        ] as const
+      ) {
+        const { response, error } = await withRequestTimeout(
+          async () => {
+            throw failure;
+          },
+          path,
+          method,
+        );
+        assertEquals(response.status, 500);
+        assertExists(error);
+        assertEquals((await response.text()).includes("private detail"), false);
+      }
+    });
+
     it("returns handler response when it completes quickly", async () => {
       const expectedBody = "Hello, World!";
       const handler = async () => new Response(expectedBody);

@@ -84,9 +84,8 @@ export const getModelCallCompletedPayloadSchema = defineRunEventSchema((v) =>
 );
 
 /**
- * Payload of a detached run the runtime accepted: the lease owner and the
- * dispatch attempt it accepted. Viewers receive this type as `{ type }` only,
- * so a viewer row does not match; fall back to the raw payload.
+ * Payload of a detached run accepted by the runtime.
+ * Viewer events expose only the `type` discriminator.
  */
 export const getAgentRunDetachedAcceptedPayloadSchema = defineRunEventSchema((v) =>
   variant(v, "AGENT_RUN_DETACHED_ACCEPTED", {
@@ -317,7 +316,7 @@ export const getInputRequestUpdatedPayloadSchema = defineRunEventSchema((v) =>
   })
 );
 
-/** Payload of an `invoke_agent` child run's lifecycle transition. */
+/** Payload of a `veryfront__invoke_agent` child run's lifecycle transition. */
 export const getChildRunStatusChangedPayloadSchema = defineRunEventSchema((v) =>
   variant(v, "CHILD_RUN_STATUS_CHANGED", {
     toolCallId: requiredString(v),
@@ -368,6 +367,9 @@ export const getDocumentCitedPayloadSchema = defineRunEventSchema((v) =>
     sourceId: requiredString(v),
     title: optionalString(v),
     filename: optionalString(v),
+    // The cited passage of a knowledge search result and the page it starts on.
+    page: v.number().int().min(1).optional(),
+    passage: v.string().min(1).max(2_000).optional(),
   })
 );
 

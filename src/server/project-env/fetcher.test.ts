@@ -13,6 +13,7 @@ import {
   PROJECT_ENV_RESPONSE_MAX_BYTES,
   projectEnvFetcherInternals,
 } from "#veryfront/server/project-env/fetcher.ts";
+import { isTransientProjectEnvFailure } from "#veryfront/server/project-env/transient-failure.ts";
 
 const INTERNAL_USER_ENV = "VERYFRONT_API_INTERNAL_USER";
 const INTERNAL_PASS_ENV = "VERYFRONT_API_INTERNAL_PASS";
@@ -94,8 +95,8 @@ describe("project-env/fetcher", () => {
     const { server, port } = createMockServer((req: Request) => {
       const url = new URL(req.url);
 
-      assertEquals(url.pathname, "/projects/my-project/environment-variables");
-      assertEquals(url.searchParams.get("environment_id"), "env-123");
+      assertEquals(url.pathname, "/projects/my-project/environments/env-123/variables");
+      assertEquals(url.searchParams.get("environment_id"), null);
       assertEquals(url.searchParams.get("limit"), "100");
       assertEquals(req.headers.get("authorization"), "Bearer test-token");
 
@@ -114,6 +115,23 @@ describe("project-env/fetcher", () => {
         API_KEY: "sk-123",
         DATABASE_URL: "postgres://localhost/db",
       });
+    } finally {
+      await server.shutdown();
+    }
+  });
+
+  it("denies an environment the variable route does not find without reading the removed legacy list", async () => {
+    const requests: string[] = [];
+    const { server, port } = createMockServer((req: Request) => {
+      const url = new URL(req.url);
+      requests.push(`${url.pathname}${url.search}`);
+      return Response.json({ code: "not_found" }, { status: 404 });
+    });
+
+    try {
+      const error = await assertRejects(() => fetchFromMockApi(port));
+      assertEquals((error as { slug?: string }).slug, "permission-denied");
+      assertEquals(requests, ["/projects/my-project/environments/env-123/variables?limit=100"]);
     } finally {
       await server.shutdown();
     }
@@ -256,7 +274,7 @@ describe("project-env/fetcher", () => {
 
   it("does not wait for response cleanup before the privileged fetch", async () => {
     let fetchCount = 0;
-    let timeoutId: number | undefined;
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     await withMockFetch(
       (() => {
         fetchCount++;
@@ -307,7 +325,7 @@ describe("project-env/fetcher", () => {
 
     try {
       await assertRejects(() => fetchFromMockApi(port));
-      assertEquals(paths, ["/projects/my-project/environment-variables"]);
+      assertEquals(paths, ["/projects/my-project/environments/env-123/variables"]);
     } finally {
       await server.shutdown();
     }
@@ -319,8 +337,7 @@ describe("project-env/fetcher", () => {
       const url = new URL(req.url);
       paths.push(url.pathname);
 
-      if (url.pathname === "/projects/my-project/environment-variables") {
-        assertEquals(url.searchParams.get("environment_id"), "env-123");
+      if (url.pathname === "/projects/my-project/environments/env-123/variables") {
         assertEquals(req.headers.get("authorization"), "Bearer test-token");
         return Response.json({ data: [{ key: "API_KEY", value: "********" }] });
       }
@@ -342,7 +359,7 @@ describe("project-env/fetcher", () => {
 
       assertEquals(result, { API_KEY: "plaintext-value" });
       assertEquals(paths, [
-        "/projects/my-project/environment-variables",
+        "/projects/my-project/environments/env-123/variables",
         "/internal/project-environment-variables",
       ]);
     } finally {
@@ -383,7 +400,7 @@ describe("project-env/fetcher", () => {
       const url = new URL(req.url);
       paths.push(url.pathname);
 
-      if (url.pathname === "/projects/my-project/environment-variables") {
+      if (url.pathname === "/projects/my-project/environments/env-123/variables") {
         assertEquals(req.headers.get("authorization"), "Bearer test-token");
         return Response.json({ data: [] });
       }
@@ -408,7 +425,7 @@ describe("project-env/fetcher", () => {
       );
 
       assertEquals(paths, [
-        "/projects/my-project/environment-variables",
+        "/projects/my-project/environments/env-123/variables",
         "/internal/project-environment-variables",
       ]);
     } finally {
@@ -421,7 +438,7 @@ describe("project-env/fetcher", () => {
     const { server, port } = createMockServer((req: Request) => {
       const url = new URL(req.url);
       paths.push(url.pathname);
-      if (url.pathname === "/projects/my-project/environment-variables") {
+      if (url.pathname === "/projects/my-project/environments/env-123/variables") {
         return Response.json({ data: [] });
       }
       if (url.pathname === "/internal/project-environment-variables") {
@@ -441,7 +458,7 @@ describe("project-env/fetcher", () => {
         })
       );
       assertEquals(paths, [
-        "/projects/my-project/environment-variables",
+        "/projects/my-project/environments/env-123/variables",
         "/internal/project-environment-variables",
       ]);
     } finally {
@@ -453,7 +470,10 @@ describe("project-env/fetcher", () => {
     let requestCount = 0;
     const { server, port } = createMockServer((req: Request) => {
       requestCount++;
-      assertEquals(new URL(req.url).pathname, "/projects/my-project/environment-variables");
+      assertEquals(
+        new URL(req.url).pathname,
+        "/projects/my-project/environments/env-123/variables",
+      );
       assertEquals(req.headers.get("authorization"), "Bearer test-token");
       return new Response(null, { status: 403 });
     });
@@ -498,7 +518,7 @@ describe("project-env/fetcher", () => {
         const error = await assertion;
         assertInstanceOf(error, Error);
         assertEquals(error.message, "management timeout");
-        assertEquals(paths, ["/projects/my-project/environment-variables"]);
+        assertEquals(paths, ["/projects/my-project/environments/env-123/variables"]);
       },
     );
   });
@@ -511,7 +531,7 @@ describe("project-env/fetcher", () => {
       ((input: string | URL | Request, init?: RequestInit) => {
         const path = new URL(input instanceof Request ? input.url : input).pathname;
         paths.push(path);
-        if (path === "/projects/my-project/environment-variables") {
+        if (path === "/projects/my-project/environments/env-123/variables") {
           return Promise.resolve(Response.json({ data: [] }));
         }
         internalRequestStarted.resolve();
@@ -536,7 +556,7 @@ describe("project-env/fetcher", () => {
         controller.abort(new Error("internal timeout"));
         await assertion;
         assertEquals(paths, [
-          "/projects/my-project/environment-variables",
+          "/projects/my-project/environments/env-123/variables",
           "/internal/project-environment-variables",
         ]);
       },
@@ -546,7 +566,7 @@ describe("project-env/fetcher", () => {
   it("rejects masked values without exposing the tenant-defined key", async () => {
     const tenantDefinedKey = "TENANT_PRIVATE_INVENTORY_KEY";
     const { server, port } = createMockServer((req: Request) => {
-      if (new URL(req.url).pathname === "/projects/my-project/environment-variables") {
+      if (new URL(req.url).pathname === "/projects/my-project/environments/env-123/variables") {
         return Response.json({ data: [] });
       }
       return Response.json({ data: [{ key: tenantDefinedKey, value: "********" }] });
@@ -696,5 +716,77 @@ describe("project-env/fetcher", () => {
         );
       },
     );
+  });
+
+  describe("transient failure classification", () => {
+    async function failureFor(
+      status: number,
+      endpoint: "management" | "internal",
+    ): Promise<unknown> {
+      const { server, port } = createMockServer((req: Request) => {
+        const url = new URL(req.url);
+        if (endpoint === "internal" && url.pathname.startsWith("/projects/")) {
+          return Response.json({ data: [] });
+        }
+        return new Response("upstream detail", { status });
+      });
+      try {
+        return await assertRejects(() =>
+          fetchFromMockApi(
+            port,
+            endpoint === "internal"
+              ? { username: "runtime-user", password: "runtime-pass" }
+              : undefined,
+          )
+        );
+      } finally {
+        await server.shutdown();
+      }
+    }
+
+    for (const endpoint of ["management", "internal"] as const) {
+      for (const status of [408, 429, 502, 503, 504]) {
+        it(`marks a ${status} from the ${endpoint} endpoint as transient`, async () => {
+          assertEquals(isTransientProjectEnvFailure(await failureFor(status, endpoint)), true);
+        });
+      }
+    }
+
+    for (const status of [401, 403, 404, 500]) {
+      it(`does not mark a ${status} from the management endpoint as transient`, async () => {
+        assertEquals(isTransientProjectEnvFailure(await failureFor(status, "management")), false);
+      });
+    }
+
+    it("does not mark a 500 from the internal endpoint as transient", async () => {
+      assertEquals(isTransientProjectEnvFailure(await failureFor(500, "internal")), false);
+    });
+
+    it("marks a connection failure as transient", async () => {
+      await withMockFetch(
+        (() => Promise.reject(new TypeError("connection refused"))) as typeof fetch,
+        async () => {
+          const error = await assertRejects(() =>
+            fetchProjectEnvVars(
+              "https://api.veryfront.test",
+              "my-project",
+              "env-123",
+              "test-token",
+            )
+          );
+          assertEquals(isTransientProjectEnvFailure(error), true);
+        },
+      );
+    });
+
+    it("does not mark an invalid response body as transient", async () => {
+      const { server, port } = createMockServer(() => new Response("not json"));
+      try {
+        const error = await assertRejects(() => fetchFromMockApi(port));
+        assertEquals(isTransientProjectEnvFailure(error), false);
+      } finally {
+        await server.shutdown();
+      }
+    });
   });
 });

@@ -36,11 +36,11 @@ export function PendingMessage(
     <output
       aria-busy="true"
       className={cn(
-        "flex w-full items-center gap-2 pt-px pb-1",
+        "flex w-full items-center gap-2.5 pt-px pb-1",
         className,
       )}
     >
-      <Skeleton className="mt-1 size-8! shrink-0 rounded-full! bg-[var(--edge)]!" />
+      <Skeleton className="size-8! shrink-0 rounded-full! bg-[var(--edge)]!" />
       <Skeleton className="h-3.5! w-28! rounded-md! bg-[var(--edge)]!" />
       <span className="sr-only">Waiting for a response...</span>
     </output>

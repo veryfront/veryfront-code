@@ -12,6 +12,12 @@ import {
 import { docsGoogleConfig as exportedDocsGoogleConfig } from "./index.ts";
 
 describe("Google OAuth provider configs", () => {
+  it("requests one Gmail scope without permanent message deletion", () => {
+    assertEquals(gmailConfig.defaultScopes, [
+      "https://www.googleapis.com/auth/gmail.modify",
+    ]);
+  });
+
   it("exposes a dedicated Google Docs service contract", () => {
     assertEquals(exportedDocsGoogleConfig, docsGoogleConfig);
     assertEquals(googleServices["docs-google"], docsGoogleConfig);
@@ -20,6 +26,7 @@ describe("Google OAuth provider configs", () => {
     assertEquals(docsGoogleConfig.defaultScopes, [
       "https://www.googleapis.com/auth/documents",
       "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
     ]);
   });
 

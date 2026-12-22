@@ -5,7 +5,7 @@ import { getConfig, type VeryfrontConfig } from "veryfront/config";
 import { CONFIG_INVALID } from "veryfront/errors";
 import { buildProduction } from "veryfront/build";
 import { withSpan } from "veryfront/observability/otlp-setup";
-import { cliLogger } from "#cli/utils";
+import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { displayBuildConfig, displayBuildStart } from "./config-display.ts";
 import { handleBuildError } from "./error-handler.ts";
 import { displayBuildSuccess } from "./stats-display.ts";
@@ -364,8 +364,8 @@ export function buildCommand(options: BuildOptions): Promise<void> {
             error: error instanceof Error ? error.message : String(error),
           });
           await releaseExtensions();
-          const { exit } = await import("#cli/process-lifecycle");
-          exit(1);
+          // The result line ends the NDJSON stream; it may still be queued for a pipe.
+          await exitProcessAfterOutput(1);
           return;
         }
         handleBuildError(error);

@@ -28,12 +28,14 @@ export interface StatusProps extends React.HTMLAttributes<HTMLDivElement> {
   ref?: React.Ref<HTMLDivElement>;
 }
 
+// The dot is a bare graphic - its label sits beside it, not on it - so it takes
+// the `-graphic` hues, which clear WCAG 1.4.11's 3:1 on every light surface.
 const dotColorMap: Record<StatusColor, string> = {
-  gray: "bg-[var(--status-neutral)]",
-  blue: "bg-[var(--status-info)]",
-  green: "bg-[var(--status-success)]",
-  red: "bg-[var(--status-error)]",
-  yellow: "bg-[var(--status-warning)]",
+  gray: "bg-[var(--status-neutral-graphic)]",
+  blue: "bg-[var(--status-info-graphic)]",
+  green: "bg-[var(--status-success-graphic)]",
+  red: "bg-[var(--status-error-graphic)]",
+  yellow: "bg-[var(--status-warning-graphic)]",
 };
 
 /** Render a status dot + label. */

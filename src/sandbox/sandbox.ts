@@ -25,7 +25,12 @@ import {
   buildSandboxCreateInput,
 } from "./create-input.ts";
 import { INITIALIZATION_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
-import { createSandboxHttpError } from "./http-error.ts";
+import {
+  createSandboxHttpError,
+  readSandboxErrorBody,
+  sandboxHttpErrorFromBody,
+  withMissingProjectSelectorHint,
+} from "./http-error.ts";
 import { LazySandbox, type LazySandboxOptions } from "./lazy-sandbox.ts";
 import { fetchSandboxUrl, resolveSandboxApiUrl, resolveSandboxAuthToken } from "./config.ts";
 import {
@@ -36,6 +41,13 @@ import {
   withSandboxRequestDeadline,
 } from "./proxy-routes.ts";
 import { readCommandStreamEvents } from "./exec-stream.ts";
+import {
+  addAbortSignalListenerOnce,
+  getAbortSignalReason,
+  isAbortSignalAborted,
+  removeAbortSignalListener,
+  throwIfAbortSignalAborted,
+} from "#veryfront/platform/compat/abort-signal.ts";
 import type {
   BackgroundCommand,
   BackgroundCommandOutput,
@@ -44,6 +56,7 @@ import type {
   CommandStreamEvent,
   SandboxAttachment,
   SandboxCapabilities,
+  SandboxCapabilitiesOptions,
   SandboxClientOptions,
   SandboxDetails,
   SandboxEnvironment,
@@ -54,7 +67,9 @@ import type {
   SandboxListResult,
   SandboxOptions,
   SandboxRuntimeCheck,
+  SandboxWriteFilesOptions,
 } from "./types.ts";
+const anyAbortSignal = AbortSignal.any.bind(AbortSignal);
 export { resolveSandboxApiUrl, resolveSandboxAuthToken } from "./config.ts";
 export type {
   BackgroundCommand,
@@ -67,6 +82,7 @@ export type {
   SandboxAccessScope,
   SandboxAttachment,
   SandboxCapabilities,
+  SandboxCapabilitiesOptions,
   SandboxClientOptions,
   SandboxDetails,
   SandboxEnvironment,
@@ -81,12 +97,14 @@ export type {
   SandboxRuntimeCheck,
   SandboxStatus,
   SandboxWorkspaceStorage,
+  SandboxWriteFilesOptions,
 } from "./types.ts";
 
 interface SandboxPrivateState {
   endpoint: string;
   sessionId: string;
   authToken: string;
+  getAuthToken?: () => string;
   apiUrl: string;
   deleteOnClose: boolean;
   createdByClient: boolean;
@@ -107,7 +125,10 @@ function getSandboxPrivateState(sandbox: Sandbox): SandboxPrivateState {
 }
 
 function getSandboxAuthToken(sandbox: Sandbox): string {
-  return getSandboxPrivateState(sandbox).authToken;
+  const state = getSandboxPrivateState(sandbox);
+  return state.getAuthToken
+    ? applyIntrinsic(state.getAuthToken, undefined, []) as string
+    : state.authToken;
 }
 
 /** Client for isolated coding workspaces with command execution and file I/O. */
@@ -119,11 +140,13 @@ export class Sandbox {
     apiUrl: string,
     deleteOnClose = true,
     createdByClient = false,
+    getAuthToken?: () => string,
   ) {
     applyIntrinsic(weakMapSet, sandboxPrivateStates, [this, {
       endpoint,
       sessionId,
       authToken,
+      getAuthToken,
       apiUrl,
       deleteOnClose,
       createdByClient,
@@ -143,17 +166,42 @@ export class Sandbox {
         "Content-Type": "application/json",
       },
       body: JSON.stringify(buildSandboxCreateInput(options)),
+      signal: options.signal,
     });
 
     if (!res.ok) {
-      throw await createSandboxHttpError(res, "Failed to create sandbox");
+      throw withMissingProjectSelectorHint(
+        await createSandboxHttpError(res, "Failed to create sandbox"),
+        options,
+      );
     }
 
     const created = await res.json();
     const { id, endpoint } = created;
-    const session = created.status === "running"
-      ? created
-      : await Sandbox.#waitForReady(apiUrl, id, authToken);
+    let session: Record<string, unknown>;
+    try {
+      options.onCreated?.(id);
+      session = created.status === "running" ? created : await Sandbox.#waitForReady(
+        apiUrl,
+        id,
+        authToken,
+        options.getAuthToken,
+        options.signal,
+      );
+    } catch (error) {
+      try {
+        await withSandboxRequestDeadline(1000, async (signal) => {
+          await fetchSandboxUrl(`${apiUrl}/sandboxes/${encodeURIComponent(id)}`, {
+            method: "DELETE",
+            signal,
+            headers: {
+              Authorization: `Bearer ${options.getAuthToken?.() ?? authToken}`,
+            },
+          });
+        });
+      } catch { /* Preserve the provisioning or cancellation failure. */ }
+      throw error;
+    }
 
     return new Sandbox(
       typeof session.endpoint === "string" ? session.endpoint : endpoint,
@@ -162,6 +210,7 @@ export class Sandbox {
       apiUrl,
       options.ttlMode !== "always_on" && hasTemporarySandboxPolicy(session),
       true,
+      options.getAuthToken,
     );
   }
 
@@ -189,25 +238,33 @@ export class Sandbox {
     return new Sandbox(attachment.endpoint, attachment.id, authToken, apiUrl, false);
   }
 
-  /** Get sandbox capabilities, limits and defaults for the current caller. */
-  static async capabilities(options: SandboxClientOptions = {}): Promise<SandboxCapabilities> {
+  /** Get platform features or selected-project creation eligibility. Creation rechecks capacity. */
+  static async capabilities(
+    options: SandboxCapabilitiesOptions = {},
+  ): Promise<SandboxCapabilities> {
+    assertSandboxSelector(options.projectReference, "projectReference");
+    const query = new URLSearchParams();
+    if (options.projectReference !== undefined) {
+      query.set("project_reference", options.projectReference);
+    }
+    const path = `/sandboxes/capabilities${query.size ? `?${query}` : ""}`;
     return parseSandboxCapabilities(
       await requestSandboxControlPlane(
         resolveSandboxApiUrl(options),
         resolveSandboxAuthToken(options),
-        "/sandboxes/capabilities",
+        path,
       ),
     );
   }
 
   /** Check runtime health without recording activity. */
   async checkHealth(): Promise<SandboxRuntimeCheck> {
-    return parseSandboxRuntimeCheck(await this.#requestControlPlane("/healthz"));
+    return await this.#requestProbe("/healthz");
   }
 
   /** Check command readiness without recording activity. */
   async checkReadiness(): Promise<SandboxRuntimeCheck> {
-    return parseSandboxRuntimeCheck(await this.#requestControlPlane("/readyz"));
+    return await this.#requestProbe("/readyz");
   }
 
   /** Get environment variable names with redacted values. */
@@ -260,6 +317,15 @@ export class Sandbox {
     );
   }
 
+  #requestProbe(path: "/healthz" | "/readyz"): Promise<SandboxRuntimeCheck> {
+    const state = getSandboxPrivateState(this);
+    return requestSandboxProbe(
+      state.apiUrl,
+      getSandboxAuthToken(this),
+      `/sandboxes/${encodeURIComponent(state.sessionId)}${path}`,
+    );
+  }
+
   /** List sandboxes with optional pagination. */
   static async list(options: SandboxListOptions = {}): Promise<SandboxListResult> {
     assertSandboxSelector(options.projectReference, "projectReference");
@@ -303,10 +369,20 @@ export class Sandbox {
     apiUrl: string,
     id: string,
     authToken: string,
+    getAuthToken?: () => string,
+    signal?: AbortSignal,
     maxWaitMs = 60_000,
     pollIntervalMs = 2_000,
   ): Promise<Record<string, unknown>> {
-    return await waitForSandboxReadyRecord({ apiUrl, id, authToken, maxWaitMs, pollIntervalMs });
+    return await waitForSandboxReadyRecord({
+      apiUrl,
+      id,
+      authToken,
+      getAuthToken,
+      signal,
+      maxWaitMs,
+      pollIntervalMs,
+    });
   }
 
   /** Create a client that provisions its sandbox when first used. */
@@ -322,7 +398,9 @@ export class Sandbox {
         parseSandboxCommandResult(
           await this.#requestControlPlane("/commands/run", {
             method: "POST",
-            signal,
+            signal: options?.signal && signal
+              ? anyAbortSignal([options.signal, signal])
+              : options?.signal ?? signal,
             body: JSON.stringify({ command, ...buildSandboxCommandOptions(options) }),
           }),
         ),
@@ -342,6 +420,7 @@ export class Sandbox {
       ),
       {
         method: "POST",
+        signal: options?.signal,
         headers: {
           Authorization: `Bearer ${getSandboxAuthToken(this)}`,
           "Content-Type": "application/json",
@@ -357,7 +436,7 @@ export class Sandbox {
     if (!res.body) {
       throw new Error("Exec response has no body");
     }
-    yield* readCommandStreamEvents(res.body);
+    yield* readCommandStreamEvents(res.body, options?.signal);
   }
 
   /** Read a file from the sandbox workspace. */
@@ -383,12 +462,14 @@ export class Sandbox {
   /** Write files to the sandbox workspace. */
   async writeFiles(
     files: Array<{ path: string; content: string }>,
+    options?: SandboxWriteFilesOptions,
   ): Promise<void> {
     const state = getSandboxPrivateState(this);
     const res = await fetchSandboxUrl(
       sandboxSessionRoute(state.apiUrl, state.sessionId, "/files"),
       {
         method: "POST",
+        signal: options?.signal,
         headers: {
           Authorization: `Bearer ${getSandboxAuthToken(this)}`,
           "Content-Type": "application/json",
@@ -416,6 +497,7 @@ export class Sandbox {
       ),
       {
         method: "POST",
+        signal: options?.signal,
         headers: {
           Authorization: `Bearer ${getSandboxAuthToken(this)}`,
           "Content-Type": "application/json",
@@ -604,24 +686,45 @@ export async function waitForSandboxReady(input: {
   authToken: string;
   maxWaitMs?: number;
   pollIntervalMs?: number;
+  signal?: AbortSignal;
 }): Promise<void> {
   await waitForSandboxReadyRecord(input);
 }
 
 async function waitForSandboxReadyRecord(
-  input: Parameters<typeof waitForSandboxReady>[0],
+  input: Parameters<typeof waitForSandboxReady>[0] & { getAuthToken?: () => string },
 ): Promise<Record<string, unknown>> {
   const maxWaitMs = input.maxWaitMs ?? 60_000;
   const pollIntervalMs = input.pollIntervalMs ?? 2_000;
   const start = Date.now();
 
   while (Date.now() - start < maxWaitMs) {
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    if (input.signal) throwIfAbortSignalAborted(input.signal);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(done, pollIntervalMs);
+      function done() {
+        clearTimeout(timer);
+        if (input.signal) removeAbortSignalListener(input.signal, aborted);
+        resolve();
+      }
+      function aborted() {
+        clearTimeout(timer);
+        if (input.signal) removeAbortSignalListener(input.signal, aborted);
+        reject(input.signal ? getAbortSignalReason(input.signal) : undefined);
+      }
+      if (input.signal) {
+        addAbortSignalListenerOnce(input.signal, aborted);
+        if (isAbortSignalAborted(input.signal)) aborted();
+      }
+    });
 
     const res = await fetchSandboxUrl(
       `${input.apiUrl}/sandboxes/${encodeURIComponent(input.id)}`,
       {
-        headers: { Authorization: `Bearer ${input.authToken}` },
+        signal: input.signal,
+        headers: {
+          Authorization: `Bearer ${input.getAuthToken ? input.getAuthToken() : input.authToken}`,
+        },
       },
     );
 
@@ -658,4 +761,38 @@ async function requestSandboxControlPlane(
     throw await createSandboxHttpError(response, "Sandbox request failed", init?.signal);
   }
   return response.json();
+}
+
+/**
+ * A probe reports "not ready" as a result, not as a transport failure. A not-ready sandbox is
+ * answered with 503 carrying the same typed probe body, so the body decides before the status
+ * does. A 503 carrying anything else -- a Problem JSON from an unreachable runtime, an error
+ * page -- is still a transport failure, and so is every other error status.
+ */
+async function requestSandboxProbe(
+  apiUrl: string,
+  authToken: string,
+  path: string,
+): Promise<SandboxRuntimeCheck> {
+  const response = await fetchSandboxUrl(`${apiUrl}${path}`, {
+    headers: { Authorization: `Bearer ${authToken}` },
+  });
+  if (response.ok) return parseSandboxRuntimeCheck(await response.json());
+  // One bounded read serves both outcomes, so a stalling or oversized error body stays bounded.
+  const body = await readSandboxErrorBody(response);
+  if (response.status === 503 && "text" in body && !body.truncated) {
+    const check = decodeSandboxRuntimeCheck(body.text);
+    if (check) return check;
+  }
+  throw sandboxHttpErrorFromBody(response.status, "Sandbox request failed", body);
+}
+
+/** Decode a typed probe body, or report none when the payload is not one. */
+function decodeSandboxRuntimeCheck(text: string): SandboxRuntimeCheck | undefined {
+  try {
+    return parseSandboxRuntimeCheck(JSON.parse(text));
+  } catch {
+    /* expected: a 503 without a probe body is a transport failure, not a readiness result */
+    return undefined;
+  }
 }

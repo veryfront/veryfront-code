@@ -1,4 +1,8 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   encodePrivateText,
   privateTextCharCodeAt,
   PrivateTextEncoder,
@@ -11,24 +15,34 @@ import {
 import {
   everyPrivateArray,
   filterPrivateArray,
+  forEachPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
   somePrivateArray,
 } from "#veryfront/security/private-array.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
-import type { ToolDefinition } from "#veryfront/tool";
+import { type BoundedJsonValue, snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
+import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
-import { isOwnDataPropertyDescriptor } from "./data-property-descriptor.ts";
+import {
+  isOwnDataPropertyDescriptor,
+  snapshotOwnDataPropertyArray,
+} from "./data-property-descriptor.ts";
+import { hasTrustedPlatformPolicyToolDefinition } from "./skill-policy-enforcement.ts";
+import { isProviderNativeToolExposureDefinition } from "./provider-native-tool-inventory.ts";
 
 const ArraySort = Array.prototype.sort;
 const hasOwn = Object.hasOwn;
 const fromCharCode = String.fromCharCode;
 const RegExpConstructor = RegExp;
+const NAMESPACE_TOKEN_ESCAPE = String.raw`\$&`;
 function sortSearchItems<T>(items: T[], compare: (a: T, b: T) => number): T[] {
   ReflectApply(ArraySort, items, [compare]);
   return items;
@@ -45,7 +59,7 @@ function isProviderSchemaVisibleToolDefinition(tool: ToolDefinition): boolean {
 }
 
 /** Framework-owned model-facing tool used to load authorized schemas. */
-export const TOOL_SEARCH_TOOL_NAME = "tool_search";
+export const TOOL_SEARCH_TOOL_NAME = "veryfront__tool_search";
 
 const DEFAULT_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["veryfront__load_skill"]);
 const LEGACY_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["load_skill"]);
@@ -80,6 +94,9 @@ const TOOL_SEARCH_SCHEMA_MAX_NODES = 4_096;
 const TOOL_SEARCH_SCHEMA_MAX_BYTES = 65_536;
 const TOOL_SEARCH_TOTAL_SCHEMA_NODES = 65_536;
 const TOOL_SEARCH_TOTAL_SCHEMA_BYTES = 524_288;
+const TOOL_CONTRACT_MAX_BYTES = 65_536;
+const TOOL_INVENTORY_FILTER_MAX_LENGTH = 128;
+const TOOL_INVENTORY_FILTER_PREVIEW_LIMIT = 40;
 const UTF8_ENCODER = new PrivateTextEncoder();
 const ArrayIsArray = Array.isArray;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -121,14 +138,21 @@ export type ToolSearchMatch = {
   name: string;
   description: string;
   status: "available" | "loaded";
+  discovery?: ToolDiscoveryMetadata;
 };
 
 /** Search output plus bounded observability counters. */
 export type ToolSearchResult = {
   matches: ToolSearchMatch[];
   resultCount: number;
+  /**
+   * Matches that hold a loaded slot after this call. That includes a match an
+   * earlier call in the same step loaded.
+   */
   loadedCount: number;
   miss: boolean;
+  /** Matching tools the current tool limit leaves out of the next step. */
+  notLoaded?: string[];
 };
 
 type SearchableTool = ToolSearchMatch & {
@@ -195,23 +219,33 @@ function parseCanonicalIntegrationQuery(
  * that is not alphanumeric.
  */
 function createNamespaceTokenPattern(namespaceTerm: string): RegExp {
-  const escaped = replacePrivateRegExp(/[.*+?^${}()|[\]\\-]/g, namespaceTerm, "\\$&");
+  const escaped = replacePrivateRegExp(
+    /[.*+?^${}()|[\]\\-]/g,
+    namespaceTerm,
+    NAMESPACE_TOKEN_ESCAPE,
+  );
   return new RegExpConstructor(`(?<![a-z0-9])${escaped}(?![a-z0-9])`);
 }
 
 function toSearchMatch(tool: SearchableTool): ToolSearchMatch {
-  return { name: tool.name, description: tool.description, status: tool.status };
+  return {
+    name: tool.name,
+    description: tool.description,
+    status: tool.status,
+    ...(tool.discovery ? { discovery: tool.discovery } : {}),
+  };
 }
 
 function compareToolSearchMatches(left: ToolSearchMatch, right: ToolSearchMatch): number {
   // Equally relevant visible tools must not hide deferred capabilities. Stronger
   // matches still win before this tie-break, including an exact visible name.
-  return (left.status === right.status ? 0 : left.status === "loaded" ? -1 : 1) ||
-    compareAscii(left.name, right.name);
+  if (left.status === right.status) return compareAscii(left.name, right.name);
+  return left.status === "loaded" ? -1 : 1;
 }
 
 function compareAscii(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
@@ -229,6 +263,17 @@ export function isSupportedToolExposureCheckpointVersion(
   value: unknown,
 ): value is ToolExposureCheckpoint["version"] {
   return value === 1 || value === 2;
+}
+
+function schemaArrayLength(value: unknown, keyCount: number): number | null {
+  const lengthDescriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, undefined, [
+    value,
+    "length",
+  ]) as PropertyDescriptor | undefined;
+  if (!isOwnDataPropertyDescriptor(lengthDescriptor)) return null;
+  const length = lengthDescriptor.value;
+  if (!Number.isSafeInteger(length) || length < 0 || keyCount !== length + 1) return null;
+  return length;
 }
 
 /**
@@ -258,6 +303,60 @@ function snapshotSchemaDescriptions(
       aggregate.bytes <= TOOL_SEARCH_TOTAL_SCHEMA_BYTES;
   };
 
+  function visitSchemaProperty(
+    value: unknown,
+    depth: number,
+    key: PropertyKey,
+    isArray: boolean,
+    arrayLength: number | null,
+  ): boolean {
+    if (isArray && key === "length") return true;
+    if (typeof key !== "string" || !debitBytes(key)) return false;
+    if (isArray) {
+      const index = Number(key);
+      if (
+        !Number.isSafeInteger(index) || index < 0 || index >= (arrayLength ?? 0) ||
+        String(index) !== key
+      ) return false;
+    }
+    const descriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, undefined, [
+      value,
+      key,
+    ]) as PropertyDescriptor | undefined;
+    if (!isOwnDataPropertyDescriptor(descriptor) || !descriptor.enumerable) return false;
+    if (key === "description" && typeof descriptor.value === "string") {
+      pushPrivateArray(descriptions, normalizeSearchText(descriptor.value));
+    }
+    pushPrivateArray(stack, { value: descriptor.value, depth: depth + 1 });
+    return true;
+  }
+  function visitSchemaNode(value: unknown, depth: number): boolean {
+    if (typeof value === "string") return debitBytes(value);
+    if (!value || typeof value !== "object") return true;
+    if (seen.has(value)) return false;
+    seen.add(value);
+
+    const isArray = ArrayIsArray(value);
+    const prototype = ReflectApply(ObjectGetPrototypeOf, undefined, [value]);
+    if (prototype !== null && prototype !== (isArray ? Array.prototype : Object.prototype)) {
+      return false;
+    }
+    const keys = ReflectOwnKeys(value);
+    if (keys.length > TOOL_SEARCH_SCHEMA_MAX_NODES - nodes) return false;
+
+    let arrayLength: number | null = null;
+    if (isArray) {
+      const length = schemaArrayLength(value, keys.length);
+      if (length === null) return false;
+      arrayLength = length;
+    }
+
+    for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+      if (!hasOwn(keys, keyIndex)) continue;
+      if (!visitSchemaProperty(value, depth, keys[keyIndex]!, isArray, arrayLength)) return false;
+    }
+    return true;
+  }
   try {
     while (stack.length > 0) {
       const current = stack[stack.length - 1];
@@ -270,56 +369,7 @@ function snapshotSchemaDescriptions(
         aggregate.nodes > TOOL_SEARCH_TOTAL_SCHEMA_NODES
       ) return null;
 
-      if (typeof current.value === "string") {
-        if (!debitBytes(current.value)) return null;
-        continue;
-      }
-      if (!current.value || typeof current.value !== "object") continue;
-      if (seen.has(current.value)) return null;
-      seen.add(current.value);
-
-      const isArray = ArrayIsArray(current.value);
-      const prototype = ReflectApply(ObjectGetPrototypeOf, undefined, [current.value]);
-      if (prototype !== null && prototype !== (isArray ? Array.prototype : Object.prototype)) {
-        return null;
-      }
-      const keys = ReflectOwnKeys(current.value);
-      if (keys.length > TOOL_SEARCH_SCHEMA_MAX_NODES - nodes) return null;
-
-      let arrayLength: number | null = null;
-      if (isArray) {
-        const lengthDescriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, undefined, [
-          current.value,
-          "length",
-        ]) as PropertyDescriptor | undefined;
-        if (!isOwnDataPropertyDescriptor(lengthDescriptor)) return null;
-        const length = lengthDescriptor.value;
-        if (!Number.isSafeInteger(length) || length < 0 || keys.length !== length + 1) return null;
-        arrayLength = length;
-      }
-
-      for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-        if (!hasOwn(keys, keyIndex)) continue;
-        const key = keys[keyIndex]!;
-        if (isArray && key === "length") continue;
-        if (typeof key !== "string" || !debitBytes(key)) return null;
-        if (isArray) {
-          const index = Number(key);
-          if (
-            !Number.isSafeInteger(index) || index < 0 || index >= (arrayLength ?? 0) ||
-            String(index) !== key
-          ) return null;
-        }
-        const descriptor = ReflectApply(ObjectGetOwnPropertyDescriptor, undefined, [
-          current.value,
-          key,
-        ]) as PropertyDescriptor | undefined;
-        if (!isOwnDataPropertyDescriptor(descriptor) || !descriptor.enumerable) return null;
-        if (key === "description" && typeof descriptor.value === "string") {
-          pushPrivateArray(descriptions, normalizeSearchText(descriptor.value));
-        }
-        pushPrivateArray(stack, { value: descriptor.value, depth: current.depth + 1 });
-      }
+      if (!visitSchemaNode(current.value, current.depth)) return null;
     }
   } catch {
     return null;
@@ -360,6 +410,7 @@ function snapshotSearchableTool(
       name: name.value,
       description: description.value,
       status,
+      ...readToolDiscoveryField(tool),
       normalizedName: normalizeSearchText(name.value),
       normalizedDescription: normalizeSearchText(description.value),
       parameterDescriptions: includeParameterDescriptions && parameters
@@ -390,16 +441,21 @@ function collectSearchCandidates(input: {
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
   includeParameterDescriptions?: boolean;
+  include?: (tool: ToolDefinition) => boolean;
+  /** Metadata-only inventory reads every authorized tool; ranked search stays bounded. */
+  candidateLimit?: number;
 }): SearchableTool[] {
   const budget: SchemaSearchBudget = { nodes: 0, bytes: 0 };
   const candidates: SearchableTool[] = [];
+  const candidateLimit = input.candidateLimit ?? TOOL_SEARCH_CANDIDATE_LIMIT;
   let examinedCandidates = 0;
   const append = (tools: readonly ToolDefinition[], status: ToolSearchMatch["status"]): void => {
     for (let toolIndex = 0; toolIndex < tools.length; toolIndex++) {
       if (!hasOwn(tools, toolIndex)) continue;
       const tool = tools[toolIndex]!;
       if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
-      if (examinedCandidates >= TOOL_SEARCH_CANDIDATE_LIMIT) return;
+      if (input.include && !input.include(tool)) continue;
+      if (examinedCandidates >= candidateLimit) return;
       examinedCandidates += 1;
       const snapshot = snapshotSearchableTool(
         tool,
@@ -415,21 +471,110 @@ function collectSearchCandidates(input: {
   return candidates;
 }
 
+/**
+ * Exact flat `veryfront__tool_search` arguments carried forward by inventory pagination.
+ * `inventory` selects the mode and its scope; the other fields refine it.
+ */
+export interface ToolInventorySelector {
+  inventory: "all" | "platform";
+  cursor?: string;
+  limit?: number;
+  domain?: string;
+  resource?: string;
+}
+
+/** One executable metadata record, without an input or output schema. */
+export type ToolMetadataMatch = {
+  name: string;
+  description: string;
+  status: "available" | "deferred";
+  discovery?: ToolDiscoveryMetadata;
+};
+
 /** Bounded executable metadata, without inspecting or loading tool schemas. */
 export type ToolInventoryPage = {
-  matches: Array<{ name: string; description: string; status: "available" | "deferred" }>;
+  matches: ToolMetadataMatch[];
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
   nextCursor: string | null;
+  /** Exact `veryfront__tool_search` arguments for the next page, or null when complete. */
+  nextPageInput: ToolInventorySelector | null;
+  /** Present when a domain or resource filter matches no authorized tool. */
+  invalidFilter?: {
+    field: "domain" | "resource";
+    allowedValues: string[];
+    truncated: boolean;
+  };
+  /** Exact `veryfront__tool_search` arguments that browse without the rejected filters. */
+  restartInput?: ToolInventorySelector;
 };
 
-export function listToolExposure(input: {
-  authorized: readonly ToolDefinition[];
-  available?: readonly ToolDefinition[];
-  cursor?: string;
-  limit?: number;
-}): ToolInventoryPage {
+/** Ranked capability metadata that does not activate execution schemas. */
+export type ToolMetadataSearchResult = {
+  matches: ToolMetadataMatch[];
+  resultCount: number;
+  loadedCount: 0;
+  miss: boolean;
+};
+
+function readToolDiscoveryField(tool: ToolDefinition): { discovery?: ToolDiscoveryMetadata } {
+  const discovery = readToolDiscoveryMetadata(tool);
+  return discovery ? { discovery } : {};
+}
+
+function isPlatformInventoryTool(tool: ToolDefinition): boolean {
+  const name = ObjectGetOwnPropertyDescriptor(tool, "name")?.value;
+  if (typeof name !== "string") return false;
+  const identity = parseIntegrationToolIdentity(privateTextToLowerCase(name));
+  return hasTrustedPlatformPolicyToolDefinition(tool) &&
+    (!identity || identity.integration === PLATFORM_TOOL_NAMESPACE) &&
+    readToolDiscoveryMetadata(tool)?.type !== "integration";
+}
+
+function previewDescription(description: string): string {
+  return description.length > 240
+    ? `${privateTextSlice(description, 0, previewEnd(description, 240))}...`
+    : description;
+}
+
+function toMetadataMatch(match: ToolSearchMatch): ToolMetadataMatch {
+  return {
+    name: match.name,
+    description: previewDescription(match.description),
+    status: match.status === "available" ? "available" : "deferred",
+    ...(match.discovery ? { discovery: match.discovery } : {}),
+  };
+}
+
+function assertInventoryFilter(value: unknown, field: "domain" | "resource"): void {
+  if (
+    value !== undefined &&
+    (typeof value !== "string" || value.length === 0 ||
+      value.length > TOOL_INVENTORY_FILTER_MAX_LENGTH)
+  ) {
+    throw new Error(
+      `Tool inventory ${field} must be a non-empty string of at most ${TOOL_INVENTORY_FILTER_MAX_LENGTH} characters`,
+    );
+  }
+}
+
+type FilterPreview = { values: string[]; truncated: boolean };
+
+function rememberFilterValue(preview: FilterPreview, value: string | undefined): void {
+  if (value === undefined || somePrivateArray(preview.values, (entry) => entry === value)) return;
+  if (preview.values.length === TOOL_INVENTORY_FILTER_PREVIEW_LIMIT) preview.truncated = true;
+  else pushPrivateArray(preview.values, value);
+}
+
+function validateInventoryRequest(
+  input: Parameters<typeof listToolExposure>[0],
+): { limit: number; offset: number } {
+  if (input.scope !== undefined && input.scope !== "all" && input.scope !== "platform") {
+    throw new Error("Tool inventory scope must be all or platform");
+  }
+  assertInventoryFilter(input.domain, "domain");
+  assertInventoryFilter(input.resource, "resource");
   const limit = input.limit ?? 10;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) {
     throw new Error("Tool inventory limit must be an integer from 1 to 20");
@@ -437,38 +582,90 @@ export function listToolExposure(input: {
   const offset = input.cursor === undefined ? 0 : Number(input.cursor);
   if (
     input.cursor !== undefined &&
-    (!testPrivateRegExp(/^(0|[1-9][0-9]{0,9})$/, input.cursor) || !Number.isSafeInteger(offset))
+    (!testPrivateRegExp(/^(0|[1-9]\d{0,9})$/, input.cursor) || !Number.isSafeInteger(offset))
   ) {
     throw new Error("Invalid tool inventory cursor");
   }
+  return { limit, offset };
+}
+
+/**
+ * Page authorized executable metadata in name order. Scope, domain, and
+ * resource filters apply before pagination. Schemas stay deferred.
+ */
+export function listToolExposure(input: {
+  authorized: readonly ToolDefinition[];
+  available?: readonly ToolDefinition[];
+  cursor?: string;
+  limit?: number;
+  scope?: "all" | "platform";
+  domain?: string;
+  resource?: string;
+}): ToolInventoryPage {
+  const { limit, offset } = validateInventoryRequest(input);
   const candidates = collectSearchCandidates({
     authorized: input.authorized,
     available: input.available ?? [],
     includeParameterDescriptions: false,
+    include: input.scope === "platform" ? isPlatformInventoryTool : undefined,
+    // Filters and pagination cover the complete authorized catalog. Each entry
+    // reads only bounded name, description, and discovery metadata.
+    candidateLimit: Number.POSITIVE_INFINITY,
   });
   const seen = createPrivateSet<string>([]);
-  const entries: ToolInventoryPage["matches"] = [];
-  for (let index = 0; index < candidates.length; index++) {
-    const entry = candidates[index]!;
-    if (setHas(seen, entry.name)) continue;
+  const entries: ToolMetadataMatch[] = [];
+  const domains: FilterPreview = { values: [], truncated: false };
+  const resources: FilterPreview = { values: [], truncated: false };
+  let domainMatched = input.domain === undefined;
+  let resourceMatched = input.resource === undefined;
+  function collectInventoryEntry(entry: SearchableTool): void {
+    rememberFilterValue(domains, entry.discovery?.domain);
+    if (input.domain !== undefined && entry.discovery?.domain !== input.domain) return;
+    domainMatched = true;
+    rememberFilterValue(resources, entry.discovery?.resource);
+    if (input.resource !== undefined && entry.discovery?.resource !== input.resource) return;
+    resourceMatched = true;
+    if (setHas(seen, entry.name)) return;
     ReflectApply(SetAdd, seen, [entry.name]);
-    pushPrivateArray(entries, {
-      name: entry.name,
-      description: entry.description.length > 240
-        ? `${privateTextSlice(entry.description, 0, previewEnd(entry.description, 240))}...`
-        : entry.description,
-      status: entry.status === "available" ? "available" : "deferred",
-    });
+    pushPrivateArray(entries, toMetadataMatch(entry));
+  }
+  for (let index = 0; index < candidates.length; index++) {
+    collectInventoryEntry(candidates[index]!);
+  }
+  const inventory = input.scope ?? "all";
+  if (!domainMatched || !resourceMatched) {
+    const field = domainMatched ? "resource" : "domain";
+    const preview = domainMatched ? resources : domains;
+    return {
+      matches: [],
+      resultCount: 0,
+      loadedCount: 0,
+      miss: true,
+      nextCursor: null,
+      nextPageInput: null,
+      invalidFilter: { field, allowedValues: preview.values, truncated: preview.truncated },
+      restartInput: { inventory, limit },
+    };
   }
   sortSearchItems(entries, (left, right) => compareAscii(left.name, right.name));
   if (offset > entries.length) throw new Error("Tool inventory changed; restart without a cursor");
   const matches = slicePrivateArray(entries, offset, offset + limit);
+  const nextCursor = offset + matches.length < entries.length
+    ? String(offset + matches.length)
+    : null;
   return {
     matches,
     resultCount: matches.length,
     loadedCount: 0,
     miss: matches.length === 0,
-    nextCursor: offset + matches.length < entries.length ? String(offset + matches.length) : null,
+    nextCursor,
+    nextPageInput: nextCursor === null ? null : {
+      inventory,
+      cursor: nextCursor,
+      limit,
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
+      ...(input.resource === undefined ? {} : { resource: input.resource }),
+    },
   };
 }
 
@@ -537,9 +734,7 @@ function scoreToolExposureTerms(
   const averageDocumentFrequency = documentFrequencyTotal / weightedTerms.length;
 
   const scored: { score: number; match: ToolSearchMatch }[] = [];
-  for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
-    if (!hasOwn(candidates, candidateIndex)) continue;
-    const candidate = candidates[candidateIndex]!;
+  function scoreCandidate(candidate: SearchableTool): void {
     let score = 0;
     let matchedTermCount = 0;
     let matchedSelectiveTerm = false;
@@ -561,9 +756,13 @@ function scoreToolExposureTerms(
     // Name and description evidence can still route to catalog navigation,
     // such as an integration reader mentioning the requested provider.
     const minimumMatchedTerms = terms.length >= 3 ? Math.ceil(terms.length / 2) : 1;
-    if (!matchedCapabilityField && matchedTermCount < minimumMatchedTerms) continue;
-    if (!matchedSelectiveTerm && matchedTermCount < terms.length) continue;
+    if (!matchedCapabilityField && matchedTermCount < minimumMatchedTerms) return;
+    if (!matchedSelectiveTerm && matchedTermCount < terms.length) return;
     pushPrivateArray(scored, { score, match: toSearchMatch(candidate) });
+  }
+  for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
+    if (!hasOwn(candidates, candidateIndex)) continue;
+    scoreCandidate(candidates[candidateIndex]!);
   }
 
   return mapPrivateArray(
@@ -573,6 +772,77 @@ function scoreToolExposureTerms(
         right.score - left.score || compareToolSearchMatches(left.match, right.match),
     ),
     ({ match }) => match,
+  );
+}
+
+function rankCanonicalToolMatches(
+  canonical: NonNullable<ReturnType<typeof parseCanonicalIntegrationQuery>>,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const canonicalName = canonical.canonicalName;
+  const exact = canonicalName === null ? [] : sortSearchItems(
+    mapPrivateArray(
+      filterPrivateArray(
+        candidates,
+        (candidate) => privateTextToLowerCase(candidate.name) === canonicalName,
+      ),
+      toSearchMatch,
+    ),
+    compareToolSearchMatches,
+  );
+  if (exact.length > 0) return exact;
+
+  // A missing exact action can discover catalog guidance, never another action.
+  // Loading a sibling would report success for a capability the caller lacks.
+  // Text evidence compares normalized namespaces, including names with underscores.
+  const namespaceTerm = normalizeSearchText(canonical.namespace);
+  const namespacePattern = createNamespaceTokenPattern(namespaceTerm);
+  const namespaceCandidates = filterPrivateArray(candidates, (candidate) => {
+    const identity = parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name));
+    const isPlatformCatalogReader = identity?.integration === PLATFORM_TOOL_NAMESPACE &&
+      (identity.toolId === "get_integration" || identity.toolId === "list_integrations");
+    const isLocalCatalogReader = candidate.name === "get_integration" ||
+      candidate.name === "list_integrations";
+    if (!isPlatformCatalogReader && !isLocalCatalogReader) return false;
+    // A non-canonical tool carrying the namespace in its *name* is a
+    // normalization coincidence, not the integration, whatever its description
+    // happens to mention: `jira_list_projects` is a local tool, not Jira.
+    if (testPrivateRegExp(namespacePattern, candidate.normalizedName)) return false;
+    return testPrivateRegExp(namespacePattern, candidate.normalizedDescription) ||
+      somePrivateArray(
+        candidate.parameterDescriptions,
+        (description) => testPrivateRegExp(namespacePattern, description),
+      );
+  });
+  const namespaceMatches = rankWholeQueryMatches(namespaceTerm, namespaceCandidates);
+  if (
+    namespaceMatches.length > 0 ||
+    somePrivateArray(
+      candidates,
+      (candidate) =>
+        parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
+          canonical.namespace,
+    ) || canonicalName === null ||
+    canonical.namespace !== PLATFORM_TOOL_NAMESPACE
+  ) {
+    return namespaceMatches;
+  }
+
+  // With no integration evidence at all, models often prefix a platform tool with
+  // the platform namespace (`veryfront__list_files`). Only that reserved namespace
+  // aliases local tools: `github__list_files` must never load a project's own
+  // `list_files`. Match the exact local id only; a normalized phrase match would
+  // reintroduce `veryfront_list_files`.
+  const localId = privateTextSlice(canonicalName, canonical.namespace.length + 2);
+  return sortSearchItems(
+    mapPrivateArray(
+      filterPrivateArray(
+        candidates,
+        (candidate) => privateTextToLowerCase(candidate.name) === localId,
+      ),
+      toSearchMatch,
+    ),
+    compareToolSearchMatches,
   );
 }
 
@@ -593,71 +863,12 @@ function rankToolExposureMatches(input: {
   // canonical name satisfies a canonical query; catalog readers can provide guidance.
   const canonical = parseCanonicalIntegrationQuery(input.query);
   if (canonical !== null) {
-    const canonicalName = canonical.canonicalName;
-    const exact = canonicalName === null ? [] : sortSearchItems(
-      mapPrivateArray(
-        filterPrivateArray(
-          candidates,
-          (candidate) => privateTextToLowerCase(candidate.name) === canonicalName,
-        ),
-        toSearchMatch,
-      ),
-      compareToolSearchMatches,
-    );
-    if (exact.length > 0) return exact;
-
-    // A missing exact action can discover catalog guidance, never another action.
-    // Loading a sibling would report success for a capability the caller lacks.
-    // Text evidence compares normalized namespaces, including names with underscores.
-    const namespaceTerm = normalizeSearchText(canonical.namespace);
-    const namespacePattern = createNamespaceTokenPattern(namespaceTerm);
-    const namespaceCandidates = filterPrivateArray(candidates, (candidate) => {
-      const identity = parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name));
-      const isPlatformCatalogReader = identity?.integration === PLATFORM_TOOL_NAMESPACE &&
-        (identity.toolId === "get_integration" || identity.toolId === "list_integrations");
-      const isLocalCatalogReader = candidate.name === "get_integration" ||
-        candidate.name === "list_integrations";
-      if (!isPlatformCatalogReader && !isLocalCatalogReader) return false;
-      // A non-canonical tool carrying the namespace in its *name* is a
-      // normalization coincidence, not the integration, whatever its description
-      // happens to mention: `jira_list_projects` is a local tool, not Jira.
-      if (testPrivateRegExp(namespacePattern, candidate.normalizedName)) return false;
-      return testPrivateRegExp(namespacePattern, candidate.normalizedDescription) ||
-        somePrivateArray(
-          candidate.parameterDescriptions,
-          (description) => testPrivateRegExp(namespacePattern, description),
-        );
-    });
-    const namespaceMatches = rankWholeQueryMatches(namespaceTerm, namespaceCandidates);
-    if (
-      namespaceMatches.length > 0 ||
-      somePrivateArray(
-        candidates,
-        (candidate) =>
-          parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
-            canonical.namespace,
-      ) || canonicalName === null ||
-      canonical.namespace !== PLATFORM_TOOL_NAMESPACE
-    ) {
-      return namespaceMatches;
-    }
-
-    // With no integration evidence at all, models often prefix a platform tool with
-    // the platform namespace (`veryfront__list_files`). Only that reserved namespace
-    // aliases local tools: `github__list_files` must never load a project's own
-    // `list_files`. Match the exact local id only; a normalized phrase match would
-    // reintroduce `veryfront_list_files`.
-    const localId = privateTextSlice(canonicalName, canonical.namespace.length + 2);
-    return sortSearchItems(
-      mapPrivateArray(
-        filterPrivateArray(
-          candidates,
-          (candidate) => privateTextToLowerCase(candidate.name) === localId,
-        ),
-        toSearchMatch,
-      ),
-      compareToolSearchMatches,
-    );
+    const canonicalMatches = rankCanonicalToolMatches(canonical, candidates);
+    // A query for either name of a renamed platform tool finds the platform
+    // tool the catalog lists under the other name.
+    return canonicalMatches.length > 0
+      ? canonicalMatches
+      : findRenamedPlatformToolMatches(privateTextTrim(input.query), candidates);
   }
 
   // A literal local id identifies one capability, not every tool whose schema
@@ -674,6 +885,8 @@ function rankToolExposureMatches(input: {
     compareToolSearchMatches,
   );
   if (exactLocalMatches.length > 0) return exactLocalMatches;
+  const renamedMatches = findRenamedPlatformToolMatches(literalName, candidates);
+  if (renamedMatches.length > 0) return renamedMatches;
 
   // The query taken whole is the strongest signal for every non-canonical query.
   const wholeQueryMatches = rankWholeQueryMatches(query, candidates);
@@ -696,11 +909,126 @@ function previewEnd(text: string, limit: number): number {
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
 }
 
+/**
+ * Read the contract of one executable tool as the model names it. A lookup
+ * under either reserved name of a renamed platform tool reads the platform
+ * tool the catalog lists under the other name. A bare name is tried literally
+ * first, then under the platform namespace.
+ */
+export function readListedToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
+  const contract = readToolExposureContract(input);
+  if (contract !== undefined) return contract;
+  // A bare name no tool carries literally reads the platform tool of that name,
+  // as a `names` lookup resolves it.
+  if (privateTextIndexOf(input.name, "__") < 0) {
+    return readListedToolExposureContract({
+      name: `${PLATFORM_TOOL_NAMESPACE}__${input.name}`,
+      authorized: input.authorized,
+    });
+  }
+  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
+    ? renamedPlatformToolNameCounterpart(input.name)
+    : undefined;
+  return renamed === undefined
+    ? undefined
+    : readToolExposureContract({ name: renamed, authorized: input.authorized });
+}
+
 /** Create fresh run-local tool exposure state. */
 export function createToolExposureState(
   loadedToolNames: Iterable<string> = [],
 ): ToolExposureState {
   return { loadedToolNames: createPrivateSet(loadedToolNames) };
+}
+
+/**
+ * What the loading calls of one model step have told the model. A model can
+ * emit several tool search calls in one turn, in any mix of modes, and every
+ * one runs against the same step plan.
+ */
+type ToolExposureStepReservation = {
+  step: ToolExposurePlan;
+  /** Loaded names a call in this step reported: later calls never evict them. */
+  names: Set<string>;
+  /** Loaded names when the step's first call ran, which the step plan shows as visible. */
+  startLoaded: Set<string>;
+};
+
+/** Kept beside the state, not in it, so checkpoints never carry it. */
+const stepReservations = createPrivateWeakStore<
+  ToolExposureState,
+  ToolExposureStepReservation
+>();
+
+function openStepReservation(
+  state: ToolExposureState,
+  step: ToolExposurePlan | undefined,
+): ToolExposureStepReservation | undefined {
+  if (step === undefined) return undefined;
+  const entry = stepReservations.get(state);
+  if (entry !== undefined && entry.step === step) return entry;
+  const created = {
+    step,
+    names: createPrivateSet<string>(),
+    startLoaded: createPrivateSet(state.loadedToolNames),
+  };
+  stepReservations.set(state, created);
+  return created;
+}
+
+/**
+ * Refresh every reserved name still loaded, so loading other tools evicts
+ * older unreserved names first. Returns the names that hold a slot.
+ */
+function refreshReservedToolNames(
+  state: ToolExposureState,
+  reservation: ToolExposureStepReservation | undefined,
+): Set<string> {
+  const kept = createPrivateSet<string>();
+  if (reservation === undefined) return kept;
+  for (const name of reservation.names) {
+    if (!state.loadedToolNames.has(name)) continue;
+    ReflectApply(SetAdd, kept, [name]);
+    state.loadedToolNames.delete(name);
+    state.loadedToolNames.add(name);
+  }
+  return kept;
+}
+
+/** Reserve the reported matches that hold a loaded slot. */
+function reserveReportedToolNames(
+  state: ToolExposureState,
+  reservation: ToolExposureStepReservation | undefined,
+  matches: readonly ToolSearchMatch[],
+): void {
+  if (reservation === undefined) return;
+  for (let index = 0; index < matches.length; index++) {
+    const name = matches[index]!.name;
+    if (state.loadedToolNames.has(name)) ReflectApply(SetAdd, reservation.names, [name]);
+  }
+}
+
+/**
+ * The step plan lists a tool as available when it was loaded at step start. An
+ * earlier call in the same step can have evicted it since, so the next model
+ * call no longer carries it: rank it as a tool that has to load again.
+ */
+function reconcileEvictedMatches(
+  matches: readonly ToolSearchMatch[],
+  state: ToolExposureState,
+  reservation: ToolExposureStepReservation | undefined,
+): ToolSearchMatch[] {
+  return mapPrivateArray(
+    matches,
+    (match) =>
+      reservation !== undefined && match.status === "available" &&
+        setHas(reservation.startLoaded, match.name) && !state.loadedToolNames.has(match.name)
+        ? { ...match, status: "loaded" as const }
+        : match,
+  );
 }
 
 function retainNewestLoadedToolNames(state: ToolExposureState, limit: number | undefined): void {
@@ -721,40 +1049,221 @@ function pruneLoadedToolNames(
   }
 }
 
-/** Create the framework fallback tool definition without exposing catalog schemas. */
+/** Exact advertised contracts for one authorized executable tool. */
+export type ToolExposureContract = {
+  name: string;
+  description: string;
+  inputSchema: BoundedJsonValue;
+  /** Null means that the source did not declare an output contract. */
+  outputSchema: BoundedJsonValue | null;
+};
+
+/**
+ * Read one authorized tool's bounded declared contracts by exact name without
+ * executing the tool or reading accessors. Returns undefined when no
+ * authorized, schema-visible tool has that name.
+ */
+export function readToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
+  if (!input.name || !isUtf8LengthWithin(input.name, TOOL_SEARCH_NAME_MAX_BYTES)) {
+    throw new Error("Tool schema lookup requires one exact executable tool name");
+  }
+  for (let index = 0; index < input.authorized.length; index++) {
+    if (!hasOwn(input.authorized, index)) continue;
+    const tool = input.authorized[index]!;
+    if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
+    const metadata = snapshotSearchableTool(tool, "available", { nodes: 0, bytes: 0 }, false);
+    if (!metadata || metadata.name !== input.name) continue;
+    if (isProviderNativeToolExposureDefinition(tool)) {
+      throw new Error(
+        "Provider-native tools have no inspectable schema; use query with the exact name to load one",
+      );
+    }
+    const parameters = ObjectGetOwnPropertyDescriptor(tool, "parameters");
+    if (!isOwnDataPropertyDescriptor(parameters)) {
+      throw new Error("Executable tool contract is not available as data");
+    }
+    const snapshot = snapshotBoundedJsonValue(
+      parameters.value,
+      TOOL_CONTRACT_MAX_BYTES,
+      TOOL_CONTRACT_MAX_BYTES,
+    );
+    if (!snapshot.success) {
+      throw new Error("Executable tool contract exceeds safe inspection limits");
+    }
+    const declaredOutput = ObjectGetOwnPropertyDescriptor(tool, "outputSchema");
+    if (declaredOutput && !isOwnDataPropertyDescriptor(declaredOutput)) {
+      throw new Error("Executable tool output contract is not available as data");
+    }
+    const output = declaredOutput?.value === undefined ? undefined : snapshotBoundedJsonValue(
+      declaredOutput.value,
+      TOOL_CONTRACT_MAX_BYTES,
+      TOOL_CONTRACT_MAX_BYTES,
+    );
+    if (output && !output.success) {
+      throw new Error("Executable tool output contract exceeds safe inspection limits");
+    }
+    return {
+      name: metadata.name,
+      description: metadata.description,
+      inputSchema: snapshot.value,
+      outputSchema: output?.success ? output.value : null,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Create the framework `veryfront__tool_search` definition without exposing catalog
+ * schemas. The root schema has no `oneOf`, `anyOf`, or `allOf` because some
+ * providers reject root combinators; the runtime enforces exactly one mode.
+ * Every field is a top-level scalar or a flat list of strings: nested argument
+ * objects led models to stream invalid JSON under fine-grained tool streaming.
+ */
 export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      "Discover this run's executable tools, not project tool definitions. Use inventory to browse bounded metadata pages without loading schemas. Use query with an exact returned name to load that tool's input schema for the next step, or a short capability phrase to search before declaring a requested tool unavailable. Choose query or inventory, not both.",
+      'Find and load this run\'s executable tools. Provide exactly one of: schema (exact tool name) to read its input and declared output schemas and load it; search (short phrase) to find tools without loading; inventory ("all" or "platform") to browse metadata pages; names to load several exact tools; query to search and load matches. Check discovery before declaring a requested tool unavailable.',
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
+        schema: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Mode. One exact executable tool name. Returns its input schema and declared output schema, or null when absent, and loads it for the next step.",
+        },
+        search: {
+          type: "string",
+          minLength: 1,
+          description:
+            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas.`,
+        },
+        inventory: {
+          type: "string",
+          enum: ["all", "platform"],
+          description:
+            "Mode. Browse tool metadata pages without loading schemas. Use all for every authorized tool, or platform for Veryfront platform tools only.",
+        },
+        domain: {
+          type: "string",
+          minLength: 1,
+          maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
+          description:
+            "Inventory only. One exact discovery.domain value. Filters before pagination.",
+        },
+        resource: {
+          type: "string",
+          minLength: 1,
+          maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
+          description:
+            "Inventory only. One exact discovery.resource value. Filters before pagination.",
+        },
+        cursor: {
+          type: "string",
+          description:
+            "Inventory only. nextCursor from the preceding page. Omit for the first page.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          description: "Inventory only. Metadata entries per page, default 10.",
+        },
+        names: {
+          type: "array",
+          items: { type: "string", minLength: 1 },
+          minItems: 1,
+          maxItems: TOOL_SEARCH_RESULT_LIMIT,
+          description:
+            `Mode. Use when you need two or more exact tool names: loads up to ${TOOL_SEARCH_RESULT_LIMIT} of them for the next step in one call. Names never match by phrase; a bare platform name such as ingest_knowledge loads its veryfront__ tool; unknown names are returned in notFound. Use query for one name or a capability phrase.`,
+        },
         query: {
           type: "string",
           description:
-            `One exact tool name when known, or one short capability phrase. UTF-8 input must be at most ${TOOL_SEARCH_QUERY_MAX_BYTES} bytes. Do not combine alternatives.`,
-        },
-        inventory: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            cursor: {
-              type: "string",
-              description: "Use nextCursor from the preceding page. Omit for the first page.",
-            },
-            limit: {
-              type: "integer",
-              minimum: 1,
-              maximum: 20,
-              description: "Metadata entries per page, default 10.",
-            },
-          },
+            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step.`,
         },
       },
     },
   };
+}
+
+/**
+ * Bound an eager step's schemas by the provider limit left after any slots the
+ * runtime reserves, so a schema it appends later never displaces one the step
+ * advertised. Bootstrap tools are kept first; the original order is kept.
+ */
+function capEagerVisibleTools(
+  visible: ToolDefinition[],
+  maxVisibleTools: number | undefined,
+  bootstrapToolNames: ReadonlySet<string> | undefined,
+): ToolDefinition[] {
+  if (maxVisibleTools === undefined || visible.length <= maxVisibleTools) return visible;
+  const keptNames = createPrivateSet<string>();
+  let kept = 0;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let index = 0; index < visible.length && kept < maxVisibleTools; index++) {
+      const tool = visible[index]!;
+      const isBootstrap = bootstrapToolNames !== undefined && setHas(bootstrapToolNames, tool.name);
+      if ((pass === 0) !== isBootstrap || setHas(keptNames, tool.name)) continue;
+      ReflectApply(SetAdd, keptNames, [tool.name]);
+      kept += 1;
+    }
+  }
+  return filterPrivateArray(visible, (tool) => setHas(keptNames, tool.name));
+}
+
+function collectLoadableTools(
+  authorized: readonly ToolDefinition[],
+  bootstrap: ReadonlySet<string>,
+): {
+  bootstrapCount: number;
+  loadable: ToolDefinition[];
+  loadableNames: Set<string>;
+} {
+  let bootstrapCount = 0;
+  const loadable: ToolDefinition[] = [];
+  const loadableNames = createPrivateSet<string>();
+  for (let index = 0; index < authorized.length; index++) {
+    const tool = authorized[index]!;
+    if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
+    if (setHas(bootstrap, tool.name)) bootstrapCount += 1;
+    else {
+      loadable[loadable.length] = tool;
+      ReflectApply(SetAdd, loadableNames, [tool.name]);
+    }
+  }
+  return { bootstrapCount, loadable, loadableNames };
+}
+
+function collectVisibleTools(
+  authorized: readonly ToolDefinition[],
+  bootstrap: ReadonlySet<string>,
+  loadedToolNames: ReadonlySet<string>,
+): { visible: ToolDefinition[]; visibleNames: Set<string> } {
+  const visible: ToolDefinition[] = [];
+  const visibleNames = createPrivateSet<string>();
+  for (let index = 0; index < authorized.length; index++) {
+    const tool = authorized[index]!;
+    if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
+    if (setHas(bootstrap, tool.name) || setHas(loadedToolNames, tool.name)) {
+      visible[visible.length] = tool;
+      ReflectApply(SetAdd, visibleNames, [tool.name]);
+    }
+  }
+  return { visible, visibleNames };
+}
+
+function assertNoReservedToolName(authorized: readonly ToolDefinition[]): void {
+  for (let index = 0; index < authorized.length; index++) {
+    if (authorized[index]?.name === TOOL_SEARCH_TOOL_NAME) {
+      throw new Error(`"${TOOL_SEARCH_TOOL_NAME}" is reserved by the Veryfront runtime`);
+    }
+  }
 }
 
 /** Plan the schemas visible to the model for the current step. */
@@ -773,16 +1282,16 @@ export function createToolExposurePlan(input: {
   if (input.mode === "eager") {
     return {
       authorized,
-      visible: filterPrivateArray(authorized, isProviderSchemaVisibleToolDefinition),
+      visible: capEagerVisibleTools(
+        filterPrivateArray(authorized, isProviderSchemaVisibleToolDefinition),
+        input.maxVisibleTools,
+        input.bootstrapToolNames,
+      ),
       deferred: [],
       loadedToolNames: input.state.loadedToolNames,
     };
   }
-  for (let index = 0; index < authorized.length; index++) {
-    if (authorized[index]?.name === TOOL_SEARCH_TOOL_NAME) {
-      throw new Error(`"${TOOL_SEARCH_TOOL_NAME}" is reserved by the Veryfront runtime`);
-    }
-  }
+  assertNoReservedToolName(authorized);
 
   const hasCanonicalSkillLoader = somePrivateArray(
     authorized,
@@ -792,36 +1301,22 @@ export function createToolExposurePlan(input: {
   // a project owns the local name. Defer the local alias when both are authorized.
   const bootstrap = input.bootstrapToolNames ??
     (hasCanonicalSkillLoader ? DEFAULT_BOOTSTRAP_TOOL_NAMES : LEGACY_BOOTSTRAP_TOOL_NAMES);
-  let bootstrapCount = 0;
-  const loadable: ToolDefinition[] = [];
-  const loadableNames = createPrivateSet<string>();
-  for (let index = 0; index < authorized.length; index++) {
-    const tool = authorized[index]!;
-    if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
-    if (setHas(bootstrap, tool.name)) bootstrapCount += 1;
-    else {
-      loadable[loadable.length] = tool;
-      ReflectApply(SetAdd, loadableNames, [tool.name]);
-    }
-  }
+  const { bootstrapCount, loadable, loadableNames } = collectLoadableTools(authorized, bootstrap);
   const loadedCapacity = input.maxVisibleTools === undefined
     ? undefined
     : Math.max(0, input.maxVisibleTools - bootstrapCount);
-  const maxLoadedTools = loadedCapacity === undefined
-    ? undefined
-    : Math.max(0, loadedCapacity - (loadable.length > loadedCapacity ? 1 : 0));
+  let maxLoadedTools: number | undefined;
+  if (loadedCapacity !== undefined) {
+    const searchToolSlots = loadable.length > loadedCapacity ? 1 : 0;
+    maxLoadedTools = Math.max(0, loadedCapacity - searchToolSlots);
+  }
   pruneLoadedToolNames(input.state, loadableNames);
   retainNewestLoadedToolNames(input.state, maxLoadedTools);
-  const visible: ToolDefinition[] = [];
-  const visibleNames = createPrivateSet<string>();
-  for (let index = 0; index < authorized.length; index++) {
-    const tool = authorized[index]!;
-    if (!isProviderSchemaVisibleToolDefinition(tool)) continue;
-    if (setHas(bootstrap, tool.name) || setHas(input.state.loadedToolNames, tool.name)) {
-      visible[visible.length] = tool;
-      ReflectApply(SetAdd, visibleNames, [tool.name]);
-    }
-  }
+  const { visible, visibleNames } = collectVisibleTools(
+    authorized,
+    bootstrap,
+    input.state.loadedToolNames,
+  );
   const deferred: ToolDefinition[] = [];
   for (let index = 0; index < loadable.length; index++) {
     const tool = loadable[index]!;
@@ -853,18 +1348,29 @@ export function searchToolExposure(input: {
   available?: readonly ToolDefinition[];
   state: ToolExposureState;
   maxLoadedTools?: number;
+  /**
+   * The exposure plan of the model step this call belongs to. Calls that share
+   * a plan never evict a tool an earlier call in that step reported.
+   */
+  step?: ToolExposurePlan;
 }): ToolSearchResult {
-  const ranked = rankToolExposureMatches({
-    query: input.query,
-    available: input.available ?? [],
-    authorized: input.authorized,
-  });
+  const reservation = openStepReservation(input.state, input.step);
+  const ranked = reconcileEvictedMatches(
+    rankToolExposureMatches({
+      query: input.query,
+      available: input.available ?? [],
+      authorized: input.authorized,
+    }),
+    input.state,
+    reservation,
+  );
   if (ranked[0]?.status === "available") {
     const matches = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
       0,
       TOOL_SEARCH_RESULT_LIMIT,
     );
+    reserveReportedToolNames(input.state, reservation, matches);
     return {
       matches,
       resultCount: matches.length,
@@ -873,32 +1379,339 @@ export function searchToolExposure(input: {
     };
   }
 
-  const matches = slicePrivateArray(
-    filterPrivateArray(ranked, (match) => match.status === "loaded"),
-    0,
-    input.maxLoadedTools === undefined
-      ? TOOL_SEARCH_RESULT_LIMIT
-      : Math.min(TOOL_SEARCH_RESULT_LIMIT, input.maxLoadedTools),
-  );
-
-  for (let matchIndex = 0; matchIndex < matches.length; matchIndex++) {
-    if (!hasOwn(matches, matchIndex)) continue;
-    const match = matches[matchIndex]!;
-    input.state.loadedToolNames.delete(match.name);
-    input.state.loadedToolNames.add(match.name);
+  // A tool an earlier call in this step reported keeps its slot, so this call
+  // loads only what fits beside it.
+  const kept = refreshReservedToolNames(input.state, reservation);
+  const loadLimit = input.maxLoadedTools === undefined
+    ? TOOL_SEARCH_RESULT_LIMIT
+    : Math.max(0, Math.min(TOOL_SEARCH_RESULT_LIMIT, input.maxLoadedTools - kept.size));
+  const matches: ToolSearchMatch[] = [];
+  const notLoaded: string[] = [];
+  let loading = 0;
+  for (let matchIndex = 0; matchIndex < ranked.length; matchIndex++) {
+    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    const match = ranked[matchIndex]!;
+    if (match.status !== "loaded") continue;
+    if (!setHas(kept, match.name)) {
+      if (loading === loadLimit) {
+        if (notLoaded.length < TOOL_SEARCH_RESULT_LIMIT) pushPrivateArray(notLoaded, match.name);
+        continue;
+      }
+      loading += 1;
+      input.state.loadedToolNames.delete(match.name);
+      input.state.loadedToolNames.add(match.name);
+    }
+    pushPrivateArray(matches, match);
   }
   retainNewestLoadedToolNames(input.state, input.maxLoadedTools);
   const loadedMatches = filterPrivateArray(
     matches,
     (match) => input.state.loadedToolNames.has(match.name),
   );
+  reserveReportedToolNames(input.state, reservation, loadedMatches);
+  const limited = notLoaded.length > 0 ? { notLoaded } : {};
+  if (loadedMatches.length === 0) {
+    // Nothing fit. A lower-ranked tool the model can already call still answers
+    // the query, so report it instead of a miss.
+    const available = slicePrivateArray(
+      filterPrivateArray(ranked, (match) => match.status === "available"),
+      0,
+      TOOL_SEARCH_RESULT_LIMIT,
+    );
+    if (available.length > 0) {
+      reserveReportedToolNames(input.state, reservation, available);
+      return {
+        matches: available,
+        resultCount: available.length,
+        loadedCount: 0,
+        miss: false,
+        ...limited,
+      };
+    }
+  }
 
   return {
     matches: loadedMatches,
     resultCount: loadedMatches.length,
     loadedCount: loadedMatches.length,
     miss: loadedMatches.length === 0,
+    ...limited,
   };
+}
+
+/**
+ * The step plan as the calls so far in the step have left it. A tool an
+ * earlier call evicted is no longer available: it is deferred again, so every
+ * mode reports and loads it the same way.
+ */
+export function readStepToolExposure(input: {
+  plan: ToolExposurePlan;
+  state: ToolExposureState;
+}): { available: ToolDefinition[]; deferred: ToolDefinition[] } {
+  const reservation = openStepReservation(input.state, input.plan);
+  const available: ToolDefinition[] = [];
+  const deferred: ToolDefinition[] = slicePrivateArray(input.plan.deferred, 0);
+  for (let index = 0; index < input.plan.visible.length; index++) {
+    const tool = input.plan.visible[index]!;
+    if (tool.name === TOOL_SEARCH_TOOL_NAME) continue;
+    const evicted = reservation !== undefined && setHas(reservation.startLoaded, tool.name) &&
+      !input.state.loadedToolNames.has(tool.name);
+    pushPrivateArray(evicted ? deferred : available, tool);
+  }
+  return { available, deferred };
+}
+
+/**
+ * Reserve the visible tools a metadata call reported as available, so a later
+ * loading call in the same step does not evict them.
+ */
+export function reserveStepToolNames(input: {
+  plan: ToolExposurePlan;
+  state: ToolExposureState;
+  names: readonly string[];
+}): void {
+  const reservation = openStepReservation(input.state, input.plan);
+  if (reservation === undefined) return;
+  for (let index = 0; index < input.names.length; index++) {
+    const name = input.names[index]!;
+    if (input.state.loadedToolNames.has(name)) ReflectApply(SetAdd, reservation.names, [name]);
+  }
+}
+
+/** Exact-name load output: matched tools plus the requested names that did not load. */
+export type ToolNamesLoadResult = ToolSearchResult & {
+  /** Requested names that match no authorized executable tool, in request order. */
+  notFound: string[];
+  /** Matched tools the current tool limit leaves out of the next step, in request order. */
+  notLoaded: string[];
+};
+
+/**
+ * Validate the `names` mode argument: one to five distinct, non-empty exact
+ * tool names. Surrounding whitespace is trimmed and duplicates collapse.
+ */
+export function parseToolSearchNames(value: unknown): string[] {
+  const listError = new Error(
+    `veryfront__tool_search names requires a list of 1 to ${TOOL_SEARCH_RESULT_LIMIT} exact tool names; split a longer list into several calls`,
+  );
+  // Read entries as data only: an accessor or Proxy must not run during validation.
+  let entries: readonly unknown[];
+  try {
+    entries = snapshotOwnDataPropertyArray(value, {
+      label: "veryfront__tool_search names",
+      maximumEntries: TOOL_SEARCH_RESULT_LIMIT,
+      mapValue: (entry) => entry,
+    });
+  } catch {
+    throw listError;
+  }
+  if (entries.length === 0) throw listError;
+  const names: string[] = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    const name = typeof entry === "string" ? privateTextTrim(entry) : "";
+    if (!name || !isUtf8LengthWithin(name, TOOL_SEARCH_NAME_MAX_BYTES)) {
+      throw new Error(
+        `veryfront__tool_search names entries must be non-empty tool name strings of at most ${TOOL_SEARCH_NAME_MAX_BYTES} UTF-8 bytes`,
+      );
+    }
+    if (!somePrivateArray(names, (existing) => existing === name)) pushPrivateArray(names, name);
+  }
+  return names;
+}
+
+/**
+ * Resolve one exact name the way `query` resolves an exact name, without its
+ * phrase fallback or catalog guidance: only the named tool itself, the local
+ * tool a `veryfront__` alias names, or the `veryfront__` tool a bare platform
+ * name names can satisfy it. A tool that owns the bare name literally wins over
+ * the platform tool, and a bare name that resolves to the platform tool reports
+ * the prefixed name, never the bare spelling.
+ */
+/** Find the reserved platform tool listed under the other name of a renamed pair. */
+function findRenamedPlatformToolMatches(
+  name: string,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
+  if (renamed === undefined) return [];
+  const reservedPrefix = `${PLATFORM_TOOL_NAMESPACE}__`;
+  const reservedName = privateTextIndexOf(renamed, reservedPrefix) === 0
+    ? renamed
+    : `${reservedPrefix}${renamed}`;
+  return filterPrivateArray(
+    findExactNameMatches(reservedName, candidates),
+    (match) => privateTextToLowerCase(match.name) === reservedName,
+  );
+}
+
+function findExactNameMatches(
+  name: string,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const literalName = privateTextToLowerCase(name);
+  const canonical = parseCanonicalIntegrationQuery(name);
+  if (canonical === null) {
+    const literal = sortSearchItems(
+      mapPrivateArray(
+        filterPrivateArray(
+          candidates,
+          (candidate) => privateTextToLowerCase(candidate.name) === literalName,
+        ),
+        toSearchMatch,
+      ),
+      compareToolSearchMatches,
+    );
+    if (literal.length > 0 || privateTextIndexOf(literalName, "__") >= 0) return literal;
+    return findExactNameMatches(`${PLATFORM_TOOL_NAMESPACE}__${literalName}`, candidates);
+  }
+  const localAlias = canonical.namespace === PLATFORM_TOOL_NAMESPACE
+    ? privateTextSlice(literalName, PLATFORM_TOOL_NAMESPACE.length + 2)
+    : null;
+  return filterPrivateArray(rankCanonicalToolMatches(canonical, candidates), (match) => {
+    const matchName = privateTextToLowerCase(match.name);
+    return matchName === literalName || matchName === localAlias;
+  });
+}
+
+/**
+ * Load several exact tool names in one call, within the same five-tool result
+ * limit as `query`. Names never match by substring or phrase. Visible tools are
+ * reported as available; unknown names are returned in `notFound`.
+ */
+export function loadToolExposureNames(input: {
+  names: readonly string[];
+  authorized: readonly ToolDefinition[];
+  available?: readonly ToolDefinition[];
+  state: ToolExposureState;
+  maxLoadedTools?: number;
+  /**
+   * The exposure plan of the model step this call belongs to. Calls that share
+   * a plan never evict a tool an earlier call in that step reported as loaded
+   * or kept.
+   */
+  step?: ToolExposurePlan;
+}): ToolNamesLoadResult {
+  const names = parseToolSearchNames(input.names);
+  const candidates = collectSearchCandidates({
+    authorized: input.authorized,
+    available: input.available ?? [],
+    includeParameterDescriptions: false,
+    // Exact names must resolve anywhere inventory can list them, so read the
+    // whole catalog. Each entry reads only bounded name and description metadata.
+    candidateLimit: Number.POSITIVE_INFINITY,
+  });
+  const seen = createPrivateSet<string>();
+  const requested: ToolSearchMatch[] = [];
+  const notFound: string[] = [];
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    let exact = findExactNameMatches(name, candidates);
+    if (exact.length === 0) {
+      // A request under either name of a renamed platform tool finds the
+      // platform tool the catalog lists under the other name.
+      exact = findRenamedPlatformToolMatches(name, candidates);
+    }
+    if (exact.length === 0) {
+      pushPrivateArray(notFound, name);
+      continue;
+    }
+    // One requested name loads one tool. Matching ignores ASCII case, so prefer
+    // the exact spelling, then the first deterministic variant.
+    let match = exact[0]!;
+    for (let matchIndex = 0; matchIndex < exact.length; matchIndex++) {
+      if (exact[matchIndex]!.name === name) {
+        match = exact[matchIndex]!;
+        break;
+      }
+    }
+    if (setHas(seen, match.name)) continue;
+    ReflectApply(SetAdd, seen, [match.name]);
+    pushPrivateArray(requested, match);
+  }
+  const reservation = openStepReservation(input.state, input.step);
+  const found = reconcileEvictedMatches(requested, input.state, reservation);
+
+  // A requested tool that is visible only because an earlier search loaded it
+  // takes a loaded slot too. Refresh it first and keep its slot, so loading the
+  // other requested names never evicts it.
+  //
+  // A tool an earlier call in this step reported keeps its slot the same way,
+  // so a later call reports what does not fit instead of evicting it.
+  const kept = refreshReservedToolNames(input.state, reservation);
+  const stateBacked = createPrivateSet<string>();
+  for (let index = 0; index < found.length; index++) {
+    const match = found[index]!;
+    if (match.status !== "available" || !input.state.loadedToolNames.has(match.name)) continue;
+    ReflectApply(SetAdd, stateBacked, [match.name]);
+    ReflectApply(SetAdd, kept, [match.name]);
+    input.state.loadedToolNames.delete(match.name);
+    input.state.loadedToolNames.add(match.name);
+  }
+  const loadLimit = input.maxLoadedTools === undefined
+    ? TOOL_SEARCH_RESULT_LIMIT
+    : Math.max(0, Math.min(TOOL_SEARCH_RESULT_LIMIT, input.maxLoadedTools - kept.size));
+  let loading = 0;
+  for (let index = 0; index < found.length; index++) {
+    const match = found[index]!;
+    if (match.status !== "loaded") continue;
+    // Already loaded by an earlier call in this step: it holds a kept slot.
+    if (setHas(kept, match.name)) continue;
+    if (loading === loadLimit) continue;
+    loading += 1;
+    input.state.loadedToolNames.delete(match.name);
+    input.state.loadedToolNames.add(match.name);
+  }
+  retainNewestLoadedToolNames(input.state, input.maxLoadedTools);
+
+  // Report from the final exposure state, so nothing is called available or
+  // loaded that the next model call does not carry.
+  const matches: ToolSearchMatch[] = [];
+  const notLoaded: string[] = [];
+  let loadedCount = 0;
+  for (let index = 0; index < found.length; index++) {
+    const match = found[index]!;
+    if (match.status === "available") {
+      if (!setHas(stateBacked, match.name) || input.state.loadedToolNames.has(match.name)) {
+        pushPrivateArray(matches, match);
+      } else pushPrivateArray(notLoaded, match.name);
+    } else if (input.state.loadedToolNames.has(match.name)) {
+      pushPrivateArray(matches, match);
+      loadedCount += 1;
+    } else pushPrivateArray(notLoaded, match.name);
+  }
+  reserveReportedToolNames(input.state, reservation, matches);
+  return {
+    matches,
+    resultCount: matches.length,
+    loadedCount,
+    miss: matches.length === 0,
+    notFound,
+    notLoaded,
+  };
+}
+
+/** Rank bounded capability metadata without changing run-local tool exposure. */
+export function searchToolExposureMetadata(input: {
+  query: string;
+  authorized: readonly ToolDefinition[];
+  available?: readonly ToolDefinition[];
+}): ToolMetadataSearchResult {
+  const ranked = rankToolExposureMatches({
+    query: input.query,
+    available: input.available ?? [],
+    authorized: input.authorized,
+  });
+  const seen = createPrivateSet<string>([]);
+  const matches: ToolMetadataMatch[] = [];
+  for (let index = 0; index < ranked.length; index++) {
+    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    const match = ranked[index]!;
+    if (setHas(seen, match.name)) continue;
+    ReflectApply(SetAdd, seen, [match.name]);
+    pushPrivateArray(matches, toMetadataMatch(match));
+  }
+  return { matches, resultCount: matches.length, loadedCount: 0, miss: matches.length === 0 };
 }
 
 /** Snapshot loaded names for private framework persistence. */
@@ -956,10 +1769,19 @@ export function restoreToolExposureState(
       (tool) => tool.name,
     ),
   );
-  const loadedToolNames = filterPrivateArray(
-    checkpoint.loadedToolNames,
-    (name) => authorizedNames.has(name),
-  );
+  // A name saved under either name of a renamed platform tool restores the
+  // tool that is authorized under the other name.
+  const restoredNames = createPrivateSet<string>();
+  const loadedToolNames: string[] = [];
+  forEachPrivateArray(checkpoint.loadedToolNames as readonly string[], (savedName) => {
+    const name = resolveRenamedPlatformToolName(
+      savedName,
+      (candidate) => authorizedNames.has(candidate),
+    );
+    if (!authorizedNames.has(name) || restoredNames.has(name)) return;
+    restoredNames.add(name);
+    pushPrivateArray(loadedToolNames, name);
+  });
   if (checkpoint.version === 1) sortSearchItems(loadedToolNames, compareAscii);
   return createToolExposureState(loadedToolNames);
 }

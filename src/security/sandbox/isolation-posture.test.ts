@@ -9,12 +9,20 @@ import {
   type LogEntry,
 } from "#veryfront/utils/logger/logger.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
-import { __setCompiledBinaryForTests } from "./isolation-capability.ts";
+import {
+  __setCompiledBinaryForTests,
+  __setFrameworkResolverForTests,
+} from "./isolation-capability.ts";
 import {
   __resetPoolForTests,
   getIsolationPosture,
   isWorkerIsolationEnabled,
 } from "./worker-pool.ts";
+
+/** A compiled runtime whose framework imports cannot link from a worker. */
+const unlinkableFramework = (specifier: string): string => {
+  throw new TypeError(`Unknown export for ${specifier}`);
+};
 
 const ISOLATION_ENV = [
   "WORKER_ISOLATION_ENABLED",
@@ -43,6 +51,7 @@ describe("security/sandbox isolation posture reporting", () => {
       deleteEnv("LOG_LEVEL");
     } catch { /* ok */ }
     __setCompiledBinaryForTests(undefined);
+    __setFrameworkResolverForTests(undefined);
     await __resetPoolForTests();
     __resetLoggerConfigForTests();
     __resetLogRecordEmitterForTests();
@@ -119,6 +128,7 @@ describe("security/sandbox isolation posture reporting", () => {
     setEnv("WORKER_ISOLATION_ENABLED", "1");
     setEnv("WORKER_ISOLATION_API", "1");
     __setCompiledBinaryForTests(true);
+    __setFrameworkResolverForTests(unlinkableFramework);
     await __resetPoolForTests();
 
     const posture = getIsolationPosture();
@@ -137,6 +147,7 @@ describe("security/sandbox isolation posture reporting", () => {
     setEnv("WORKER_ISOLATION_API", "1");
     setEnv(HOST_PROJECT_EXECUTION_OVERRIDE_ENV, "1");
     __setCompiledBinaryForTests(true);
+    __setFrameworkResolverForTests(unlinkableFramework);
     await __resetPoolForTests();
 
     const posture = getIsolationPosture();
@@ -146,6 +157,23 @@ describe("security/sandbox isolation posture reporting", () => {
     assertEquals(posture.apiPreparationSupported, false);
     assertEquals(posture.hostExecutionGranted, true);
     assertEquals(posture.inForce, true);
+  });
+
+  it("reports API preparation supported in a compiled runtime that links the framework", async () => {
+    setEnv("WORKER_ISOLATION_ENABLED", "1");
+    setEnv("WORKER_ISOLATION_API", "1");
+    __setCompiledBinaryForTests(true);
+    await __resetPoolForTests();
+    const entries = captureLogs();
+
+    const posture = getIsolationPosture();
+
+    assertEquals(posture.api.effective, true);
+    assertEquals(posture.apiPreparationSupported, true);
+    assertEquals(
+      entries.some((entry) => entry.message.includes("cannot be honoured")),
+      false,
+    );
   });
 
   it("keeps the default posture off the default-verbosity dev log", async () => {

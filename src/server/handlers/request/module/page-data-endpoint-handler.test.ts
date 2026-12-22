@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { createDependencySnapshotStoreHandle } from "#veryfront/platform/adapters/dependency-snapshot-store.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -22,6 +23,7 @@ import {
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { FILE_NOT_FOUND, RENDER_ERROR } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   clearReactVersionCache,
@@ -1012,6 +1014,33 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(calls, 1);
   });
 
+  it("resolves getServerData page data on every request without caching it", async () => {
+    let calls = 0;
+    setRendererInitializer(
+      createInitializer((slug) =>
+        Promise.resolve({ ...createPageData(slug, ++calls), serverData: true })
+      ),
+    );
+
+    const ctx = makeCtx();
+    const first = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      ctx,
+    );
+    const second = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      ctx,
+    );
+
+    assertEquals(calls, 2);
+    assertEquals(first.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    assertEquals(second.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+    const secondBody = await second.json();
+    assertEquals(secondBody.frontmatter, { sequence: 2 });
+    assertEquals("serverData" in secondBody, false);
+    await first.body?.cancel();
+  });
+
   it("does not cache requests with sensitive cookies", async () => {
     let calls = 0;
     setRendererInitializer(
@@ -1032,6 +1061,70 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
 
     assertEquals(calls, 2);
     assertEquals(first.headers.get("cache-control"), "no-cache, no-store, must-revalidate");
+  });
+
+  it("answers 504 when the page's data function overran its wall-time budget", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(
+          new WorkerPoolLimitError(
+            "wall_time_budget",
+            "Request exceeded its wall-time budget",
+            "overran",
+          ),
+        )
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 504);
+    assertEquals(response.headers.get("retry-after"), null);
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals(await response.json(), {
+      error: "Project code exceeded its execution limit",
+      status: 504,
+    });
+  });
+
+  it("answers a retryable 503 when a budget breach replaced the project's worker", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(new WorkerPoolLimitError("cpu_budget", "the worker was replaced"))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("retry-after"), "5");
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals(await response.json(), {
+      error: "Project worker restarted after project code exceeded its execution limit",
+      status: 503,
+    });
+  });
+
+  it("keeps its generic answer for a worker pool admission refusal", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(new WorkerPoolLimitError("project_queue_full", "project queue is full"))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 500);
+    assertEquals(response.headers.get("retry-after"), null);
   });
 
   it("aborts underlying page-data work when the request deadline expires", async () => {
@@ -1103,6 +1196,40 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(response.status, 500);
     assertEquals(observedSignal?.aborted, true);
     assertEquals(observedSignal?.reason, reason);
+  });
+
+  it("answers 499 when the HTTP client disconnected", async () => {
+    using time = new FakeTime();
+    const caller = new AbortController();
+    const started = Promise.withResolvers<void>();
+
+    setRendererInitializer(
+      createInitializer((_slug, _ctx, options) => {
+        started.resolve();
+        return new Promise<PageDataResponse>((_, reject) => {
+          options?.abortSignal?.addEventListener(
+            "abort",
+            () => reject(options.abortSignal?.reason),
+            { once: true },
+          );
+        });
+      }),
+    );
+
+    const responsePromise = callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json", {
+        headers: { cookie: "session=caller" },
+        signal: caller.signal,
+      }),
+      makeCtx(),
+    );
+    await started.promise;
+
+    caller.abort(createClientDisconnectedError());
+    await time.tickAsync(0);
+
+    const response = await responsePromise;
+    assertEquals(response.status, 499);
   });
 
   it("detaches a cancelled request without aborting a shared page-data fill", async () => {

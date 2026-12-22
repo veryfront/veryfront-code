@@ -73,6 +73,10 @@ describe("server/graceful-shutdown", () => {
         events.push("telemetry-shutdown");
         return Promise.resolve();
       },
+      flushDistributedCacheWrites: () => {
+        events.push("cache-flush");
+        return Promise.resolve();
+      },
     });
 
     assertEquals(drained, true);
@@ -83,6 +87,7 @@ describe("server/graceful-shutdown", () => {
       "info:Server marked as not ready, waiting for in-flight requests to drain...",
       "drain:290000",
       "tracker-shutdown",
+      "cache-flush",
       "dispose",
       "abort",
       "stop",

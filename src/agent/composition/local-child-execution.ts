@@ -17,8 +17,10 @@ import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
 
 export interface LocalChildResult {
   text: string;
+  data?: unknown;
   object?: unknown;
-  toolCalls: number;
+  /** Absent when a canonical replay receipt does not include historical metadata. */
+  toolCalls?: number;
   status: string;
 }
 
@@ -30,7 +32,9 @@ export interface LocalChildInvocation {
   context?: ToolExecutionContext;
   execute: (control?: {
     signal?: AbortSignal;
+    runId?: string;
     onEvent?: (event: AgUiRuntimeStreamEvent) => Promise<void>;
+    resolveModelRuntime?: import("../runtime/model-transport.ts").AgentModelRuntimeResolver;
   }) => Promise<LocalChildResult>;
 }
 
@@ -56,6 +60,7 @@ export async function withLocalChildExecution<T>(
   observe?: Scope["observe"],
   admitTool?: Scope["admitTool"],
   createObserver?: Scope["createObserver"],
+  lifetime?: AbortSignal,
 ): Promise<T> {
   const scope: Scope = {
     active: true,
@@ -65,10 +70,19 @@ export async function withLocalChildExecution<T>(
     createObserver,
     automaticStreamObservation: true,
   };
+  const close = () => {
+    scope.active = false;
+  };
+  if (lifetime?.aborted) close();
+  else lifetime?.addEventListener("abort", close, { once: true });
   try {
     return await (apply(run, scopes, [scope, operation]) as Promise<T>);
+  } catch (error) {
+    close();
+    lifetime?.removeEventListener("abort", close);
+    throw error;
   } finally {
-    scope.active = false;
+    if (!lifetime) close();
   }
 }
 
@@ -95,9 +109,27 @@ export function withLocalChildRuntime<T>(runtime: AgentRuntime, operation: () =>
   return apply(run, scopes, [ownedScope, operation]) as T;
 }
 
+/**
+ * Whether a model's tool call declares `agentId` as the agent it delegates to.
+ *
+ * An `agent_id` in the call's input decides on its own. Otherwise the tool name
+ * must be the agent's id or the scoped `agent_{id}` name, compared exactly, so
+ * an agent whose own id starts with `agent_` is matched as well.
+ */
+export function toolCallDeclaresAgent(name: string, input: unknown, agentId: string): boolean {
+  if (
+    input && typeof input === "object" && "agent_id" in input && typeof input.agent_id === "string"
+  ) {
+    return input.agent_id.trim() === agentId;
+  }
+  return name === agentId || name === `agent_${agentId}`;
+}
+
 export function executeLocalChild(input: LocalChildInvocation): Promise<LocalChildResult> {
   const scope: Scope | undefined = apply(getStore, scopes, []);
-  return scope?.active ? scope.execute(input) : input.execute();
+  if (!scope) return input.execute();
+  if (!scope.active) return Promise.reject(new Error("Local child execution authority has ended."));
+  return scope.execute(input);
 }
 
 export function withoutAutomaticRuntimeStreamObservation<T>(operation: () => T): T {

@@ -3,16 +3,21 @@ import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import type { AgentMcpToolPolicy } from "./types.ts";
+import { withPlatformMcpPolicyAliases } from "./platform-mcp-tool-source.ts";
 import {
   createMcpToolPolicyGate,
+  mergeMcpToolApproval,
   wrapHostToolSetWithMcpPolicy,
   wrapRemoteToolSourceWithMcpPolicy,
 } from "./mcp-tool-policy.ts";
-import type {
-  HostToolSet,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type HostToolSet,
+  type RemoteToolSource,
+  role,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+  type ToolDefinition,
+  type ToolExecutionContext,
 } from "#veryfront/tool";
 
 const emptyParameters = { type: "object" as const, properties: {} };
@@ -303,5 +308,345 @@ describe("agent/mcp-tool-policy", () => {
     const error = captureThrown(() => gate.assertAllowed("delete_docs"));
 
     assertPermissionDenied(error, detail);
+  });
+});
+
+type RecordedCall = { toolName: string; args: Record<string, unknown> };
+
+function recordingSource(calls: RecordedCall[]): RemoteToolSource {
+  return {
+    id: "crm",
+    listTools: () =>
+      Promise.resolve([
+        remoteTool("search_contacts"),
+        {
+          ...remoteTool("delete_contact"),
+          outputSchema: { type: "object", properties: { deleted: { type: "boolean" } } },
+        },
+      ]),
+    executeTool: (toolName, args) => {
+      calls.push({ toolName, args });
+      return Promise.resolve({ ok: true, toolName });
+    },
+  };
+}
+
+function approvalContext(
+  decision: Partial<ToolApprovalDecision> & Pick<ToolApprovalDecision, "outcome">,
+  requests: ToolApprovalRequest[],
+): ToolExecutionContext {
+  return {
+    toolCallId: "call-1",
+    requestToolApproval: (request) => {
+      requests.push(request);
+      return Promise.resolve({ approved: decision.outcome === "approved", ...decision });
+    },
+  };
+}
+
+async function captureRejected(fn: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await fn();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected promise to reject");
+}
+
+describe("agent/mcp-tool-policy approval", () => {
+  it('omitted approval and "never" call the source without asking', async () => {
+    for (const policy of [{ allow: ["delete_contact"] }, { approval: "never" as const }]) {
+      const calls: RecordedCall[] = [];
+      const requests: ToolApprovalRequest[] = [];
+      const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), policy);
+
+      assertEquals(
+        await wrapped.executeTool(
+          "delete_contact",
+          { id: "c-1" },
+          approvalContext({ outcome: "denied" }, requests),
+        ),
+        { ok: true, toolName: "delete_contact" },
+      );
+      assertEquals(calls, [{ toolName: "delete_contact", args: { id: "c-1" } }]);
+      assertEquals(requests, []);
+    }
+  });
+
+  it('"always" asks before every tool and runs an approved call once with unchanged arguments', async () => {
+    const calls: RecordedCall[] = [];
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+      approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+    const args = { id: "c-1", tags: ["a", "b"], nested: { keep: true } };
+
+    assertEquals(
+      await wrapped.executeTool(
+        "search_contacts",
+        args,
+        approvalContext({ outcome: "approved" }, requests),
+      ),
+      { ok: true, toolName: "search_contacts" },
+    );
+    assertEquals(
+      await wrapped.executeTool(
+        "delete_contact",
+        { id: "c-2" },
+        approvalContext({ outcome: "approved" }, requests),
+      ),
+      { ok: true, toolName: "delete_contact" },
+    );
+
+    assertEquals(calls, [
+      {
+        toolName: "search_contacts",
+        args: { id: "c-1", tags: ["a", "b"], nested: { keep: true } },
+      },
+      { toolName: "delete_contact", args: { id: "c-2" } },
+    ]);
+    assertEquals(requests.map((request) => request.toolName), [
+      "search_contacts",
+      "delete_contact",
+    ]);
+    assertEquals(requests[0]?.input, args);
+    assertEquals(requests[0]?.toolCallId, "call-1");
+    assertEquals(requests[0]?.mcpServerId, "crm");
+    assertEquals(requests[0]?.policy, { approvers: [role("admin")] });
+  });
+
+  it("{ tools } asks only for the named tools", async () => {
+    const calls: RecordedCall[] = [];
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+      approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+
+    await wrapped.executeTool(
+      "search_contacts",
+      { q: "x" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(requests, []);
+    await wrapped.executeTool(
+      "delete_contact",
+      { id: "c-1" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(requests.map((request) => request.toolName), ["delete_contact"]);
+    assertEquals(calls.map((call) => call.toolName), ["search_contacts", "delete_contact"]);
+  });
+
+  it("a denied or expired call returns the refusal and never reaches the source", async () => {
+    for (const outcome of ["denied", "expired"] as const) {
+      const calls: RecordedCall[] = [];
+      const requests: ToolApprovalRequest[] = [];
+      const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+        approval: "always",
+        approvalPolicy: { approvers: [role("admin")] },
+      });
+
+      const result = await wrapped.executeTool(
+        "delete_contact",
+        { id: "c-1" },
+        approvalContext({ outcome, comment: "no" }, requests),
+      );
+
+      assertEquals((result as { status: string }).status, "not_approved");
+      assertEquals((result as { outcome: string }).outcome, outcome);
+      assertEquals(requests.length, 1);
+      assertEquals(calls, []);
+    }
+  });
+
+  it("fails closed when the host provides no approval channel", async () => {
+    const calls: RecordedCall[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+      approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+
+    for (const context of [undefined, { projectId: "p-1" }]) {
+      const error = await captureRejected(() =>
+        wrapped.executeTool("delete_contact", { id: "c-1" }, context)
+      );
+      assertPermissionDenied(
+        error,
+        'Tool "delete_contact" requires approval, but this runtime has no approval channel',
+      );
+    }
+    assertEquals(calls, []);
+  });
+
+  it("deny and allow still decide before approval is asked", () => {
+    const calls: RecordedCall[] = [];
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+      allow: ["search_contacts", "delete_contact"],
+      deny: ["delete_contact"],
+      approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
+    }, { deniedDetail: (toolName) => `Denied ${toolName}` });
+
+    for (const toolName of ["delete_contact", "export_contacts"]) {
+      const error = captureThrown(() =>
+        wrapped.executeTool(toolName, {}, approvalContext({ outcome: "approved" }, requests))
+      );
+      assertPermissionDenied(error, `Denied ${toolName}`);
+    }
+    assertEquals(requests, []);
+    assertEquals(calls, []);
+  });
+
+  it("listing keeps gated tools and widens their output contract for a refusal", async () => {
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource([]), {
+      approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+
+    const tools = await wrapped.listTools();
+    assertEquals(tools.map((tool) => tool.name), ["search_contacts", "delete_contact"]);
+    assertEquals(tools[0], remoteTool("search_contacts"));
+    const branches = (tools[1]?.outputSchema as { anyOf?: unknown[] } | undefined)?.anyOf;
+    assertEquals(branches?.length, 2);
+    assertEquals(branches?.[0], { type: "object", properties: { deleted: { type: "boolean" } } });
+  });
+
+  it("passes approvalPolicy to the gate", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource([]), {
+      approval: "always",
+      approvalPolicy: { approvers: [role("admin")], stepUpSeconds: 300, expiresInSeconds: 600 },
+    });
+
+    await wrapped.executeTool(
+      "search_contacts",
+      {},
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(requests[0]?.policy, {
+      approvers: [{ kind: "role", role: "admin" }],
+      stepUpSeconds: 300,
+      expiresInSeconds: 600,
+    });
+  });
+
+  it("rejects an invalid approvalPolicy, or one without a gated approval, when it wraps", () => {
+    const source = recordingSource([]);
+    for (
+      const policy of [
+        { approval: "always", approvalPolicy: { stepUpSeconds: 0 } },
+        { approval: "always", approvalPolicy: { approvers: [] } },
+        { approval: "always", approvalPolicy: { summary: "Delete {id}" } },
+        { approvalPolicy: { stepUpSeconds: 60 } },
+        { approval: "sometimes" },
+        { approval: { tools: "delete_contact" } },
+      ]
+    ) {
+      const error = captureThrown(() =>
+        wrapRemoteToolSourceWithMcpPolicy(source, policy as unknown as AgentMcpToolPolicy)
+      );
+      assertEquals((error as VeryfrontError).slug, "config-invalid");
+    }
+  });
+
+  // There is no default approver (inbox#5942): a gating toolPolicy names who decides.
+  it("rejects a gating approval whose approvalPolicy names no approvers, showing the fix", () => {
+    const source = recordingSource([]);
+    for (
+      const policy of [
+        { approval: "always" },
+        { approval: { tools: ["delete_contact"] } },
+        { approval: "always", approvalPolicy: { stepUpSeconds: 60 } },
+      ] as AgentMcpToolPolicy[]
+    ) {
+      const error = captureThrown(() => wrapRemoteToolSourceWithMcpPolicy(source, policy));
+      assertEquals((error as VeryfrontError).slug, "config-invalid");
+      assertEquals(
+        (error as VeryfrontError).detail,
+        'MCP server "crm" toolPolicy.approvalPolicy names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+      );
+    }
+  });
+
+  it("platform aliases cover approval tool names", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const calls: RecordedCall[] = [];
+    const source: RemoteToolSource = {
+      ...recordingSource(calls),
+      listTools: () => Promise.resolve([remoteTool("veryfront__delete_file")]),
+    };
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(
+      source,
+      withPlatformMcpPolicyAliases({
+        approval: { tools: ["delete_file"] },
+        approvalPolicy: { approvers: [role("admin")] },
+      }),
+    );
+
+    await wrapped.executeTool(
+      "veryfront__delete_file",
+      {},
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    await wrapped.executeTool(
+      "delete_file",
+      {},
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(requests.map((request) => request.toolName), [
+      "veryfront__delete_file",
+      "delete_file",
+    ]);
+  });
+
+  it("wrapHostToolSetWithMcpPolicy gates host tools with the server id", async () => {
+    const calls: string[] = [];
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapHostToolSetWithMcpPolicy(hostToolSet(calls), {
+      approval: { tools: ["delete_docs"] },
+      approvalPolicy: { approvers: [role("admin")] },
+    }, { serverId: "studio-mcp" });
+
+    assertEquals(Object.keys(wrapped), ["search_docs", "delete_docs", "hidden_without_execute"]);
+    await wrapped.search_docs!.execute!(
+      { value: "s" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(requests, []);
+
+    const refusal = await wrapped.delete_docs!.execute!(
+      { value: "d" },
+      approvalContext({ outcome: "denied" }, requests),
+    );
+    assertEquals((refusal as { status: string }).status, "not_approved");
+    assertEquals(calls, ["search_docs:s"]);
+
+    const error = await captureRejected(async () =>
+      await wrapped.delete_docs!.execute!({ value: "d" }, {})
+    );
+    assertPermissionDenied(
+      error,
+      'Tool "delete_docs" requires approval, but this runtime has no approval channel',
+    );
+
+    await wrapped.delete_docs!.execute!(
+      { value: "d" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+    assertEquals(calls, ["search_docs:s", "delete_docs:d"]);
+    assertEquals(requests.map((request) => request.mcpServerId), ["studio-mcp", "studio-mcp"]);
+  });
+
+  it("mergeMcpToolApproval keeps the stricter gate of two layers", () => {
+    assertEquals(mergeMcpToolApproval(undefined, undefined), undefined);
+    assertEquals(mergeMcpToolApproval("never", undefined), "never");
+    assertEquals(mergeMcpToolApproval("never", { tools: ["a"] }), { tools: ["a"] });
+    assertEquals(mergeMcpToolApproval({ tools: ["a"] }, "always"), "always");
+    assertEquals(mergeMcpToolApproval({ tools: ["a", "b"] }, { tools: ["b", "c"] }), {
+      tools: ["a", "b", "c"],
+    });
   });
 });

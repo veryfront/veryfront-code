@@ -1,12 +1,12 @@
 ---
 title: "Data fetching"
 description: "Server data, static generation, and client-side fetching."
-order: 13
+order: 50
 ---
 
 Veryfront pages can load data three ways: `getServerData` on every request,
 `getStaticData` during static generation and cacheable production requests, or
-`fetch` from a client component. Each one has its place.
+`fetch` from a client component.
 
 Examples below use the default app router. Set `router: "pages"` in `veryfront.config.ts` to switch to the pages router.
 
@@ -81,6 +81,22 @@ The `DataContext` provides:
 | `params`  | `Record<string, string \| string[]>` | Route parameters (e.g. `{ slug: "hello" }`) |
 | `query`   | `URLSearchParams`                    | Query string parameters                     |
 | `url`     | `URL`                                | Parsed request URL                          |
+| `signal`  | `AbortSignal` (optional)             | Cancellation for this data load             |
+
+### Stop work when rendering ends early
+
+Pass `context.signal` to cancellable operations such as
+`fetch(url, { signal: context.signal })`. Both `getServerData` and
+`getStaticData` receive this signal. Script pages can use `context.signal`
+in their render and metadata functions. Script rendering has a 20-second
+deadline. RSC content-component module loading has a 40-second deadline.
+
+On a disconnect or deadline, Veryfront stops waiting for the result.
+Host code that ignores the signal can keep running. In an isolated worker,
+Veryfront can terminate the worker without running abort listeners.
+Background revalidation and shared work such as CSS compilation can finish
+and populate caches. Synchronous rendering with `renderToString` runs to
+completion.
 
 ## Set response headers and cookies
 
@@ -166,7 +182,7 @@ export default function BlogPost({ post }: { post: { title: string } }) {
 
 For dynamic routes, pair `getStaticData` with `getStaticPaths` to tell the framework which pages to generate.
 
-`getStaticData` receives `params` and `url`. It does not receive `request`,
+`getStaticData` receives `params`, `url`, and the optional `signal`. It does not receive `request`,
 request headers, cookies, a body, or a separate `query` property. Read query
 parameters from `url.searchParams`; the complete URL, including the query
 string, participates in static cache identity.

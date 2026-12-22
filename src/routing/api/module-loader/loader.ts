@@ -1,4 +1,16 @@
-import { computeCodeHash, computeHash, isCompiledBinary, serverLogger } from "#veryfront/utils";
+import {
+  createApiImportRejection,
+  isApiImportRejection,
+  wrapApiBuildError,
+} from "#veryfront/errors/api-import-rejection.ts";
+import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import {
+  computeCodeHash,
+  computeHash,
+  createLockfileManager,
+  isCompiledBinary,
+  serverLogger,
+} from "#veryfront/utils";
 import type {
   BuildResult,
   BundleOptions,
@@ -10,15 +22,40 @@ import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { createHTTPPlugin } from "./esbuild-plugin.ts";
+import {
+  createDependencyStorePlugin,
+  DEPENDENCY_NAMESPACE,
+  isPackageInstalled,
+} from "./dependency-store-plugin.ts";
+import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
+import {
+  BUNDLED_FRAMEWORK_SPECIFIERS,
+  createIsolatedPageEntrySource,
+  createWorkerRenderPlugin,
+} from "./worker-render-plugin.ts";
+import {
+  isSeparator,
+  redactedErrorMessage,
+  redactFreeText,
+  remoteOrigin,
+  replaceMatches,
+  structuralPathLabel,
+} from "./path-redaction.ts";
 import { rewriteImportMetaLocations } from "./source-capability-analyzer.ts";
 import {
   type LocalWorkerSpecifier,
   restrictedRuntimeModuleReason,
+  type SourceAnalyzer,
   type ValidatedModuleScan,
   validateHTTPImports,
   validateModuleSpecifierHosts,
 } from "./http-validator.ts";
 import { loadSecurityConfig } from "./security-config.ts";
+import {
+  getProjectBuildLimiter,
+  ProjectBuildLimitError,
+  projectBuildLimitRefusalCount,
+} from "./source-analysis-pool.ts";
 import type { APIRoute, LoadHostModuleOptions, LoadModuleOptions } from "./types.ts";
 import { createError, toError } from "#veryfront/errors";
 import { tryResolve as tryResolveExtensionContract } from "#veryfront/extensions/contracts.ts";
@@ -28,15 +65,19 @@ import { createFileSystem, realPath } from "#veryfront/platform/compat/fs.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import { captureBoundedTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { cwd } from "#veryfront/compat/process.ts";
 import { FILE_EXTENSIONS, getLoaderForFile, validateModulePath } from "./loader-helpers.ts";
+import { parseMaskedImports } from "#veryfront/transforms/esm/lexer.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/multi-project-adapter.ts";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
 import {
+  type FrameworkLinkage,
   generateCompiledBinaryRequireShim,
   NODE_BUILTINS,
   readProjectDependencies,
+  resolveEsmUserDependencies,
   rewriteExternalImports,
 } from "./external-import-rewriter.ts";
 import {
@@ -52,8 +93,11 @@ import {
   createProjectSourceSnapshot,
   ProjectBoundaryViolationError,
   type ProjectSourceSnapshot,
+  rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
+import { registerLRUCache } from "#veryfront/cache/registry.ts";
+import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { getProjectEnvSnapshot } from "#veryfront/server/project-env/storage.ts";
 import { currentRequestContext } from "#veryfront/platform/request-context-access.ts";
 export {
@@ -76,6 +120,9 @@ const IntrinsicReflectOwnKeys = Reflect.ownKeys;
 const MapPrototypeDelete = Map.prototype.delete;
 const MapPrototypeGet = Map.prototype.get;
 const MapPrototypeSet = Map.prototype.set;
+// Redaction runs after project code has evaluated in this realm, so it must
+// not dispatch through prototypes that code could have replaced.
+const RegExpPrototypeExec = RegExp.prototype.exec;
 const trustedRequestContextAccessor = currentRequestContext;
 
 /**
@@ -89,8 +136,6 @@ const INLINE_MODULE_URL_SPECIFIER = /^(?:data|blob):/i;
 const MAX_TYPESCRIPT_CONFIG_BYTES = 1024 * 1024;
 const ROUTE_RUNTIME_SHIM_SPECIFIER = "veryfront:route-runtime-shim";
 const ROUTE_RUNTIME_SHIM_NAMESPACE = "veryfront-route-runtime-shim";
-
-export { toCjsDestructureBindings } from "./loader-helpers.ts";
 
 export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRoute | null> {
   if (!isExplicitHostProjectCodeExecutionAllowed(options)) {
@@ -107,24 +152,30 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
       validateModulePath(modulePath, projectDir);
 
       try {
-        const module = await loadModule({
-          modulePath,
-          projectDir,
-          adapter,
-          fs,
-          config,
-          allowHostTypeScriptConfigReads: true,
-        });
+        const module = await getProjectBuildLimiter().run(
+          buildProjectKey(projectDir),
+          ({ analyze }) =>
+            loadModule({
+              modulePath,
+              projectDir,
+              adapter,
+              fs,
+              config,
+              allowHostTypeScriptConfigReads: true,
+              analyze,
+            }),
+        );
         return extractAPIRouteHandlers(module);
       } catch (error: unknown) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        logger.error(`Failed to load API handler ${modulePath}:`, error);
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to load API handler: ${errorMsg}`,
-          }),
+        // Typed, so the handler answers 503 instead of a load failure.
+        if (error instanceof ProjectBuildLimitError) throw error;
+        const errorMsg = redactedErrorMessage(error);
+        // The reason, not the error: its stack names host-absolute paths.
+        logger.error(
+          `Failed to load API handler ${projectModuleLabel(modulePath, projectDir)}:`,
+          { reason: errorMsg },
         );
+        throw wrapApiBuildError(`Failed to load API handler: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -137,10 +188,83 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
  * worker, which rehashes and evaluates it under tenant-scoped permissions.
  */
 export function prepareHandlerModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "route");
+}
+
+/**
+ * Build a page or layout module for its project worker's data fetch, without
+ * importing or evaluating it in the host realm.
+ *
+ * Same builder, import policy and size bound as an isolated API route, but
+ * the bundle holds only what the module's data functions use. The worker
+ * reads `getServerData` and `getStaticData` and never renders, so the page's
+ * components and what only they import (React, a chat UI, a Markdown
+ * renderer from a versioned specifier) are left out: React resolves to an
+ * inert stub, and any other package resolves only if a data function uses
+ * it, as it would in an API route.
+ */
+export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "data");
+}
+
+/**
+ * Build a page or layout module for rendering in its project worker, without
+ * importing or evaluating it in the host realm.
+ *
+ * React links to the worker renderer's own instance and the framework's React
+ * runtime is bundled against it (see `worker-render-plugin.ts`). Imports that
+ * isolated rendering cannot link yet fail the build with a clear reason.
+ */
+export function prepareRenderModule(
+  options: LoadModuleOptions & {
+    /** The page's layouts, innermost first, bundled into the same graph. */
+    layoutPaths?: readonly string[];
+  },
+): Promise<PreparedRenderModule> {
+  for (const layoutPath of options.layoutPaths ?? []) {
+    validateModulePath(layoutPath, options.projectDir);
+  }
+  const stylesheets: CSSImportReference[] = [];
+  return prepareWorkerModule(options, "render", options.layoutPaths ?? [], stylesheets)
+    .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
+}
+
+/** A page render module and the stylesheets its module graph imports. */
+export interface PreparedRenderModule {
+  readonly module: PreparedWorkerModule;
+  /** Read at build time from the project, for the document's styles. */
+  readonly stylesheets: readonly CSSImportReference[];
+}
+
+/** An import specifier for `target` from a module at `fromFile`. */
+function relativeImportSpecifier(fromFile: string, target: string): string {
+  const specifier = pathHelper.relative(pathHelper.dirname(fromFile), target).replaceAll("\\", "/");
+  return specifier.startsWith(".") ? specifier : `./${specifier}`;
+}
+
+const PREPARED_MODULE_LABELS = {
+  route: "API handler",
+  data: "data module",
+  render: "page render module",
+} as const;
+
+const PREPARED_MODULE_SPANS = {
+  route: "api.prepareHandlerModule",
+  data: "api.prepareDataModule",
+  render: "api.prepareRenderModule",
+} as const;
+
+function prepareWorkerModule(
+  options: LoadModuleOptions,
+  kind: keyof typeof PREPARED_MODULE_LABELS,
+  renderLayoutPaths: readonly string[] = [],
+  renderStylesheets?: CSSImportReference[],
+): Promise<PreparedWorkerModule> {
   return withSpan(
-    "api.prepareHandlerModule",
+    PREPARED_MODULE_SPANS[kind],
     async () => {
       const { projectDir, modulePath, adapter, config } = options;
+      const label = PREPARED_MODULE_LABELS[kind];
       validateModulePath(modulePath, projectDir);
 
       // Fail-closed backstop. API ownership reports a typed 503 before this.
@@ -154,16 +278,26 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
       }
 
       try {
-        const source = await buildTranspiledModuleSource(
-          modulePath,
-          projectDir,
-          adapter,
-          config,
+        const source = await getProjectBuildLimiter().run(
+          buildProjectKey(projectDir),
+          ({ analyze }) =>
+            buildTranspiledModuleSource({
+              modulePath,
+              projectDir,
+              adapter,
+              analyze,
+              config,
+              allowHostTypeScriptConfigReads: false,
+              frameworkLinkage: "worker",
+              inertComponentImports: kind === "data",
+              workerRender: kind === "render",
+              ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
+            }),
         );
         const bytes = new TextEncoder().encode(source);
         if (bytes.byteLength > MAX_WORKER_MODULE_SOURCE_BYTES) {
           throw new TypeError(
-            `Prepared API route exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
+            `Prepared ${label} exceeds the ${MAX_WORKER_MODULE_SOURCE_BYTES}-byte worker limit`,
           );
         }
         return Object.freeze({
@@ -171,28 +305,43 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
           sha256: await computeHash(source),
         });
       } catch (error: unknown) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        logger.error(`Failed to prepare isolated API handler ${modulePath}:`, error);
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to prepare isolated API handler: ${errorMsg}`,
-          }),
+        if (error instanceof ProjectBuildLimitError) throw error;
+        const errorMsg = redactedErrorMessage(error);
+        logger.error(
+          `Failed to prepare isolated ${label} ${
+            projectModuleLabel(modulePath, projectDir)
+          }: ${errorMsg}`,
+          { reason: errorMsg },
         );
+        throw wrapApiBuildError(`Failed to prepare isolated ${label}: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
   );
 }
 
-async function loadModule(args: {
+/**
+ * The project a build counts against. A hosted request names its project; a
+ * single-project server falls back to the project directory.
+ */
+function buildProjectKey(projectDir: string): string {
+  const context = trustedRequestContextAccessor();
+  const projectId = context?.projectId ?? context?.projectSlug;
+  return projectId ? `project:${projectId}` : `dir:${projectDir}`;
+}
+
+interface ModuleLoadOptions {
   modulePath: string;
   projectDir: string;
   adapter: RuntimeAdapter;
   fs: FileSystem;
   config?: VeryfrontConfig;
+  decoratorOptions?: TypeScriptDecoratorOptions;
   allowHostTypeScriptConfigReads: boolean;
-}): Promise<APIRoute> {
+  analyze: SourceAnalyzer;
+}
+
+async function loadModule(args: ModuleLoadOptions): Promise<APIRoute> {
   const {
     modulePath,
     projectDir,
@@ -200,20 +349,13 @@ async function loadModule(args: {
     fs,
     config,
     allowHostTypeScriptConfigReads,
+    analyze,
   } = args;
 
   if (modulePath.endsWith(".js")) {
     const bundler = selectedTypeScriptBundler();
     if (!bundler) {
-      return loadValidatedJSModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        undefined,
-        allowHostTypeScriptConfigReads,
-      );
+      return loadValidatedJSModule(args);
     }
     const decoratorOptions = await readProjectTypeScriptDecoratorOptions(
       projectDir,
@@ -221,38 +363,14 @@ async function loadModule(args: {
       allowHostTypeScriptConfigReads,
     );
     if (!bundlerForcesTypeScript(bundler, decoratorOptions)) {
-      return loadValidatedJSModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-      );
+      return loadValidatedJSModule({ ...args, decoratorOptions });
     }
-    return loadAndTranspileModule(
-      modulePath,
-      projectDir,
-      adapter,
-      fs,
-      config,
-      decoratorOptions,
-      allowHostTypeScriptConfigReads,
-    );
+    return loadAndTranspileModule({ ...args, decoratorOptions });
   }
 
   // Always transpile TypeScript in compiled binaries - they can't import raw .ts files
   if (!isDeno || isCompiledBinary()) {
-    return loadAndTranspileModule(
-      modulePath,
-      projectDir,
-      adapter,
-      fs,
-      config,
-      undefined,
-      allowHostTypeScriptConfigReads,
-    );
+    return loadAndTranspileModule(args);
   }
 
   const fileExistsLocally = await fs.exists(modulePath);
@@ -266,15 +384,7 @@ async function loadModule(args: {
       )
       : undefined;
     if (decoratorOptions && bundlerForcesTypeScript(bundler, decoratorOptions)) {
-      return loadAndTranspileModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-      );
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
 
     // Deno's direct module loader bypasses the HTTP bundler plugin and
@@ -283,16 +393,16 @@ async function loadModule(args: {
     // cannot fully constrain must bundle instead, where the HTTP plugin
     // enforces every remote fetch.
     const allowedHosts = await loadSecurityConfig(projectDir, adapter, config);
-    if (!await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts })) {
-      return loadAndTranspileModule(
+    if (
+      !await canDirectImportModuleGraph({
         modulePath,
         projectDir,
-        adapter,
         fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-      );
+        allowedHosts,
+        analyze,
+      })
+    ) {
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
 
     try {
@@ -306,31 +416,17 @@ async function loadModule(args: {
       if (!isSpecifierResolutionError(error)) throw error;
 
       logger.debug("Direct import could not resolve a specifier, bundling instead", {
-        modulePath,
-        error: error instanceof Error ? error.message : String(error),
+        modulePath: projectModuleLabel(modulePath, projectDir),
+        error: redactedErrorMessage(error),
       });
-      return loadAndTranspileModule(
-        modulePath,
-        projectDir,
-        adapter,
-        fs,
-        config,
-        decoratorOptions,
-        allowHostTypeScriptConfigReads,
-      );
+      return loadAndTranspileModule({ ...args, decoratorOptions });
     }
   }
 
-  logger.debug(`File not local, using adapter-based loading: ${modulePath}`);
-  return loadAndTranspileModule(
-    modulePath,
-    projectDir,
-    adapter,
-    fs,
-    config,
-    undefined,
-    allowHostTypeScriptConfigReads,
+  logger.debug(
+    `File not local, using adapter-based loading: ${projectModuleLabel(modulePath, projectDir)}`,
   );
+  return loadAndTranspileModule(args);
 }
 
 /** @internal Exported for the runtime-selection regression test. */
@@ -521,7 +617,7 @@ function loadTSModuleDirect(modulePath: string, revision: string): Promise<APIRo
     ? `${modulePath}${cacheBuster}`
     : `file://${modulePath}${cacheBuster}`;
 
-  logger.debug(`Direct import (Deno): ${url}`);
+  logger.debug(`Direct import (Deno): ${pathHelper.basename(modulePath)}`);
   return import(url);
 }
 
@@ -585,8 +681,9 @@ async function canDirectImportModuleGraph(args: {
   projectDir: string;
   fs: FileSystem;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
 }): Promise<boolean> {
-  const { projectDir, fs, allowedHosts } = args;
+  const { projectDir, fs, allowedHosts, analyze } = args;
   const projectRoot = pathHelper.resolve(projectDir);
   const canonicalProjectRoot = await canonicalDirectGraphPath(projectRoot);
   if (canonicalProjectRoot === null) return false;
@@ -608,6 +705,7 @@ async function canDirectImportModuleGraph(args: {
         canonicalProjectRoot,
         fs,
         allowedHosts,
+        analyze,
         importMap,
         pending,
       });
@@ -629,6 +727,17 @@ function markDirectGraphVisit(visited: Set<string>, filePath: string): boolean {
   return true;
 }
 
+/**
+ * How an error names a project module: its project-relative path, never an
+ * absolute one, which would expose the machine's directory layout.
+ */
+function projectModuleLabel(filePath: string, projectDir: string): string {
+  const absolute = isSeparator(filePath[0]) ||
+    (filePath[1] === ":" && isSeparator(filePath[2]));
+  if (!absolute) return filePath;
+  return structuralPathLabel(filePath, pathHelper.resolve(projectDir));
+}
+
 async function inspectDirectGraphModule(options: {
   filePath: string;
   routeModulePath: string;
@@ -636,6 +745,7 @@ async function inspectDirectGraphModule(options: {
   canonicalProjectRoot: string;
   fs: FileSystem;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
   pending: string[];
 }): Promise<DirectSpecifierResult> {
@@ -659,6 +769,8 @@ async function inspectDirectGraphModule(options: {
   // enforce the same remote-import, Worker, and generated-code contract.
   const scan = await validateHTTPImports(source, allowedHosts, {
     commonJS: mayBeCommonJSDependency(filePath),
+    path: projectModuleLabel(filePath, projectRoot),
+    analyze: options.analyze,
   });
   if (scan.hasUnconstrainedDynamicImport || scan.requiresBundling) return "bundle";
 
@@ -795,12 +907,7 @@ function inspectDirectMappedTarget(
   // An import map can hide a restricted runtime module behind an ordinary alias.
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(target)) {
     // Walk the mapped target so its graph is validated, but bundle: a direct
@@ -1243,39 +1350,35 @@ function lookupSpecifierMapping(
 }
 
 /** Direct .js imports bypass the HTTP bundler plugin exactly like the direct Deno TypeScript path; vet the graph the same way and bundle when it cannot be constrained. */
-async function loadValidatedJSModule(
-  modulePath: string,
-  projectDir: string,
-  adapter: RuntimeAdapter,
-  fs: FileSystem,
-  config?: VeryfrontConfig,
-  decoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
-): Promise<APIRoute> {
+async function loadValidatedJSModule(options: ModuleLoadOptions): Promise<APIRoute> {
+  const { modulePath, projectDir, adapter, fs, config, analyze } = options;
   const allowedHosts = await loadSecurityConfig(projectDir, adapter, config);
-  if (await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts })) {
+  if (await canDirectImportModuleGraph({ modulePath, projectDir, fs, allowedHosts, analyze })) {
     return loadJSModule(modulePath, await moduleRevision(fs, modulePath));
   }
-  return loadAndTranspileModule(
-    modulePath,
-    projectDir,
-    adapter,
-    fs,
-    config,
-    decoratorOptions,
-    allowHostTypeScriptConfigReads,
-  );
+  return loadAndTranspileModule(options);
 }
 
-function createImportMapPlugin(
-  projectDir: string,
-  sourceSnapshot: ProjectSourceSnapshot,
-  routeModulePath: string,
-  allowedHosts: string[],
-  denoImports: DenoImportMap,
-  workerImportMap: DenoImportMap | null,
-  config?: VeryfrontConfig,
-): Plugin {
+function createImportMapPlugin(options: {
+  projectDir: string;
+  sourceSnapshot: ProjectSourceSnapshot;
+  routeModulePath: string;
+  allowedHosts: string[];
+  denoImports: DenoImportMap;
+  workerImportMap: DenoImportMap | null;
+  analyze: SourceAnalyzer;
+  config?: VeryfrontConfig;
+}): Plugin {
+  const {
+    projectDir,
+    sourceSnapshot,
+    routeModulePath,
+    allowedHosts,
+    denoImports,
+    workerImportMap,
+    analyze,
+    config,
+  } = options;
   // A project's own veryfront config wins over its Deno config for the same
   // specifier, matching how the rest of the build reads resolve options.
   const configuredImports = config?.resolve?.importMap?.imports ?? {};
@@ -1293,7 +1396,11 @@ function createImportMapPlugin(
     name: "import-map",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
-        if (args.path.startsWith("node:")) return { path: args.path, external: true };
+        if (args.path.startsWith("node:")) {
+          // The dependency store plugin decides which built-ins its modules may import.
+          if (args.namespace === DEPENDENCY_NAMESPACE) return undefined;
+          return { path: args.path, external: true };
+        }
 
         if (
           !REMOTE_URL_SPECIFIER.test(args.path) &&
@@ -1316,7 +1423,9 @@ function createImportMapPlugin(
           const absolutePath = resolveContainedLocalModule(projectDir, args.importer, modulePath);
 
           logger.debug(
-            `[API] Import map relative resolve: ${args.path} (from ${args.importer}) -> ${absolutePath}`,
+            `[API] Import map relative resolve: ${args.path} (from ${
+              projectModuleLabel(args.importer, projectDir)
+            }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
           );
 
           return {
@@ -1333,7 +1442,12 @@ function createImportMapPlugin(
           // a mapping onto a restricted runtime module must fail here.
           const restrictedReason = restrictedRuntimeModuleReason(resolvedPath);
           if (restrictedReason !== null) {
-            return { errors: [{ text: restrictedReason }] };
+            return {
+              errors: [{
+                text: restrictedReason,
+                detail: createApiImportRejection(restrictedReason),
+              }],
+            };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1343,7 +1457,7 @@ function createImportMapPlugin(
             validateModuleSpecifierHosts([resolvedPath], allowedHosts);
           } catch (error) {
             const text = error instanceof Error ? error.message : String(error);
-            return { errors: [{ text }] };
+            return { errors: [{ text, detail: isApiImportRejection(error) ? error : undefined }] };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1363,12 +1477,16 @@ function createImportMapPlugin(
 
         if (!isWithinDirectory(pathHelper.resolve(projectDir), absolutePath)) {
           logger.error(
-            `[API] Import map entry escapes project directory: ${args.path} -> ${absolutePath}`,
+            `[API] Import map entry escapes project directory: ${args.path} -> ${
+              projectModuleLabel(absolutePath, projectDir)
+            }`,
           );
           return { errors: [{ text: `Import map path escapes project: ${args.path}` }] };
         }
 
-        logger.debug(`Import map resolved: ${args.path} -> ${absolutePath}`);
+        logger.debug(
+          `Import map resolved: ${args.path} -> ${projectModuleLabel(absolutePath, projectDir)}`,
+        );
 
         return {
           path: absolutePath,
@@ -1385,6 +1503,7 @@ function createImportMapPlugin(
           routeModulePath,
           errorLabel: "file via import map",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1398,6 +1517,7 @@ function createNamespaceOnLoadHandler(options: {
   routeModulePath: string;
   errorLabel: string;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   workerImportMap: DenoImportMap | null;
 }) {
   const {
@@ -1406,6 +1526,7 @@ function createNamespaceOnLoadHandler(options: {
     routeModulePath,
     errorLabel,
     allowedHosts,
+    analyze,
     workerImportMap,
   } = options;
 
@@ -1424,6 +1545,8 @@ function createNamespaceOnLoadHandler(options: {
       if (executableModule) {
         const scan = await validateHTTPImports(contents, allowedHosts, {
           commonJS: mayBeCommonJSDependency(filePath),
+          path: projectModuleLabel(filePath, projectDir),
+          analyze,
         });
         await validateBundledLocalWorkerEntries({
           sourceSnapshot,
@@ -1432,6 +1555,7 @@ function createNamespaceOnLoadHandler(options: {
           modulePath: filePath,
           scan,
           allowedHosts,
+          analyze,
           importMap: workerImportMap,
         });
       }
@@ -1442,15 +1566,24 @@ function createNamespaceOnLoadHandler(options: {
             contents,
             pathHelper.toFileUrl(filePath).href,
             workerImportMap,
+            analyze,
           )
           : contents,
         loader: getLoaderForFile(filePath),
         resolveDir: pathHelper.dirname(filePath),
       };
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      logger.error(`Failed to load ${errorLabel}: ${args.path}`, error);
-      return { errors: [{ text: `Failed to load: ${msg}` }] };
+      const msg = redactedErrorMessage(error);
+      logger.error(
+        `Failed to load ${errorLabel}: ${projectModuleLabel(args.path, projectDir)}`,
+        { reason: msg },
+      );
+      return {
+        errors: [{
+          text: `Failed to load: ${msg}`,
+          detail: isApiImportRejection(error) ? error : undefined,
+        }],
+      };
     }
   });
 }
@@ -1459,11 +1592,18 @@ async function rewriteBundledImportMetaUrl(
   source: string,
   moduleUrl: string,
   importMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Promise<string> {
+  // The parse behind this rewrite is synchronous CPU work, so it runs where
+  // the build's analysis runs.
   const rewritten = await rewriteImportMetaLocations(
     source,
     moduleUrl,
     (specifier, referrer) => resolveBundledImportMetaSpecifier(specifier, referrer, importMap),
+    undefined,
+    undefined,
+    undefined,
+    analyze.locateImportMeta,
   );
   if (rewritten !== null) return rewritten;
   throw new TypeError(
@@ -1506,6 +1646,299 @@ function createRouteRuntimeShimPlugin(contents: string): Plugin {
   };
 }
 
+const INERT_REACT_NAMESPACE = "vf-inert-react";
+
+/**
+ * Stylesheets and static assets a page or layout may import for rendering.
+ * A data module never renders, so these resolve to the inert stub instead of
+ * being parsed as JavaScript.
+ */
+const INERT_COMPONENT_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "styl",
+  "pcss",
+  "svg",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "tif",
+  "tiff",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mp4",
+  "webm",
+  "mov",
+  "mp3",
+  "wav",
+  "ogg",
+  "pdf",
+  "txt",
+  "yml",
+  "yaml",
+  "csv",
+]);
+
+function isInertComponentAsset(specifier: string): boolean {
+  const queryIndex = specifier.indexOf("?");
+  const path = queryIndex === -1 ? specifier : specifier.slice(0, queryIndex);
+  const dot = path.lastIndexOf(".");
+  return dot !== -1 && INERT_COMPONENT_ASSET_EXTENSIONS.has(path.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * Any export of the stub is a callable, constructible no-op returning the
+ * stub, so module-scope React calls (`createContext`, `memo`, JSX) evaluate.
+ * `then` is absent so awaiting a value never hangs. It is CommonJS, so any
+ * named import binds without the stub listing React's exports: esbuild's ESM
+ * interop object inherits from the module's prototype, which is the stub.
+ * The framework's React-only entry points (`veryfront/head` and the like)
+ * resolve to it as well.
+ */
+const INERT_REACT_SOURCE = `
+const inert = new Proxy(function () {}, {
+  get(_target, key) {
+    if (key === "then" || key === "__esModule") return undefined;
+    if (key === Symbol.toPrimitive) return () => "";
+    return inert;
+  },
+  getPrototypeOf() { return inert; },
+  apply() { return inert; },
+  construct() { return inert; },
+});
+module.exports = inert;
+`;
+
+function createInertComponentImportsPlugin(): Plugin {
+  return {
+    name: "vf-inert-component-imports",
+    setup(build) {
+      build.onResolve({ filter: /^react(?:-dom)?(?:\/.*)?$/ }, (args) => ({
+        path: args.path,
+        namespace: INERT_REACT_NAMESPACE,
+      }));
+      // The framework's React components (head, router, context) only
+      // render; a data module that shares a file with them gets the stub too.
+      build.onResolve(
+        { filter: /^veryfront\// },
+        (args) =>
+          BUNDLED_FRAMEWORK_SPECIFIERS.has(args.path)
+            ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
+            : undefined,
+      );
+      build.onResolve(
+        { filter: /\.[A-Za-z0-9]+(?:\?.*)?$/ },
+        (args) =>
+          isInertComponentAsset(args.path)
+            ? { path: args.path, namespace: INERT_REACT_NAMESPACE }
+            : undefined,
+      );
+      build.onLoad(
+        { filter: /.*/, namespace: INERT_REACT_NAMESPACE },
+        () => ({ contents: INERT_REACT_SOURCE, loader: "js" }),
+      );
+    },
+  };
+}
+
+/** What a project worker reads from a data module (see worker-script.ts). */
+const DATA_FUNCTION_EXPORTS = ["getServerData", "getStaticData"] as const;
+
+/**
+ * The entry of a data module: the module's data functions and nothing else,
+ * so its components, and what only they import, are not part of the bundle.
+ * A data function the module does not export is undefined.
+ */
+function createDataModuleEntrySource(moduleSpecifier: string): string {
+  return [
+    `import * as DataModule from ${JSON.stringify(moduleSpecifier)};`,
+    ...DATA_FUNCTION_EXPORTS.map((name) => `export const ${name} = DataModule.${name};`),
+  ].join("\n");
+}
+
+const DATA_DEFERRED_NAMESPACE = "vf-data-deferred";
+
+/** Namespaces that hold project source, whose imports a data build may defer. */
+const PROJECT_SOURCE_NAMESPACES: ReadonlySet<string> = new Set([
+  "",
+  "file",
+  "import-map",
+  "vf-project-alias",
+  "vf-adapter",
+]);
+
+/**
+ * Resolve a non-relative import of a data module's graph only if its data
+ * functions use it.
+ *
+ * A page's graph holds its UI: a chat page imports `veryfront/chat`, its
+ * Markdown renderer `react-markdown@9.0.3`. The worker never renders, so it
+ * needs none of that, and the worker build cannot link much of it (a
+ * versioned specifier, a framework module that only works in a renderer).
+ * Each non-relative import not yet in `resolved` binds to a side-effect-free
+ * placeholder the bundler drops unless code the bundle keeps refers to it.
+ * A placeholder that is kept marks an import the data functions use: the
+ * build runs again with it in `resolved`, where it resolves (or fails) as
+ * every import did before. Relative imports always resolve, so the project's
+ * own files are read and checked as before.
+ */
+function createDataGraphPlugin(
+  resolved: ReadonlySet<string>,
+  effectImportsOf: (importer: string) => Promise<ReadonlySet<string> | null>,
+): Plugin {
+  return {
+    name: "vf-data-graph",
+    setup(build) {
+      build.onResolve({ filter: /^[^./]/ }, async (args) => {
+        if (args.kind === "entry-point" || args.path === ROUTE_RUNTIME_SHIM_SPECIFIER) {
+          return undefined;
+        }
+        if (!PROJECT_SOURCE_NAMESPACES.has(args.namespace) || resolved.has(args.path)) {
+          return undefined;
+        }
+        // A JSON import (`@/labels.json` with `{ type: "json" }`) keeps the
+        // JSON loader it had before: a JavaScript placeholder would not match
+        // its import attributes. JSON has no imports of its own to defer.
+        if (args.path.endsWith(".json")) return undefined;
+        // An import that binds nothing (`import "@/lib/register.ts"`) exists
+        // for what the module does when it loads, and no kept code would
+        // refer to its placeholder. It resolves as it did before, like a
+        // relative one. So does any import of a file that cannot be read.
+        const effectImports = await effectImportsOf(args.importer);
+        if (effectImports === null || effectImports.has(args.path)) return undefined;
+        return { path: args.path, namespace: DATA_DEFERRED_NAMESPACE, sideEffects: false };
+      });
+      // CommonJS, so a named import keeps a reference to the placeholder that
+      // the bundle's inputs report, instead of being folded to `undefined`.
+      // It throws if it is ever evaluated: a kept placeholder never ships.
+      build.onLoad({ filter: /.*/, namespace: DATA_DEFERRED_NAMESPACE }, (args) => ({
+        contents: `module.exports = {};\nthrow new Error(${
+          JSON.stringify(`Unresolved data module import: ${args.path}`)
+        });\n`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
+/**
+ * The specifiers each project module imports without binding anything, read
+ * from the module's parsed import statements, so text in a comment or a
+ * string is never taken for an import. A module is read once per build.
+ * The answer is null for a module that cannot be read or parsed.
+ */
+function createEffectImportReader(
+  sourceSnapshot: ProjectSourceSnapshot,
+  projectDir: string,
+): (importer: string) => Promise<ReadonlySet<string> | null> {
+  const read = async (importer: string): Promise<ReadonlySet<string> | null> => {
+    try {
+      // The extension-aware read the build itself uses, so a module imported
+      // as `./markdown-renderer` is found as `markdown-renderer.tsx`.
+      const { filePath, contents } = await readFileWithExtensions(
+        sourceSnapshot,
+        importer,
+        FILE_EXTENSIONS,
+        projectDir,
+      );
+      const { transform } = await import("veryfront/extensions/bundler");
+      const { code } = await transform(contents, {
+        loader: getLoaderForFile(filePath),
+        format: "esm",
+        jsx: "automatic",
+      });
+      const { masked, imports, unmask } = await parseMaskedImports(code);
+      const specifiers = new Set<string>();
+      for (const imported of imports) {
+        if (imported.d !== -1 || !imported.n) continue;
+        if (/^import\s*["']/.test(masked.slice(imported.ss, imported.se))) {
+          specifiers.add(unmask(imported.n));
+        }
+      }
+      return specifiers;
+    } catch (error) {
+      rethrowProjectBoundaryViolation(error);
+      return null;
+    }
+  };
+  const answers = new Map<string, Promise<ReadonlySet<string> | null>>();
+  return (importer) => {
+    let answer = answers.get(importer);
+    if (!answer) {
+      answer = read(importer);
+      answers.set(importer, answer);
+    }
+    return answer;
+  };
+}
+
+/** The deferred imports a data build kept, which its data functions use. */
+function deferredDataImports(result: BuildResult): string[] {
+  if (!result.metafile) {
+    throw new TypeError("The bundler did not report a data module's inputs");
+  }
+  const prefix = `${DATA_DEFERRED_NAMESPACE}:`;
+  const used: string[] = [];
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const input of Object.keys(output.inputs)) {
+      if (input.startsWith(prefix)) used.push(input.slice(prefix.length));
+    }
+  }
+  return used;
+}
+
+const NATIVE_COMMONJS_NAMESPACE = "vf-native-cjs";
+
+/**
+ * The user dependencies a compiled binary loads as CommonJS: every one that
+ * is not an ES module package (see resolveEsmUserDependencies), which keeps
+ * loading from its file:// URL.
+ */
+export async function compiledCommonJSDependencies(
+  projectDir: string,
+  fs: Parameters<typeof resolveEsmUserDependencies>[1],
+  userDeps: Map<string, string>,
+): Promise<Set<string>> {
+  const esmDeps = await resolveEsmUserDependencies(projectDir, fs, userDeps);
+  return new Set([...userDeps.keys()].filter((name) => !esmDeps.has(name)));
+}
+
+/**
+ * Bundles each CommonJS dependency the route imports as a one-line module
+ * that loads it through the runtime's own `require` (see
+ * generateCompiledBinaryRequireShim), so the bundler's interop gives default,
+ * named, namespace and dynamic imports their usual meaning. The dependency's
+ * own files are never bundled or rewritten.
+ */
+export function createNativeCommonJSPlugin(packages: Iterable<string>): Plugin {
+  const names = new Set(packages);
+  return {
+    name: "vf-native-cjs",
+    setup(build) {
+      build.onResolve({ filter: /^[^./]/ }, (args) => {
+        const parts = args.path.split("/");
+        const name = args.path.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+        if (!names.has(name)) return undefined;
+        return { path: args.path, namespace: NATIVE_COMMONJS_NAMESPACE };
+      });
+      build.onLoad({ filter: /.*/, namespace: NATIVE_COMMONJS_NAMESPACE }, (args) => ({
+        contents: `module.exports = __vf_native_require(${JSON.stringify(args.path)});`,
+        loader: "js",
+      }));
+    },
+  };
+}
+
 async function validateBundledLocalWorkerEntries(options: {
   sourceSnapshot: ProjectSourceSnapshot;
   projectDir: string;
@@ -1513,6 +1946,7 @@ async function validateBundledLocalWorkerEntries(options: {
   modulePath: string;
   scan: ValidatedModuleScan;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
 }): Promise<void> {
   const {
@@ -1522,6 +1956,7 @@ async function validateBundledLocalWorkerEntries(options: {
     modulePath,
     scan,
     allowedHosts,
+    analyze,
     importMap,
   } = options;
   const visited = new Set<string>();
@@ -1533,17 +1968,14 @@ async function validateBundledLocalWorkerEntries(options: {
       projectDir,
       entryPath: workerPath,
       allowedHosts,
+      analyze,
       importMap,
       visited,
     });
   }
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw toError(
-      createError({
-        type: "api",
-        message:
-          "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
-      }),
+    throw createApiImportRejection(
+      "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
     );
   }
 }
@@ -1553,10 +1985,12 @@ async function validateBundledLocalWorkerGraph(options: {
   projectDir: string;
   entryPath: string;
   allowedHosts: string[];
+  analyze: SourceAnalyzer;
   importMap: DenoImportMap | null;
   visited: Set<string>;
 }): Promise<void> {
-  const { sourceSnapshot, projectDir, entryPath, allowedHosts, importMap, visited } = options;
+  const { sourceSnapshot, projectDir, entryPath, allowedHosts, analyze, importMap, visited } =
+    options;
   const pending = [entryPath];
 
   while (pending.length > 0) {
@@ -1574,6 +2008,8 @@ async function validateBundledLocalWorkerGraph(options: {
 
     const scan = await validateHTTPImports(contents, allowedHosts, {
       commonJS: mayBeCommonJSDependency(filePath),
+      path: projectModuleLabel(filePath, projectDir),
+      analyze,
     });
     for (const specifier of scan.specifiers) {
       const localTarget = bundledWorkerImportTarget({
@@ -1641,12 +2077,7 @@ function validatedWorkerImportTarget(options: {
   const { originalSpecifier, target, filePath, projectDir, allowedHosts } = options;
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(modulePathOfSpecifier(target))) {
     return resolveContainedLocalModule(projectDir, filePath, target);
@@ -1658,22 +2089,14 @@ function validatedWorkerImportTarget(options: {
 }
 
 function rejectRemoteWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
   );
 }
 
 function rejectUnvalidatedWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
   );
 }
 
@@ -1684,6 +2107,7 @@ function createProjectAliasPlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   const projectRoot = pathHelper.resolve(projectDir);
 
@@ -1695,7 +2119,9 @@ function createProjectAliasPlugin(
         const absolutePath = pathHelper.resolve(projectRoot, modulePathOfSpecifier(aliasedPath));
         if (!isWithinDirectory(projectRoot, absolutePath)) {
           logger.error(
-            `[API] Project alias escapes project: ${args.path} -> ${absolutePath}`,
+            `[API] Project alias escapes project: ${args.path} -> ${
+              projectModuleLabel(absolutePath, projectRoot)
+            }`,
           );
           return { errors: [{ text: `Project alias escapes project: ${args.path}` }] };
         }
@@ -1715,6 +2141,7 @@ function createProjectAliasPlugin(
           routeModulePath,
           errorLabel: "via project alias",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1729,6 +2156,7 @@ function createAdapterResolvePlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   return {
     name: "vf-adapter-resolve",
@@ -1744,7 +2172,9 @@ function createAdapterResolvePlugin(
 
         if (!isWithinDirectory(pathHelper.resolve(projectDir), absolutePath)) {
           logger.error(
-            `[API] Adapter resolve path escapes project: ${args.path} -> ${absolutePath}`,
+            `[API] Adapter resolve path escapes project: ${args.path} -> ${
+              projectModuleLabel(absolutePath, projectDir)
+            }`,
           );
           return {
             errors: [{ text: `Relative import escapes project: ${args.path}` }],
@@ -1753,8 +2183,8 @@ function createAdapterResolvePlugin(
 
         logger.debug(
           `[API] Adapter resolve: ${args.path} (from ${
-            args.importer || "stdin"
-          }) -> ${absolutePath}`,
+            args.importer ? projectModuleLabel(args.importer, projectDir) : "stdin"
+          }) -> ${projectModuleLabel(absolutePath, projectDir)}`,
         );
         return {
           path: absolutePath,
@@ -1776,6 +2206,7 @@ function createAdapterResolvePlugin(
           routeModulePath,
           errorLabel: "via adapter",
           allowedHosts,
+          analyze,
           workerImportMap,
         }),
       );
@@ -1796,11 +2227,15 @@ function createAdapterResolvePlugin(
  * are admitted only through the project's own canonical `node_modules` root;
  * an unrelated path is never trusted merely because one segment has that name.
  */
-function projectBoundaryError(path: string): { errors: Array<{ text: string }> } {
-  logger.error(`[API] Resolved import escapes project: ${path}`);
+function projectBoundaryError(
+  path: string,
+  projectDir: string,
+): { errors: Array<{ text: string }> } {
+  const label = projectModuleLabel(path, projectDir);
+  logger.error(`[API] Resolved import escapes project: ${label}`);
   return {
     errors: [{
-      text: `Import escapes the project directory: ${path}. ` +
+      text: `Import escapes the project directory: ${label}. ` +
         `API routes may only import project files and project-owned dependencies.`,
     }],
   };
@@ -1812,6 +2247,7 @@ function createProjectBoundaryPlugin(
   routeModulePath: string,
   allowedHosts: string[],
   workerImportMap: DenoImportMap | null,
+  analyze: SourceAnalyzer,
 ): Plugin {
   return {
     name: "vf-project-boundary",
@@ -1824,6 +2260,8 @@ function createProjectBoundaryPlugin(
           if (executableModule) {
             const scan = await validateHTTPImports(source.contents, allowedHosts, {
               commonJS: mayBeCommonJSDependency(source.logicalPath),
+              path: projectModuleLabel(source.logicalPath, projectDir),
+              analyze,
             });
             await validateBundledLocalWorkerEntries({
               sourceSnapshot,
@@ -1832,6 +2270,7 @@ function createProjectBoundaryPlugin(
               modulePath: source.logicalPath,
               scan,
               allowedHosts,
+              analyze,
               importMap: workerImportMap,
             });
           }
@@ -1841,6 +2280,7 @@ function createProjectBoundaryPlugin(
                 source.contents,
                 pathHelper.toFileUrl(source.logicalPath).href,
                 workerImportMap,
+                analyze,
               )
               : source.contents,
             loader: getLoaderForFile(source.logicalPath),
@@ -1848,11 +2288,14 @@ function createProjectBoundaryPlugin(
           };
         } catch (error) {
           if (error instanceof ProjectBoundaryViolationError) {
-            return projectBoundaryError(args.path);
+            return projectBoundaryError(args.path, projectDir);
           }
           const message = error instanceof Error ? error.message : String(error);
           return {
-            errors: [{ text: `Failed to read authorized import: ${message}` }],
+            errors: [{
+              text: `Failed to read authorized import: ${message}`,
+              detail: isApiImportRejection(error) ? error : undefined,
+            }],
           };
         }
       });
@@ -1860,23 +2303,82 @@ function createProjectBoundaryPlugin(
   };
 }
 
-async function loadAndTranspileModule(
-  modulePath: string,
+/**
+ * A build location by its label. The location is held structurally, so a
+ * project file keeps its project-relative path; a remote module keeps only its
+ * origin.
+ */
+function buildLocationLabel(file: string, projectDir: string, workingDir: string): string {
+  if (testPattern(/^https?:\/\//i, file)) return remoteOrigin(file);
+  const absolute = isSeparator(file[0]) || (file[1] === ":" && isSeparator(file[2]));
+  return structuralPathLabel(absolute ? file : pathHelper.resolve(workingDir, file), projectDir);
+}
+
+function testPattern(pattern: RegExp, text: string): boolean {
+  pattern.lastIndex = 0;
+  return IntrinsicReflectApply(RegExpPrototypeExec, pattern, [text]) !== null;
+}
+
+interface BuildMessage {
+  detail?: unknown;
+  text?: string;
+  location?: { file?: string; line?: number; column?: number } | null;
+}
+
+/**
+ * A failed build, reported by its first error with a project-relative
+ * location. esbuild's own failure message gives the location relative to the
+ * build's working directory, a `../` climb that spells out the machine's
+ * absolute path. `workingDir` is that directory.
+ *
+ * @internal Exported for the location-label regression test.
+ */
+export function buildFailure(
+  errors: readonly BuildMessage[],
   projectDir: string,
-  adapter: RuntimeAdapter,
-  fs: FileSystem,
-  config?: VeryfrontConfig,
-  decoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
-): Promise<APIRoute> {
-  const source = await buildTranspiledModuleSource(
+  workingDir: string,
+): Error {
+  const first = errors[0];
+  // Drop an esbuild namespace such as `http-url:`, but not a URL's own scheme.
+  const location = first?.location?.file;
+  const file = location === undefined
+    ? undefined
+    : replaceMatches(location, /^[a-z][a-z-]+:(?!\/\/)/g, () => "");
+  const where = file
+    ? `${buildLocationLabel(file, pathHelper.resolve(projectDir), workingDir)}:` +
+      // esbuild columns are zero-based; editors count from one.
+      `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
+    : "";
+  const text = first?.text ?? "";
+  const message = `[API] handler build failed: ${where}${
+    redactFreeText(text.length > 0 ? text : "unknown error")
+  }`;
+  return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
+    ? createApiImportRejection(message)
+    : toError(createError({ type: "api", message }));
+}
+
+async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRoute> {
+  const {
     modulePath,
     projectDir,
     adapter,
+    fs,
     config,
     decoratorOptions,
     allowHostTypeScriptConfigReads,
-  );
+    analyze,
+  } = options;
+  const source = await buildTranspiledModuleSource({
+    modulePath,
+    projectDir,
+    adapter,
+    analyze,
+    config,
+    resolvedDecoratorOptions: decoratorOptions,
+    allowHostTypeScriptConfigReads,
+    frameworkLinkage: "host",
+  });
   return await loadModuleFromCode(
     source,
     fs,
@@ -1884,30 +2386,84 @@ async function loadAndTranspileModule(
   );
 }
 
-function buildTranspiledModuleSource(
-  modulePath: string,
-  projectDir: string,
-  adapter: RuntimeAdapter,
-  config?: VeryfrontConfig,
-  resolvedDecoratorOptions?: TypeScriptDecoratorOptions,
-  allowHostTypeScriptConfigReads = false,
-): Promise<string> {
+function buildTranspiledModuleSourceUncached(options: {
+  modulePath: string;
+  projectDir: string;
+  adapter: RuntimeAdapter;
+  analyze: SourceAnalyzer;
+  config?: VeryfrontConfig;
+  resolvedDecoratorOptions?: TypeScriptDecoratorOptions;
+  allowHostTypeScriptConfigReads: boolean;
+  frameworkLinkage: FrameworkLinkage;
+  /**
+   * Build a worker data module, which never renders: the entry exports only
+   * the data functions, React, stylesheets and static assets resolve to an
+   * inert stub, and a non-relative import resolves only if the data
+   * functions use it.
+   */
+  inertComponentImports?: boolean;
+  /** Link React and the framework runtime to the worker renderer. */
+  workerRender?: boolean;
+  /**
+   * Build a render entry that composes the page with these layouts in one
+   * module graph instead of the page alone (worker render modules only).
+   */
+  renderLayoutPaths?: readonly string[];
+  /** Receives the stylesheets a worker render module imports. */
+  renderStylesheets?: CSSImportReference[];
+}): Promise<string> {
+  const {
+    projectDir,
+    adapter,
+    analyze,
+    config,
+    resolvedDecoratorOptions,
+    allowHostTypeScriptConfigReads,
+    frameworkLinkage,
+    inertComponentImports = false,
+    workerRender = false,
+    renderStylesheets = [],
+  } = options;
+  // The bundler resolves a relative entry `sourcefile` against the entry's
+  // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
+  // live at "app/app/page.tsx" and its relative imports would resolve one
+  // directory too deep. Every path the build sees is absolute from here on,
+  // resolved from the working directory as validateModulePath() and the
+  // source reader resolve it, not from the project directory.
+  const modulePath = pathHelper.resolve(options.modulePath);
+  const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
+    pathHelper.resolve(layoutPath)
+  );
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
       const sourceSnapshot = await createProjectSourceSnapshot(projectDir, adapter);
-      const { filePath: resolvedPath, contents: source } = await readFileWithExtensions(
+      const { filePath: resolvedPath, contents: moduleSource } = await readFileWithExtensions(
         sourceSnapshot,
         modulePath,
         FILE_EXTENSIONS,
         projectDir,
       );
+      // A render entry imports the page and its layouts from the page's
+      // directory, so the bundle holds one copy of every shared module.
+      // A data entry exports only the module's data functions, so the bundle
+      // keeps only what they use.
+      let source = moduleSource;
+      if (moduleSource && renderLayoutPaths) {
+        source = createIsolatedPageEntrySource(
+          relativeImportSpecifier(resolvedPath, resolvedPath),
+          renderLayoutPaths.map((layoutPath) => relativeImportSpecifier(resolvedPath, layoutPath)),
+        );
+      } else if (moduleSource && inertComponentImports) {
+        source = createDataModuleEntrySource(relativeImportSpecifier(resolvedPath, resolvedPath));
+      }
 
       if (!source) {
         throw toError(
           createError({
             type: "file",
-            message: `File not found: ${modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
+            message:
+              `File not found: ${options.modulePath} (tried extensions: .ts, .tsx, .js, .jsx, .mjs)`,
           }),
         );
       }
@@ -1918,6 +2474,8 @@ function buildTranspiledModuleSource(
       const workerImportMap = await readDenoImportMap(sourceSnapshot, projectDir);
       const sourceScan = await validateHTTPImports(source, allowedHosts, {
         commonJS: mayBeCommonJSDependency(resolvedPath),
+        path: projectModuleLabel(resolvedPath, projectDir),
+        analyze,
       });
       await validateBundledLocalWorkerEntries({
         sourceSnapshot,
@@ -1926,6 +2484,7 @@ function buildTranspiledModuleSource(
         modulePath: resolvedPath,
         scan: sourceScan,
         allowedHosts,
+        analyze,
         importMap: workerImportMap,
       });
 
@@ -1961,10 +2520,10 @@ function buildTranspiledModuleSource(
       // in the temp handler that Deno cannot resolve → "not a dependency and not in
       // import map" → 500. (The Node path already always-resolves zod via
       // getNodeExternalPackagesToResolve.) On the compiled binary, keeping zod in
-      // userDeps routes it through rewriteCompiledBinaryUserDependencyImports like
-      // any other npm package, so its import resolves from the project's
-      // node_modules via the createRequire shim. zod is still force-externalized
-      // below, never bundled inline. See veryfront-issue-inbox#217.
+      // userDeps routes it through the native-CommonJS bundle plugin (or the ESM
+      // file:// rewrite) like any other npm package, so its import resolves from
+      // the project's node_modules. zod is still force-externalized
+      // below, never bundled inline.
       const userDeps = getUserDependencies(allDeps);
 
       // Always externalize user npm dependencies. The bundled handler is loaded
@@ -1974,8 +2533,30 @@ function buildTranspiledModuleSource(
       // Bundling CJS deps inline (especially complex ones like pdf-parse/pdf.js)
       // breaks their internal global state management during esbuild's CJS→ESM
       // conversion.
+      // A compiled binary loads a CommonJS dependency through the runtime's own
+      // require (see createNativeCommonJSPlugin); ESM dependencies stay external
+      // and load from file:// URLs.
+      const compiledBinary = isDeno && isCompiledBinary();
+      const commonJSDeps = compiledBinary
+        ? await compiledCommonJSDependencies(projectDir, sourceSnapshot, userDeps)
+        : new Set<string>();
+      // A worker can load nothing the host did not link into its module, so
+      // npm imports no project file satisfies come from the dependency store.
+      // Render modules keep reporting the imports they cannot link yet.
+      const linkStoredDependencies = frameworkLinkage === "worker" && !workerRender;
+
+      if (linkStoredDependencies) {
+        // A declared package that is not installed has nothing for the
+        // runtime's `require` to load; it links from the store instead.
+        for (const name of Array.from(commonJSDeps)) {
+          if (!(await isPackageInstalled(sourceSnapshot, projectDir, name))) {
+            commonJSDeps.delete(name);
+          }
+        }
+      }
       const userExternals: string[] = [];
       for (const name of userDeps.keys()) {
+        if (commonJSDeps.has(name)) continue;
         userExternals.push(name, `${name}/*`);
       }
 
@@ -1986,12 +2567,10 @@ function buildTranspiledModuleSource(
       // fail at runtime. Inject a createRequire-based shim so require() works in ESM.
       // Use projectDir as the resolve base so require() finds the project's node_modules.
       const safeProjectDir = JSON.stringify(projectDir + "/package.json");
-      const requireShim = isDeno && isCompiledBinary()
-        ? generateCompiledBinaryRequireShim(projectDir)
-        : [
-          'import { createRequire as __vf_createRequire } from "node:module";',
-          `var require = __vf_createRequire(${safeProjectDir});`,
-        ].join("\n");
+      const requireShim = compiledBinary ? generateCompiledBinaryRequireShim(projectDir) : [
+        'import { createRequire as __vf_createRequire } from "node:module";',
+        `var require = __vf_createRequire(${safeProjectDir});`,
+      ].join("\n");
       const routeSourceUrl = pathHelper.toFileUrl(resolvedPath).href;
       const workerShim = [
         `const __vf_routeSourceUrl = ${JSON.stringify(routeSourceUrl)};`,
@@ -2004,10 +2583,19 @@ function buildTranspiledModuleSource(
       const routeRuntimeShim = [
         requireShim,
         workerShim,
-        "export { require, Worker };",
+        compiledBinary
+          ? "export { require, Worker, __vf_native_require };"
+          : "export { require, Worker };",
       ].join("\n");
 
-      const result: BuildResult = await build({
+      const buildOptions = typescriptDecoratorOptions
+        ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
+        : {};
+      const workingDir = buildOptions.absWorkingDir ?? cwd();
+      // A data build resolves a non-relative import only once its data
+      // functions are seen to use it (see createDataGraphPlugin).
+      const resolvedDataImports = new Set<string>();
+      const request: BundleOptions = {
         bundle: true,
         write: false,
         format: "esm",
@@ -2030,28 +2618,50 @@ function buildTranspiledModuleSource(
           ...userExternals,
         ],
         stdin: {
-          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports),
+          contents: await rewriteBundledImportMetaUrl(source, routeSourceUrl, denoImports, analyze),
           loader,
           resolveDir: pathHelper.dirname(resolvedPath),
           sourcefile: resolvedPath,
         },
         plugins: [
+          ...(inertComponentImports
+            ? [
+              createInertComponentImportsPlugin(),
+              createDataGraphPlugin(
+                resolvedDataImports,
+                createEffectImportReader(sourceSnapshot, projectDir),
+              ),
+            ]
+            : []),
+          ...(workerRender
+            ? [
+              createWorkerRenderPlugin({
+                projectDir,
+                sourceSnapshot,
+                stylesheets: renderStylesheets,
+                userPackages: new Set(userDeps.keys()),
+              }),
+            ]
+            : []),
           createRouteRuntimeShimPlugin(routeRuntimeShim),
-          createImportMapPlugin(
+          ...(commonJSDeps.size > 0 ? [createNativeCommonJSPlugin(commonJSDeps)] : []),
+          createImportMapPlugin({
             projectDir,
             sourceSnapshot,
-            resolvedPath,
+            routeModulePath: resolvedPath,
             allowedHosts,
             denoImports,
             workerImportMap,
+            analyze,
             config,
-          ),
+          }),
           createProjectAliasPlugin(
             sourceSnapshot,
             projectDir,
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
           createAdapterResolvePlugin(
             sourceSnapshot,
@@ -2059,9 +2669,25 @@ function buildTranspiledModuleSource(
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
+          // Before the remote import plugin, which would otherwise fetch an
+          // esm.sh package and run the capability analysis on third-party code.
+          ...(linkStoredDependencies
+            ? [
+              createDependencyStorePlugin({
+                store: getDependencyStore(),
+                projectDir,
+                sourceSnapshot,
+                declaredDependencies: allDeps,
+                allowedHosts,
+                lockfile: createLockfileManager(projectDir),
+              }),
+            ]
+            : []),
           createHTTPPlugin({
             allowedHosts,
+            analyze,
             projectDir,
             resolveImportMetaSpecifier: (specifier, referrer) =>
               resolveBundledImportMetaSpecifier(specifier, referrer, denoImports),
@@ -2072,33 +2698,305 @@ function buildTranspiledModuleSource(
             resolvedPath,
             allowedHosts,
             workerImportMap,
+            analyze,
           ),
         ],
+        // A data build reads which deferred imports its data functions use
+        // from the bundle's inputs. Its entry reads both data functions, and
+        // a module that exports neither is still a valid data module.
+        ...(inertComponentImports
+          ? { metafile: true, logOverride: { "import-is-undefined": "silent" } }
+          : {}),
         // Only the opt-in decorator transform needs a working directory: adding
         // it unconditionally would change how the default esbuild path reports
         // paths for every project.
-        ...(typescriptDecoratorOptions
-          ? typeScriptBuildOptions(projectDir, typescriptDecoratorOptions, bundleTypeScript)
-          : {}),
-      });
+        ...buildOptions,
+      };
+      const bundle = async (): Promise<BuildResult> => {
+        const result = await build(request).catch((error: unknown) => {
+          const errors = (error as { errors?: unknown }).errors;
+          if (Array.isArray(errors) && errors.length > 0) {
+            throw buildFailure(errors, projectDir, workingDir);
+          }
+          throw error;
+        });
+        if (result.errors?.length) throw buildFailure(result.errors, projectDir, workingDir);
+        return result;
+      };
 
-      if (result.errors?.length) {
-        const first = result.errors[0]?.text || "unknown error";
-        throw toError(
-          createError({
-            type: "api",
-            message: `[API] handler build failed: ${first}`,
-          }),
-        );
+      // Each pass resolves the deferred imports the last one kept, until the
+      // bundle keeps none.
+      let result = await bundle();
+      while (inertComponentImports) {
+        const used = deferredDataImports(result).filter((path) => !resolvedDataImports.has(path));
+        if (used.length === 0) break;
+        for (const path of used) resolvedDataImports.add(path);
+        result = await bundle();
       }
 
-      logger.debug(`built handler ${resolvedPath}`);
+      logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
 
-      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps);
+      return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
+        frameworkLinkage,
+      });
     },
-    { "api.modulePath": modulePath, "api.projectDir": projectDir },
+    { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
+  );
+}
+
+const TRANSPILED_SOURCE_CACHE_MAX_ENTRIES = 512;
+const TRANSPILED_SOURCE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+/**
+ * A build also reads what the snapshot fingerprint does not describe, such as
+ * remote modules and installed packages. The lifetime bounds how long a build
+ * can outlive a change there.
+ */
+const TRANSPILED_SOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
+
+const transpiledModuleSources = new LRUCache<string, string>({
+  maxEntries: TRANSPILED_SOURCE_CACHE_MAX_ENTRIES,
+  maxSizeBytes: TRANSPILED_SOURCE_CACHE_MAX_BYTES,
+  ttlMs: TRANSPILED_SOURCE_CACHE_TTL_MS,
+  // UTF-16 code units, the upper bound of what the string holds in memory.
+  estimateSizeOf: (source) => source.length * 2,
+});
+registerLRUCache("api-transpiled-module-source-cache", transpiledModuleSources);
+
+const TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES = 256;
+/**
+ * A build can also fail for a reason outside the source snapshot, such as a
+ * package registry that is unreachable, so a failure is remembered far more
+ * briefly than a build.
+ */
+const TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS = 30 * 1000;
+
+/**
+ * Builds that failed. A handler for mutable source is created anew for every
+ * request, so without this a route that cannot build runs its whole failing
+ * build again on each one.
+ */
+const transpiledModuleSourceFailures = new LRUCache<string, { readonly error: unknown }>({
+  maxEntries: TRANSPILED_SOURCE_FAILURE_CACHE_MAX_ENTRIES,
+  ttlMs: TRANSPILED_SOURCE_FAILURE_CACHE_TTL_MS,
+});
+registerLRUCache("api-transpiled-module-source-failure-cache", transpiledModuleSourceFailures);
+
+/** @internal */
+export function __clearTranspiledModuleSourceCacheForTests(): void {
+  transpiledModuleSources.clear();
+  transpiledModuleSourceFailures.clear();
+  transpiledModuleSourceBuilds.clear();
+  transpiledModuleSourceGeneration += 1;
+}
+
+const REUSE_KEY_SEPARATOR = "\u0000";
+
+/** Length-framed, so no two part lists share an encoding. */
+function frameKeyParts(parts: readonly string[]): string {
+  let framed = "";
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index]!;
+    framed += `${part.length}:${part}`;
+  }
+  return framed;
+}
+
+/**
+ * The key a build may be reused under, or `undefined` when the adapter cannot
+ * prove which source it built from.
+ *
+ * A handler for mutable source is created anew for every request, so without
+ * this each request bundles its route again. The adapter's snapshot identity
+ * names whose source this is and its fingerprint is a digest of that source's
+ * content, so an unchanged pair means every project file the build reads is
+ * unchanged. An adapter that offers either without the other, or neither, as
+ * a local filesystem does, gets a fresh build every time. The module scope
+ * discriminator keeps a build made under one project, environment or
+ * environment overlay from serving another.
+ */
+async function transpiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  const fs = adapter.fs;
+  if (
+    typeof fs.getSourceSnapshotFingerprint !== "function" ||
+    typeof fs.getSourceSnapshotIdentity !== "function"
+  ) {
+    return undefined;
+  }
+  const identity = await fs.getSourceSnapshotIdentity();
+  const fingerprint = await fs.getSourceSnapshotFingerprint();
+  if (typeof identity !== "string" || identity === "") return undefined;
+  if (typeof fingerprint !== "string" || fingerprint === "") return undefined;
+  const digest = await computeCodeHash({
+    code: frameKeyParts(["transpiled-module-source:v1", ...scope]),
+    css: frameKeyParts([identity, fingerprint]),
+    sourceMap: await bundledModuleScopeDiscriminator(),
+  });
+  // The project stays readable outside the digest so an invalidation can
+  // find a project's builds. `scope[0]` is the project key.
+  return `${scope[0]}${REUSE_KEY_SEPARATOR}${digest}`;
+}
+
+/** Builds in progress, so concurrent requests for one module share a build. */
+const transpiledModuleSourceBuilds = new Map<string, { readonly source: Promise<string> }>();
+/** Advanced by every invalidation, so a build that began before one is not kept. */
+let transpiledModuleSourceGeneration = 0;
+
+/**
+ * Drop a project's reusable builds. A build also reads things the snapshot
+ * fingerprint does not describe, and a project invalidation is how a change
+ * to one of those is announced.
+ */
+export function clearTranspiledModuleSourcesForProject(
+  projectIdentities: readonly (string | undefined)[],
+): void {
+  transpiledModuleSourceGeneration += 1;
+  const prefixes: string[] = [];
+  for (const identity of projectIdentities) {
+    if (identity) prefixes.push(`project:${identity}${REUSE_KEY_SEPARATOR}`);
+  }
+  if (prefixes.length === 0) return;
+  const stale: string[] = [];
+  for (const key of transpiledModuleSources.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) stale.push(key);
+  }
+  for (const key of stale) transpiledModuleSources.delete(key);
+  const staleFailures: string[] = [];
+  for (const key of transpiledModuleSourceFailures.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) staleFailures.push(key);
+  }
+  for (const key of staleFailures) transpiledModuleSourceFailures.delete(key);
+  // Deleting the entry a Map iteration is on is safe.
+  for (const key of transpiledModuleSourceBuilds.keys()) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) transpiledModuleSourceBuilds.delete(key);
+  }
+}
+
+async function reuseTranspiledModuleSource(
+  adapter: RuntimeAdapter,
+  scope: readonly string[] | undefined,
+  build: () => Promise<string>,
+): Promise<string> {
+  if (scope === undefined) return await build();
+  const key = await currentTranspiledModuleSourceKey(adapter, scope);
+  if (key === undefined) return await build();
+
+  const reused = transpiledModuleSources.get(key);
+  if (reused !== undefined) return reused;
+
+  const failed = transpiledModuleSourceFailures.get(key);
+  if (failed !== undefined) throw failed.error;
+
+  const building = transpiledModuleSourceBuilds.get(key);
+  if (building) return await building.source;
+
+  const generation = transpiledModuleSourceGeneration;
+  // The source may have moved on while the build read it. Keep the outcome
+  // only if the snapshot it started from is still the current one and no
+  // invalidation arrived meanwhile.
+  const stillCurrent = async () =>
+    await currentTranspiledModuleSourceKey(adapter, scope) === key &&
+    generation === transpiledModuleSourceGeneration;
+  const refusalsBefore = projectBuildLimitRefusalCount();
+  const entry = {
+    source: (async () => {
+      let source: string;
+      try {
+        source = await build();
+      } catch (error) {
+        // A build refused for lack of capacity says nothing about the source.
+        // The bundler reports a refusal inside the build as an ordinary build
+        // error, so any refusal while this build ran rules the failure out.
+        if (
+          !(error instanceof ProjectBuildLimitError) &&
+          projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
+        ) {
+          transpiledModuleSourceFailures.set(key, { error });
+        }
+        throw error;
+      }
+      if (await stillCurrent()) transpiledModuleSources.set(key, source);
+      return source;
+    })(),
+  };
+  transpiledModuleSourceBuilds.set(key, entry);
+  try {
+    return await entry.source;
+  } finally {
+    if (transpiledModuleSourceBuilds.get(key) === entry) {
+      transpiledModuleSourceBuilds.delete(key);
+    }
+  }
+}
+
+/** An adapter that fails to name its snapshot has not proven it: no reuse. */
+async function currentTranspiledModuleSourceKey(
+  adapter: RuntimeAdapter,
+  scope: readonly string[],
+): Promise<string | undefined> {
+  try {
+    return await transpiledModuleSourceKey(adapter, scope);
+  } catch (error) {
+    logger.debug("Source snapshot could not be named; building without reuse", {
+      reason: redactedErrorMessage(error),
+    });
+    return undefined;
+  }
+}
+
+/**
+ * What a build reads from a supplied config: the remote hosts it may fetch
+ * from and the import mappings that take precedence over the project's own.
+ * A supplied config is the caller's authority and need not come from the
+ * source snapshot, so a build made under one must not serve a request that
+ * carries another.
+ */
+function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
+  if (config === undefined) return "config:none";
+  const remoteHosts = config.security?.remoteHosts;
+  const hosts: string[] = [];
+  if (Array.isArray(remoteHosts)) {
+    for (let index = 0; index < remoteHosts.length; index += 1) {
+      hosts.push(String(remoteHosts[index]));
+    }
+  }
+  return frameKeyParts([
+    Array.isArray(remoteHosts) ? "hosts" : "default-hosts",
+    frameKeyParts(hosts),
+    JSON.stringify(config.resolve?.importMap ?? null),
+  ]);
+}
+
+/**
+ * Build a module, or reuse the build of the same module from the same source.
+ */
+function buildTranspiledModuleSource(
+  options: Parameters<typeof buildTranspiledModuleSourceUncached>[0],
+): Promise<string> {
+  // A render build also reports its stylesheets through `renderStylesheets`,
+  // and resolved decorator options come from outside the source snapshot, so
+  // neither is described by the reuse key.
+  const reusable = !options.workerRender && options.renderLayoutPaths === undefined &&
+    options.resolvedDecoratorOptions === undefined;
+  const scope = reusable
+    ? [
+      buildProjectKey(options.projectDir),
+      pathHelper.resolve(options.projectDir),
+      pathHelper.resolve(options.modulePath),
+      options.frameworkLinkage,
+      options.inertComponentImports ? "data" : "route",
+      options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
+      suppliedConfigKey(options.config),
+    ]
+    : undefined;
+  return reuseTranspiledModuleSource(
+    options.adapter,
+    scope,
+    () => buildTranspiledModuleSourceUncached(options),
   );
 }
 
@@ -2301,8 +3199,8 @@ async function importModuleFromCode(
   try {
     return await import(`file://${tempFile}?v=${Date.now()}`);
   } catch (e: unknown) {
-    const errorMessage = e instanceof Error && e.stack ? e.stack : String(e);
-    logger.error(`dynamic import failed ${tempFile}: ${errorMessage}`);
+    // The message, not the stack: its frames name host-absolute paths.
+    logger.error(`dynamic import failed: ${redactedErrorMessage(e)}`);
     throw e;
   } finally {
     await fs.remove(tempDir, { recursive: true });

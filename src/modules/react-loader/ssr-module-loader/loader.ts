@@ -1,3 +1,7 @@
+import {
+  captureSSRReactRuntimeIdentity,
+  getSSRReactRuntimeCacheScope,
+} from "#veryfront/transforms/esm/http-cache-helpers.ts";
 /**
  * SSR Module Loader Class
  *
@@ -61,6 +65,10 @@ import { SSRCircuitBreaker } from "./ssr-circuit-breaker.ts";
 import {
   cachedCodeUsesResolvedDependencies,
   type DependencyTransformCacheOptions,
+  type ImportChain,
+  importChainTooLongError,
+  importGraphNode,
+  isImportChainTooLongError,
   SSRDependencyValidator,
 } from "./ssr-dependency-validator.ts";
 import { preflightLocalImports } from "./preflight-imports.ts";
@@ -222,18 +230,162 @@ function wasRetainedInProgressTransformLeader(
   return retainedInProgressTransformLeaders.has(leader);
 }
 
-function getMdxEsmCacheVariant(
+async function getMdxEsmCacheVariant(
   options: Pick<
     SSRModuleLoaderOptions,
     "dependencyPinningCacheKey" | "moduleServerOrigin" | "serverExternalPackages" | "dev"
   >,
-): string | undefined {
+  runtimeScope?: string,
+): Promise<string | undefined> {
   return getMdxModuleCacheVariant(
     options.dependencyPinningCacheKey,
     options.moduleServerOrigin,
     options.serverExternalPackages,
     options.dev,
+    runtimeScope ?? await getSSRReactRuntimeCacheScope(),
   );
+}
+
+const reactScopesByGraph = new WeakMap<DependencyHashCache, Promise<string>>();
+const reactIdentitiesByGraph = new WeakMap<
+  DependencyHashCache,
+  ReturnType<typeof captureSSRReactRuntimeIdentity>
+>();
+
+const walkedByGraph = new WeakMap<DependencyHashCache, Set<string>>();
+
+/**
+ * Claim the dependency walk of one module for one load.
+ *
+ * A module already in the cache still has its dependencies checked, because a
+ * file can disappear between loads. One check per load is enough: without the
+ * claim, every importer repeats it, and a graph of barrel files is then walked
+ * once per import path instead of once per module.
+ *
+ * @returns true the first time `moduleKey` is claimed for `graph`.
+ */
+function claimDependencyWalk(graph: DependencyHashCache, moduleKey: string): boolean {
+  let walked = walkedByGraph.get(graph);
+  if (!walked) {
+    walked = new Set();
+    walkedByGraph.set(graph, walked);
+  }
+  if (walked.has(moduleKey)) return false;
+  walked.add(moduleKey);
+  return true;
+}
+
+/**
+ * Give up a claim whose walk did not finish.
+ *
+ * A claim stands for a completed walk: the next importer in the load skips the
+ * walk because of it. A walk that rejected registered no CSS import and
+ * reported no missing dependency, so it must not keep the claim.
+ */
+function releaseDependencyWalk(graph: DependencyHashCache, moduleKey: string): void {
+  walkedByGraph.get(graph)?.delete(moduleKey);
+}
+
+const distributedLookupsByGraph = new WeakMap<
+  DependencyHashCache,
+  Map<string, Promise<ModuleCacheEntry | null>>
+>();
+
+/**
+ * Run one module's distributed-cache lookup once per load.
+ *
+ * On a fresh pod the process cache is empty, so every importer that reaches a
+ * module before its lookup finishes would read the shared cache and walk the
+ * module's dependencies again: once per import path, as the memory path did
+ * before {@link claimDependencyWalk}. Importers in the same load share the
+ * first lookup instead. A miss (`null`) falls through to the transform, where
+ * in-progress transforms are already shared.
+ *
+ * A shared lookup runs under the first importer's observer signal, depth and
+ * import chain, so a failure that belongs to that importer alone is not the
+ * joining importer's: the rejection is dropped from the map, and the joiner
+ * runs its own lookup under its own signal, the way
+ * {@link waitForInProgressTransform} keeps one observer's abort from failing
+ * another's. Every other failure reaches every joiner, as
+ * {@link processLocalImports} already requires of a cycle.
+ */
+function lookupDistributedOnce(
+  graph: DependencyHashCache,
+  moduleKey: string,
+  lookup: () => Promise<ModuleCacheEntry | null>,
+  observerSignal?: AbortSignal,
+): Promise<ModuleCacheEntry | null> {
+  let lookups = distributedLookupsByGraph.get(graph);
+  if (!lookups) {
+    lookups = new Map();
+    distributedLookupsByGraph.set(graph, lookups);
+  }
+  const pending = lookups.get(moduleKey);
+  if (!pending) return startDistributedLookup(lookups, moduleKey, lookup);
+  return pending.catch((error: unknown) => {
+    if (!isOtherImportersLookupFailure(error, observerSignal)) throw error;
+    // Either this importer's own lookup, or the one another joiner started.
+    return lookupDistributedOnce(graph, moduleKey, lookup, observerSignal);
+  });
+}
+
+/**
+ * Whether a shared lookup's failure is the starting importer's alone.
+ *
+ * Its abort is: this importer's signal is live, so the work it asked for can
+ * still finish. Its depth limit is: the chain that hit it is the other
+ * importer's. An abort of this importer's own signal, a cycle and a terminal
+ * module fetch hold for every importer of the module, and reach them all.
+ *
+ * A foreign abort is recognized by its name, the shape `createAbortError`
+ * gives a reason that is not already an error. An abort reason that is a
+ * custom error is not recognized and reaches every joiner, which costs a
+ * re-transform but never a wrong result.
+ */
+function isOtherImportersLookupFailure(error: unknown, observerSignal?: AbortSignal): boolean {
+  if (observerSignal?.aborted) return false;
+  if (isImportChainTooLongError(error)) return true;
+  return error instanceof Error && error.name === "AbortError";
+}
+
+function startDistributedLookup(
+  lookups: Map<string, Promise<ModuleCacheEntry | null>>,
+  moduleKey: string,
+  lookup: () => Promise<ModuleCacheEntry | null>,
+): Promise<ModuleCacheEntry | null> {
+  const pending = lookup();
+  lookups.set(moduleKey, pending);
+  // Registered before any joiner's handler, so a joiner that retries never
+  // finds the rejected lookup still in the map.
+  pending.catch(() => {
+    if (lookups.get(moduleKey) === pending) lookups.delete(moduleKey);
+  });
+  return pending;
+}
+
+function getGraphReactRuntimeIdentity(
+  graph: DependencyHashCache,
+): ReturnType<typeof captureSSRReactRuntimeIdentity> {
+  let identity = reactIdentitiesByGraph.get(graph);
+  if (!identity) {
+    identity = captureSSRReactRuntimeIdentity();
+    reactIdentitiesByGraph.set(graph, identity);
+  }
+  return identity;
+}
+
+function getGraphReactRuntimeScope(
+  graph: DependencyHashCache,
+  readScope?: () => Promise<string>,
+): Promise<string> {
+  if (!readScope) return getGraphReactRuntimeIdentity(graph).scope;
+  // Preserve the narrow scope-provider seam used by singleflight tests.
+  let scope = reactScopesByGraph.get(graph);
+  if (!scope) {
+    scope = readScope();
+    reactScopesByGraph.set(graph, scope);
+  }
+  return scope;
 }
 
 type SettledOperation<T> =
@@ -288,7 +440,9 @@ async function runTransformAndDependencies<T, D>(
 export const __ssrModuleLoaderInternals = {
   deleteInProgressTransformIfCurrent,
   getMdxEsmCacheVariant,
+  getGraphReactRuntimeScope,
   inProgressTransformObserverCount,
+  lookupDistributedOnce,
   publishTransformCacheIfCurrent,
   registerInProgressTransformObservers,
   retainInProgressTransformUntilSettled,
@@ -385,7 +539,7 @@ export class SSRModuleLoader {
   constructor(private options: SSRModuleLoaderOptions) {
     this.cache = new SSRCacheManager(options);
     this.depValidator = new SSRDependencyValidator(
-      (filePath, source, depth, dependencyHashCache, signal, cacheOptions) =>
+      (filePath, source, depth, dependencyHashCache, signal, cacheOptions, importChain) =>
         this.transformWithDependencies(
           filePath,
           source,
@@ -393,10 +547,13 @@ export class SSRModuleLoader {
           dependencyHashCache,
           signal,
           cacheOptions,
+          importChain,
         ),
       (crossImport, signal) => this.transformCrossProjectImport(crossImport, signal),
       options.adapter,
       options.projectDir,
+      // In-progress transforms are shared per project and content source.
+      `${options.projectId ?? ""}\0${options.contentSourceId ?? ""}\0${options.projectDir}`,
     );
   }
 
@@ -461,6 +618,7 @@ export class SSRModuleLoader {
     filePath: string,
     fileName: string,
     cacheEntry: ModuleCacheEntry,
+    runtimeScope?: string,
   ): Promise<Record<string, unknown>> {
     // Verify the cache file exists before attempting dynamic import
     let fileExists: boolean;
@@ -475,7 +633,7 @@ export class SSRModuleLoader {
       // the original operational error, but remove both indexes so a repaired
       // filesystem does not keep routing requests back to stale metadata.
       try {
-        await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry);
+        await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry, runtimeScope);
       } catch (invalidationError) {
         logger.warn("Failed to invalidate unreadable MDX cache entry", {
           file: logPath(filePath),
@@ -498,7 +656,7 @@ export class SSRModuleLoader {
         tempPath: cacheEntry.tempPath,
         contentHash: cacheEntry.contentHash,
       });
-      await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry);
+      await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry, runtimeScope);
       this.cache.invalidateFilePathCacheEntry(filePath, cacheEntry);
       throw toError(
         createError({
@@ -597,7 +755,7 @@ export class SSRModuleLoader {
             error: classifiedError.message.slice(0, 200),
           },
         );
-        await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry);
+        await this.invalidateMdxEsmCacheEntry(filePath, cacheEntry, runtimeScope);
         this.cache.invalidateFilePathCacheEntry(filePath, cacheEntry);
       }
 
@@ -608,6 +766,7 @@ export class SSRModuleLoader {
   private async invalidateMdxEsmCacheEntry(
     filePath: string,
     cacheEntry: ModuleCacheEntry,
+    runtimeScope?: string,
   ): Promise<void> {
     const { contentSourceId, projectId } = this.options;
     const mdxCacheDirs = projectId && contentSourceId
@@ -620,7 +779,7 @@ export class SSRModuleLoader {
       this.options.projectDir,
       this.options.reactVersion,
       mdxCacheDirs,
-      getMdxEsmCacheVariant(this.options),
+      await getMdxEsmCacheVariant(this.options, runtimeScope),
     );
   }
 
@@ -651,13 +810,21 @@ export class SSRModuleLoader {
     return withSpan(
       SpanNames.SSR_LOAD_MODULE,
       async () => {
-        const circuitKey = this.cache.getCacheKey(filePath);
+        const dependencyHashCache = createDependencyHashCache();
+        if (this.options.reactPeers) {
+          reactIdentitiesByGraph.set(dependencyHashCache, {
+            peers: this.options.reactPeers,
+            reactVersion: this.options.reactPeers.versions.react,
+            scope: getSSRReactRuntimeCacheScope(this.options.reactPeers),
+          });
+        }
+        const runtimeScope = await getGraphReactRuntimeScope(dependencyHashCache);
+        const circuitKey = this.cache.getCacheKey(filePath, runtimeScope);
         this.circuitBreaker.check(circuitKey, filePath);
 
         this.depValidator.reset();
 
         try {
-          const dependencyHashCache = createDependencyHashCache();
           const cacheEntry = await this.transformWithDependencies(
             filePath,
             source,
@@ -668,7 +835,12 @@ export class SSRModuleLoader {
           this.throwMissingDependencies(filePath);
 
           try {
-            const mod = await this.importModuleFromCacheEntry(filePath, fileName, cacheEntry);
+            const mod = await this.importModuleFromCacheEntry(
+              filePath,
+              fileName,
+              cacheEntry,
+              runtimeScope,
+            );
 
             this.circuitBreaker.recordSuccess(circuitKey);
             return mod;
@@ -683,6 +855,10 @@ export class SSRModuleLoader {
             });
 
             const retryDependencyHashCache = createDependencyHashCache();
+            reactIdentitiesByGraph.set(
+              retryDependencyHashCache,
+              getGraphReactRuntimeIdentity(dependencyHashCache),
+            );
             const retryCacheEntry = await this.transformWithDependencies(
               filePath,
               source,
@@ -692,7 +868,12 @@ export class SSRModuleLoader {
               { skipDistributedCache: true, skipMdxPathCache: true },
             );
             this.throwMissingDependencies(filePath);
-            const mod = await this.importModuleFromCacheEntry(filePath, fileName, retryCacheEntry);
+            const mod = await this.importModuleFromCacheEntry(
+              filePath,
+              fileName,
+              retryCacheEntry,
+              runtimeScope,
+            );
 
             this.circuitBreaker.recordSuccess(circuitKey);
             return mod;
@@ -741,6 +922,7 @@ export class SSRModuleLoader {
     dependencyHashCache: DependencyHashCache = createDependencyHashCache(),
     signal?: AbortSignal,
     options?: DependencyTransformCacheOptions,
+    importChain: ImportChain = [filePath],
   ): Promise<ModuleCacheEntry> {
     const fileName = filePath.split("/").pop() || filePath;
 
@@ -754,6 +936,7 @@ export class SSRModuleLoader {
           dependencyHashCache,
           signal,
           options,
+          importChain,
         ),
       {
         "ssr.file": fileName,
@@ -769,6 +952,7 @@ export class SSRModuleLoader {
     dependencyHashCache: DependencyHashCache = createDependencyHashCache(),
     observerSignal?: AbortSignal,
     options?: DependencyTransformCacheOptions,
+    importChain: ImportChain = [filePath],
   ): Promise<ModuleCacheEntry> {
     throwIfAborted(observerSignal);
     if (depth > MAX_TRANSFORM_DEPTH) {
@@ -777,17 +961,12 @@ export class SSRModuleLoader {
         depth,
         maxDepth: MAX_TRANSFORM_DEPTH,
       });
-      throw toError(
-        createError({
-          type: "build",
-          message:
-            `Max transform depth exceeded (${MAX_TRANSFORM_DEPTH}, depth=${depth}) for ${filePath}. Check for circular dependencies.`,
-          context: { file: filePath, phase: "transform" },
-        }),
-      );
+      throw importChainTooLongError(filePath, depth, importChain, this.options.projectDir);
     }
 
     let code = source ?? (await this.options.adapter.fs.readFile(filePath));
+    // Before node position injection: dependents key this module by its source.
+    const importNode = importGraphNode(filePath, code);
 
     // Inject node positions for JSX files in dev or preview mode
     const shouldInjectPositions = this.options.dev || this.options.mode === "preview";
@@ -798,9 +977,11 @@ export class SSRModuleLoader {
       code = injectNodePositions(code, { filePath: relativeFilePath });
     }
 
+    const reactRuntimeIdentity = getGraphReactRuntimeIdentity(dependencyHashCache);
+    const runtimeScope = await reactRuntimeIdentity.scope;
     const contentHash = await this.cache.hashContentAsync(code);
-    const contentCacheKey = this.cache.getCacheKey(`${filePath}:${contentHash}`);
-    const filePathCacheKey = this.cache.getCacheKey(filePath);
+    const contentCacheKey = this.cache.getCacheKey(`${filePath}:${contentHash}`, runtimeScope);
+    const filePathCacheKey = this.cache.getCacheKey(filePath, runtimeScope);
     const inProgressKey = contentCacheKey;
 
     const cachedEntry = globalModuleCache.get(contentCacheKey);
@@ -814,58 +995,87 @@ export class SSRModuleLoader {
         )
       ) {
         globalModuleCache.set(filePathCacheKey, cachedEntry);
-        await this.depValidator.ensureDependenciesExist(code, filePath, depth, observerSignal);
+        if (claimDependencyWalk(dependencyHashCache, contentCacheKey)) {
+          await this.depValidator.ensureDependenciesExist(
+            code,
+            filePath,
+            depth,
+            observerSignal,
+            importChain,
+            importNode,
+            dependencyHashCache,
+          );
+        }
         return cachedEntry;
       }
     }
 
     if (!options?.skipDistributedCache && isSSRDistributedCacheEnabled()) {
-      const redisCode = await getFromRedis(contentCacheKey);
-      if (redisCode) {
-        const isValidRedisCode = await this.cache.validateCachedCode(
-          redisCode,
-          filePath,
-          "redis-cache",
-          {
-            checkLocalPaths: true,
-            checkInvalidEsmShPath: true,
-          },
-        );
-        if (isValidRedisCode) {
-          const resolvedDependencies = await this.depValidator.ensureDependenciesExist(
-            code,
+      const distributedEntry = await lookupDistributedOnce(
+        dependencyHashCache,
+        contentCacheKey,
+        async (): Promise<ModuleCacheEntry | null> => {
+          const redisCode = await getFromRedis(contentCacheKey);
+          if (!redisCode) return null;
+
+          const isValidRedisCode = await this.cache.validateCachedCode(
+            redisCode,
             filePath,
-            depth,
-            observerSignal,
+            "redis-cache",
+            {
+              checkLocalPaths: true,
+              checkInvalidEsmShPath: true,
+            },
           );
-          if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
-            logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
-              file: logPath(filePath),
+          if (isValidRedisCode) {
+            // The memory path need not walk this module again in this load.
+            const claimed = claimDependencyWalk(dependencyHashCache, contentCacheKey);
+            const resolvedDependencies = await this.depValidator.ensureDependenciesExist(
+              code,
+              filePath,
+              depth,
+              observerSignal,
+              importChain,
+              importNode,
+              dependencyHashCache,
+            ).catch((error: unknown) => {
+              // This walk registered no CSS import and reported no missing
+              // dependency, so the next importer must walk the module itself.
+              if (claimed) releaseDependencyWalk(dependencyHashCache, contentCacheKey);
+              throw error;
             });
-          } else {
-            const transformedHash = await this.cache.hashContentAsync(redisCode);
-            const tempPath = await this.cache.getTempPath(filePath, transformedHash);
-            const written = await writeCacheFile(
-              this.cache.getFs(),
-              tempPath,
-              redisCode,
-              "SSR-MODULE-LOADER",
-            );
-            if (written) {
-              verifiedHttpBundlePaths.set(`${tempPath}:${transformedHash}`, true);
+            if (!await cachedCodeUsesResolvedDependencies(redisCode, resolvedDependencies)) {
+              logger.debug("Distributed cache has stale dependency outputs, re-transforming", {
+                file: logPath(filePath),
+              });
+            } else {
+              const transformedHash = await this.cache.hashContentAsync(redisCode);
+              const tempPath = await this.cache.getTempPath(filePath, transformedHash);
+              const written = await writeCacheFile(
+                this.cache.getFs(),
+                tempPath,
+                redisCode,
+                "SSR-MODULE-LOADER",
+              );
+              if (written) {
+                verifiedHttpBundlePaths.set(`${tempPath}:${transformedHash}`, true);
 
-              const entry: ModuleCacheEntry = { tempPath, contentHash: transformedHash };
-              globalModuleCache.set(contentCacheKey, entry);
-              globalModuleCache.set(filePathCacheKey, entry);
+                const entry: ModuleCacheEntry = { tempPath, contentHash: transformedHash };
+                globalModuleCache.set(contentCacheKey, entry);
+                globalModuleCache.set(filePathCacheKey, entry);
 
-              logger.debug("Redis cache hit", { file: logPath(filePath) });
+                logger.debug("Redis cache hit", { file: logPath(filePath) });
 
-              return entry;
+                return entry;
+              }
+              // writeCacheFile returned false — fall through to fresh transform
             }
-            // writeCacheFile returned false — fall through to fresh transform
           }
-        }
-      }
+          return null;
+        },
+        observerSignal,
+      );
+      if (distributedEntry) return distributedEntry;
     }
 
     if (!options?.skipMdxPathCache && this.options.projectId && this.options.contentSourceId) {
@@ -884,7 +1094,7 @@ export class SSRModuleLoader {
           contentSourceId: this.options.contentSourceId,
         },
         this.options.reactVersion,
-        getMdxEsmCacheVariant(this.options),
+        await getMdxEsmCacheVariant(this.options, runtimeScope),
       );
 
       if (mdxCacheResult.status === "hit") {
@@ -897,7 +1107,15 @@ export class SSRModuleLoader {
           cachedPath: mdxCacheResult.path.slice(-60),
         });
 
-        await this.depValidator.ensureDependenciesExist(code, filePath, depth, observerSignal);
+        await this.depValidator.ensureDependenciesExist(
+          code,
+          filePath,
+          depth,
+          observerSignal,
+          importChain,
+          importNode,
+          dependencyHashCache,
+        );
         return entry;
       }
 
@@ -973,6 +1191,11 @@ export class SSRModuleLoader {
       });
     });
     globalInProgress.set(inProgressKey, transformPromise);
+    // The leader walks its own dependencies, so a later cache hit for this
+    // module in the same load has nothing left to check. A follower does not
+    // claim: its leader may belong to another load, which registered neither
+    // this load's CSS nor its missing dependencies.
+    claimDependencyWalk(dependencyHashCache, contentCacheKey);
     const sharedSignal = registerInProgressTransformObservers(inProgressKey, transformPromise);
     const leaderWait = waitForInProgressTransform(
       transformPromise,
@@ -1031,10 +1254,12 @@ export class SSRModuleLoader {
           apiBaseUrl: this.options.apiBaseUrl,
           moduleServerOrigin: this.options.moduleServerOrigin,
           reactVersion: this.options.reactVersion,
+          reactPeers: reactRuntimeIdentity.peers,
           serverExternalPackages: this.options.serverExternalPackages,
           dependencyHashCache,
           dependencyPinningCacheKey: this.options.dependencyPinningCacheKey,
           dependencyPinningDependencies: this.options.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: this.options.dependencyPinningConfiguredVersions,
           dependencyPinningSource: this.options.dependencyPinningSource,
         };
         const localFs = createFileSystem();
@@ -1048,6 +1273,8 @@ export class SSRModuleLoader {
             dependencyHashCache,
             sharedSignal,
             options,
+            importChain,
+            importNode,
           );
           const crossProjectPaths = await this.depValidator.processCrossProjectImports(
             parseResult.crossProjectImports,
@@ -1099,10 +1326,13 @@ export class SSRModuleLoader {
             projectDir: this.options.projectDir,
             dev: this.options.dev,
             reactVersion: this.options.reactVersion,
+            reactRuntimeIdentity,
             moduleServerOrigin: this.options.moduleServerOrigin,
             dependencyPinningCacheKey: this.options.dependencyPinningCacheKey,
             dependencyPinningDependencies: this.options.dependencyPinningDependencies,
+            dependencyPinningConfiguredVersions: this.options.dependencyPinningConfiguredVersions,
             dependencyPinningSource: this.options.dependencyPinningSource,
+            signal: sharedSignal,
           });
 
           // Ensure HTTP bundles exist for this transform (handles nested bundle deps)

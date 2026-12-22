@@ -1,3 +1,14 @@
+export type {
+  DecisionAnswer,
+  DecisionCallOptions,
+  DecisionContent,
+  DecisionContentPart,
+  DecisionJSON,
+  DecisionQuestion,
+  DecisionResult,
+  DecisionRuntime,
+} from "./decision-types.ts";
+
 export interface RuntimeMetadata {
   readonly specificationVersion?: string;
   readonly provider?: string;
@@ -6,6 +17,8 @@ export interface RuntimeMetadata {
   readonly modelProvider?: string;
   /** OpenAI wire transport selected by an OpenAI-compatible runtime, if known. */
   readonly openAITransport?: "auto" | "chat-completions" | "responses";
+  /** Whether an `auto` OpenAI runtime sends a request with a document to Responses. */
+  readonly openAIResponsesDocumentInput?: boolean;
   readonly [key: string]: unknown;
 }
 
@@ -213,6 +226,8 @@ export interface ModelRuntimeCapabilities {
   readonly toolCalling?: boolean;
   /** Whether local tool continuation must wait for the provider's finish metadata. */
   readonly toolCallStreamRequiresFinish?: boolean;
+  /** Whether every successful stream must include a provider finish event. */
+  readonly streamRequiresFinish?: boolean;
   /**
    * Whether the runtime accepts structured response formats.
    *

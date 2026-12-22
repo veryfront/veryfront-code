@@ -1,12 +1,13 @@
+import * as React from "react";
 import { renderToString } from "react-dom/server";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
-import { describe, it } from "#veryfront/testing/bdd";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
-import { ToolCall, useToolCall } from "./tool-ui.tsx";
+import { ToolCall, ToolStatusBadge, useToolCall } from "./tool-ui.tsx";
 import { Message } from "../composition/message.tsx";
 import { ChatContextProvider, type ChatContextValue } from "../contexts/chat-context.tsx";
 
@@ -84,7 +85,388 @@ function installDom(): { host: HTMLElement; restore: () => void } {
   };
 }
 
+/**
+ * Unit tests run with NODE_ENV=production, where a tool call shows as one plain
+ * line. The cards below are the builder's view, so render them as development.
+ */
+function useBuilderView(): void {
+  let previousEnv: string | undefined;
+  beforeEach(() => {
+    previousEnv = Deno.env.get("VERYFRONT_ENV");
+    Deno.env.set("VERYFRONT_ENV", "development");
+    (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__ = true;
+  });
+  afterEach(() => {
+    if (previousEnv === undefined) Deno.env.delete("VERYFRONT_ENV");
+    else Deno.env.set("VERYFRONT_ENV", previousEnv);
+    delete (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__;
+  });
+}
+
 describe("ToolCall", () => {
+  useBuilderView();
+
+  const authRequiredTool: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "tool-salesforce-list-cases",
+    toolName: "salesforce__list_cases",
+    state: "output-available",
+    input: { q: "SELECT Id FROM Case LIMIT 1" },
+    output: {
+      error: "authentication_required",
+      integration: "salesforce",
+      connectUrl:
+        "https://api.veryfront.org/oauth/connect/salesforce?project_reference=091d662b-f8b7-47a4-8e8a-ee5a81811bee&scope=user&redirect=%2F",
+      message: "Authentication required for Salesforce.",
+    },
+  };
+
+  it("renders an app that is not connected as a Connect card with the command that connects it", () => {
+    const html = renderToString(<ToolCall tool={authRequiredTool} />);
+    assertStringIncludes(html, "Salesforce");
+    assertStringIncludes(html, "Not connected");
+    assertStringIncludes(
+      html,
+      "npx veryfront integration connect salesforce --project 091d662b-f8b7-47a4-8e8a-ee5a81811bee",
+    );
+    assertEquals(html.includes("Parameters"), false);
+    assertEquals(html.includes("connectUrl"), false);
+  });
+
+  it("names an expired connection and leaves the project out when the connect URL has none", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: {
+        error: "reconnect_required",
+        integration: "google_calendar",
+        connectUrl: "https://api.veryfront.org/oauth/connect/google_calendar",
+        message: "Google Calendar needs to be reconnected before this tool can run.",
+      },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, "Google Calendar");
+    assertStringIncludes(html, "Connection expired");
+    assertStringIncludes(html, "npx veryfront integration connect google_calendar</");
+  });
+
+  it("keeps an incomplete authentication result on the ordinary tool line", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: { error: "authentication_required", integration: "salesforce" },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, "Listed cases");
+    assertEquals(html.includes("npx veryfront integration connect"), false);
+  });
+
+  it("runs the turn again from the card once the app is connected", async () => {
+    const { host, restore } = installDom();
+    const root = createRoot(host);
+    let reloads = 0;
+    try {
+      flushSync(() => {
+        root.render(
+          <ChatContextProvider value={chatContext({ onReload: () => reloads++ })}>
+            <ToolCall tool={authRequiredTool} />
+          </ChatContextProvider>,
+        );
+      });
+      const button = [...host.querySelectorAll("button")].find((element) =>
+        element.textContent === "Try again"
+      );
+      assert(button, "Try again button");
+      flushSync(() => button.click());
+      assertEquals(reloads, 1);
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
+  it("runs a message's own reload override from the card, as its Regenerate action does", async () => {
+    const { host, restore } = installDom();
+    const root = createRoot(host);
+    let chatReloads = 0;
+    let messageReloads = 0;
+    try {
+      flushSync(() => {
+        root.render(
+          <ChatContextProvider value={chatContext({ onReload: () => chatReloads++ })}>
+            <Message.Root
+              message={{
+                id: "assistant-message",
+                role: "assistant",
+                metadata: {},
+                parts: [authRequiredTool],
+              }}
+              onReload={() => messageReloads++}
+            >
+              <ToolCall tool={authRequiredTool} />
+            </Message.Root>
+          </ChatContextProvider>,
+        );
+      });
+      const button = [...host.querySelectorAll("button")].find((element) =>
+        element.textContent === "Try again"
+      );
+      assert(button, "Try again button");
+      flushSync(() => button.click());
+      assertEquals(messageReloads, 1);
+      assertEquals(chatReloads, 0);
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
+  it("reads the project from a relative connect URL's projectId", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: {
+        error: "authentication_required",
+        integration: "linear",
+        connectUrl: "/oauth/connect/linear?projectId=project-1",
+        message: "Authentication required for Linear.",
+      },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, "npx veryfront integration connect linear --project project-1</");
+
+    const unsafe = renderToString(
+      <ToolCall
+        tool={{
+          ...tool,
+          output: {
+            ...(tool.output as Record<string, unknown>),
+            connectUrl: "/oauth/connect/linear?projectId=p%3B%20rm%20-rf%20~",
+          },
+        }}
+      />,
+    );
+    assertStringIncludes(unsafe, "npx veryfront integration connect linear</");
+    assertEquals(unsafe.includes("rm -rf"), false);
+  });
+
+  it("shows the Connect card for an integration id up to the canonical 125 characters", () => {
+    const integration = `a${"b".repeat(124)}`;
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(html, `npx veryfront integration connect ${integration} --project`);
+  });
+
+  it("adds --scope project when the connect URL is for a connection the project shares", () => {
+    const tool: ChatDynamicToolPart = {
+      ...authRequiredTool,
+      output: {
+        ...(authRequiredTool.output as Record<string, unknown>),
+        error: "reconnect_required",
+        connectUrl:
+          "https://api.veryfront.org/oauth/connect/salesforce?project_reference=proj_123&scope=project",
+      },
+    };
+    const html = renderToString(<ToolCall tool={tool} />);
+    assertStringIncludes(
+      html,
+      "npx veryfront integration connect salesforce --project proj_123 --scope project",
+    );
+  });
+
+  it("offers Try again only on the card in the latest message, since reload reruns that turn", () => {
+    const olderTool: ChatDynamicToolPart = { ...authRequiredTool, toolCallId: "older-call" };
+    const latestTool: ChatDynamicToolPart = { ...authRequiredTool, toolCallId: "latest-call" };
+    const older = { id: "older", role: "assistant" as const, metadata: {}, parts: [olderTool] };
+    const latest = { id: "latest", role: "assistant" as const, metadata: {}, parts: [latestTool] };
+    const messages = [
+      older,
+      { id: "ask", role: "user" as const, metadata: {}, parts: [{ type: "text", text: "again" }] },
+      latest,
+    ] as ChatContextValue["messages"];
+    const render = (node: React.ReactNode) =>
+      renderToString(
+        <ChatContextProvider value={chatContext({ messages, onReload: () => {} })}>
+          {node}
+        </ChatContextProvider>,
+      );
+
+    const inOlder = render(
+      <Message.Root message={older}>
+        <ToolCall tool={olderTool} />
+      </Message.Root>,
+    );
+    assertStringIncludes(inOlder, "Not connected");
+    assertEquals(inOlder.includes("Try again"), false);
+
+    const inLatest = render(
+      <Message.Root message={latest}>
+        <ToolCall tool={latestTool} />
+      </Message.Root>,
+    );
+    assertStringIncludes(inLatest, "Try again");
+
+    // Rendered outside a Message, the tool call id finds its message.
+    assertEquals(render(<ToolCall tool={olderTool} />).includes("Try again"), false);
+    assertStringIncludes(render(<ToolCall tool={latestTool} />), "Try again");
+  });
+
+  it("leaves Try again out when no chat can run the turn again", () => {
+    const html = renderToString(<ToolCall tool={authRequiredTool} />);
+    assertStringIncludes(html, "Not connected");
+    assertEquals(html.includes("Try again"), false);
+  });
+
+  it("forwards className and ref to the Connect card", async () => {
+    const { host, restore } = installDom();
+    const root = createRoot(host);
+    const ref = React.createRef<HTMLDivElement>();
+    try {
+      flushSync(() => root.render(<ToolCall ref={ref} tool={authRequiredTool} className="host" />));
+      assert(ref.current, "ref attached");
+      assert(ref.current.classList.contains("host"));
+      assertStringIncludes(ref.current.textContent ?? "", "Not connected");
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
+  it("keeps the ordinary card when the integration id is not a plain app id", () => {
+    for (
+      const integration of ["salesforce; rm -rf ~", "Salesforce", "-salesforce", "x".repeat(126)]
+    ) {
+      const tool: ChatDynamicToolPart = {
+        ...authRequiredTool,
+        output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
+      };
+      const html = renderToString(<ToolCall tool={tool} />);
+      assertStringIncludes(html, "Listed cases", integration);
+      assertEquals(html.includes("npx veryfront integration connect"), false, integration);
+    }
+  });
+
+  it("leaves --project out when the connect URL's project is not a plain id", () => {
+    for (
+      const connectUrl of [
+        "https://api.veryfront.org/oauth/connect/salesforce?project_reference=proj%3B%20rm%20-rf%20~",
+        "https://api.veryfront.org/oauth/connect/salesforce?project_reference=%24(whoami)",
+        `https://api.veryfront.org/oauth/connect/salesforce?project_reference=${"a".repeat(129)}`,
+        "https://api.veryfront.org/oauth/connect/salesforce?project_reference=",
+        "not a url",
+      ]
+    ) {
+      const tool: ChatDynamicToolPart = {
+        ...authRequiredTool,
+        output: { ...(authRequiredTool.output as Record<string, unknown>), connectUrl },
+      };
+      const html = renderToString(<ToolCall tool={tool} />);
+      assertStringIncludes(html, "npx veryfront integration connect salesforce</", connectUrl);
+      assertEquals(html.includes("--project"), false, connectUrl);
+    }
+  });
+
+  it("keeps the ordinary card for a blank or non-string integration or connect URL", () => {
+    const base = authRequiredTool.output as Record<string, unknown>;
+    for (
+      const output of [
+        { ...base, integration: "  " },
+        { ...base, connectUrl: "" },
+        { ...base, integration: 42 },
+        { ...base, connectUrl: { href: "https://example.com" } },
+        { ...base, error: "access_denied" },
+        [base],
+      ]
+    ) {
+      const tool = { ...authRequiredTool, output } as ChatDynamicToolPart;
+      const html = renderToString(<ToolCall tool={tool} />);
+      assertEquals(html.includes("npx veryfront integration connect"), false);
+      assertEquals(html.includes("Not connected"), false);
+    }
+  });
+
+  it("reads the authentication result without invoking accessors", () => {
+    let accessorCalls = 0;
+    const output: Record<string, unknown> = { ...(authRequiredTool.output as object) };
+    delete output.message;
+    Object.defineProperty(output, "message", {
+      enumerable: true,
+      get() {
+        accessorCalls += 1;
+        return "Authentication required for Injected.";
+      },
+    });
+    const html = renderToString(<ToolCall tool={{ ...authRequiredTool, output }} />);
+    assertStringIncludes(html, "Not connected");
+    assertStringIncludes(html, "Salesforce");
+    assertEquals(html.includes("Injected"), false);
+    assertEquals(accessorCalls, 0);
+  });
+
+  it("lets a caller's variant or children override the Connect card", () => {
+    const asCard = renderToString(<ToolCall tool={authRequiredTool} variant="card" />);
+    assertStringIncludes(asCard, "salesforce__list_cases");
+    assertEquals(asCard.includes("Not connected"), false);
+
+    const composed = renderToString(
+      <ToolCall tool={authRequiredTool}>
+        <span>CUSTOM_AUTH_CARD</span>
+      </ToolCall>,
+    );
+    assertStringIncludes(composed, "CUSTOM_AUTH_CARD");
+    assertEquals(composed.includes("Not connected"), false);
+  });
+
+  it("renders a sub-agent's not-connected tool as a Connect card inside the child-agent card", async () => {
+    const { host, restore } = installDom();
+    const root = createRoot(host);
+    const tool: ChatDynamicToolPart = { ...invokeAgentTool, input: { agent_id: "case-ingest" } };
+    const streamPart = (event: Record<string, unknown>) => ({
+      type: "data-veryfront.invoke_agent.stream" as const,
+      data: { toolCallId: tool.toolCallId, agentId: "case-ingest", event },
+    });
+    try {
+      flushSync(() =>
+        root.render(
+          <Message.Root
+            isStreaming
+            message={{
+              id: "assistant-message",
+              role: "assistant",
+              metadata: {},
+              parts: [
+                tool,
+                streamPart({
+                  type: "tool-input-available",
+                  toolCallId: "child",
+                  toolName: "salesforce__list_cases",
+                  input: { q: "SELECT Id FROM Case" },
+                }),
+                streamPart({
+                  type: "tool-output-available",
+                  toolCallId: "child",
+                  output: authRequiredTool.output,
+                }),
+              ],
+            }}
+          >
+            <ToolCall tool={tool} defaultExpanded />
+          </Message.Root>,
+        )
+      );
+      const text = host.textContent ?? "";
+      assertStringIncludes(text, "Case Ingest");
+      assertStringIncludes(text, "Not connected");
+      assertStringIncludes(
+        text,
+        "npx veryfront integration connect salesforce --project 091d662b-f8b7-47a4-8e8a-ee5a81811bee",
+      );
+    } finally {
+      await unmountReactRoot(root);
+      restore();
+    }
+  });
+
   for (const name of ["load_skill", "load_skill_reference", "execute_skill_script"]) {
     for (const prefix of ["", "veryfront__"]) {
       it(`renders ${prefix}${name} as a compact skill row`, () => {
@@ -232,7 +614,8 @@ describe("ToolCall", () => {
       ]);
       // Work phase: instructions stay collapsed and the child tool renders.
       assertEquals(shows("Fetch the newest cases."), false);
-      assertEquals(shows("salesforce__list_cases"), true);
+      // The child's Salesforce call shows as its plain line ("Listing cases" / "Listed cases").
+      assertEquals(shows("List"), true);
     } finally {
       await unmountReactRoot(root);
       restore();
@@ -283,7 +666,7 @@ describe("ToolCall", () => {
         )
       );
       const childButton = Array.from(host.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes("salesforce__list_cases")
+        button.textContent?.includes("Listed cases")
       );
       assert(childButton, "expected the child tool row to render");
       flushSync(() => (childButton as HTMLButtonElement).click());
@@ -335,6 +718,24 @@ describe("ToolCall", () => {
     assertEquals(stoppedHtml.includes("Running"), false);
     // The frozen child row reads terminal, never a static "Loading".
     assertStringIncludes(stoppedHtml, "Stopped loading skill: case-normalise-redact");
+  });
+
+  it("keeps an explicitly stopped child Stopped after a later turn errors", () => {
+    const tool = {
+      ...invokeAgentTool,
+      state: "output-error" as const,
+      errorText: "Stopped by user",
+    };
+    const html = renderToString(
+      <Message.Root
+        message={{ id: "stopped", role: "assistant", parts: [tool] }}
+        isStreaming={false}
+      >
+        <ToolCall tool={tool} defaultExpanded />
+      </Message.Root>,
+    );
+    assertStringIncludes(html, "Stopped");
+    assertEquals(html.includes("Failed"), false);
   });
 
   it("keeps a running child card Running while the chat is still streaming", () => {
@@ -499,13 +900,14 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Thinking...");
     assertStringIncludes(html, "I should query Salesforce first.");
     assertStringIncludes(html, "Fetching the newest cases now.");
-    assertStringIncludes(html, "salesforce__list_cases");
+    // The child's stopped Salesforce call shows as its plain line.
+    assertStringIncludes(html, "Listing stopped");
     assert(
-      html.indexOf("I will query Salesforce now.") < html.indexOf("salesforce__list_cases"),
+      html.indexOf("I will query Salesforce now.") < html.indexOf("Listing stopped"),
       "expected child text emitted before a tool to render before that tool",
     );
     assert(
-      html.indexOf("salesforce__list_cases") < html.indexOf("Fetching the newest cases now."),
+      html.indexOf("Listing stopped") < html.indexOf("Fetching the newest cases now."),
       "expected child text emitted after a tool to render after that tool",
     );
   });
@@ -577,7 +979,7 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Salesforce credentials expired.");
   });
 
-  it("renders a completed tool with null output as a compact status row", () => {
+  it("renders a completed tool with null output as a line with nothing to show", () => {
     const tool: ChatDynamicToolPart = {
       type: "dynamic-tool",
       toolCallId: "tool-web-search",
@@ -589,10 +991,7 @@ describe("ToolCall", () => {
 
     const html = renderToString(<ToolCall tool={tool} />);
 
-    assertStringIncludes(html, "web_search");
-    assertStringIncludes(html, "Completed");
-    assertStringIncludes(html, "rounded-[var(--radius-md)]");
-    assertStringIncludes(html, "border-[var(--outline-border)]");
+    assertStringIncludes(html, "Ran web search");
     assertEquals(html.includes("Parameters"), false);
     assertEquals(html.includes("Result"), false);
   });
@@ -653,7 +1052,158 @@ describe("ToolCall", () => {
 // The composability contract: a consuming developer must be able to recompose
 // the card, inject a slot, and restyle a part. If these fail, `ToolCall` is not
 // composable — these tests ARE the definition.
+describe("ToolCall on a deployed page", () => {
+  const knowledgeSearch: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "tool-search-knowledge",
+    toolName: "veryfront__search_knowledge",
+    state: "output-available",
+    input: { query: "Bildad lay offer Ishmael" },
+    output: {
+      data: [{ path: "knowledge/source-c2b8937d.md", frontmatter: { title: "Moby-Dick" } }],
+      total_matches: 1,
+    },
+  };
+
+  async function renderInBrowser(
+    element: React.ReactElement,
+    dev: boolean,
+  ): Promise<{ text: string; buttons: number; html: string; opensRegion: boolean }> {
+    const { host, restore } = installDom();
+    const runtime = globalThis as { __VERYFRONT_DEV__?: boolean };
+    const previousDev = runtime.__VERYFRONT_DEV__;
+    runtime.__VERYFRONT_DEV__ = dev;
+    const root = createRoot(host);
+    try {
+      flushSync(() => root.render(element));
+      const controls = host.querySelector("button")?.getAttribute("aria-controls");
+      return {
+        text: host.textContent ?? "",
+        buttons: host.querySelectorAll("button").length,
+        html: host.innerHTML,
+        opensRegion: Boolean(controls) && host.ownerDocument.getElementById(controls!) !== null,
+      };
+    } finally {
+      await unmountReactRoot(root);
+      runtime.__VERYFRONT_DEV__ = previousDev;
+      restore();
+    }
+  }
+
+  it("shows a search as one plain line, with no tool id, JSON or knowledge path", async () => {
+    const { text, buttons } = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, false);
+    assertEquals(text, "Searched knowledge");
+    assertEquals(buttons, 0);
+  });
+
+  it("shows a running search as it runs", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "input-available",
+      output: undefined,
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Searching knowledge");
+  });
+
+  it("names a failed search in words and keeps the error text out", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "output-error",
+      output: undefined,
+      errorText: "upstream 502 from knowledge/source-c2b8937d.md",
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Error searching knowledge");
+  });
+
+  it("says a call waiting for approval needs it, not that it is running", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "approval-requested" as ChatDynamicToolPart["state"],
+      input: { ids: ["r1"] },
+    };
+    const { text, html } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete records needs approval");
+    assert(!html.includes("animate-pulse"), "a paused call must not pulse as if running");
+  });
+
+  it("names a denied call as stopped", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "output-denied" as ChatDynamicToolPart["state"],
+      input: { ids: ["r1"] },
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete stopped");
+  });
+
+  it("tells running from done in words for a tool outside the verb table", async () => {
+    const lookup: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-lookup-order",
+      toolName: "lookup_order",
+      state: "input-available",
+      input: { id: "o1" },
+    };
+    const running = await renderInBrowser(<ToolCall tool={lookup} />, false);
+    assertEquals(running.text, "Running lookup order");
+    const done = await renderInBrowser(
+      <ToolCall tool={{ ...lookup, state: "output-available", output: { ok: true } }} />,
+      false,
+    );
+    assertEquals(done.text, "Ran lookup order");
+  });
+
+  it("keeps the development row's button valid and tied to the region it opens", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assert(!/<button[^>]*>(?:(?!<\/button>).)*<p[\s>]/s.test(closed.html), closed.html);
+    assertEquals(closed.opensRegion, false);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertEquals(open.opensRegion, true);
+  });
+
+  it("shows the same line in development, which opens to the parameters and result", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assertEquals(closed.text, "Searched knowledge");
+    assertEquals(closed.buttons, 1);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertStringIncludes(open.text, "Searched knowledge");
+    assertStringIncludes(open.text, "Parameters");
+    assertStringIncludes(open.text, "Bildad lay offer Ishmael");
+  });
+
+  it("keeps the full card when the app asks for it", async () => {
+    const { text } = await renderInBrowser(
+      <ToolCall tool={knowledgeSearch} variant="card" />,
+      false,
+    );
+    assertStringIncludes(text, "veryfront__search_knowledge");
+  });
+});
+
 describe("ToolCall — composability contract", () => {
+  it("draws every status badge icon in the text colour, as Studio does", () => {
+    for (const state of ["output-available", "output-error", "output-denied", "result", "error"]) {
+      const html = renderToString(<ToolStatusBadge state={state} />);
+      assert(!/text-(red|green|orange)-\d/.test(html), `${state} badge icon should not be tinted`);
+    }
+  });
+  it("draws a failed tool's badge icon in the text colour, not red, as Studio does", () => {
+    const tool: ChatDynamicToolPart = {
+      ...cardTool,
+      state: "output-error",
+      output: undefined,
+      errorText: "Missing deploy token",
+    };
+    const html = renderToString(<ToolCall tool={tool} defaultExpanded />);
+    assertStringIncludes(html, "Error");
+    assertEquals(html.includes("text-red-600"), false);
+  });
   it("replaces invoke_agent anatomy with custom children", () => {
     const html = renderToString(
       <ToolCall tool={invokeAgentTool}>
@@ -746,5 +1296,114 @@ describe("ToolCall — composability contract", () => {
       threw = true;
     }
     assertEquals(threw, true);
+  });
+});
+
+describe("approval lifecycle cards", () => {
+  const tool: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "transfer-1",
+    toolName: "transfer_funds",
+    state: "input-available",
+    input: { amount: 25, currency: "EUR", recipient: "Alex" },
+  };
+  function lifecycle(status = "open", decision?: string) {
+    return {
+      type: "data-veryfront.input_request.lifecycle" as const,
+      data: {
+        action: status === "open" ? "created" : "updated",
+        inputRequest: {
+          id: "approval-1",
+          toolCallId: tool.toolCallId,
+          kind: "form",
+          status,
+          title: "Transfer 25 EUR to Alex",
+          expiresAt: "2026-12-21T12:00:00Z",
+          fields: [{
+            name: "decision",
+            type: "radio",
+            options: [
+              { value: "approve", label: "Approve" },
+              { value: "deny", label: "Deny" },
+            ],
+          }],
+          metadata: decision ? { decision } : null,
+        },
+      },
+    };
+  }
+  for (
+    const [status, decision, label] of [
+      ["open", undefined, "Waiting for approval"],
+      ["submitted", "approved", "Approved"],
+      ["submitted", "denied", "Denied"],
+      ["cancelled", undefined, "Cancelled"],
+      ["expired", undefined, "Expired"],
+    ] as const
+  ) {
+    it(`shows ${label} and the request details in the default message`, () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [tool, lifecycle(), ...(status === "open" ? [] : [lifecycle(status, decision)])],
+          }}
+        />,
+      );
+      assertStringIncludes(html, label);
+      assertStringIncludes(html, "Transfer 25 EUR to Alex");
+      assertStringIncludes(html, "2026-12-21T12:00:00Z");
+      assertStringIncludes(html, "recipient");
+      assertEquals(html.includes("animate-pulse"), false);
+    });
+  }
+
+  it("shows no decision buttons for an approval decided elsewhere", () => {
+    const html = renderToString(
+      <Message message={{ id: "a", role: "assistant", parts: [tool, lifecycle()] }} />,
+    );
+    assertEquals(html.includes("you approve your own calls"), false);
+  });
+
+  // These tests run in the reader view (NODE_ENV=production), where a tool call
+  // is one plain line and its result never reaches the page. The approval card
+  // names what is being decided, so it keeps the summary and the arguments; the
+  // result and error stay behind the same guard the plain line applies.
+  const decided: ChatDynamicToolPart = {
+    ...tool,
+    state: "output-available",
+    output: { balance: "iban-secret" },
+  };
+  it("withholds the tool result from a reader even after the call is approved", () => {
+    const html = renderToString(
+      <Message
+        message={{
+          id: "a",
+          role: "assistant",
+          parts: [decided, lifecycle("submitted", "approved")],
+        }}
+      />,
+    );
+    assertStringIncludes(html, "Approved");
+    assertStringIncludes(html, "recipient");
+    assertEquals(html.includes("iban-secret"), false);
+  });
+
+  describe("in the builder's view", () => {
+    useBuilderView();
+    it("shows the tool result next to the decision", () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [decided, lifecycle("submitted", "approved")],
+          }}
+        />,
+      );
+      assertStringIncludes(html, "Approved");
+      assertStringIncludes(html, "iban-secret");
+    });
   });
 });

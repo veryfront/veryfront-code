@@ -3,13 +3,14 @@ import type * as React from "react";
 import { createError, toError } from "#veryfront/errors";
 import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import type { ElementValidator } from "../element-validator/index.ts";
 import type { SSRRenderer } from "../ssr-renderer.ts";
 import { computeHash } from "../utils/index.ts";
 import type { HTMLGenerationContext, HTMLGenerator } from "./html.ts";
 import type { LayoutOrchestrator } from "./layout.ts";
 import type { RenderOptions } from "./types.ts";
-import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
+import { type CollectedHead, runWithHeadCollector } from "#veryfront/react/head-collector.ts";
 import {
   endRenderSession,
   hasRenderSession,
@@ -65,6 +66,7 @@ export class SSROrchestrator {
     const resolved = await this.config.htmlGenerator.resolveErrorComponentPath(
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
     );
+    throwIfAborted(generationContext.options?.abortSignal);
     return resolved?.path ?? null;
   }
 
@@ -87,6 +89,8 @@ export class SSROrchestrator {
       validatedType: getElementTypeName(validatedElement),
     });
 
+    const abortSignal = options?.abortSignal ?? generationContext.options?.abortSignal;
+    throwIfAborted(abortSignal);
     const wantsStream = options?.delivery === "stream";
 
     // Use AsyncLocalStorage-based head collection for multi-tenant safety
@@ -105,9 +109,12 @@ export class SSROrchestrator {
                 wantsStream,
                 nonce: options?.nonce,
                 renderContext,
+                reactPeers: options?.reactPeers,
                 debugMode: this.config.debugMode,
+                signal: abortSignal,
                 dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
                 dependencyPinningDependencies: options?.dependencyPinningDependencies,
+                dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
               }),
             {
               "ssr.wants_stream": wantsStream,
@@ -122,11 +129,17 @@ export class SSROrchestrator {
       // A thrown notFound()/redirect() control result is NOT a render error —
       // let it propagate to the SSR error handler (→ 404 / redirect).
       if (isSSRControlOutcome(renderError)) throw renderError;
+      // A cancelled or timed-out render must stop, not render the error page.
+      throwIfAborted(abortSignal);
 
       // The page threw during SSR (React error boundaries don't catch SSR render
       // throws). Render the segment's app-router error.tsx instead, if present;
       // otherwise re-throw for the normal 500 / dev-overlay path.
-      const fallback = await this.renderErrorBoundaryFallback(generationContext, renderError);
+      const fallback = await this.renderErrorBoundaryFallback(
+        { ...generationContext, options: { ...generationContext.options, abortSignal } },
+        renderError,
+      );
+      throwIfAborted(abortSignal);
       if (!fallback) throw renderError;
       renderResult = fallback.result;
       collectedHead = fallback.head;
@@ -184,6 +197,7 @@ export class SSROrchestrator {
         }),
       { "ssr.hash": ssrHash },
     );
+    throwIfAborted(abortSignal);
 
     if (errorBoundaryPath) {
       // The page threw and its app-router error.tsx rendered as the response
@@ -201,6 +215,45 @@ export class SSROrchestrator {
     return {
       fullHtml,
       finalStream: wantsStream ? this.createStream(fullHtml) : null,
+      ssrHash,
+    };
+  }
+
+  /**
+   * Assemble the document around a body rendered in the project worker.
+   *
+   * The same HTML generation as a host render that produced a string body:
+   * the head is the worker's registrations, committed only where their tokens
+   * appear in `html`. No project code runs here.
+   */
+  async assembleIsolatedDocument(
+    html: string,
+    collectedHead: CollectedHead,
+    generationContext: Omit<HTMLGenerationContext, "html" | "ssrHash">,
+    options: RenderOptions,
+  ): Promise<SSRRenderingResult> {
+    throwIfAborted(options.abortSignal);
+    const ssrHash = await computeHash(html);
+    const fullHtml = await withSpan(
+      SpanNames.SSR_HTML_GENERATE,
+      () =>
+        this.config.htmlGenerator.generateFullHTML({
+          ...generationContext,
+          html,
+          ssrHash,
+          options: {
+            ...generationContext.options,
+            ...options,
+            props: { ...generationContext.options?.props, ...options.props },
+          },
+          collectedHead,
+        }),
+      { "ssr.hash": ssrHash, "ssr.isolated": true },
+    );
+    throwIfAborted(options.abortSignal);
+    return {
+      fullHtml,
+      finalStream: options.delivery === "stream" ? this.createStream(fullHtml) : null,
       ssrHash,
     };
   }
@@ -225,6 +278,7 @@ export class SSROrchestrator {
       { ...generationContext, html: "", ssrHash: "" } as HTMLGenerationContext,
       err,
     );
+    throwIfAborted(generationContext.options?.abortSignal);
     if (!errorInfo) return null;
 
     const renderOptions = generationContext.options;
@@ -251,6 +305,8 @@ export class SSROrchestrator {
         renderOptions?.dependencyPinningSource,
         renderOptions?.abortSignal,
         renderOptions?.environment,
+        renderOptions?.dependencyPinningConfiguredVersions,
+        renderOptions?.reactPeers,
       )
       : errorInfo.element;
 
@@ -259,11 +315,14 @@ export class SSROrchestrator {
         this.config.ssrRenderer.renderToHTML(fallbackElement as React.ReactElement, {
           mode: this.config.mode,
           wantsStream: false,
+          reactPeers: renderOptions?.reactPeers,
           nonce: renderOptions?.nonce,
           renderContext,
           debugMode: this.config.debugMode,
+          signal: renderOptions?.abortSignal,
           dependencyPinningCacheKey: renderOptions?.dependencyPinningCacheKey,
           dependencyPinningDependencies: renderOptions?.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: renderOptions?.dependencyPinningConfiguredVersions,
         }),
       { nonce: renderOptions?.nonce },
     );

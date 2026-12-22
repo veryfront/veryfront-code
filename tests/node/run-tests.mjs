@@ -3,10 +3,11 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import process from "node:process";
-import { splitIntoShards } from "../test-file-utils.mjs";
+import { splitIntoShardsByDuration } from "../test-file-utils.mjs";
 import { ensureNpmNodeModulesLinks } from "../ensure-npm-links.mjs";
 import { loadSuitePlan } from "../load-suite-plan.mjs";
 import { buildRuntimeTestProcessEnv } from "../../scripts/test/runtime-env.mjs";
+import nodeDurations from "../../scripts/test/node-durations.json" with { type: "json" };
 
 function resolveConcurrency(envKeys) {
   for (const key of envKeys) {
@@ -77,6 +78,11 @@ function selectedTestFiles() {
   return files;
 }
 
+// CI logs carry one timing line per file so `scripts/test/node-durations.ts`
+// can refresh the durations the shard planner balances.
+const recordTimings = process.env.GITHUB_ACTIONS === "true" ||
+  process.env.VF_NODE_TEST_TIMINGS === "1";
+
 function buildNodeArgs(files, perShardConcurrency) {
   return [
     "--import",
@@ -84,8 +90,23 @@ function buildNodeArgs(files, perShardConcurrency) {
     "--test",
     "--test-concurrency",
     String(perShardConcurrency),
+    ...(recordTimings
+      ? [
+        "--test-reporter=spec",
+        "--test-reporter-destination=stdout",
+        "--test-reporter=./tests/node/timing-reporter.mjs",
+        "--test-reporter-destination=stdout",
+      ]
+      : []),
     ...files,
   ];
+}
+
+function medianDuration(durations) {
+  const values = Object.values(durations).sort((a, b) => a - b);
+  if (values.length === 0) return 1;
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 === 1 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
 const env = buildRuntimeTestProcessEnv(process.env);
@@ -94,7 +115,12 @@ async function runShardedTests() {
   const files = selectedTestFiles();
   ensureNpmNodeModulesLinks();
 
-  const shards = splitIntoShards(files, shardCount);
+  const shards = splitIntoShardsByDuration(
+    files,
+    shardCount,
+    nodeDurations,
+    medianDuration(nodeDurations),
+  );
   const perShardConcurrency = Math.max(
     1,
     Math.floor(concurrency / shards.length),

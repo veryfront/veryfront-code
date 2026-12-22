@@ -56,16 +56,33 @@ export type HistoricalToolInputCompactionDiagnostic = {
   reason: "completed_historical_tool_input";
 };
 
+/** Diagnostic emitted when a historical tool output is compacted or dropped. */
+export type HistoricalToolOutputCompactionDiagnostic = {
+  source: "provider";
+  toolName: string;
+  toolCallId: string;
+  originalOutputChars: number;
+  retainedOutputChars: number;
+  reason:
+    | "historical_tool_output"
+    | "active_skill_over_token_budget"
+    | "active_skill_tool_call_conflict";
+};
+
 /** Options for historical tool-input compaction. */
 export type HistoricalToolInputRetentionOptions = {
   resolvePolicy?: HistoricalToolInputRetentionPolicyResolver;
   diagnostics?: HistoricalToolInputCompactionDiagnostic[];
+  /** Receives one entry for each historical tool output that is compacted or dropped. */
+  outputDiagnostics?: HistoricalToolOutputCompactionDiagnostic[];
   limits?: Partial<MessagePrepLimits>;
   preserveSourceMessageIds?: readonly string[];
 };
 
 /** Options accepted by prepare provider model messages from UI messages. */
 export interface PrepareProviderModelMessagesFromUiMessagesOptions {
+  /** Source identities supplied by a verified control-plane runtime envelope. */
+  trustedToolReplayMessageIds?: readonly string[];
   providerOwnedToolNames?: readonly string[];
   preserveProviderOwnedToolSourceMessageIds?: readonly string[];
   historicalToolInputRetention?: HistoricalToolInputRetentionOptions;

@@ -17,10 +17,10 @@
  * tests and stories.
  *
  * Where the rules come from: these are RFC 29's hard rules, mechanised.
- * See veryfront/veryfront-issue-inbox#739 — rule 1 ("No `xxxClassName` /
- * `xxxProps` bags. Ever."), rule 7 ("Style state via `data-*`, not props"),
- * the resolved decision banning `icon` slot props, and "React 19: ref as a
- * prop". Change a baseline here only alongside the tracked design decision.
+ * Rule 1 ("No `xxxClassName` / `xxxProps` bags. Ever."), rule 7 ("Style state
+ * via `data-*`, not props"), the resolved decision banning `icon` slot props,
+ * and "React 19: ref as a prop". Change a baseline here only alongside the
+ * tracked design decision.
  */
 
 import { stripCommentsAndStrings } from "./ratchet.ts";
@@ -96,7 +96,7 @@ const FILE_SIZE_CEILINGS: Record<string, number> = {
   // only for the explicit conversation-persistence contracts exported here.
   "src/react/components/chat/chat/index.tsx": 279,
   // Message.Sources extracted to composition/message-sources.tsx.
-  "src/react/components/chat/chat/composition/message.tsx": 793,
+  "src/react/components/chat/chat/composition/message.tsx": 783,
   // Includes the ChatSidebar.Item compound (Item.Title/.Menu/.Rename/.Delete).
   // Split responsibilities before adding more behavior to this file.
   "src/react/components/chat/chat/components/sidebar.tsx": 685,
@@ -106,14 +106,16 @@ const FILE_SIZE_CEILINGS: Record<string, number> = {
   "src/react/components/chat/agent-picker.tsx": 429,
   "src/react/components/chat/chat-actions.tsx": 203,
   "src/react/components/chat/chat/controlled-chat.tsx": 242,
-  "src/react/components/chat/chat/app-mode-chat.tsx": 177,
+  // Agent resolution and agent-driven presentation live in focused hooks
+  // (hooks/use-app-mode-agent.ts, hooks/use-chat-presentation.tsx).
+  "src/react/components/chat/chat/app-mode-chat.tsx": 147,
   // Chat core: message construction and provider-conversion, split along its
   // real seams (part-field-access, message-part-parsing, tool-replay
   // reconciliation). Not React components, so this map does not subject them
   // to the antipattern ratchets above — it only pins their size.
   "src/chat/conversation.ts": 557,
-  "src/chat/message-prep.ts": 1823,
-  "src/chat/tool-replay-reconciliation.ts": 291,
+  "src/chat/message-prep.ts": 1774,
+  "src/chat/tool-replay-reconciliation.ts": 231,
   "src/chat/message-part-parsing.ts": 264,
   "src/chat/part-field-access.ts": 65,
   "src/chat/provider-input-types.ts": 34,

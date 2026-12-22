@@ -174,8 +174,8 @@ async function publishHttpBundleGeneration<T>(
           throw abandonedHttpFetchError(abortSignal);
         }
         // The committed publication stays authoritative even if its caller-facing
-        // deadline expires. Storage writes already in progress must finish before
-        // another generation can safely publish this cache key.
+        // deadline expires. Distributed-cache writes are queued here, not awaited:
+        // the write-behind queue keeps them in publication order per key.
         await prepare();
         if (!fs.rename) {
           throw new Error("The active filesystem does not support atomic bundle publication");
@@ -778,7 +778,9 @@ export function cacheHttpImportsToLocal(
   let requestOptions: CacheOptions;
   try {
     options.abortSignal?.throwIfAborted();
-    requestOptions = prepareHttpCacheRequestOptions(options);
+    requestOptions = prepareHttpCacheRequestOptions(
+      sourceCapture ? { ...options, localReact: false } : options,
+    );
   } catch (error) {
     sourceCapture?.invalidate();
     throw error;

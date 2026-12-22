@@ -64,6 +64,8 @@ describe("registry watchdog workflow contract", () => {
     assertEquals(watchdog.permissions, {
       contents: "read",
       actions: "write",
+      // The fail-closed production deployment check lists deployments and their statuses.
+      deployments: "read",
       "pull-requests": "write",
     });
     const steps = (watchdog.steps as unknown[]).map(record);

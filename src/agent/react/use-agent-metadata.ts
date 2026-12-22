@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react";
+import { isAgentNotFoundResponse } from "#veryfront/agent/ag-ui/agent-check.ts";
+import { AGENT_NOT_FOUND } from "#veryfront/errors/error-registry/agent.ts";
 import { INPUT_VALIDATION_FAILED } from "#veryfront/errors/error-registry/general.ts";
 import { NETWORK_ERROR } from "#veryfront/errors/error-registry/server.ts";
 import { ensureError } from "#veryfront/errors/veryfront-error.ts";
 
-/** Source-defined prompt suggestion shown by chat surfaces. */
+/**
+ * Source-defined prompt suggestion shown by chat surfaces. A prompt reference
+ * (`{ type: "prompt", id }`) arrives resolved with the prompt's `title` and
+ * `prompt` text; a bare reference from an older runtime carries neither and is
+ * not rendered.
+ */
 export type AgentMetadataPromptSuggestion =
   | {
+    type: "prompt";
+    title?: string;
+    prompt: string;
+  }
+  | {
+    id: string;
     type: "prompt";
     title?: string;
     prompt: string;
@@ -92,9 +105,17 @@ function normalizeSuggestion(value: unknown): AgentMetadataSuggestion {
   }
 
   if (typeof value.id === "string") {
+    const id = getRequiredString(value, "id");
+    // An older runtime serves the reference unresolved: keep it, without text.
+    if (typeof value.prompt !== "string" || value.prompt.trim().length === 0) {
+      return { id, type: "prompt" };
+    }
+    const title = value.title;
     return {
-      id: getRequiredString(value, "id"),
+      id,
       type: "prompt",
+      ...(typeof title === "string" && title.trim().length > 0 ? { title } : {}),
+      prompt: value.prompt,
     };
   }
 
@@ -224,6 +245,11 @@ export function useAgentMetadata(agentId: string | null | undefined): UseAgentMe
         });
 
         if (!response.ok) {
+          // The runtime's own answer that the project has no such agent. A 404 from a
+          // host that does not serve this route at all (a static export) is not that.
+          if (await isAgentNotFoundResponse(response)) {
+            throw AGENT_NOT_FOUND.create({ detail: `Agent not found: ${resolvedAgentId}` });
+          }
           throw NETWORK_ERROR.create({
             detail: `Agent metadata request failed: ${response.status}`,
           });

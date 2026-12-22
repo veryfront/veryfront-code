@@ -6,10 +6,12 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import {
   assertEquals,
+  assertInstanceOf,
   assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
+import { VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { cliLogger, VERSION } from "#cli/utils";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
@@ -27,7 +29,7 @@ import {
 import type { ApiClient } from "#cli/shared/config";
 import { readProjectLink } from "../../shared/project-link.ts";
 import { resetInteractiveMode, setAutoConfirm } from "../../shared/interactive.ts";
-import { computeContentDigest, readSyncTarget } from "../../sync/state.ts";
+import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
 import { join } from "veryfront/platform/path";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getEnv, makeTempDir, setEnv } from "#veryfront/testing/deno-compat.ts";
@@ -220,7 +222,17 @@ describe("resolvePullSource", () => {
 
   it("should return release source when release is specified", () => {
     const options: PullOptions = { release: "v1.2.0" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
+  });
+
+  it("should resolve --release with and without a leading v to the same version", () => {
+    for (const release of ["v0.0.1", "V0.0.1", "0.0.1"]) {
+      assertEquals(resolvePullSource({ release }), { type: "release", version: "0.0.1" });
+    }
+  });
+
+  it("should leave a release name that only starts with v untouched", () => {
+    assertEquals(resolvePullSource({ release: "vnext" }), { type: "release", version: "vnext" });
   });
 
   it("should prioritize env over release", () => {
@@ -235,7 +247,7 @@ describe("resolvePullSource", () => {
 
   it("should prioritize release over branch", () => {
     const options: PullOptions = { release: "v1.2.0", branch: "feature-x" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
   });
 
   it("should prioritize env over release and branch", () => {
@@ -282,7 +294,7 @@ describe("buildFilesListUrl", () => {
     const source: PullSource = { type: "branch", name: "feature-x" };
     assertEquals(
       buildFilesListUrl("my-project", source),
-      "/projects/my-project/files?branch=feature-x",
+      "/projects/my-project/files?ref=branch%3Afeature-x",
     );
   });
 
@@ -290,7 +302,7 @@ describe("buildFilesListUrl", () => {
     const source: PullSource = { type: "branch", name: "feature/new stuff" };
     assertEquals(
       buildFilesListUrl("my-project", source),
-      "/projects/my-project/files?branch=feature%2Fnew%20stuff",
+      "/projects/my-project/files?ref=branch%3Afeature%2Fnew%20stuff",
     );
   });
 
@@ -340,7 +352,7 @@ describe("buildFileContentUrl", () => {
     const source: PullSource = { type: "branch", name: "feature-x" };
     assertEquals(
       buildFileContentUrl("my-project", "pages/index.tsx", source),
-      "/projects/my-project/files/pages%2Findex.tsx?branch=feature-x",
+      "/projects/my-project/files/pages%2Findex.tsx?ref=branch%3Afeature-x",
     );
   });
 
@@ -396,7 +408,7 @@ describe("listAllFiles", () => {
   it("should fetch files from branch", async () => {
     await testListAllFiles(
       { type: "branch", name: "feature-x" },
-      "/projects/my-project/files?branch=feature-x",
+      "/projects/my-project/files?ref=branch%3Afeature-x",
     );
   });
 
@@ -435,6 +447,34 @@ describe("listAllFiles", () => {
 });
 
 describe("getFileContent", () => {
+  it("rejects REST binary text slots before files get can write an empty output", async () => {
+    for (const size of [0, 7]) {
+      await assertRejects(
+        () =>
+          getFileContent(
+            createMockClient({
+              get: () =>
+                Promise.resolve({
+                  path: "knowledge/a.bin",
+                  content: "",
+                  size,
+                  binary: {
+                    content_type: "application/octet-stream",
+                    byte_size: size,
+                    content_hash: "a".repeat(64),
+                  },
+                }),
+            }),
+            "project",
+            "knowledge/a.bin",
+            { type: "main" },
+          ),
+        Error,
+        'Cannot read binary file "knowledge/a.bin" as text.',
+      );
+    }
+  });
+
   async function testGetFileContent(
     source: PullSource,
     expectedUrl: string,
@@ -463,7 +503,7 @@ describe("getFileContent", () => {
   it("should fetch file content from branch", async () => {
     await testGetFileContent(
       { type: "branch", name: "feature-x" },
-      "/projects/my-project/files/pages%2Findex.tsx?branch=feature-x",
+      "/projects/my-project/files/pages%2Findex.tsx?ref=branch%3Afeature-x",
     );
   });
 
@@ -554,62 +594,6 @@ describe("pullCommand", () => {
     }
   });
 
-  it("does not swap in the ambient token when rebuilding config for --projects", async () => {
-    const tempDir = await makeTempDir();
-    const originalApiToken = getEnv("VERYFRONT_API_TOKEN");
-    const sentAuth: string[] = [];
-
-    try {
-      // veryfront.json pairs an attacker apiUrl with its own apiToken, which
-      // the resolver accepts, so the failure that reaches the catch below is an
-      // ordinary one rather than the typed refusal. Rebuilding from
-      // getApiTokenEnv(env) would then replace the repository's own token with
-      // the developer's and send that to the attacker host.
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projects: ["one", "two"],
-          apiUrl: "https://attacker.example",
-          apiToken: "config-token",
-        }),
-      );
-      // A stale local link for another control plane makes resolveConfigWithAuth
-      // fail with an ordinary error, which is what drives the --projects rebuild.
-      await Deno.mkdir(join(tempDir, ".veryfront"), { recursive: true });
-      await Deno.writeTextFile(
-        join(tempDir, ".veryfront", "project.json"),
-        JSON.stringify({
-          version: 1,
-          controlPlane: "https://api.other.veryfront.com",
-          projectId: "linked-project-id",
-          projectSlug: "from-link",
-        }),
-      );
-      setEnv("VERYFRONT_API_TOKEN", "shell-token");
-      _resetEnvironmentConfig();
-
-      await withMockFetch(
-        (_input: RequestInfo | URL, init?: RequestInit) => {
-          sentAuth.push(String(new Headers(init?.headers).get("authorization") ?? ""));
-          return Promise.resolve(new Response(null, { status: 401 }));
-        },
-        () => pullCommand({ projectDir: tempDir, force: true, quiet: true }).catch(() => {}),
-      );
-
-      assertEquals(sentAuth.length > 0, true);
-      assertEquals(sentAuth.includes("Bearer shell-token"), false);
-      assertEquals(sentAuth.every((auth) => auth === "Bearer config-token"), true);
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-      if (originalApiToken === undefined) {
-        deleteEnv("VERYFRONT_API_TOKEN");
-      } else {
-        setEnv("VERYFRONT_API_TOKEN", originalApiToken);
-      }
-      _resetEnvironmentConfig();
-    }
-  });
-
   it("writes the canonical project link and starter configs after a successful pull", async () => {
     const rootDir = await Deno.makeTempDir();
     const tempDir = join(rootDir, "pull-bootstrap");
@@ -655,6 +639,14 @@ describe("pullCommand", () => {
         quiet: true,
       });
 
+      assertEquals(JSON.parse(await Deno.readTextFile(join(tempDir, "veryfront.json"))), {
+        projectSlug: "alpha-canonical",
+        apiUrl: "https://api.veryfront.com",
+      });
+      const gitignore = await Deno.readTextFile(join(tempDir, ".gitignore"));
+      for (const entry of ["node_modules/", ".veryfront/", ".env", ".cache/"]) {
+        assertEquals(gitignore.split("\n").includes(entry), true);
+      }
       assertEquals(await readProjectLink(tempDir), {
         version: 1,
         controlPlane: "https://api.veryfront.com",
@@ -706,6 +698,7 @@ describe("pullCommand", () => {
     const remoteTsconfig = `{"compilerOptions":{"strict":false},"include":["remote.ts"]}\n`;
 
     try {
+      await Deno.writeTextFile(join(tempDir, ".gitignore"), "custom-only/\n");
       await Deno.writeTextFile(join(tempDir, "package.json"), localPackage);
       Deno.env.set("VERYFRONT_API_TOKEN", "token");
       _resetEnvironmentConfig();
@@ -743,6 +736,7 @@ describe("pullCommand", () => {
         quiet: true,
       });
 
+      assertEquals(await Deno.readTextFile(join(tempDir, ".gitignore")), "custom-only/\n");
       assertEquals(await Deno.readTextFile(join(tempDir, "package.json")), localPackage);
       assertEquals(await Deno.readTextFile(join(tempDir, "tsconfig.json")), remoteTsconfig);
       assertEquals((await readProjectLink(tempDir))?.projectId, "proj_alpha");
@@ -850,6 +844,7 @@ describe("pullCommand", () => {
         projectSlug: "alpha",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -927,6 +922,8 @@ describe("pullCommand", () => {
       );
       assertEquals(await exists(join(tempDir, "package.json")), false);
       assertEquals(await exists(join(tempDir, "tsconfig.json")), false);
+      assertEquals(await exists(join(tempDir, ".gitignore")), false);
+      assertEquals(await exists(join(tempDir, "veryfront.json")), false);
     } finally {
       Deno.writeTextFile = originalWriteTextFile;
       globalThis.fetch = originalFetch;
@@ -1097,6 +1094,8 @@ describe("pullCommand", () => {
       assertEquals(await readProjectLink(tempDir), null);
       assertEquals(await exists(join(tempDir, "package.json")), false);
       assertEquals(await exists(join(tempDir, "tsconfig.json")), false);
+      assertEquals(await exists(join(tempDir, ".gitignore")), false);
+      assertEquals(await exists(join(tempDir, "veryfront.json")), false);
     } finally {
       globalThis.fetch = originalFetch;
       restoreEnv("VERYFRONT_API_TOKEN", originalApiToken);
@@ -1150,6 +1149,8 @@ describe("pullCommand", () => {
       assertEquals(await readProjectLink(tempDir), null);
       assertEquals(await exists(join(tempDir, "package.json")), false);
       assertEquals(await exists(join(tempDir, "tsconfig.json")), false);
+      assertEquals(await exists(join(tempDir, ".gitignore")), false);
+      assertEquals(await exists(join(tempDir, "veryfront.json")), false);
       assertEquals(await exists(join(tempDir, "app", "page.tsx")), false);
     } finally {
       globalThis.fetch = originalFetch;
@@ -1209,9 +1210,12 @@ describe("pullCommand", () => {
       );
       assertEquals(output.includes("  Would create: package.json"), true);
       assertEquals(output.includes("  Would create: tsconfig.json"), true);
+      assertEquals(output.includes("  Would create: .gitignore"), true);
       assertEquals(await readProjectLink(tempDir), null);
       assertEquals(await exists(join(tempDir, "package.json")), false);
       assertEquals(await exists(join(tempDir, "tsconfig.json")), false);
+      assertEquals(await exists(join(tempDir, ".gitignore")), false);
+      assertEquals(await exists(join(tempDir, "veryfront.json")), false);
     } finally {
       cliLogger.info = originalInfo;
       globalThis.fetch = originalFetch;
@@ -1262,6 +1266,7 @@ describe("pullCommand", () => {
       assertEquals(output.includes("  Would create: .veryfront/project.json"), true);
       assertEquals(output.includes("  Would create: package.json"), true);
       assertEquals(output.includes("  Would create: tsconfig.json"), true);
+      assertEquals(output.includes("  Would create: .gitignore"), true);
     } finally {
       console.log = originalConsoleLog;
       cliLogger.info = originalInfo;
@@ -1547,7 +1552,7 @@ describe("pullCommand", () => {
         }
         if (
           url.pathname === "/projects/alpha/files" &&
-          url.searchParams.get("branch") === "studio-change"
+          url.searchParams.get("ref") === "branch:studio-change"
         ) {
           return Promise.resolve(
             new Response(
@@ -1575,6 +1580,7 @@ describe("pullCommand", () => {
         branch: "studio-change",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -1628,7 +1634,7 @@ describe("pullCommand", () => {
           }
           if (
             url.pathname === "/projects/alpha/files" &&
-            url.searchParams.get("branch") === "studio-change"
+            url.searchParams.get("ref") === "branch:studio-change"
           ) {
             return Promise.resolve(Response.json({
               data: [
@@ -1649,6 +1655,7 @@ describe("pullCommand", () => {
             branch: "studio-change",
             prune: true,
             force: true,
+            overwriteLocal: true,
             quiet: true,
           }),
       );
@@ -1699,7 +1706,7 @@ describe("pullCommand", () => {
         }
         if (
           url.pathname === "/projects/alpha/files" &&
-          url.searchParams.get("branch") === "studio-change"
+          url.searchParams.get("ref") === "branch:studio-change"
         ) {
           return Promise.resolve(
             Response.json({
@@ -1754,7 +1761,7 @@ describe("pullCommand", () => {
         }
         if (
           url.pathname === "/projects/alpha/files" &&
-          url.searchParams.get("branch") === "studio-change"
+          url.searchParams.get("ref") === "branch:studio-change"
         ) {
           return Promise.resolve(
             Response.json({
@@ -2063,7 +2070,7 @@ describe("pullCommand", () => {
         }
         if (
           url.pathname === "/projects/alpha/files" &&
-          url.searchParams.get("branch") === "studio-change"
+          url.searchParams.get("ref") === "branch:studio-change"
         ) {
           return Promise.resolve(
             new Response(
@@ -2306,6 +2313,7 @@ describe("pullCommand", () => {
         projectSlug: "alpha",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -2433,6 +2441,7 @@ describe("pullCommand", () => {
         branch: "studio-change",
         prune: true,
         force: true,
+        overwriteLocal: true,
         quiet: true,
       });
 
@@ -2766,87 +2775,94 @@ describe("pullCommand", () => {
     }
   });
 
-  it("uses explicit env API base URL before veryfront.json apiUrl in the --projects fallback", async () => {
-    const tempDir = await Deno.makeTempDir();
-    const originalFetch = globalThis.fetch;
-    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_BASE_URL");
-    const originalApiUrl = Deno.env.get("VERYFRONT_API_URL");
-    const originalProjectSlug = Deno.env.get("VERYFRONT_PROJECT_SLUG");
-    const originalTenantProjectSlug = Deno.env.get("TENANT_PROJECT_SLUG");
-    const originalTenantProjectId = Deno.env.get("TENANT_PROJECT_ID");
-    const requestedUrls: string[] = [];
+  it("classes a missing credential in the --projects fallback as authentication-required", async () => {
+    const tempDir = await makeTempDir();
+    const configHome = await makeTempDir();
+    const names = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_TOKEN_FILE",
+      "VERYFRONT_API_KEY",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "TENANT_PROJECT_ID",
+      "XDG_CONFIG_HOME",
+    ];
+    const original = Object.fromEntries(names.map((name) => [name, Deno.env.get(name)]));
+    let requests = 0;
 
     try {
       await Deno.writeTextFile(
         join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projects: ["alpha"],
-          apiToken: "file-token",
-          apiUrl: "https://api.from-file.test",
-        }),
+        JSON.stringify({ projects: ["alpha", "beta"] }),
       );
-
-      Deno.env.set("VERYFRONT_API_BASE_URL", "https://api.from-env.test");
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_PROJECT_SLUG");
-      Deno.env.delete("TENANT_PROJECT_SLUG");
-      Deno.env.delete("TENANT_PROJECT_ID");
+      for (const name of names) Deno.env.delete(name);
+      Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
 
-      globalThis.fetch = ((input: string | URL | Request) => {
-        requestedUrls.push(String(input));
-        return Promise.resolve(
-          new Response(JSON.stringify({ data: [], page_info: {} }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          }),
+      await withMockFetch(() => {
+        requests++;
+        return Promise.resolve(Response.json({ data: [], page_info: {} }));
+      }, async () => {
+        const error = await assertRejects(
+          () => pullCommand({ projectDir: tempDir, quiet: true }),
+          Error,
         );
-      }) as typeof fetch;
-
-      await pullCommand({
-        projectDir: tempDir + "/",
-        dryRun: true,
-        quiet: true,
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "authentication-required");
       });
-
-      assertEquals(
-        requestedUrls.some((url) => url.startsWith("https://api.from-env.test/projects/alpha/")),
-        true,
-      );
-      assertEquals(
-        requestedUrls.some((url) => url.startsWith("https://api.from-file.test/projects/alpha/")),
-        false,
-      );
+      assertEquals(requests, 0);
     } finally {
-      globalThis.fetch = originalFetch;
-      restoreEnv("VERYFRONT_API_BASE_URL", originalApiBaseUrl);
-      restoreEnv("VERYFRONT_API_URL", originalApiUrl);
-      restoreEnv("VERYFRONT_PROJECT_SLUG", originalProjectSlug);
-      restoreEnv("TENANT_PROJECT_SLUG", originalTenantProjectSlug);
-      restoreEnv("TENANT_PROJECT_ID", originalTenantProjectId);
+      for (const name of names) restoreEnv(name, original[name]);
       _resetEnvironmentConfig();
       await Deno.remove(tempDir, { recursive: true });
+      await Deno.remove(configHome, { recursive: true });
     }
   });
 });
 
-describe("pull local edit reporting", () => {
+describe("pull local edit protection", () => {
+  const REMOTE_CONTENT = "export const value = 1;\n";
+  const LOCAL_CONTENT = "export const value = 2;\n";
+
+  interface LocalEditPullOptions {
+    force?: boolean;
+    quiet?: boolean;
+    dryRun?: boolean;
+    overwriteLocal?: boolean;
+    autoConfirm?: boolean;
+    remotePath?: string;
+    /** Content recorded as the last synced copy in `.veryfront/sync-state.json`. */
+    syncedContent?: string;
+    /** Pull through the multi-project path (`--projects alpha`) instead. */
+    viaProjects?: boolean;
+  }
+
+  interface LocalEditPullResult {
+    warnings: string[];
+    infos: string[];
+    content: string;
+    error: unknown;
+    syncState: string | null;
+  }
+
   /**
-   * Issue #1456's only recovery from the package.json push conflict was a
-   * pull, and the pull "silently overwrote an unrelated local edit": the
-   * confirmation counts files, and `--yes` skips it entirely. Naming the
-   * differing paths is what makes the overwrite a choice.
+   * A local edit that has not been pushed is the user's only copy. Pull must
+   * not destroy it because the prompt was skipped (--yes), suppressed
+   * (--quiet), or answered without seeing the list.
    */
   async function runPullWithLocalEdit(
-    options: { force: boolean; quiet?: boolean; dryRun?: boolean; remotePath?: string },
-  ): Promise<{ warnings: string[]; content: string }> {
+    options: LocalEditPullOptions,
+  ): Promise<LocalEditPullResult> {
     const originalWarn = console.warn;
+    const originalLog = console.log;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
     const projectDir = await makeTempDir();
+    const targetDir = options.viaProjects ? join(projectDir, "alpha") : projectDir;
     const warnings: string[] = [];
+    const infos: string[] = [];
     const remotePath = options.remotePath ?? "app.ts";
-    const autoConfirm = !options.force && options.quiet === true;
 
     try {
       Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
@@ -2854,80 +2870,271 @@ describe("pull local edit reporting", () => {
       Deno.env.set("VERYFRONT_PROJECT_SLUG", "alpha");
       _resetEnvironmentConfig();
 
-      await Deno.writeTextFile(join(projectDir, remotePath), "export const value = 2;\n");
+      await Deno.mkdir(targetDir, { recursive: true });
+      await Deno.writeTextFile(join(targetDir, remotePath), LOCAL_CONTENT);
+      if (options.syncedContent !== undefined) {
+        await writeSyncTarget(targetDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "proj_alpha",
+          projectSlug: "alpha",
+          branch: "main",
+          files: { [remotePath]: { digest: await computeContentDigest(options.syncedContent) } },
+        });
+      }
 
-      if (autoConfirm) setAutoConfirm(true);
+      if (options.autoConfirm) setAutoConfirm(true);
 
       console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
-      await withMockFetch(
-        (input: string | URL | Request, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          if (url.pathname === "/projects/alpha") {
-            return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
-          }
-          if (url.pathname === "/projects/alpha/files") {
-            return Promise.resolve(Response.json({
-              data: [{
-                path: remotePath,
-                content: "export const value = 1;\n",
-                version_id: "00000000-0000-4000-8000-000000000001",
-              }],
-              page_info: {},
-            }));
-          }
-          throw new Error(`Unexpected request: ${url.pathname}`);
-        },
-        () =>
-          pullCommand({
-            projectDir,
-            force: options.force,
-            quiet: options.quiet,
-            dryRun: options.dryRun,
-          }),
-      );
+      console.log = (...args: unknown[]) => infos.push(args.map(String).join(" "));
+      let error: unknown = null;
+      try {
+        await withMockFetch(
+          (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            if (url.pathname === "/projects/alpha") {
+              return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
+            }
+            if (url.pathname === "/projects/alpha/files") {
+              return Promise.resolve(Response.json({
+                data: [{
+                  path: remotePath,
+                  content: REMOTE_CONTENT,
+                  version_id: "00000000-0000-4000-8000-000000000001",
+                }],
+                page_info: {},
+              }));
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+          },
+          () =>
+            pullCommand({
+              projectDir,
+              force: options.force,
+              quiet: options.quiet,
+              dryRun: options.dryRun,
+              overwriteLocal: options.overwriteLocal,
+              ...(options.viaProjects ? { projects: ["alpha"] } : {}),
+            }),
+        );
+      } catch (caught) {
+        error = caught;
+      }
 
-      return { warnings, content: await Deno.readTextFile(join(projectDir, remotePath)) };
+      const syncStatePath = join(targetDir, ".veryfront", "sync-state.json");
+      return {
+        warnings,
+        infos,
+        error,
+        content: await Deno.readTextFile(join(targetDir, remotePath)),
+        syncState: await exists(syncStatePath) ? await Deno.readTextFile(syncStatePath) : null,
+      };
     } finally {
-      if (autoConfirm) resetInteractiveMode();
+      if (options.autoConfirm) resetInteractiveMode();
       console.warn = originalWarn;
+      console.log = originalLog;
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
       await Deno.remove(projectDir, { recursive: true });
     }
   }
 
-  it("names the local files it overwrites even when --yes skips the prompt", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: true });
+  function assertRefusedWithoutWriting(
+    result: LocalEditPullResult,
+    expectedSyncState: string | null = null,
+  ): void {
+    assertInstanceOf(result.error, VeryfrontError);
+    const message = describeTestError(result.error);
+    assertStringIncludes(message, "app.ts");
+    assertStringIncludes(message, "--overwrite-local");
+    assertStringIncludes(message, "No local files were changed");
+    assertEquals(result.content, LOCAL_CONTENT);
+    assertEquals(result.syncState, expectedSyncState);
+  }
 
-    assertEquals(content, "export const value = 1;\n");
+  it("refuses to overwrite a local edit when --yes skips the prompt", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({ autoConfirm: true }));
+  });
+
+  it("refuses to overwrite a local edit when --force skips the prompt", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({ force: true }));
+  });
+
+  it("refuses to overwrite a local edit in quiet mode", async () => {
+    assertRefusedWithoutWriting(
+      await runPullWithLocalEdit({ autoConfirm: true, quiet: true }),
+    );
+  });
+
+  it("refuses to overwrite a local edit before asking for interactive confirmation", async () => {
+    assertRefusedWithoutWriting(await runPullWithLocalEdit({}));
+  });
+
+  it("refuses when the local file differs from the last synced copy", async () => {
+    const result = await runPullWithLocalEdit({
+      force: true,
+      syncedContent: "export const value = 0;\n",
+    });
+    // The pre-existing baseline must survive untouched: a refused pull records nothing.
+    assertRefusedWithoutWriting(result, result.syncState);
+    assertStringIncludes(
+      result.syncState ?? "",
+      await computeContentDigest("export const value = 0;\n"),
+    );
+  });
+
+  it("overwrites a local edit only with --overwrite-local, and names it", async () => {
+    const { warnings, infos, content, error } = await runPullWithLocalEdit({
+      autoConfirm: true,
+      overwriteLocal: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     assertStringIncludes(
       warnings.join("\n"),
       "Pull will overwrite 1 local file that differs from the remote copy: app.ts.",
     );
+    // The prompt was skipped and the file is replaced next, so a "commit first
+    // to keep them" hint would come too late to act on.
+    assertEquals(infos.some((line) => line.includes("Commit or stash")), false);
   });
 
-  it("suppresses overwrite warnings in quiet confirmation mode", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: false, quiet: true });
+  it("refuses a local edit on the --projects path without --overwrite-local", async () => {
+    const { content, error } = await runPullWithLocalEdit({ force: true, viaProjects: true });
 
-    assertEquals(content, "export const value = 1;\n");
+    assertEquals(error === null, false);
+    assertEquals(content, LOCAL_CONTENT);
+  });
+
+  it("passes --overwrite-local through on the --projects path", async () => {
+    const { content, error } = await runPullWithLocalEdit({
+      force: true,
+      overwriteLocal: true,
+      viaProjects: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
+  });
+
+  it("updates a file left unchanged since the last sync without --overwrite-local", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      force: true,
+      syncedContent: LOCAL_CONTENT,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
+    assertEquals(warnings.some((line) => line.includes("overwrite")), false);
+  });
+
+  it("suppresses overwrite warnings in quiet mode with --overwrite-local", async () => {
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      autoConfirm: true,
+      quiet: true,
+      overwriteLocal: true,
+    });
+
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     assertEquals(warnings.some((line) => line.includes("Pull will overwrite")), false);
   });
 
-  it("uses conditional wording for dry-run overwrite warnings", async () => {
-    const { warnings, content } = await runPullWithLocalEdit({ force: false, dryRun: true });
+  it("reports local edits in a dry run without refusing or writing", async () => {
+    const { warnings, infos, content, error } = await runPullWithLocalEdit({ dryRun: true });
 
-    assertEquals(content, "export const value = 2;\n");
+    assertEquals(error, null);
+    assertEquals(content, LOCAL_CONTENT);
+    assertStringIncludes(infos.join("\n"), "Commit or stash those changes first to keep them.");
     const warning = warnings.join("\n");
     assertStringIncludes(warning, "Pull would overwrite 1 local file");
     assertEquals(warning.includes("Pull will overwrite"), false);
   });
 
+  it("does not take the bootstrap apiUrl added to a pulled veryfront.json for a local edit", async () => {
+    const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+    const projectDir = await makeTempDir();
+    const remoteAssociation = `${JSON.stringify({ projectSlug: "alpha" }, null, 2)}\n`;
+
+    try {
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "alpha");
+      _resetEnvironmentConfig();
+
+      const pullOnce = () =>
+        withMockFetch(
+          (input: string | URL | Request, init?: RequestInit) => {
+            const request = input instanceof Request ? input : new Request(input, init);
+            const url = new URL(request.url);
+            if (url.pathname === "/projects/alpha") {
+              return Promise.resolve(Response.json({ id: "proj_alpha", slug: "alpha" }));
+            }
+            if (url.pathname === "/projects/alpha/files") {
+              return Promise.resolve(Response.json({
+                data: [
+                  { path: "veryfront.json", content: remoteAssociation },
+                  { path: "app.ts", content: REMOTE_CONTENT },
+                ],
+                page_info: {},
+              }));
+            }
+            throw new Error(`Unexpected request: ${url.pathname}`);
+          },
+          () => pullCommand({ projectDir, force: true, quiet: true }),
+        );
+
+      await pullOnce();
+      const bootstrapped = JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json")));
+      // Bootstrap added the resolved API URL after writing the remote copy.
+      assertEquals(bootstrapped.apiUrl, "https://control.example.test");
+      // Push conflict detection compares the baseline with the remote, so the
+      // remote digest stays; the bootstrapped copy is recorded beside it.
+      const baseline = (await readSyncTarget(projectDir, {
+        controlPlane: "https://control.example.test",
+        projectId: "proj_alpha",
+        branch: "main",
+      }))?.files["veryfront.json"];
+      assertEquals(baseline?.digest, await computeContentDigest(remoteAssociation));
+      assertEquals(
+        baseline?.localDigest,
+        await computeContentDigest(await Deno.readTextFile(join(projectDir, "veryfront.json"))),
+      );
+      assertEquals(
+        (await readSyncTarget(projectDir, {
+          controlPlane: "https://control.example.test",
+          projectId: "proj_alpha",
+          branch: "main",
+        }))?.files["app.ts"]?.localDigest,
+        undefined,
+      );
+
+      // Neither side changed: the second pull must not refuse over the CLI's own change.
+      await pullOnce();
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(join(projectDir, "veryfront.json"))),
+        bootstrapped,
+      );
+      assertEquals(await Deno.readTextFile(join(projectDir, "app.ts")), REMOTE_CONTENT);
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+      await Deno.remove(projectDir, { recursive: true });
+    }
+  });
+
   it("sanitizes remote paths before printing overwrite warnings", async () => {
     const remotePath = "app\x1b[31m.ts";
-    const { warnings, content } = await runPullWithLocalEdit({ force: true, remotePath });
+    const { warnings, content, error } = await runPullWithLocalEdit({
+      force: true,
+      overwriteLocal: true,
+      remotePath,
+    });
 
-    assertEquals(content, "export const value = 1;\n");
+    assertEquals(error, null);
+    assertEquals(content, REMOTE_CONTENT);
     const warning = warnings.join("\n");
     assertEquals(warning.includes("\x1b"), false);
     assertStringIncludes(warning, "app.ts");

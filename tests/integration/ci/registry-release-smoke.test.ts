@@ -82,6 +82,7 @@ describe("exact-version registry smoke", () => {
     const packageDir = `${tempDir}/package`;
     const binDir = `${tempDir}/bin`;
     const manifestPath = `${tempDir}/installed-manifest.json`;
+    const denoConfigPath = `${tempDir}/installed-deno.json`;
     const version = "1.2.3-rc.45";
     await Deno.mkdir(packageDir);
     await Deno.mkdir(binDir);
@@ -133,7 +134,7 @@ describe("exact-version registry smoke", () => {
     await writeExecutable(
       `${binDir}/node`,
       `#!/bin/sh
-"$VF_REAL_NODE" -e 'require("node:fs").copyFileSync("package.json", process.env.VF_CAPTURE_MANIFEST)'
+"$VF_REAL_NODE" -e 'require("node:fs").copyFileSync("package.json", process.env.VF_CAPTURE_MANIFEST); require("node:fs").copyFileSync("deno.json", process.env.VF_CAPTURE_DENO_CONFIG)'
 exit 86
 `,
     );
@@ -147,6 +148,7 @@ exit 86
           VF_REAL_NPM: npmPath,
           VF_REAL_NODE: nodePath,
           VF_CAPTURE_MANIFEST: manifestPath,
+          VF_CAPTURE_DENO_CONFIG: denoConfigPath,
           // npm exec can inherit the repository's save-exact setting; the
           // release smoke runs in a clean consumer with npm's range default.
           NPM_CONFIG_SAVE_EXACT: "false",
@@ -164,6 +166,12 @@ exit 86
       assertStringIncludes(decoder.decode(output.stderr), "CLI --version failed on root install");
       const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
       assertEquals(manifest.dependencies.veryfront, version);
+      assertEquals(JSON.parse(await Deno.readTextFile(denoConfigPath)), {
+        minimumDependencyAge: {
+          age: "P1D",
+          exclude: ["npm:veryfront", "npm:@veryfront/ext-auth-jwt"],
+        },
+      });
     } finally {
       await server.shutdown();
       await Deno.remove(tempDir, { recursive: true });
@@ -207,6 +215,336 @@ exit 86
     );
     assertEquals(specs.some((spec) => spec.endsWith("@latest")), false);
   });
+
+  it("validates every co-published package from the release assets", async () => {
+    const version = "1.2.3-rc.45";
+    const output = await new Deno.Command("bash", {
+      args: [wrapperPath],
+      env: {
+        GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+        IS_STABLE: "false",
+        RC_VERSION: version,
+        RELEASE_ASSET_URL: `https://github.com/veryfront/veryfront/releases/download/v${version}`,
+        VF_NPM_SMOKE_DRY_RUN: "1",
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    const lines = decoder.decode(output.stdout).trim().split("\n");
+    assertEquals(lines.some((line) => line.startsWith("REGISTRY_PACKAGE_SPEC=")), false);
+    assertEquals(
+      lines.filter((line) => line.startsWith("RELEASE_ASSET_PACKAGE="))
+        .map((line) => line.slice("RELEASE_ASSET_PACKAGE=".length)).sort(),
+      await workspacePackageNames(),
+    );
+  });
+
+  it("refuses release assets of another release", async () => {
+    const output = await new Deno.Command("bash", {
+      args: [wrapperPath],
+      env: {
+        GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+        IS_STABLE: "false",
+        RC_VERSION: "1.2.3-rc.45",
+        RELEASE_ASSET_URL: "https://github.com/veryfront/veryfront/releases/download/v1.2.3-rc.44",
+        VF_NPM_SMOKE_DRY_RUN: "1",
+        PATH: Deno.env.get("PATH") ?? "",
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assertEquals(output.code, 1);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "RELEASE_ASSET_URL must be the download URL",
+    );
+  });
+
+  it("validates the core from the tested tarball while npm publication is suspended", async () => {
+    const version = "1.2.3-rc.45";
+    const output = await new Deno.Command("bash", {
+      args: [wrapperPath],
+      env: {
+        GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+        IS_STABLE: "false",
+        NPM_CORE_PUBLISH_SUSPENDED: "true",
+        RC_VERSION: version,
+        VF_NPM_SMOKE_DRY_RUN: "1",
+      },
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    const lines = decoder.decode(output.stdout).trim().split("\n");
+    assertEquals(lines.includes("REGISTRY_CORE_SOURCE=release-tarball"), true);
+    const specs = lines.filter((line) => line.startsWith("REGISTRY_PACKAGE_SPEC="))
+      .map((line) => line.slice("REGISTRY_PACKAGE_SPEC=".length)).sort();
+    assertEquals(
+      specs,
+      (await workspacePackageNames()).filter((name) => name !== "veryfront")
+        .map((name) => `${name}@${version}`).sort(),
+    );
+  });
+
+  for (
+    const [label, env] of [
+      ["a stable release", { IS_STABLE: "true", STABLE_VERSION: "1.2.3" }],
+      ["an invalid switch", { NPM_CORE_PUBLISH_SUSPENDED: "yes" }],
+      ["a missing tested artifact", { NPM_PACK_DIR: "relative/dir" }],
+    ] as const
+  ) {
+    it(`fails closed on ${label} while npm publication is suspended`, async () => {
+      const output = await new Deno.Command("bash", {
+        args: [wrapperPath],
+        env: {
+          GITHUB_SHA: "0123456789abcdef0123456789abcdef01234567",
+          IS_STABLE: "false",
+          NPM_CORE_PUBLISH_SUSPENDED: "true",
+          RC_VERSION: "1.2.3-rc.45",
+          PATH: Deno.env.get("PATH") ?? "",
+          ...env,
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 1);
+      assertStringIncludes(
+        decoder.decode(output.stderr),
+        "REGISTRY RELEASE FAIL [configuration]",
+      );
+    });
+  }
+
+  it("installs the core from the given tarball and extensions from the registry", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-registry-core-tarball-" });
+    const binDir = `${tempDir}/bin`;
+    const npmLog = `${tempDir}/npm.log`;
+    const denoLog = `${tempDir}/deno.log`;
+    const version = "1.2.3-rc.45";
+    const coreTarball = `${tempDir}/artifact/veryfront-${version}.tgz`;
+    await Deno.mkdir(binDir);
+    await Deno.mkdir(`${tempDir}/artifact`);
+    await Deno.writeTextFile(coreTarball, "tested core");
+    await writeExecutable(
+      `${binDir}/deno`,
+      '#!/bin/bash\nprintf "%s\\n" "$*" >>"$VF_FAKE_DENO_LOG"\nexit 0\n',
+    );
+    await writeExecutable(
+      `${binDir}/npm`,
+      `#!/usr/bin/env bash
+case "\${1:-}" in
+  init | pkg) exit 0 ;;
+  install)
+    printf 'args=%s\\n' "\$*" >>"\$VF_FAKE_NPM_LOG"
+    mkdir -p node_modules/jose
+    exit 0
+    ;;
+esac
+exit 0
+`,
+    );
+    await writeExecutable(
+      `${binDir}/node`,
+      `#!/usr/bin/env bash
+case "\$*" in
+  *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+esac
+exit 0
+`,
+    );
+
+    try {
+      const output = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", installSmokePath],
+        env: {
+          PATH: `${binDir}:${Deno.env.get("PATH") ?? ""}`,
+          VF_FAKE_NPM_LOG: npmLog,
+          VF_FAKE_DENO_LOG: denoLog,
+          VF_NPM_REGISTRY_PACKAGES:
+            "veryfront\n@veryfront/ext-parser-babel\n@veryfront/ext-auth-jwt",
+          VF_NPM_REGISTRY_URL: "https://registry.example.test/npm/",
+          VF_NPM_REGISTRY_VERSION: version,
+          VF_NPM_REGISTRY_CORE_TARBALL: coreTarball,
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+
+      const stderr = decoder.decode(output.stderr);
+      const log = await Deno.readTextFile(npmLog);
+      // The tested core is copied into the consumer; extensions stay on the
+      // registry at the exact version, as a consumer installs them.
+      assertStringIncludes(
+        log,
+        `./veryfront-${version}.tgz @veryfront/ext-parser-babel@${version}`,
+        stderr,
+      );
+      assertEquals(log.includes(coreTarball), false);
+      // Deno must load the npm-built tree: auto mode links the core to the
+      // .tgz file and fails with os error 20.
+      const deno = await Deno.readTextFile(denoLog);
+      assertStringIncludes(deno, "eval --node-modules-dir=manual", stderr);
+      assertEquals(deno.includes("--node-modules-dir=auto"), false);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  for (
+    const [label, tarball, packages] of [
+      ["a relative core tarball", "veryfront-1.2.3-rc.45.tgz", "veryfront"],
+      ["a core tarball for another version", "/tmp/veryfront-1.2.3-rc.44.tgz", "veryfront"],
+      [
+        "a core tarball without the core package",
+        "/tmp/veryfront-1.2.3-rc.45.tgz",
+        "@veryfront/ext-auth-jwt",
+      ],
+      ["a missing core tarball", "/nonexistent/veryfront-1.2.3-rc.45.tgz", "veryfront"],
+    ] as const
+  ) {
+    it(`rejects ${label} as configuration`, async () => {
+      const output = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", installSmokePath],
+        env: {
+          PATH: Deno.env.get("PATH") ?? "",
+          VF_NPM_REGISTRY_PACKAGES: packages,
+          VF_NPM_REGISTRY_URL: "https://registry.example.test/npm/",
+          VF_NPM_REGISTRY_VERSION: "1.2.3-rc.45",
+          VF_NPM_REGISTRY_CORE_TARBALL: tarball,
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 22, decoder.decode(output.stderr));
+    });
+  }
+
+  it("installs every first-party package from its release asset, never from npm", async () => {
+    const tempDir = await makeTempDir({ prefix: "vf-registry-release-assets-" });
+    const binDir = `${tempDir}/bin`;
+    const npmLog = `${tempDir}/npm.log`;
+    const denoLog = `${tempDir}/deno.log`;
+    const version = "1.2.3-rc.45";
+    const base = `https://github.com/veryfront/veryfront/releases/download/v${version}`;
+    await Deno.mkdir(binDir);
+    await writeExecutable(
+      `${binDir}/deno`,
+      '#!/bin/bash\nprintf "%s\\n" "$*" >>"$VF_FAKE_DENO_LOG"\nexit 0\n',
+    );
+    // The stub records what npm would see at install time: its arguments, the
+    // consumer's overrides and its scope registry configuration.
+    await writeExecutable(
+      `${binDir}/npm`,
+      `#!/usr/bin/env bash
+case "\${1:-}" in
+  init) printf '{"name":"consumer"}\\n' > package.json; exit 0 ;;
+  pkg) exit 0 ;;
+  install)
+    printf 'args=%s\\n' "$*" >>"$VF_FAKE_NPM_LOG"
+    printf 'overrides=%s\\n' "$(jq -c .overrides package.json)" >>"$VF_FAKE_NPM_LOG"
+    printf 'npmrc=%s\\n' "$(cat .npmrc)" >>"$VF_FAKE_NPM_LOG"
+    mkdir -p node_modules/jose
+    exit 0
+    ;;
+esac
+exit 0
+`,
+    );
+    await writeExecutable(
+      `${binDir}/node`,
+      `#!/usr/bin/env bash
+case "$*" in
+  *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+esac
+exit 0
+`,
+    );
+
+    try {
+      const output = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", installSmokePath],
+        env: {
+          PATH: `${binDir}:${Deno.env.get("PATH") ?? ""}`,
+          VF_FAKE_NPM_LOG: npmLog,
+          VF_FAKE_DENO_LOG: denoLog,
+          VF_NPM_REGISTRY_PACKAGES:
+            "veryfront\n@veryfront/ext-parser-babel\n@veryfront/ext-auth-jwt",
+          VF_NPM_REGISTRY_URL: "https://registry.example.test/npm/",
+          VF_NPM_REGISTRY_VERSION: version,
+          VF_NPM_RELEASE_ASSET_URL: base,
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+
+      const stderr = decoder.decode(output.stderr);
+      const log = await Deno.readTextFile(npmLog);
+      const core = `${base}/veryfront-${version}.tgz`;
+      const babel = `${base}/veryfront-ext-parser-babel-${version}.tgz`;
+      const auth = `${base}/veryfront-ext-auth-jwt-${version}.tgz`;
+      assertStringIncludes(log, `${core} ${babel}`, stderr);
+      assertStringIncludes(log, auth, stderr);
+      assertEquals(log.includes(`@veryfront/ext-parser-babel@${version}`), false);
+      assertStringIncludes(
+        log,
+        `overrides=${
+          JSON.stringify({
+            "veryfront": core,
+            "@veryfront/ext-parser-babel": babel,
+            "@veryfront/ext-auth-jwt": auth,
+          })
+        }`,
+      );
+      assertStringIncludes(log, "npmrc=@veryfront:registry=https://registry.invalid/");
+      assertStringIncludes(
+        await Deno.readTextFile(denoLog),
+        "eval --node-modules-dir=manual",
+        stderr,
+      );
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  for (
+    const [label, url, extra] of [
+      [
+        "an asset URL of another release",
+        "https://github.com/veryfront/veryfront/releases/download/v1.2.3-rc.44",
+        {},
+      ],
+      [
+        "a plain-HTTP asset URL",
+        "http://github.com/veryfront/veryfront/releases/download/v1.2.3-rc.45",
+        {},
+      ],
+      [
+        "an asset URL together with a core tarball",
+        "https://github.com/veryfront/veryfront/releases/download/v1.2.3-rc.45",
+        { VF_NPM_REGISTRY_CORE_TARBALL: "/tmp/veryfront-1.2.3-rc.45.tgz" },
+      ],
+    ] as const
+  ) {
+    it(`rejects ${label} as configuration`, async () => {
+      const output = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", installSmokePath],
+        env: {
+          PATH: Deno.env.get("PATH") ?? "",
+          VF_NPM_REGISTRY_PACKAGES: "veryfront\n@veryfront/ext-auth-jwt",
+          VF_NPM_REGISTRY_URL: "https://registry.example.test/npm/",
+          VF_NPM_REGISTRY_VERSION: "1.2.3-rc.45",
+          VF_NPM_RELEASE_ASSET_URL: url,
+          ...extra,
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 22, decoder.decode(output.stderr));
+    });
+  }
 
   it("passes the exact package list and registry URL to the install smoke", async () => {
     const tempDir = await makeTempDir({ prefix: "vf-registry-wrapper-" });

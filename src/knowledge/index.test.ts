@@ -20,6 +20,7 @@ import { clearEmbeddingProviders, registerEmbeddingProvider } from "#veryfront/e
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   createSearchKnowledgeTool,
+  findUnmatchedProjectKnowledgeScopeIncludes,
   formatKnowledgeContext,
   normalizeProjectKnowledgeScopeSelector,
   projectKnowledge,
@@ -194,7 +195,7 @@ describe("projectKnowledge", () => {
     });
   });
 
-  it("overscans scoped RAG search before filtering to the requested topK", async () => {
+  it("returns the requested topK after filtering scoped RAG documents", async () => {
     registerTestEmbeddingProvider();
 
     await withTempDir(async (projectDir) => {
@@ -523,6 +524,35 @@ describe("projectKnowledge", () => {
         "2026-06-26",
       );
       assertEquals(result.shard, { shard_index: 0, shard_count: 1, total_items: 2 });
+    });
+  });
+
+  it("returns document-text passages, without content, for a local body-only match", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "sso-recovery.md"),
+        [
+          "---",
+          "type: Playbook",
+          "title: SSO recovery",
+          "---",
+          "",
+          "# SSO recovery",
+          "",
+          "Verify the issuer, audience, callback URL, and current signing key.",
+        ].join("\n"),
+      );
+
+      const result = await projectKnowledge({ projectDir }).lookup({ query: "signing key" });
+
+      assertEquals(result.mode, "search");
+      assertEquals(result.data[0]?.path, "knowledge/sso-recovery.md");
+      assertEquals(result.data[0]?.matched_fields, ["content"]);
+      assertEquals(result.data[0]?.passages, [{
+        text: "Verify the issuer, audience, callback URL, and current signing key.",
+      }]);
+      assertEquals(result.data[0]?.content, undefined);
     });
   });
 
@@ -863,6 +893,30 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("keeps a project-authored knowledge scope that matches no file", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "public.md"),
+        ["---", "type: runbook", "title: Public", "---", "", "Public content."].join("\n"),
+      );
+
+      const scopedSearch = await searchProjectKnowledge(
+        { query: "zxqv yjkp", limit: 10 },
+        { projectDir, scope: ["knowledge/absent.md"] },
+      );
+      const scopedTool = await createSearchKnowledgeTool({
+        projectDir,
+        scope: ["knowledge/absent.md"],
+      }).execute({ query: "zxqv yjkp", limit: 10 });
+
+      assertEquals(scopedSearch.total_matches, 0);
+      assertEquals(scopedSearch.shard.total_items, 0);
+      assertEquals(scopedTool.total_matches, 0);
+      assertEquals(scopedTool.shard.total_items, 0);
+    });
+  });
+
   it("does not read hosted knowledge files when scope cannot grant access", async () => {
     const requestedUrls: string[] = [];
 
@@ -986,6 +1040,120 @@ describe("projectKnowledge", () => {
     );
   });
 
+  it("keeps local continuations within their project, selectors and run", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      for (const name of ["a", "b", "c"]) {
+        await writeTextFile(join(projectDir, "knowledge", name + ".md"), "billing");
+      }
+      const config = { projectDir, scope: { "knowledge/**": true, "knowledge/c.md": false } };
+      const context = { runId: "parent", agentId: "reader" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, config, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      const next = await searchProjectKnowledge({ cursor }, config, context);
+      assertEquals(next.data.map((item) => item.path), ["knowledge/b.md"]);
+      for (
+        const scope of [true, false, "knowledge/b.md", {
+          "knowledge/**": true,
+          "knowledge/a.md": false,
+        }]
+      ) {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { projectDir, scope }, context)
+        );
+      }
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, config, { ...context, runId: "child" })
+      );
+      await withTempDir(async (other) => {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { ...config, projectDir: other }, context)
+        );
+      });
+    });
+  });
+
+  it("refuses a cursor for a different hosted branch before listing files", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({
+        data: ["a", "b"].map((id) => ({
+          id,
+          version_id: id,
+          path: `knowledge/${id}.md`,
+          content: "billing",
+          type: "file",
+          size: 7,
+          updated_at: "2026-06-26T00:00:00.000Z",
+        })),
+        page_info: { self: null, first: null, next: null, prev: null },
+      }));
+    }, async () => {
+      const context = { projectSlug: "acme", authToken: "fixture", branch: "one" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, {}, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, {}, { ...context, branch: "two" })
+      );
+      assertEquals(calls, 1);
+    });
+  });
+
+  it("reports the knowledge scope entries that match no knowledge file", () => {
+    const paths = ["knowledge/bosch-steam-oven.md", "knowledge/support/login.md"];
+
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["Some sentence that is not a path."], paths),
+      ["Some sentence that is not a path."],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/manuals/**", paths),
+      ["knowledge/manuals/**"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        ["knowledge/bosch-steam-oven.md", "knowledge/absent.md"],
+        paths,
+      ),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/support/**"], paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/support/login.md", paths),
+      [],
+    );
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(undefined, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(true, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(false, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes([], paths), []);
+    // Exclusions and excluded matches resolve to files, so neither is unmatched.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes({ "knowledge/absent.md": false }, paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        { "knowledge/support/**": true, "knowledge/support/login.md": false },
+        paths,
+      ),
+      [],
+    );
+    // A manifest path the scope matcher rejects grants no entry either.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/absent.md"], [
+        "../knowledge/absent.md",
+      ]),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(Object.isFrozen(findUnmatchedProjectKnowledgeScopeIncludes([], paths)), true);
+  });
+
   it("falls back to browse order and paginates local knowledge lookups", async () => {
     await withTempDir(async (projectDir) => {
       await mkdir(join(projectDir, "knowledge"), { recursive: true });
@@ -1086,8 +1254,38 @@ describe("projectKnowledge", () => {
     const error = await assertRejects(() => knowledge.lookup({ query: "billing", cursor }));
 
     assertInstanceOf(error, Error);
-    assertEquals(error.message, "Invalid knowledge lookup cursor");
+    assertStringIncludes(
+      error.message,
+      "Invalid knowledge lookup cursor: there are no further pages",
+    );
     assertEquals(error.cause, undefined);
+  });
+
+  it("tells the model there is no next page and rejects an invented cursor", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "billing.md"),
+        ["---", "title: Billing", "---", "", "Billing content."].join("\n"),
+      );
+      const searchKnowledge = createSearchKnowledgeTool({ projectDir });
+
+      const lastPage = await searchKnowledge.execute({ query: "billing" });
+      const error = await assertRejects(() =>
+        searchKnowledge.execute({ query: "billing", cursor: "eyJzY2hlZHJpdmUiOiJub25lIn0" })
+      );
+
+      assertEquals(lastPage.returned, 1);
+      assertEquals("next" in lastPage.page_info, false, "no next cursor to copy or imitate");
+      assertInstanceOf(error, Error);
+      assertStringIncludes(error.message, "Invalid knowledge lookup cursor");
+      assertStringIncludes(error.message, "no further pages");
+      assertStringIncludes(error.message, "answer from the passages you already have");
+      assertStringIncludes(
+        String(searchKnowledge.inputSchemaJson?.properties?.cursor?.description),
+        "never write one",
+      );
+    });
   });
 
   it("does not expose type errors for non-string cursors", async () => {
@@ -1104,7 +1302,10 @@ describe("projectKnowledge", () => {
 
     for (const error of [lookupError, searchError]) {
       assertInstanceOf(error, Error);
-      assertEquals(error.message, "Invalid knowledge lookup cursor");
+      assertStringIncludes(
+        error.message,
+        "Invalid knowledge lookup cursor: there are no further pages",
+      );
       assertEquals(error.cause, undefined);
     }
   });
@@ -1152,6 +1353,39 @@ describe("projectKnowledge", () => {
       assertEquals(result.page_info.self, firstPage.page_info.next);
       assertEquals(result.data.map((item) => item.path), ["knowledge/login.md"]);
     });
+  });
+
+  it("describes every search_knowledge input field, including the lookup_target path", () => {
+    const schema = createSearchKnowledgeTool({ projectDir: "." }).inputSchemaJson;
+    const undescribed: string[] = [];
+    const visit = (node: unknown, path: string): void => {
+      if (!node || typeof node !== "object") return;
+      const properties = (node as { properties?: Record<string, unknown> }).properties ?? {};
+      for (const [key, child] of Object.entries(properties)) {
+        const fieldPath = path ? `${path}.${key}` : key;
+        const description = (child as { description?: unknown }).description;
+        if (typeof description !== "string" || description.trim().length < 20) {
+          undescribed.push(fieldPath);
+        }
+        visit(child, fieldPath);
+      }
+    };
+    visit(schema, "");
+
+    assertEquals(undescribed, []);
+    assertEquals(
+      Object.keys(schema?.properties ?? {}).sort(),
+      [
+        "cursor",
+        "limit",
+        "lookup_target",
+        "project_reference",
+        "query",
+        "shard_count",
+        "shard_index",
+      ],
+    );
+    assertEquals(schema?.properties?.lookup_target?.properties?.path?.type, "string");
   });
 
   it("looks up hosted OKF knowledge from the request-scoped project context", async () => {
@@ -1303,6 +1537,80 @@ describe("projectKnowledge", () => {
     );
   });
 
+  it("finds document-text passages with their page in a deployed environment's book", async () => {
+    const book = [
+      "---",
+      'title: "moby-dick-100"',
+      'description: "Parsed from moby-dick-100.pdf"',
+      'resource: "uploads/moby-dick-100.pdf"',
+      'tags: ["upload","pdf"]',
+      "---",
+      "",
+      "# moby-dick-100",
+      "",
+      "<!-- page 51 -->",
+      "",
+      "The chapel was full of sailors and their wives and widows.",
+      "",
+      "<!-- page 52 -->",
+      "",
+      "Father Mapple climbed into his pulpit by a perpendicular side ladder, like those used " +
+      "in mounting a ship from a boat at sea.",
+      "",
+      "<!-- page 86 -->",
+      "",
+      "Captain Bildad proposed the seven hundred and seventy-seventh lay, and Captain Peleg " +
+      "put Ishmael down for the three hundredth lay.",
+    ].join("\n");
+    const result = await withMockFetch(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url).pathname === "/projects/acme/environments/production/files") {
+        return Response.json({
+          data: [{
+            id: "file-1",
+            version_id: "version-1",
+            path: "knowledge/source-book.md",
+            content: book,
+            type: "file",
+            size: book.length,
+            updated_at: "2026-12-09T00:00:00.000Z",
+          }],
+          page_info: { self: null, first: null, next: null, prev: null },
+          environment_id: "environment-1",
+          environment_name: "production",
+          release_id: "release-1",
+          release_version: "1",
+        });
+      }
+      return Response.json({ error: "unexpected request", url }, { status: 404 });
+    }, () =>
+      runWithRequestContext(
+        {
+          projectSlug: "acme",
+          projectId: "project-1",
+          token: "tenant-token",
+          productionMode: true,
+          environmentName: "production",
+        },
+        async () => {
+          const search = createSearchKnowledgeTool();
+          return [
+            await search.execute({ query: "How does Father Mapple get up into his pulpit?" }),
+            await search.execute({ query: "Bildad Peleg lay Ishmael" }),
+          ];
+        },
+      ));
+
+    const [pulpit, lay] = result;
+    assertEquals(pulpit?.mode, "search", "document text matches, not browse order");
+    assertEquals(pulpit?.data[0]?.matched_fields.includes("content"), true);
+    assertEquals(pulpit?.data[0]?.passages?.[0]?.page, 52);
+    assertStringIncludes(pulpit?.data[0]?.passages?.[0]?.text ?? "", "perpendicular side ladder");
+    assertEquals(lay?.mode, "search");
+    assertEquals(lay?.data[0]?.passages?.[0]?.page, 86);
+    assertStringIncludes(lay?.data[0]?.passages?.[0]?.text ?? "", "three hundredth lay");
+  });
+
   it("looks up hosted OKF knowledge from the request-scoped branch context", async () => {
     const requestedUrls: string[] = [];
     const result = await withMockFetch(async (input: RequestInfo | URL) => {
@@ -1361,9 +1669,9 @@ describe("projectKnowledge", () => {
       "/projects/acme/files",
       "a non-production request reads the branch files endpoint",
     );
-    assertStringIncludes(
-      requestedUrls[0] ?? "",
-      "branch=feature-x",
+    assertEquals(
+      new URL(requestedUrls[0] ?? "", "https://api.example.test").searchParams.get("ref"),
+      "branch:feature-x",
       "a non-production request reads the requested branch",
     );
   });

@@ -1,14 +1,15 @@
 ---
 title: "Project knowledge"
-description: "Search source-controlled knowledge by manifest metadata or semantic similarity."
-order: 25
+description: "Search source-controlled knowledge by path, frontmatter, and document text, or by semantic similarity."
+order: 210
 ---
 
 Use `veryfront/knowledge` when an agent, tool, or route needs files from the
 project's `knowledge/` directory. Choose one of two paths:
 
-- Manifest lookup searches canonical paths and YAML frontmatter without
-  embeddings. It is deterministic and can retrieve one exact document.
+- Manifest lookup searches canonical paths, YAML frontmatter, and document
+  text without embeddings. It is deterministic and can retrieve one exact
+  document.
 - RAG retrieval indexes document bodies, performs semantic search, and formats
   the matches as prompt-ready context.
 
@@ -18,7 +19,12 @@ For turning PDFs, Office documents, and uploads into Markdown first, see
 ## Give an agent controlled access
 
 Select knowledge in the TypeScript agent definition. The framework supplies
-`search_knowledge`; no separate `tools` binding is required.
+`veryfront__search_knowledge`; no separate `tools` binding is required.
+Use `knowledge`, not `tools: { "veryfront__search_knowledge": true }`: a
+`veryfront__` tool name loads only where a Veryfront platform tool source
+exists (Veryfront Studio, or a server-side Veryfront API token). A deployed or
+local app without one fails the run with an error that names each tool it
+cannot load.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -28,7 +34,6 @@ export default agent({
   system: "Use knowledge as evidence when answering support questions.",
   skills: { "support-*": true, "support-internal": false },
   knowledge: { "knowledge/support/**": true, "knowledge/support/private/**": false },
-  toolLoading: "deferred",
   toolResultContext: true,
 });
 ```
@@ -40,15 +45,75 @@ maps disable the framework capability. A selection limits browsing, search,
 counts, and exact document reads; guessing an excluded path does not grant access.
 Broad filesystem tools remain separate capabilities.
 
+Every path or glob the selection names must match a knowledge file. Where the
+framework reads the knowledge manifest itself, an entry that matches none fails
+the agent's knowledge search with an error naming the agent and the entry,
+rather than searching an empty scope. That covers a local `projectDir`, the
+request-scoped hosted project content described below, and a shared agent's
+pinned source release. This catches a selector that holds document text instead
+of a path, and a path left behind by a renamed or deleted knowledge file.
+Exclusions that match nothing stay allowed, so a map can subtract a path that
+does not exist yet.
+
+The error reaches the model and the persisted conversation, so it quotes an
+unmatched entry only when the entry is built from path and glob characters. An
+entry holding prose is named by its position and length instead, because that
+text can carry customer data or a private prompt.
+
+Native hosted agent streams are the exception: their scoped search runs in
+Veryfront Cloud and returns results rather than a manifest, so the search
+endpoint validates the selector there. Do not rely on this error to detect a
+stale selector in that environment.
+With deferred tool loading, `veryfront__search_knowledge` is visible from the
+first step, so the agent can search knowledge without a tool search first.
+
+The first model step of each user turn must call `veryfront__search_knowledge`,
+so an answer rests on a search made in that run. Later steps choose freely. Set
+`knowledgeSearchFirst: false` (`knowledge-search-first: false` in Markdown) to
+let the model decide.
+
+The step stays unforced, and the model decides, when:
+
+- the turn has only one step left, so the search would leave no step to answer;
+- the model rejects a forced tool: Anthropic models while thinking is on, and
+  Kimi models. The request carries an unsupported-setting warning.
+
+For `knowledge: true`, the framework tool accepts `query`, `limit`, `cursor`,
+`shard_count`, and `shard_index`. It returns compact result pages with a
+default limit of 8 and a maximum of 12. It does not expose a model-controlled
+project or exact-document target. Use the public lookup helper below for exact document
+reads.
+
+Native hosted agent streams use scoped search requests bound to the verified run
+and its persisted knowledge scope. Each decoded response is limited to 256 KiB;
+authentication, schema, size, and cancellation errors fail the lookup without
+downloading a manifest. Custom selectors also require the authorized exact-document
+API to preserve document lookup. Shared-source streams require separate execution
+and source credentials and the run-scoped knowledge API. Missing companions fail
+closed. Shared sources whose selectors cannot be read from their structured agent
+definition, or whose managed source registration has changed, are unsupported by
+that API. Other hosted ingress paths and public helpers retain their existing
+manifest lookup behavior and do not yet have the same bounded hosted transfer.
+
 The initial prompt does not include document bodies or the full file catalog.
-Search returns compact metadata pages, and an exact lookup retrieves content.
+Search returns compact pages that match paths, frontmatter, and document text;
+an item whose text matched carries `passages`, the text around its best
+matches. The public lookup helper and custom-selector framework tools also
+support exact document lookup.
 Collection selectors are not supported yet. Manifest lookup filters the selected
 scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects
 scoped responses without the server's scope acknowledgement. The API enforces
 persisted runtime authorization; the SDK selector only narrows the request.
-Custom vector stores still use bounded overscan and post-filtering unless they
-support filtering before ranking.
+For scoped semantic searches, the SDK requests up to `topK` matches from
+Veryfront Cloud, capped at 100. The local store filters documents before
+ranking their chunks.
+
+Scoped local searches exclude links to files outside the selection before
+ranking documents or quoting passages. Direct reads of selected files preserve
+the original Markdown. For npm installations, use the matching version of
+`@veryfront/ext-content-mdx` to search scoped Markdown with link syntax.
+The standalone CLI includes the parser.
 
 ## Add knowledge files
 
@@ -79,8 +144,9 @@ Verify the issuer, audience, callback URL, and current signing key.
 ```
 
 A file whose frontmatter fails to parse stays listed without searchable
-metadata. An explicit `lookup_target` still returns its original content. Keep
-frontmatter a valid YAML mapping so path and metadata search both work.
+metadata; its path and document text stay searchable. An explicit
+`lookup_target` still returns its original content. Keep frontmatter a valid
+YAML mapping so metadata search works too.
 
 Use `inspectOkfDocument(path, source)` from `veryfront/knowledge` to check the
 document envelope without changing it. Pass a bundle-relative path. For a
@@ -100,7 +166,7 @@ document; a leading `/` refers to the bundle root. External and unresolved links
 must remain distinguishable from resolved document relationships. Relationships
 are directed Markdown links, without invented typed-edge metadata.
 
-## Search paths and frontmatter
+## Search paths, frontmatter, and text
 
 Create one helper and call `lookup()`:
 
@@ -114,19 +180,40 @@ const page = await knowledge.lookup({
 });
 
 for (const item of page.data) {
-  console.log(item.path, item.matched_fields, item.frontmatter);
+  console.log(item.path, item.matched_fields, item.frontmatter, item.passages);
 }
 ```
 
-Manifest search matches paths, frontmatter keys, and frontmatter values. It
-does not search document bodies and does not return body content for ordinary
-query results. Each result includes up to six compact frontmatter fields, with
-`title`, `name`, `description`, `summary`, `source`, `source_type`, and
-`added` prioritized and long values truncated.
+Manifest search matches paths, frontmatter keys, frontmatter values, and
+document text. Text matching skips the leading frontmatter block and common
+stop words, and compares whole words. Each result includes up to six compact
+frontmatter fields, with `title`, `name`, `description`, `summary`, `source`,
+`source_type`, and `added` prioritized and long values truncated.
+
+`matched_fields` lists what matched: `path`, frontmatter keys, and `content`
+for document text. When the text matched, the result also carries `passages`:
+
+```ts
+[
+  { text: "Verify the issuer, audience, callback URL, and current signing key.", page: 4 },
+];
+```
+
+- Each passage comes from one paragraph: the 300-character window around the
+  most query words, carried on to the end of the sentence that holds the last
+  of them, at most 600 characters.
+- A result carries up to 3 passages, best first: the exact query phrase, then
+  the most query words, then document order.
+- `page` is the page the passage starts on. It is present only for paged
+  documents, such as PDFs ingested with `<!-- page N -->` markers.
+
+Ordinary queries never return the whole document; use an exact lookup for
+`content`.
 
 Inspect `page.mode` before treating results as evidence:
 
-- `search` means at least one path or frontmatter field matched.
+- `search` means at least one path, frontmatter field, or passage of document
+  text matched.
 - `browse` means nothing matched. The returned data is a deterministic browse
   page, not an answer to the query.
 
@@ -162,6 +249,15 @@ the query, offset, page size, and shard selection. An invalid cursor, or a
 cursor combined with a different query, fails with a validation error instead
 of returning unrelated results.
 
+For local lookups, start a new search when you change the project, folder,
+branch, or knowledge selection. A child run starts its own search. A shared
+agent must also restart pagination when its source release or signed selection
+changes. After upgrading, restart searches that used an older cursor format.
+
+The `search_knowledge` tool leaves `page_info.next` out when there are no more
+results, so a model has no cursor to copy or imitate. A cursor it writes itself
+fails with an error that says there are no further pages.
+
 ## Retrieve one exact document
 
 Use `lookup_target` when the caller already knows the canonical path:
@@ -182,7 +278,7 @@ path returns an empty `data` array.
 
 ## Expose the lookup as a tool
 
-Create the hosted-compatible `search_knowledge` tool when an agent should
+Create a project-authored `search_knowledge` tool when an agent should
 choose queries and cursors:
 
 ```ts
@@ -196,7 +292,28 @@ export default createSearchKnowledgeTool({
 
 The tool validates its input, accepts the same query, cursor, limit, and shard
 options as `lookup()`, and returns the same compact response shape as
-Veryfront Cloud's hosted `search_knowledge` tool.
+Veryfront Cloud's hosted `veryfront__search_knowledge` tool.
+
+The tool's input schema has these fields. Each one carries a description the
+model reads:
+
+| Field               | Type    | Meaning                                                                                                                  |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `query`             | string  | Words to find in paths, frontmatter, and document text. Required unless `cursor` or `lookup_target` is set.              |
+| `cursor`            | string  | `page_info.next` from the previous response, copied exactly.                                                             |
+| `lookup_target`     | object  | `{ path }` naming one knowledge file. Returns that file with its full `content` instead of searching.                    |
+| `limit`             | integer | Entries per page, from 1 to 12. Defaults to 8.                                                                           |
+| `shard_count`       | integer | Splits the knowledge base into this many shards. Search every `shard_index` from 0 to `shard_count - 1` when you set it. |
+| `shard_index`       | integer | Zero-based shard to search. Use only with `shard_count`.                                                                 |
+| `project_reference` | string  | Accepted so calls written for the hosted tool also work. The local tool ignores it.                                      |
+
+The local `lookup_target` differs from the hosted tool's. Veryfront Cloud's
+`lookup_target` selects a source to search: a preview branch, an environment,
+or a release. The local tool reads the project on disk, so its
+`lookup_target` names a file by `path`, project-relative, such as
+`knowledge/support/sso.md`. A path that matches no file returns an empty
+`data` array, and `lookup_target` is ignored when `cursor` is set. The tool
+keeps the `search_knowledge` id.
 
 ## Use hosted project content
 

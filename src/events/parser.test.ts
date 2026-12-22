@@ -1,3 +1,6 @@
+import { createZodAdapter } from "../../extensions/ext-schema-zod/src/adapter.ts";
+import { createEventParser } from "./parser.ts";
+import type { SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "./test-setup.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
@@ -72,6 +75,35 @@ describe("events/parser", () => {
       assertEquals<unknown>(event.data, example.data);
     }
   });
+
+  for (const action of ["created", "updated"]) {
+    it(`keeps choice flags and confirmation details in input-request.${action}`, () => {
+      const fixture = targetExamples().find((example) =>
+        example.id === `com.veryfront.input-request.${action}/minimal`
+      );
+      assert(fixture);
+      const fields = [
+        { name: "sources", type: "radio", multiple: true, allowOther: true },
+        { name: "send", type: "confirm", details: [{ label: "Subject", value: "Report" }] },
+      ];
+      const inputRequest = { id: "input-a", status: "open", fields };
+      const event = { ...eventFor(fixture), data: { inputRequest } };
+      assertEquals<unknown>(parseEvent(event).data, event.data);
+      for (
+        const invalid of [
+          { type: "radio", multiple: "yes" },
+          { type: "select", allowOther: 1 },
+          { type: "text", multiple: true },
+          { type: "checkbox", details: [] },
+          { type: "confirm", details: [{ label: "Subject" }] },
+        ]
+      ) {
+        const field = { name: "field", ...invalid };
+        const data = { inputRequest: { ...inputRequest, fields: [field] } };
+        assert(!safeParseEvent({ ...event, data }).success);
+      }
+    });
+  }
 
   it("rejects every negative target fixture", () => {
     assertEquals(targetNegativeCases().length, 271);
@@ -243,4 +275,109 @@ describe("events/parser", () => {
     assert(error instanceof TypeError);
     assert(error.message.startsWith("Invalid Agent Events Protocol event"));
   });
+});
+
+it("accepts large model input snapshots without changing other pilot event budgets", () => {
+  const example = targetExamples().find((value) =>
+    value.eventType === "com.veryfront.model-call.input.captured"
+  );
+  assert(example);
+  const key = "é".repeat(8192);
+  const input = {
+    messages: [],
+    parameters: { providerOptions: { arbitrary: { [key]: "x".repeat(6 * 1024 * 1024) } } },
+  };
+  const event = {
+    ...eventFor(example),
+    data: { model: { provider: "example", name: "model-a" }, input },
+  };
+  const parser = createEventParser(createZodAdapter());
+  assertEquals<unknown>(parseEvent(event), event);
+  assertEquals<unknown>(parser.parseEvent(event), event);
+  const ordinaryExample = targetExamples().find((value) =>
+    value.eventType === "com.veryfront.message.text.delta.emitted"
+  );
+  assert(ordinaryExample);
+  const ordinary = {
+    ...eventFor(ordinaryExample),
+    data: { ...ordinaryExample.data, delta: "x".repeat(2 * 1024 * 1024) },
+  };
+  assertEquals(safeParseEvent(ordinary).success, false);
+  assertEquals(parser.safeParseEvent(ordinary).success, false);
+});
+
+function modelInputEvent(providerOptions: unknown): Record<string, unknown> {
+  const example = targetExamples().find((value) =>
+    value.eventType === "com.veryfront.model-call.input.captured"
+  );
+  assert(example);
+  return {
+    ...eventFor(example),
+    data: {
+      model: { provider: "example", name: "model-a" },
+      input: { messages: [], parameters: { providerOptions } },
+    },
+  };
+}
+
+/** A conforming adapter whose own key limit is larger than the provider-options bound. */
+function lenientKeyAdapter(): SchemaValidator {
+  const adapter: SchemaValidator = Object.create(createZodAdapter());
+  adapter.compileJsonSchema = <T>() => (value: unknown) => ({
+    success: true as const,
+    value: structuredClone(value) as T,
+  });
+  return adapter;
+}
+
+function nested(depth: number): Record<string, unknown> {
+  let value: Record<string, unknown> = {};
+  for (let level = 0; level < depth; level++) value = { a: value };
+  return value;
+}
+
+it("holds captured provider options to the producer's bounds inside the larger model input budget", () => {
+  const parser = createEventParser(createZodAdapter());
+  // Root depth 0: a bucket chain reaching depth 64 is the deepest the producer records.
+  const deepest = modelInputEvent({ bucket: nested(63) });
+  assertEquals<unknown>(parseEvent(deepest), deepest);
+  assertEquals<unknown>(parser.parseEvent(deepest), deepest);
+  const oversized = [
+    modelInputEvent({ bucket: nested(64) }),
+    modelInputEvent({ bucket: { value: "x".repeat(8 * 1024 * 1024) } }),
+    modelInputEvent({ bucket: { values: Array.from({ length: 65_536 }, () => 0) } }),
+  ];
+  const keyParser = createEventParser(lenientKeyAdapter());
+  const longKey = modelInputEvent({ bucket: { ["k".repeat(16 * 1024 + 1)]: true } });
+  const keyResult = keyParser.safeParseEvent(longKey);
+  assertEquals(keyResult.success, false);
+  if (!keyResult.success) {
+    assertEquals(keyResult.issues[0]?.instancePath, "/data/input/parameters/providerOptions");
+  }
+  const longestKey = modelInputEvent({ bucket: { ["k".repeat(16 * 1024)]: true } });
+  assertEquals<unknown>(keyParser.parseEvent(longestKey), longestKey);
+  for (const event of oversized) {
+    for (const result of [safeParseEvent(event), parser.safeParseEvent(event)]) {
+      assertEquals(result.success, false);
+      if (!result.success) {
+        assertEquals(result.issues[0]?.instancePath, "/data/input/parameters/providerOptions");
+      }
+    }
+  }
+});
+
+it("reads an event's type from caller input once, through the validated snapshot", () => {
+  const parser = createEventParser(createZodAdapter());
+  const event = modelInputEvent({ bucket: {} });
+  for (const parse of [safeParseEvent, parser.safeParseEvent]) {
+    let typeReads = 0;
+    const proxy = new Proxy(event, {
+      getOwnPropertyDescriptor(target, key) {
+        if (key === "type") typeReads++;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    assertEquals(parse(proxy).success, true);
+    assertEquals(typeReads, 1);
+  }
 });

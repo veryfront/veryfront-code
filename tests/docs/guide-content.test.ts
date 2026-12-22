@@ -12,6 +12,53 @@ import { MINIMUM_DENO_VERSION, MINIMUM_NODE_VERSION } from "../../scripts/build/
 const repoRoot = new URL("../../", import.meta.url);
 
 describe("guide content contracts", () => {
+  it("keeps the guide index reading sequence aligned with sidebar order", async () => {
+    const index = await Deno.readTextFile(
+      new URL("docs/guides/index.md", repoRoot),
+    );
+    const seen = new Set<string>();
+    let previous = Number.NEGATIVE_INFINITY;
+    for (const link of index.matchAll(/\]\(\.\/([^#)]+\.md)(?:#[^)]*)?\)/g)) {
+      const target = link[1]!;
+      assert(!target.split("/").includes(".."));
+      // Goal-based sections may link a guide again; its first occurrence sets the sequence.
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const guide = await Deno.readTextFile(
+        new URL(`docs/guides/${target}`, repoRoot),
+      );
+      const order = /^order: (\d+)$/m.exec(guide);
+      assert(order, `${target} must declare its sidebar order`);
+      const current = Number(order[1]);
+      assert(
+        current > previous,
+        `${target} must follow the preceding index entry in the sidebar`,
+      );
+      previous = current;
+    }
+    assert(seen.size > 0, "the guide index must list its reading sequence");
+  });
+
+  it("uses canonical model tool names in run and delegation guidance", async () => {
+    const expected = {
+      "docs/guides/multi-agent.md": ["invoke_agent"],
+      "src/run-events/payload.ts": ["invoke_agent"],
+      "docs/concepts/run.md": ["succeed_run", "fail_run", "finalize"],
+      "docs/concepts/webhook.md": ["invoke_agent"],
+      "docs/concepts/schedule.md": ["invoke_agent"],
+      "docs/guides/memory-and-streaming.md": ["list_run_events"],
+      "src/run-events/envelope.ts": ["list_run_events"],
+      "src/tool/types.ts": ["load_skill"],
+      "src/knowledge/index.ts": ["search_knowledge"],
+    };
+    for (const [path, names] of Object.entries(expected)) {
+      const content = await Deno.readTextFile(new URL(path, repoRoot));
+      for (const name of names) {
+        assertStringIncludes(content, `\`veryfront__${name}\``);
+      }
+    }
+  });
+
   it("states installation sizes and local inference boundaries", async () => {
     const readme = await Deno.readTextFile(new URL("README.md", repoRoot));
     const installation = await Deno.readTextFile(
@@ -31,7 +78,10 @@ describe("guide content contracts", () => {
     assertStringIncludes(installation, "Model weights are not included");
     assertStringIncludes(providers, "Embedded ONNX inference");
     assertStringIncludes(providers, "npm install @huggingface/transformers");
-    assertStringIncludes(providers, "not available from compiled standalone binaries");
+    assertStringIncludes(
+      providers,
+      "not available from compiled standalone binaries",
+    );
     assertStringIncludes(
       providers,
       "For local chat development, use Ollama or LM Studio",
@@ -57,12 +107,21 @@ describe("guide content contracts", () => {
       );
 
     const created = [...guide.matchAll(/(?:app\/api\/[^\s"'`]*?)\/route\.ts/g)]
-      .map((match) => toSegments((match[0] ?? "").replace(/^app/, "").replace(/\/route\.ts$/, "")));
+      .map((match) =>
+        toSegments(
+          (match[0] ?? "").replace(/^app/, "").replace(/\/route\.ts$/, ""),
+        )
+      );
 
-    const called = [...guide.matchAll(/http:\/\/localhost:\d+(\/api\/[^\s"'`)]*)/g)]
+    const called = [
+      ...guide.matchAll(/http:\/\/localhost:\d+(\/api\/[^\s"'`)]*)/g),
+    ]
       .map((match) => match[1] ?? "");
 
-    assert(called.length > 0, "expected the guide to show at least one API call");
+    assert(
+      called.length > 0,
+      "expected the guide to show at least one API call",
+    );
     assertStringIncludes(
       guide,
       "await handle.settled();",
@@ -89,7 +148,10 @@ describe("guide content contracts", () => {
     const mutatingCurlBlocks = [...guide.matchAll(/```bash\n([\s\S]*?)```/g)]
       .map((match) => match[1] ?? "")
       .filter((block) => block.includes("curl ") && block.includes(" -d "));
-    assert(mutatingCurlBlocks.length > 0, "expected the guide to show a mutating curl call");
+    assert(
+      mutatingCurlBlocks.length > 0,
+      "expected the guide to show a mutating curl call",
+    );
     for (const block of mutatingCurlBlocks) {
       assertStringIncludes(block, "Cookie: __Host-vf_csrf=local-check");
       assertStringIncludes(block, "x-csrf-token: local-check");
@@ -98,14 +160,17 @@ describe("guide content contracts", () => {
 
   it("requires server-verified authentication for the workflow handler example", async () => {
     const guide = await Deno.readTextFile(
-      new URL("docs/guides/workflows-advanced.md", repoRoot),
+      new URL("docs/guides/workflow-ui.md", repoRoot),
     );
 
     assertStringIncludes(
       guide,
       "Its `getSession(request)` function must verify",
     );
-    assertStringIncludes(guide, "a signed, HttpOnly, same-origin session cookie");
+    assertStringIncludes(
+      guide,
+      "a signed, HttpOnly, same-origin session cookie",
+    );
     assertStringIncludes(
       guide,
       "Do not decode an unsigned cookie or",
@@ -114,7 +179,7 @@ describe("guide content contracts", () => {
 
   it("documents the complete cross-origin workflow hook CORS surface", async () => {
     const guide = await Deno.readTextFile(
-      new URL("docs/guides/workflows-advanced.md", repoRoot),
+      new URL("docs/guides/workflow-ui.md", repoRoot),
     );
 
     assertStringIncludes(guide, "security: {");
@@ -148,9 +213,15 @@ describe("guide content contracts", () => {
       guide,
       "Method-local `cors()` middleware runs only inside the handler that calls it",
     );
-    assertStringIncludes(guide, "An explicit `OPTIONS` export is authoritative");
+    assertStringIncludes(
+      guide,
+      "An explicit `OPTIONS` export is authoritative",
+    );
     assertStringIncludes(guide, "A callable default Pages route is");
-    assertStringIncludes(guide, "cannot override the global policy after route dispatch");
+    assertStringIncludes(
+      guide,
+      "cannot override the global policy after route dispatch",
+    );
     assertStringIncludes(guide, "validated global `security.cors` policy");
     assertStringIncludes(
       guide,
@@ -158,7 +229,10 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(guide, "without executing the explicit handler");
     assertStringIncludes(guide, "at the API router boundary");
-    assertStringIncludes(guide, "Root middleware resumes after the route returns");
+    assertStringIncludes(
+      guide,
+      "Root middleware resumes after the route returns",
+    );
     assertEquals(
       guide.includes('import { cors } from "veryfront/middleware";'),
       false,
@@ -171,18 +245,26 @@ describe("guide content contracts", () => {
     );
   });
 
-  it("requires a worker drain and a long-lived Redis retention backend", async () => {
+  it("documents live-safe Redis retention with a long-lived backend", async () => {
     const guide = await Deno.readTextFile(
-      new URL("docs/guides/workflows.md", repoRoot),
+      new URL("docs/guides/workflow-retention.md", repoRoot),
     );
 
-    assertStringIncludes(guide, "stop every workflow worker");
-    assertStringIncludes(guide, "Repeat this drain if you replace the maintenance backend");
-    assertStringIncludes(guide, "running it beside active workers can duplicate their work");
-    assertStringIncludes(guide, "async function runScheduler(): Promise<never>");
+    assertStringIncludes(guide, "Workers can keep running while retention runs.");
+    assertStringIncludes(
+      guide,
+      "several\nprocesses can run it against the same store at once",
+    );
+    assertStringIncludes(guide, "idle for at least 2 minutes");
+    assertStringIncludes(guide, "No process holds the run's lock or stalled-run claim.");
+    assertStringIncludes(guide, "The run is not `running` or `waiting`.");
+    assertStringIncludes(
+      guide,
+      "async function runScheduler(): Promise<never>",
+    );
     assertStringIncludes(guide, "await runSweep();");
     assertStringIncludes(guide, "await runScheduler();");
-    assertStringIncludes(guide, "every scheduled sweep reuses");
+    assertEquals(guide.includes("stop every workflow worker"), false);
   });
 
   it("describes the server-bound workflow approval identity", async () => {
@@ -191,13 +273,19 @@ describe("guide content contracts", () => {
     );
 
     assertStringIncludes(guide, "The body-level `approver`");
-    assertStringIncludes(guide, "is compatibility input, not an identity claim");
-    assertStringIncludes(guide, "server-derived identity is what the workflow context persists");
+    assertStringIncludes(
+      guide,
+      "is compatibility input, not an identity claim",
+    );
+    assertStringIncludes(
+      guide,
+      "server-derived identity is what the workflow context persists",
+    );
   });
 
   it("keeps the workflow EventSource example terminal-safe and wire-accurate", async () => {
     const guide = await Deno.readTextFile(
-      new URL("docs/guides/workflows-advanced.md", repoRoot),
+      new URL("docs/guides/workflow-ui.md", repoRoot),
     );
 
     assertStringIncludes(
@@ -221,7 +309,10 @@ describe("guide content contracts", () => {
       events.close();
     }`,
     );
-    assertStringIncludes(guide, "Native `EventSource` reconnects automatically");
+    assertStringIncludes(
+      guide,
+      "Native `EventSource` reconnects automatically",
+    );
 
     for (
       const type of [
@@ -256,7 +347,10 @@ describe("guide content contracts", () => {
     assertStringIncludes(overview, "[Local quickstart](./quickstart.md)");
     assertStringIncludes(overview, "[Cloud quickstart](./cloud-quickstart.md)");
     assertStringIncludes(overview, "[Self-host](../guides/self-hosting.md)");
-    assertStringIncludes(selfHostingGuide, "does not require a Veryfront account");
+    assertStringIncludes(
+      selfHostingGuide,
+      "does not require a Veryfront account",
+    );
     assertEquals(selfHostingGuide.includes("veryfront login"), false);
   });
 
@@ -292,16 +386,31 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(providerGuide, "### Ollama");
     assertStringIncludes(providerGuide, "### LM Studio");
-    assertStringIncludes(providerGuide, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
+    assertStringIncludes(
+      providerGuide,
+      "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS",
+    );
     assertStringIncludes(providerGuide, "Other internal destinations");
-    assertEquals(providerGuide.includes("VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS=1"), false);
-    assertStringIncludes(providerGuide, 'OPENAI_BASE_URL="http://localhost:11434/v1"');
+    assertEquals(
+      providerGuide.includes("VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS=1"),
+      false,
+    );
+    assertStringIncludes(
+      providerGuide,
+      'OPENAI_BASE_URL="http://localhost:11434/v1"',
+    );
     assertStringIncludes(
       providerGuide,
       'VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="http://localhost:11434"',
     );
-    assertStringIncludes(providerGuide, 'agent({ model: "openai/qwen3:1.7b" })');
-    assertStringIncludes(providerGuide, 'OPENAI_BASE_URL="http://localhost:1234/v1"');
+    assertStringIncludes(
+      providerGuide,
+      'agent({ model: "openai/qwen3:1.7b" })',
+    );
+    assertStringIncludes(
+      providerGuide,
+      'OPENAI_BASE_URL="http://localhost:1234/v1"',
+    );
     assertStringIncludes(
       providerGuide,
       'VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS="http://localhost:1234"',
@@ -323,14 +432,18 @@ describe("guide content contracts", () => {
       new URL("docs/guides/multi-agent.md", repoRoot),
     );
 
-    assertStringIncludes(quickstart, "## Add local delegation");
-    assertStringIncludes(quickstart, "// agents/researcher.ts");
-    assertStringIncludes(quickstart, "// agents/writer.ts");
-    assertStringIncludes(quickstart, 'delegates: ["researcher", "writer"]');
-    assertStringIncludes(quickstart, "`agent_researcher`");
-    assertStringIncludes(quickstart, "`agent_writer`");
-    assertStringIncludes(quickstart, "runs in the same Veryfront process");
-    assertStringIncludes(quickstart, "If the development server is still running");
+    assertStringIncludes(quickstart, "../guides/multi-agent.md#local-delegation");
+    assertEquals(quickstart.includes("// agents/researcher.ts"), false);
+    assertStringIncludes(multiAgentGuide, "// agents/researcher.ts");
+    assertStringIncludes(multiAgentGuide, "// agents/writer.ts");
+    assertStringIncludes(multiAgentGuide, 'delegates: ["researcher", "writer"]');
+    assertStringIncludes(multiAgentGuide, "`agent_researcher`");
+    assertStringIncludes(multiAgentGuide, "`agent_writer`");
+    assertStringIncludes(multiAgentGuide, "runs in the same Veryfront process");
+    assertStringIncludes(
+      multiAgentGuide,
+      "If the development server is still running",
+    );
     assertEquals(quickstart.includes("tools: { invoke_agent: true }"), false);
 
     assertStringIncludes(
@@ -348,7 +461,6 @@ describe("guide content contracts", () => {
     for (
       const step of [
         "npm create veryfront@latest support-agent -- --template ai-agent",
-        "npx veryfront@latest login",
         "npx veryfront@latest push",
         "npm run dev",
         "npm run eval -- assistant",
@@ -357,7 +469,18 @@ describe("guide content contracts", () => {
     ) {
       assertStringIncludes(quickstart, step);
     }
+    assertStringIncludes(quickstart, "Never commit credentials");
+    assertStringIncludes(quickstart, "remove any existing `apiToken`");
+    assertStringIncludes(quickstart, "`veryfront login`");
+    assertStringIncludes(quickstart, "private login store");
     assertStringIncludes(quickstart, "Veryfront Cloud AI Gateway");
+    assertStringIncludes(quickstart, "browser sign-in prompt when needed");
+    assertStringIncludes(quickstart, "new or existing cloud project");
+    assertStringIncludes(
+      quickstart,
+      "npx veryfront@latest pull <PROJECT_SLUG>",
+    );
+    assertStringIncludes(quickstart, "Studio link printed beside the run ID");
     assertStringIncludes(quickstart, "protected by default");
     assertStringIncludes(quickstart, "## Verify it worked");
 
@@ -400,7 +523,10 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, "does not require a Veryfront account");
     assertStringIncludes(guide, "veryfront build");
     assertStringIncludes(guide, "veryfront serve");
-    assertStringIncludes(guide, "ship the whole project directory, not just `dist/`");
+    assertStringIncludes(
+      guide,
+      "ship the whole project directory, not just `dist/`",
+    );
     assertStringIncludes(guide, "## Verify it worked");
     assertEquals(guide.includes("veryfront login"), false);
     assertEquals(guide.includes("veryfront deploy"), false);
@@ -421,7 +547,10 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, "loadRemoteToolsFromSource");
     assertStringIncludes(guide, "SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID");
     assertStringIncludes(guide, "tools: salesforceTools");
-    assertStringIncludes(guide, "Credentials stay in the local runtime process");
+    assertStringIncludes(
+      guide,
+      "Credentials stay in the local runtime process",
+    );
     assertEquals(guide.includes("remoteTools:"), false);
     assertEquals(
       guide.includes(
@@ -431,9 +560,15 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(guide, "## Deploy to Kubernetes");
     assertStringIncludes(guide, "kubectl create namespace veryfront-app");
-    assertStringIncludes(guide, "kubectl create secret generic provider-credentials");
+    assertStringIncludes(
+      guide,
+      "kubectl create secret generic provider-credentials",
+    );
     assertStringIncludes(guide, "--from-env-file=.env");
-    assertStringIncludes(guide, "--dry-run=client -o yaml | kubectl apply -f -");
+    assertStringIncludes(
+      guide,
+      "--dry-run=client -o yaml | kubectl apply -f -",
+    );
     assertStringIncludes(guide, "Replace `<API_KEY>`");
     assertStringIncludes(guide, "apiVersion: apps/v1");
     assertStringIncludes(guide, "kind: Deployment");
@@ -456,6 +591,19 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, '"ingested": [');
     assertStringIncludes(guide, "jq '.ingested'");
     assertEquals(guide.includes(".knowledgeFiles"), false);
+  });
+
+  it("tells private-network API users which commands need the origin allowlist", async () => {
+    const configuration = await Deno.readTextFile(
+      new URL("docs/guides/configuration.md", repoRoot),
+    );
+    const section = configuration.slice(
+      configuration.indexOf("### Credentials and the API host"),
+      configuration.indexOf("### Provider stream idle deadline"),
+    );
+    assertStringIncludes(section, "Outbound network egress blocked for host");
+    assertStringIncludes(section, "VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS");
+    assertEquals(section.includes("CLI API transports permit the exact API origin"), false);
   });
 
   it("uses the public TokenStore method in OAuth verification", async () => {
@@ -492,11 +640,20 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, "agent source");
     assertStringIncludes(guide, "integrations.allow");
     assertStringIncludes(guide, "Source configuration is monotonic");
-    assertStringIncludes(guide, "There is no project integration policy");
+    assertStringIncludes(
+      guide,
+      "Project integration policy is an optional control-plane guardrail",
+    );
     assertStringIncludes(guide, "Connection inventory");
     assertStringIncludes(guide, "Managed OAuth");
-    assertStringIncludes(guide.replaceAll("\n", " "), "cannot enable an integration");
-    assertStringIncludes(guide, "`scope`, `perUser`, and `tools` fields are rejected");
+    assertStringIncludes(
+      guide.replaceAll("\n", " "),
+      "cannot enable an integration",
+    );
+    assertStringIncludes(
+      guide.replace(/\s+/g, " "),
+      "`scope`, `perUser`, and `tools` fields are rejected",
+    );
   });
 
   it("documents account-free local integration credentials without weakening grants", async () => {
@@ -517,10 +674,16 @@ describe("guide content contracts", () => {
     assertStringIncludes(docs, "SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET");
     assertStringIncludes(docs, "SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL");
     assertStringIncludes(integrations, "integrations.allow only narrows");
-    assertStringIncludes(integrations, "never sends local credentials to Veryfront");
+    assertStringIncludes(
+      integrations,
+      "never sends local credentials to Veryfront",
+    );
     assertStringIncludes(integrations, "authorization-code OAuth");
     assertStringIncludes(integrations, "query-string credentials");
-    assertEquals(selfHosting.includes("have no standalone credential path"), false);
+    assertEquals(
+      selfHosting.includes("have no standalone credential path"),
+      false,
+    );
   });
 
   it("documents fail-closed extension activation modes", async () => {
@@ -554,12 +717,24 @@ describe("guide content contracts", () => {
     );
     const docs = [agentsGuide, toolsGuide, architecture].join("\n");
 
-    assertStringIncludes(toolsGuide, "`form_input` is authorized but deferred");
+    assertStringIncludes(
+      toolsGuide,
+      "`veryfront__form_input` is authorized but deferred",
+    );
     assertStringIncludes(docs, "configured `providerTools`");
-    assertStringIncludes(docs, "provider's native schema on the next model step");
-    assertEquals(docs.includes("does not search or load provider-native `providerTools`"), false);
+    assertStringIncludes(
+      docs,
+      "provider's native schema on the next model step",
+    );
+    assertEquals(
+      docs.includes("does not search or load provider-native `providerTools`"),
+      false,
+    );
     assertEquals(docs.includes("does not search `providerTools`"), false);
-    assertEquals(docs.includes("bootstrap tools (`form_input`"), false);
+    assertEquals(
+      docs.includes("bootstrap tools (`veryfront__form_input`"),
+      false,
+    );
   });
 
   it("documents the exact-run writer capability migration", async () => {
@@ -570,12 +745,18 @@ describe("guide content contracts", () => {
       "docs/api-reference/veryfront/agent.md",
     );
 
-    assertStringIncludes(guide, "## Migrate custom durable child event writers");
+    assertStringIncludes(
+      guide,
+      "## Migrate custom durable child event writers",
+    );
     assertStringIncludes(guide, "createHostedRunEventWriterCapability");
     assertStringIncludes(guide, "mintChildRunEventWriterCapability");
     assertStringIncludes(guide, "runEventWriterCapability: childWriter");
     assertStringIncludes(guide, "fails before\nprovider dispatch");
-    assertStringIncludes(guide, "must not retry by falling back to a user API token");
+    assertStringIncludes(
+      guide,
+      "must not retry by falling back to a user API token",
+    );
     for (
       const contract of [
         "ParsedHostedChatRequest",
@@ -598,8 +779,38 @@ describe("guide content contracts", () => {
       "hostedRunEventWriterCapability.mintChildRunEventWriterCapability",
     );
     assertStringIncludes(reference, "### `ExecuteHostedDurableChildForkInput`");
-    assertStringIncludes(reference, "### `HostedDurableRunStartExecutionInput`");
-    assertStringIncludes(reference, "### `HostedAgentServiceDetachedExecutionInput`");
+    assertStringIncludes(
+      reference,
+      "### `HostedDurableRunStartExecutionInput`",
+    );
+    assertStringIncludes(
+      reference,
+      "### `HostedAgentServiceDetachedExecutionInput`",
+    );
+  });
+
+  it("names VERYFRONT_API_KEY in every agent service setup surface", async () => {
+    const runtimeGuide = await Deno.readTextFile(
+      new URL("docs/guides/agent-service-runtime.md", repoRoot),
+    );
+    const configurationGuide = await Deno.readTextFile(
+      new URL("docs/guides/configuration.md", repoRoot),
+    );
+    const envExample = await Deno.readTextFile(new URL(".env.example", repoRoot));
+
+    assertStringIncludes(
+      runtimeGuide,
+      "For Veryfront Cloud registration: `VERYFRONT_API_KEY`",
+    );
+    assertStringIncludes(runtimeGuide, "registers only when `VERYFRONT_API_KEY` and");
+    assertStringIncludes(runtimeGuide, "\nVERYFRONT_API_KEY=<API_KEY>\n");
+    // The token file selector stops the key from being read, so the guide says to leave it unset.
+    assertStringIncludes(runtimeGuide, "Leave `VERYFRONT_API_TOKEN_FILE`\nunset");
+    assertStringIncludes(runtimeGuide, "`auto` mode skips registration");
+    assertEquals(/VERYFRONT_API_TOKEN(?!_FILE)/.test(runtimeGuide), false);
+    assertStringIncludes(configurationGuide, "**Cloud bootstrap**: `VERYFRONT_API_KEY`");
+    assert(/^VERYFRONT_API_KEY=$/m.test(envExample), ".env.example must offer VERYFRONT_API_KEY");
+    assertEquals(/^VERYFRONT_API_TOKEN=/m.test(envExample), false);
   });
 
   it("keeps privileged MCP transport limited to deployment-owned exact endpoints", async () => {
@@ -611,7 +822,10 @@ describe("guide content contracts", () => {
     );
 
     assertStringIncludes(guide, "exact allowed endpoints once at startup");
-    assertStringIncludes(guide, "createRemoteMCPToolSourceFactoryWithTransport");
+    assertStringIncludes(
+      guide,
+      "createRemoteMCPToolSourceFactoryWithTransport",
+    );
     assertStringIncludes(guide, "trustedEndpoints:");
     assertStringIncludes(guide, "requestFetch: hostFetch");
     assertStringIncludes(guide, "exact normalized URL match");
@@ -654,7 +868,10 @@ describe("guide content contracts", () => {
     for (const path of docs) {
       const text = await Deno.readTextFile(path);
 
-      assertStringIncludes(text, "open` opens the project in the Cloud dashboard");
+      assertStringIncludes(
+        text,
+        "open` opens the project in the Cloud dashboard",
+      );
       assertEquals(text.includes("open` opens the deployed"), false);
     }
 
@@ -697,7 +914,10 @@ describe("guide content contracts", () => {
     assertStringIncludes(prose, "Public Environment");
     assertStringIncludes(prose, "not a member of the project gets a `403`");
     assertStringIncludes(doc, "-w '%{http_code} %{redirect_url}\\n'");
-    assertEquals(doc.includes("```bash\ncurl -sSf <environment-url>\n```"), false);
+    assertEquals(
+      doc.includes("```bash\ncurl -sSf <environment-url>\n```"),
+      false,
+    );
   });
 
   it("does not present a browser as the only client a protected environment serves", async () => {
@@ -749,7 +969,9 @@ describe("guide content contracts", () => {
     const prose = doc.replace(/\s+/g, " ");
 
     const signInApexes = new Set(
-      [...doc.matchAll(/https:\/\/(veryfront\.(?:com|org))\/sign-in/g)].map((match) => match[1]),
+      [...doc.matchAll(/https:\/\/(veryfront\.(?:com|org))\/sign-in/g)].map((
+        match,
+      ) => match[1]),
     );
     assertEquals(signInApexes.has("veryfront.com"), true);
     assertEquals(signInApexes.has("veryfront.org"), true);
@@ -797,16 +1019,24 @@ describe("guide content contracts", () => {
       "-w '%{http_code} %{redirect_url}\\n' \\\n  <environment-url>/<route>",
     );
     assertEquals(
-      accessGuide.includes("-w '%{http_code} %{redirect_url}\\n' <environment-url>\n"),
+      accessGuide.includes(
+        "-w '%{http_code} %{redirect_url}\\n' <environment-url>\n",
+      ),
       false,
     );
 
     // And the prose must tell the reader to validate that route's own status
     // rather than a blanket 200.
     assertStringIncludes(accessProse, "probe a route the project serves");
-    assertStringIncludes(accessProse, "Validate the status that route normally returns");
+    assertStringIncludes(
+      accessProse,
+      "Validate the status that route normally returns",
+    );
     assertStringIncludes(deploymentProse, "skips the browser readiness probe");
-    assertEquals(accessProse.includes("A public environment answers `200`."), false);
+    assertEquals(
+      accessProse.includes("A public environment answers `200`."),
+      false,
+    );
   });
 
   it("offers open --site as the way back to the deployed environment URL", async () => {
@@ -897,7 +1127,8 @@ describe("guide content contracts", () => {
     }
 
     const behaviorGuide = await Deno.readTextFile("docs/guides/deploying.md");
-    assertStringIncludes(behaviorGuide, "It does not write `veryfront.json`");
+    assertStringIncludes(behaviorGuide, "Commit `veryfront.json` so teammates reuse the project");
+    assertEquals(behaviorGuide.includes("does not write `veryfront.json`"), false);
     assertStringIncludes(behaviorGuide, "last verified Push receipt");
   });
 
@@ -930,13 +1161,22 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, "NDJSON records");
     assertStringIncludes(guide, "git revert");
     assertStringIncludes(guide, "Start with staging");
-    assertStringIncludes(guide, "veryfront push --branch main --prune --force --dry-run");
+    assertStringIncludes(
+      guide,
+      "veryfront push --branch main --prune --force --dry-run",
+    );
     assertStringIncludes(guide, "intentional overwrite authority");
     assertStringIncludes(guide, "preserves remote-only files");
     assertStringIncludes(guide, "does not create a missing project or branch");
-    assertStringIncludes(guide, "veryfront deploy --branch main --env staging --yes");
+    assertStringIncludes(
+      guide,
+      "veryfront deploy --branch main --env staging --yes",
+    );
     assertStringIncludes(guide, "veryfront open --env staging");
-    assertStringIncludes(guide, "Do not edit or publish directly from Studio `main`");
+    assertStringIncludes(
+      guide,
+      "Do not edit or publish directly from Studio `main`",
+    );
     assertStringIncludes(guide, "before anyone starts new Studio work");
     assertStringIncludes(guide, "supported text files only");
     assertStringIncludes(guide, "Binary images, fonts, archives");
@@ -995,6 +1235,10 @@ describe("guide content contracts", () => {
       guide.includes('return `getEnv("VERYFRONT_API_TOKEN")`'),
       false,
     );
+    assertEquals(
+      guide.includes('return `getEnv("VERYFRONT_API_KEY")`'),
+      false,
+    );
   });
 
   it("documents the MCP session header for post-init tool calls", async () => {
@@ -1021,7 +1265,9 @@ describe("guide content contracts", () => {
     assertStringIncludes(guide, "`vf_get_schema`");
     assertStringIncludes(guide, "CLI command schema");
     assertEquals(
-      guide.includes("For the full toolset and current argument shapes, call `vf_get_schema`"),
+      guide.includes(
+        "For the full toolset and current argument shapes, call `vf_get_schema`",
+      ),
       false,
     );
   });
@@ -1097,6 +1343,27 @@ describe("guide content contracts", () => {
         verifyItWorkedSection(guide),
         "not raw Markdown source",
       );
+    }
+  });
+
+  it("says what useChat() holds on the page that first hands its result to Chat", async () => {
+    // Resolved from `import.meta.url`, not the process cwd: test files share a
+    // process under `--parallel` and a sibling isolate can hold `withCwd` while
+    // this callback runs (scripts/lint/audit-cwd-relative-test-reads.ts).
+    const guide = await Deno.readTextFile(
+      new URL("../../docs/guides/chat-ui.md", import.meta.url),
+    );
+
+    // `const chat = useChat()` then `<Chat chat={chat} />` only makes sense
+    // once the reader knows the hook holds the thread's state. This page used
+    // to describe `useChat()` by its transport alone ("connects to
+    // /api/ag-ui"), so a reader who stops here learns where the hook posts but
+    // not what it gives them, and cannot tell what a custom layout reads from
+    // the result. `apps/chat-page.md` already states the state role; the
+    // canonical Code guide must not be the one page that omits it.
+    assertStringIncludes(guide, "holds the chat's state");
+    for (const part of ["messages", "input", "streaming"]) {
+      assertStringIncludes(guide, part);
     }
   });
 
@@ -1205,7 +1472,10 @@ describe("guide content contracts", () => {
     // context, which would answer with the forced path in both modes and pass
     // no matter what the guide says.
     const home = "/tmp/veryfront-guide-content-home";
-    const noOverride = { VERYFRONT_CACHE_DIR: undefined, VF_CACHE_DIR: undefined };
+    const noOverride = {
+      VERYFRONT_CACHE_DIR: undefined,
+      VF_CACHE_DIR: undefined,
+    };
     const resolveRoots = (mode: string | undefined) =>
       withHostEnv(
         { ...noOverride, HOME: home, NODE_ENV: mode, VERYFRONT_MODE: mode },
@@ -1258,6 +1528,23 @@ describe("guide content contracts", () => {
     }
   });
 
+  it("links the CI and configuration guides to the API keys concept section", async () => {
+    const apiKeysLink =
+      "[API keys](https://veryfront.com/docs/cloud/apis/identity-and-access#api-keys) to create one.";
+    for (
+      const path of [
+        "docs/guides/deploy-from-ci.md",
+        "docs/guides/configuration.md",
+      ]
+    ) {
+      const guide = (await Deno.readTextFile(new URL(path, repoRoot))).replace(
+        /\s+/g,
+        " ",
+      );
+      assertStringIncludes(guide, apiKeysLink);
+    }
+  });
+
   it("links the runs guide to the webhook concept page for manual webhook runs", async () => {
     const guide = (await Deno.readTextFile(
       new URL("docs/guides/runs.md", repoRoot),
@@ -1281,7 +1568,110 @@ describe("guide content contracts", () => {
       "[Webhooks](https://veryfront.com/docs/cloud/webhooks)",
     );
     // The runs-owned webhook run list keeps its released operation name.
-    assertStringIncludes(guide, "| `webhook-list` | `listProjectWebhookRuns` |");
+    assertStringIncludes(
+      guide,
+      "| `webhook-list` | `listProjectWebhookRuns` |",
+    );
+  });
+
+  it("documents the pinned runs contract, getRun and the RUN_* error kinds", async () => {
+    const guide = (await Deno.readTextFile(
+      new URL("docs/guides/runs.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    const pin = JSON.parse(
+      await Deno.readTextFile(new URL("src/runs/contract/pin.json", repoRoot)),
+    ) as { contract: string };
+
+    assertStringIncludes(guide, `serves the Runs ${pin.contract} contract`);
+    assertStringIncludes(guide, `for the ${pin.contract} contract`);
+    assertEquals(guide.match(/Runs? \d+\.\d+\.\d+ contract/g)?.length, 1);
+    // get() is deprecated; every example reads the grouped resource.
+    assertEquals(guide.includes("runs.get("), false);
+    assertStringIncludes(guide, "The older `get()` is deprecated");
+    // Field guidance describes the grouped getRun() shape, with flat names scoped to get().
+    assertStringIncludes(
+      guide,
+      "`execution` holds `logs`, `duration_ms`, `exit_code`",
+    );
+    assertStringIncludes(guide, "carries `schemas.input` and `schemas.output`");
+    assertEquals(
+      guide.includes("stores the terminal execution shape directly"),
+      false,
+    );
+    // A non-Problem error body surfaces the SDK fallback code, not a RUN_* code.
+    assertStringIncludes(guide, "with the code `UNEXPECTED_RESPONSE`");
+    // Valid Problems may carry non-RUN_* server codes; the guide must not say match only RUN_*.
+    assertStringIncludes(
+      guide,
+      "fall back to the Problem `status` for any other code",
+    );
+    assertEquals(guide.includes("Match on the `RUN_*` code"), false);
+    for (
+      const [code, kind] of [
+        ["RUN_INVALID_INPUT", "invalid_input"],
+        ["RUN_UNAUTHENTICATED", "unauthenticated"],
+        ["RUN_FORBIDDEN", "forbidden"],
+        ["RUN_NOT_FOUND", "not_found"],
+        ["RUN_GONE", "not_found"],
+        ["RUN_CONFLICT", "conflict"],
+        ["RUN_SNAPSHOT_LIMIT_EXCEEDED", "limit_exceeded"],
+        ["RUN_EVENT_IDENTITY_PENDING", "not_ready"],
+        ["RUN_INTERNAL_ERROR", "internal"],
+        ["RUN_ERROR", "internal"],
+      ]
+    ) {
+      assertStringIncludes(guide, `| \`${code}\` | \`${kind}\` |`);
+    }
+    // succeed and fail are the primary terminal actions; finalize is compatibility.
+    assert(
+      guide.indexOf("runs succeed --run-id") <
+        guide.indexOf("runs finalize --run-id"),
+    );
+    assertStringIncludes(guide, "`finalize` remains for compatibility");
+  });
+
+  it("names the first runtime release with hosted project trace export", async () => {
+    const readme = (await Deno.readTextFile(
+      new URL("extensions/ext-observability-opentelemetry/README.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(
+      readme,
+      "Hosted application trace export requires Veryfront runtime `0.1.1270` or later.",
+    );
+    assertStringIncludes(readme, "`npx veryfront --version`");
+    assertEquals(readme.includes("Verify your deployed runtime version"), false);
+  });
+
+  it("reads project metrics through the API rather than a Studio panel", async () => {
+    const raw = await Deno.readTextFile(
+      new URL("docs/guides/project-metrics.md", repoRoot),
+    );
+    const guide = raw.replace(/\s+/g, " ");
+    assertEquals(/Metrics panel/i.test(guide), false);
+    assertEquals(guide.includes("discover in Studio"), false);
+
+    const verify = verifyItWorkedSection(raw);
+    assertStringIncludes(verify, "POST /projects/{project_reference}/metrics/query");
+    assertStringIncludes(verify, "`Query.projectMetrics`");
+    assertStringIncludes(verify, "`veryfront__query_project_metrics`");
+    assertStringIncludes(verify, "`project.metrics.read`");
+    assertStringIncludes(verify, "Studio does not have a metrics view yet");
+    const example = firstFencedBlockContaining(raw, '"metric": "vf_eval_result_total"');
+    assert(example, "the guide must show a query body for vf_eval_result_total");
+  });
+
+  it("does not promise metrics dashboards and says which labels a query can filter on", async () => {
+    const raw = await Deno.readTextFile(
+      new URL("docs/guides/project-metrics.md", repoRoot),
+    );
+    const guide = raw.replace(/\s+/g, " ");
+    assertEquals(/dashboards?/i.test(guide), false);
+    assertEquals(/alerts?\b/i.test(guide), false);
+    assertStringIncludes(
+      guide,
+      "a query can filter only on a fixed set of label names",
+    );
+    assertStringIncludes(guide, "a query that filters on them is rejected");
   });
 });
 
@@ -1296,7 +1686,9 @@ function withHostEnv<T>(
   const previous = Object.keys(vars).map(
     (key) => [key, getHostEnv(key)] as const,
   );
-  const apply = (entries: readonly (readonly [string, string | undefined])[]) => {
+  const apply = (
+    entries: readonly (readonly [string, string | undefined])[],
+  ) => {
     for (const [key, value] of entries) {
       if (value === undefined) deleteEnv(key);
       else setEnv(key, value);

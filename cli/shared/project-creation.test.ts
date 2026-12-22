@@ -15,8 +15,10 @@ import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
   createProject,
   type CreateProjectRequest,
+  listScaffoldTemplates,
   materializeScaffold,
   type ProjectCreationEvent,
+  resolveScaffoldTemplate,
 } from "./project-creation.ts";
 
 async function withGitIdentity(action: () => Promise<void>): Promise<void> {
@@ -89,6 +91,22 @@ describe("createProject", () => {
       assertEquals(result.createdPaths.includes("app/page.tsx"), true);
       assertEquals(result.createdPaths.includes("package.json"), true);
       assertEquals(result.createdPaths.includes(".gitignore"), true);
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
+  it("writes an AGENTS.md that tells the coding agent how to install the Veryfront skill", async () => {
+    // init, the MCP create tool, demo and the app shell all scaffold through
+    // createProject, so this is the one place every new project gets its guide.
+    const parentDir = await makeTempDir({ prefix: "veryfront-create-agents-guide-" });
+
+    try {
+      for (const template of STARTER_TEMPLATE_NAMES) {
+        const result = await createProject({ ...baseRequest(parentDir), name: template, template });
+        const guide = await Deno.readTextFile(join(result.projectDir, "AGENTS.md"));
+        assertStringIncludes(guide, "`npx skills add veryfront/skills -y`");
+      }
     } finally {
       await remove(parentDir, { recursive: true }).catch(() => {});
     }
@@ -675,6 +693,26 @@ describe("createProject into the current directory", () => {
     }
   });
 
+  it("keeps the folder's own AGENTS.md when the policy is fail", async () => {
+    const parentDir = await makeTempDir({ prefix: "veryfront-create-cwd-agents-" });
+    const agentsGuide = join(parentDir, "AGENTS.md");
+
+    try {
+      await Deno.writeTextFile(agentsGuide, "# My agent rules\n");
+
+      await assertRejects(
+        () => createProject(cwdRequest(parentDir)),
+        Error,
+        "AGENTS.md",
+      );
+
+      assertEquals(await Deno.readTextFile(agentsGuide), "# My agent rules\n");
+      assertEquals(await exists(join(parentDir, "app")), false);
+    } finally {
+      await remove(parentDir, { recursive: true }).catch(() => {});
+    }
+  });
+
   it("names every file that would be overwritten", async () => {
     const parentDir = await makeTempDir({ prefix: "veryfront-create-cwd-conflicts-" });
 
@@ -1019,5 +1057,63 @@ describe("createProject when a path cannot be written through", () => {
     } finally {
       await remove(parentDir, { recursive: true }).catch(() => {});
     }
+  });
+});
+
+Deno.test("cloud association is included in the first commit", async () => {
+  const parentDir = await makeTempDir();
+  try {
+    await withGitIdentity(async () => {
+      const result = await createProject({ ...baseRequest(parentDir), initializeGit: true }, {
+        beforeGitInitialization: async (dir) => {
+          await Deno.writeTextFile(
+            join(dir, "veryfront.json"),
+            JSON.stringify({ projectSlug: "cloud-project" }),
+          );
+        },
+      });
+      const committed = await new Deno.Command("git", {
+        args: ["show", "HEAD:veryfront.json"],
+        cwd: result.projectDir,
+      }).output();
+      assertEquals(committed.code, 0);
+      assertEquals(
+        JSON.parse(new TextDecoder().decode(committed.stdout)).projectSlug,
+        "cloud-project",
+      );
+      const status = await new Deno.Command("git", {
+        args: ["status", "--porcelain"],
+        cwd: result.projectDir,
+      }).output();
+      assertEquals(new TextDecoder().decode(status.stdout), "");
+    });
+  } finally {
+    await remove(parentDir, { recursive: true });
+  }
+});
+
+describe("cli/project-creation catalog slug alias", () => {
+  // The template catalog and the website call the docs starter
+  // `chat-with-your-docs`; the bundled starter is `docs-agent`. The alias is
+  // what makes the name people copy from the catalog work.
+  it("resolves chat-with-your-docs to the bundled docs-agent starter", () => {
+    assertEquals(resolveScaffoldTemplate("chat-with-your-docs"), "docs-agent");
+    assertEquals(resolveScaffoldTemplate("docs-agent"), "docs-agent");
+  });
+
+  it("lists chat-with-your-docs among the accepted template names", () => {
+    const names = listScaffoldTemplates();
+    assertEquals(names.includes("chat-with-your-docs"), true);
+    assertEquals(names.includes("docs-agent"), true);
+  });
+
+  it("materializes the same project for the alias as for docs-agent", async () => {
+    const [aliased, canonical] = await Promise.all([
+      materializeScaffold({ template: "chat-with-your-docs", projectName: "docs-probe" }),
+      materializeScaffold({ template: "docs-agent", projectName: "docs-probe" }),
+    ]);
+
+    assertEquals(aliased.template, "docs-agent");
+    assertEquals(aliased.files, canonical.files);
   });
 });

@@ -17,7 +17,7 @@ export default defineConfig({
 describe("hosted config compatibility", () => {
   it("accepts a first-party extension declaration a dual-target project needs", async () => {
     // The same config that activates the extension when self-hosted evaluates
-    // hosted to an inert { name } declaration (veryfront-issue-inbox#688).
+    // hosted to an inert { name } declaration.
     const incompatibility = await findHostedConfigIncompatibility(EXTENSION_CONFIG);
 
     assertEquals(incompatibility, null);

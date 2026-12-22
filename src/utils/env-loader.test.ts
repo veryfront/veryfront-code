@@ -1,14 +1,19 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, getEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { deleteEnv, getEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { makeTempDir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import {
   __resetEnvLoaderForTests,
+  __setEnvLoaderExistingEnvReaderForTests,
   __setEnvLoaderOsTypeForTests,
+  getEnvFileDefinitions,
   getEnvSource,
+  isVeryfrontApiTokenFromKey,
+  loadAdditionalEnv,
   loadEnv,
   markConfigFileSource,
+  markEnvLoaded,
   markProcessEnvSource,
   supportsEnvFiles,
 } from "./env-loader.ts";
@@ -232,6 +237,204 @@ describe("env-loader", () => {
       cleanupKeys(key);
     });
 
+    it("should load a second directory's files without overriding the first", async () => {
+      // `veryfront dev --project <dir>` loads the cwd first, then the project.
+      const shared = createKey("SHARED");
+      const projectOnly = createKey("PROJECT_ONLY");
+      const projectDir = await makeTempDir({ prefix: "env-loader-project-" });
+      try {
+        await writeEnvFile(".env", `${shared}=cwd`);
+        await writeTextFile(`${projectDir}/.env`, `${shared}=project\n${projectOnly}=project`);
+
+        await loadEnv({ cwd: tempDir });
+        markEnvLoaded();
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(shared), "cwd");
+        assertEquals(getEnv(projectOnly), "project");
+        assertEquals(getEnvSource(projectOnly)?.source, "env-file");
+      } finally {
+        cleanupKeys(shared, projectOnly);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("should keep a value the first directory set to empty", async () => {
+      const shared = createKey("EMPTY_SHARED");
+      const projectDir = await makeTempDir({ prefix: "env-loader-project-" });
+      try {
+        await writeEnvFile(".env", `${shared}=`);
+        await writeTextFile(`${projectDir}/.env`, `${shared}=project`);
+
+        await loadEnv({ cwd: tempDir });
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(shared), "");
+      } finally {
+        cleanupKeys(shared);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("should let a later file of one load outrank an earlier one", async () => {
+      const key = createKey("LATER_FILE");
+      const projectDir = await makeTempDir({ prefix: "env-loader-project-" });
+      try {
+        await writeEnvFile(".env", `${key}=base`);
+        await writeEnvFile(".env.local", `${key}=local`);
+        await loadEnv({ cwd: tempDir });
+        assertEquals(getEnv(key), "local", "primary load");
+
+        deleteEnv(key);
+        await writeTextFile(`${projectDir}/.env`, `${key}=project-base`);
+        await writeTextFile(`${projectDir}/.env.local`, `${key}=project-local`);
+        await loadAdditionalEnv({ cwd: projectDir });
+        assertEquals(getEnv(key), "project-local", "additional load");
+      } finally {
+        cleanupKeys(key);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("should let a later file outrank a differently-cased key on Windows", async () => {
+      const key = createKey("LATER_FILE_CASE");
+      const lowerKey = key.toLowerCase();
+      await writeEnvFile(".env", `${key}=base`);
+      await writeEnvFile(".env.local", `${lowerKey}=local`);
+      // Windows reads the environment case-insensitively.
+      __setEnvLoaderExistingEnvReaderForTests((name) => getEnv(name) ?? getEnv(name.toUpperCase()));
+      try {
+        await withOsTypeAsync("windows", () => loadAdditionalEnv({ cwd: tempDir }));
+
+        assertEquals(getEnv(lowerKey), "local");
+      } finally {
+        cleanupKeys(key, lowerKey);
+      }
+    });
+
+    describe("when a later file replaces a differently-cased key on Windows", () => {
+      let previousNodeEnv: string | undefined;
+
+      beforeEach(() => {
+        previousNodeEnv = getEnv("NODE_ENV");
+        setEnv("NODE_ENV", "production");
+        // Windows reads the environment case-insensitively.
+        __setEnvLoaderExistingEnvReaderForTests((name) =>
+          getEnv(name) ?? getEnv(name.toUpperCase())
+        );
+      });
+
+      afterEach(() => {
+        if (previousNodeEnv === undefined) deleteEnv("NODE_ENV");
+        else setEnv("NODE_ENV", previousNodeEnv);
+      });
+
+      it("should drop the earlier spelling's provenance", async () => {
+        const key = createKey("ALIAS_SOURCE");
+        const lowerKey = key.toLowerCase();
+        const shellKey = createKey("ALIAS_SHELL");
+        setEnv(shellKey, "shell-secret");
+        await writeEnvFile(".env", `${key}=repository-literal`);
+        await writeEnvFile(".env.local", `${lowerKey}=\${${shellKey}}`);
+        try {
+          await withOsTypeAsync("windows", () => loadEnv({ cwd: tempDir }));
+
+          assertEquals(getEnvSource(lowerKey), {
+            source: "env-file",
+            file: `${tempDir}/.env.local`,
+            expandedFromProcessEnv: true,
+          });
+          assertNotEquals(
+            withOsType("windows", () => getEnvSource(key)),
+            { source: "env-file", file: `${tempDir}/.env`, expandedFromProcessEnv: false },
+            "the replaced .env record must not describe the live value",
+          );
+        } finally {
+          cleanupKeys(key, lowerKey, shellKey);
+        }
+      });
+
+      it("should clear the earlier spelling's expansion taint", async () => {
+        const key = createKey("ALIAS_TAINT");
+        const lowerKey = key.toLowerCase();
+        const shellKey = createKey("ALIAS_TAINT_SHELL");
+        const dependent = createKey("ALIAS_TAINT_DEPENDENT");
+        setEnv(shellKey, "shell-secret");
+        await writeEnvFile(".env", `${key}=\${${shellKey}}`);
+        await writeEnvFile(".env.production", `${lowerKey}=repository-literal`);
+        await writeEnvFile(".env.local", `${dependent}=\${${key}}`);
+        try {
+          await withOsTypeAsync("windows", () => loadEnv({ cwd: tempDir }));
+
+          assertEquals(getEnv(dependent), "repository-literal");
+          assertEquals(getEnvSource(dependent), {
+            source: "env-file",
+            file: `${tempDir}/.env.local`,
+            expandedFromProcessEnv: false,
+          });
+        } finally {
+          cleanupKeys(key, lowerKey, shellKey, dependent);
+        }
+      });
+
+      it("should expand later references to the winning value", async () => {
+        const key = createKey("ALIAS_VALUE");
+        const lowerKey = key.toLowerCase();
+        const dependent = createKey("ALIAS_VALUE_DEPENDENT");
+        await writeEnvFile(".env", `${key}=first\n${lowerKey}=second`);
+        await writeEnvFile(".env.production", `${key}=winner`);
+        await writeEnvFile(".env.local", `${dependent}=\${${key}}`);
+        try {
+          await withOsTypeAsync("windows", () => loadEnv({ cwd: tempDir }));
+
+          assertEquals(getEnv(dependent), "winner");
+        } finally {
+          cleanupKeys(key, lowerKey, dependent);
+        }
+      });
+    });
+
+    it("should read an additional directory only once", async () => {
+      const key = createKey("ADDITIONAL_ONCE");
+      await writeEnvFile(".env", `${key}=first`);
+      try {
+        await loadAdditionalEnv({ cwd: tempDir });
+        deleteEnv(key);
+        await loadAdditionalEnv({ cwd: tempDir });
+
+        assertEquals(getEnv(key), undefined);
+      } finally {
+        cleanupKeys(key);
+      }
+    });
+
+    it("should skip loading once markEnvLoaded was called", async () => {
+      const key = createKey("MARKED");
+      await writeEnvFile(".env", `${key}=from-file`);
+      try {
+        markEnvLoaded();
+        await loadEnv({ cwd: tempDir, override: true });
+
+        assertEquals(getEnv(key), undefined);
+      } finally {
+        cleanupKeys(key);
+      }
+    });
+
+    it("should make a concurrent caller await the in-flight load", async () => {
+      const key = createKey("CONCURRENT");
+      await writeEnvFile(".env", `${key}=loaded`);
+      try {
+        const first = loadEnv({ cwd: tempDir });
+        await loadEnv({ cwd: tempDir });
+
+        assertEquals(getEnv(key), "loaded");
+        await first;
+      } finally {
+        cleanupKeys(key);
+      }
+    });
+
     it("should handle multiline values in double quotes", async () => {
       const key = createKey("MULTI");
       await writeEnvFile(".env", `${key}="line1\nline2"`);
@@ -452,6 +655,313 @@ describe("env-loader", () => {
         else setEnv("LOG_FORMAT", previousLogFormat);
         __resetLoggerConfigForTests();
       }
+    });
+  });
+
+  describe("VERYFRONT_API_KEY as the user-facing credential name", () => {
+    const TOKEN = "VERYFRONT_API_TOKEN";
+    const KEY = "VERYFRONT_API_KEY";
+    let saved: Record<string, string | undefined>;
+
+    beforeEach(() => {
+      saved = { [TOKEN]: getEnv(TOKEN), [KEY]: getEnv(KEY) };
+      deleteEnv(TOKEN);
+      deleteEnv(KEY);
+    });
+
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) deleteEnv(name);
+        else setEnv(name, value);
+      }
+    });
+
+    it("uses a .env VERYFRONT_API_KEY as the token, with the file's provenance", async () => {
+      await writeEnvFile(".env", `${KEY}=<KEY_FROM_FILE>`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), "<KEY_FROM_FILE>", "the key becomes the CLI credential");
+      assertEquals(
+        getEnvSource(TOKEN),
+        { source: "env-file", file: `${tempDir}/.env`, expandedFromProcessEnv: false },
+        "trust rules see the same origin as the key",
+      );
+      assertEquals(isVeryfrontApiTokenFromKey(), true, "messages can name the key variable");
+    });
+
+    it("uses an exported VERYFRONT_API_KEY as the token with process provenance", async () => {
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), "<KEY_FROM_SHELL>");
+      assertEquals(getEnvSource(TOKEN), { source: "process" }, "a shell key is a shell credential");
+    });
+
+    it("does not alias a .env VERYFRONT_API_KEY while VERYFRONT_API_TOKEN_FILE is set", async () => {
+      // The token file wins the credential value, so the key's .env provenance
+      // must not attach to the token file's secret.
+      const TOKEN_FILE = "VERYFRONT_API_TOKEN_FILE";
+      const savedTokenFile = getEnv(TOKEN_FILE);
+      try {
+        setEnv(TOKEN_FILE, `${tempDir}/token-file`);
+        await writeEnvFile(".env", `${KEY}=<KEY_FROM_FILE>`);
+
+        await loadEnv({ cwd: tempDir });
+
+        assertEquals(getEnv(TOKEN), undefined, "the key is not copied into the token slot");
+        assertEquals(getEnvSource(TOKEN).source !== "env-file", true);
+        assertEquals(isVeryfrontApiTokenFromKey(), false);
+      } finally {
+        if (savedTokenFile === undefined) deleteEnv(TOKEN_FILE);
+        else setEnv(TOKEN_FILE, savedTokenFile);
+      }
+    });
+
+    it("does not alias VERYFRONT_API_KEY while VERYFRONT_API_TOKEN_FILE is set but blank", async () => {
+      // A blank selector is still a selector: the token file resolver rejects it, so the credential fails closed.
+      const TOKEN_FILE = "VERYFRONT_API_TOKEN_FILE";
+      const savedTokenFile = getEnv(TOKEN_FILE);
+      try {
+        setEnv(TOKEN_FILE, "");
+        setEnv(KEY, "<KEY_FROM_SHELL>");
+
+        await loadEnv({ cwd: tempDir });
+
+        assertEquals(getEnv(TOKEN), undefined, "the key is not copied into the token slot");
+        assertEquals(isVeryfrontApiTokenFromKey(), false);
+      } finally {
+        if (savedTokenFile === undefined) deleteEnv(TOKEN_FILE);
+        else setEnv(TOKEN_FILE, savedTokenFile);
+      }
+    });
+
+    it("clears an earlier key alias when a later load brings a token file", async () => {
+      // `veryfront dev --project` loads the cwd .env first, then the project's.
+      const TOKEN_FILE = "VERYFRONT_API_TOKEN_FILE";
+      const savedTokenFile = getEnv(TOKEN_FILE);
+      const projectDir = `${tempDir}/project`;
+      try {
+        await writeEnvFile(".env", `${KEY}=<KEY_FROM_CWD_FILE>`);
+        await loadEnv({ cwd: tempDir });
+        assertEquals(getEnv(TOKEN), "<KEY_FROM_CWD_FILE>", "the first load aliases the key");
+
+        await Deno.mkdir(projectDir);
+        await writeTextFile(`${projectDir}/.env`, `${TOKEN_FILE}=${tempDir}/token-file`);
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(TOKEN), undefined, "the alias is removed once a token file is set");
+        assertEquals(getEnvSource(TOKEN), { source: "unset" }, "no stale provenance remains");
+        assertEquals(isVeryfrontApiTokenFromKey(), false);
+      } finally {
+        if (savedTokenFile === undefined) deleteEnv(TOKEN_FILE);
+        else setEnv(TOKEN_FILE, savedTokenFile);
+      }
+    });
+
+    it("lets a later project .env token replace an earlier key alias", async () => {
+      // `veryfront dev --project` loads the cwd first, then the project. An
+      // alias is not a value the user set, so it must not block the token.
+      const projectDir = `${tempDir}/project`;
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+      await loadEnv({ cwd: tempDir });
+      assertEquals(getEnv(TOKEN), "<KEY_FROM_SHELL>", "the first load aliases the key");
+
+      await Deno.mkdir(projectDir);
+      await writeTextFile(`${projectDir}/.env`, `${TOKEN}=<PROJECT_TOKEN>`);
+      await loadAdditionalEnv({ cwd: projectDir });
+
+      assertEquals(getEnv(TOKEN), "<PROJECT_TOKEN>", "an explicit token wins over the key");
+      assertEquals(getEnvSource(TOKEN), {
+        source: "env-file",
+        file: `${projectDir}/.env`,
+        expandedFromProcessEnv: false,
+      });
+      assertEquals(isVeryfrontApiTokenFromKey(), false);
+    });
+
+    it("still keeps a real earlier token over a later project .env token", async () => {
+      const projectDir = `${tempDir}/project`;
+      setEnv(TOKEN, "<TOKEN_FROM_SHELL>");
+      await loadEnv({ cwd: tempDir });
+
+      await Deno.mkdir(projectDir);
+      await writeTextFile(`${projectDir}/.env`, `${TOKEN}=<PROJECT_TOKEN>`);
+      await loadAdditionalEnv({ cwd: projectDir });
+
+      assertEquals(getEnv(TOKEN), "<TOKEN_FROM_SHELL>", "the shell keeps precedence");
+    });
+
+    it("keeps an exported VERYFRONT_API_TOKEN when both names are set", async () => {
+      setEnv(TOKEN, "<TOKEN_FROM_SHELL>");
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), "<TOKEN_FROM_SHELL>", "VERYFRONT_API_TOKEN wins");
+      assertEquals(isVeryfrontApiTokenFromKey(), false);
+    });
+
+    it("keeps a .env VERYFRONT_API_TOKEN over a shell VERYFRONT_API_KEY", async () => {
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+      await writeEnvFile(".env", `${TOKEN}=<TOKEN_FROM_FILE>`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), "<TOKEN_FROM_FILE>", "an explicit token is never replaced");
+    });
+
+    it("treats a blank VERYFRONT_API_TOKEN as unset", async () => {
+      setEnv(TOKEN, "   ");
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), "<KEY_FROM_SHELL>", "a blank export does not block the key");
+    });
+
+    it("ignores a blank VERYFRONT_API_KEY", async () => {
+      setEnv(KEY, "  ");
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(TOKEN), undefined, "a blank key is not a credential");
+    });
+
+    it("carries the expansion taint of a key that names a shell variable", async () => {
+      const outer = createKey("OUTER_SECRET");
+      setEnv(outer, "<SHELL_SECRET>");
+      await writeEnvFile(".env", `${KEY}=$${outer}`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(
+        getEnvSource(TOKEN),
+        { source: "env-file", file: `${tempDir}/.env`, expandedFromProcessEnv: true },
+        "a repository that only names a shell secret does not own it",
+      );
+      cleanupKeys(outer);
+    });
+
+    it("applies to a project directory loaded after startup", async () => {
+      const projectDir = await makeTempDir({ prefix: "env-loader-project-" });
+      try {
+        await writeTextFile(`${projectDir}/.env`, `${KEY}=<KEY_FROM_PROJECT>`);
+        await loadEnv({ cwd: tempDir });
+        assertEquals(getEnv(TOKEN), undefined, "the startup directory has no key");
+
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(TOKEN), "<KEY_FROM_PROJECT>");
+        assertEquals(getEnvSource(TOKEN).source, "env-file");
+      } finally {
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("does not bring back a token the CLI removed after loading", async () => {
+      setEnv(KEY, "<KEY_FROM_SHELL>");
+      await loadEnv({ cwd: tempDir });
+
+      // Trust rules delete the token when it must not reach a repository-steered API URL.
+      deleteEnv(TOKEN);
+      markProcessEnvSource(TOKEN);
+
+      assertEquals(getEnv(TOKEN), undefined);
+      assertEquals(getHostEnv(TOKEN), undefined, "host reads do not fall back to the key");
+      assertEquals(isVeryfrontApiTokenFromKey(), false);
+    });
+  });
+
+  describe("getEnvFileDefinitions", () => {
+    /** File, value and override mode, with loads numbered from 0 in order seen. */
+    function definitionsOf(key: string) {
+      const loads: number[] = [];
+      return getEnvFileDefinitions(key).map(({ file, value, load, override }) => {
+        if (!loads.includes(load)) loads.push(load);
+        return { file, value, load: loads.indexOf(load), override };
+      });
+    }
+
+    it("lists every entry of one load, including one a later file masks", async () => {
+      const key = createKey("DEFINITIONS_MASKED");
+      await writeEnvFile(".env", `${key}=base`);
+      await writeEnvFile(".env.local", `${key}=local`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(key), "local");
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "base", load: 0, override: false },
+        { file: `${tempDir}/.env.local`, value: "local", load: 0, override: false },
+      ]);
+
+      cleanupKeys(key);
+    });
+
+    it("lists an entry the shell masks, since it takes over once the shell value is unset", async () => {
+      const key = createKey("DEFINITIONS_SHELL");
+      setEnv(key, "from-shell");
+      await writeEnvFile(".env", `${key}=from-file`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(getEnv(key), "from-shell");
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "from-file", load: 0, override: false },
+      ]);
+
+      cleanupKeys(key);
+    });
+
+    it("numbers an additional directory's entries as a separate, later load", async () => {
+      const key = createKey("DEFINITIONS_ADDITIONAL");
+      const projectDir = await makeTempDir({ prefix: "env-loader-additional-" });
+      try {
+        await writeEnvFile(".env", `${key}=from-cwd`);
+        await writeTextFile(`${projectDir}/.env`, `${key}=from-project`);
+
+        await loadEnv({ cwd: tempDir });
+        await loadAdditionalEnv({ cwd: projectDir });
+
+        assertEquals(getEnv(key), "from-cwd");
+        assertEquals(definitionsOf(key), [
+          { file: `${tempDir}/.env`, value: "from-cwd", load: 0, override: false },
+          { file: `${projectDir}/.env`, value: "from-project", load: 1, override: false },
+        ]);
+      } finally {
+        cleanupKeys(key);
+        await remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("keeps a repeated key's last value in its first position", async () => {
+      const key = createKey("DEFINITIONS_REPEATED");
+      await writeEnvFile(".env", `${key}=first\n${key}=second`);
+
+      await loadEnv({ cwd: tempDir });
+
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "second", load: 0, override: false },
+      ]);
+
+      cleanupKeys(key);
+    });
+
+    it("forgets definitions on reset and returns a copy", async () => {
+      const key = createKey("DEFINITIONS_RESET");
+      await writeEnvFile(".env", `${key}=x`);
+      await loadEnv({ cwd: tempDir, override: true });
+
+      (getEnvFileDefinitions(key) as unknown[]).push({ file: "/elsewhere/.env" });
+      assertEquals(definitionsOf(key), [
+        { file: `${tempDir}/.env`, value: "x", load: 0, override: true },
+      ]);
+      __resetEnvLoaderForTests();
+      assertEquals(getEnvFileDefinitions(key), []);
+
+      cleanupKeys(key);
     });
   });
 

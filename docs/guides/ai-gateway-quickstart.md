@@ -1,7 +1,7 @@
 ---
 title: "AI Gateway quickstart"
 description: "Connect a coding harness or an AI SDK to the Veryfront Cloud AI Gateway with one snippet."
-order: 57
+order: 140
 ---
 
 Point a coding harness or an AI SDK at the Veryfront Cloud AI Gateway with a
@@ -12,8 +12,6 @@ inside a Veryfront project, see [Providers](./providers.md) instead.
 
 - A Veryfront API key with the Write permission. Inference requests are writes,
   so a Read-only key is refused.
-- The project slug, when you use an account key (see
-  [Base URLs and key types](#base-urls-and-key-types)).
 
 The snippets read the key from `VERYFRONT_API_KEY`:
 
@@ -38,14 +36,16 @@ Send the key as a Bearer token in the `Authorization` header. Clients can also
 send it in their native key header: `x-api-key` for Anthropic clients and
 `x-goog-api-key` for Gemini clients.
 
-| Key type    | Scope                                                           | Extra header                               |
-| ----------- | --------------------------------------------------------------- | ------------------------------------------ |
-| Project key | One project. Create it in Studio under **Settings > API Keys**. | None                                       |
-| Account key | Your account. It is not bound to one project.                   | `x-veryfront-project-slug: <PROJECT_SLUG>` |
+| Key type    | Scope                                                           | Extra header |
+| ----------- | --------------------------------------------------------------- | ------------ |
+| Project key | One project. Create it in Studio under **Settings > API Keys**. | None         |
+| Account key | Your account. It is not bound to one project.                   | None         |
 
-Use a project key. It is bound to one project, so every request is attributed
-to that project without an extra header. An account key must name the project
-on every request, or the gateway refuses it.
+No key needs a project header. A project key bills its project, and an account
+API key bills the account. To attribute an account key's request to a project
+instead, optionally send `x-veryfront-project-slug: <PROJECT_SLUG>`. The
+project-specific examples below show this optional attribution. A login session
+is not an API key: without a project the gateway refuses it.
 
 ## Choose a model
 
@@ -56,9 +56,9 @@ curl https://api.veryfront.com/ai/v1/models \
   -H "Authorization: Bearer $VERYFRONT_API_KEY"
 ```
 
-With an account key, also send the project header. Client configuration does
-not apply to `curl`, so every `curl` command on this page has an account-key
-form:
+To bill a project with an account key, optionally send the project header.
+Client configuration does not apply to `curl`, so set the header on each request
+that you want attributed to that project:
 
 ```bash
 curl https://api.veryfront.com/ai/v1/models \
@@ -77,7 +77,7 @@ curl https://api.veryfront.com/ai/v1beta/models \
   -H "Authorization: Bearer $VERYFRONT_API_KEY"
 ```
 
-With an account key:
+To bill a project with an account key (optional):
 
 ```bash
 curl https://api.veryfront.com/ai/v1beta/models \
@@ -101,7 +101,7 @@ export ANTHROPIC_AUTH_TOKEN="$VERYFRONT_API_KEY"
 claude --model anthropic/claude-sonnet-4-6
 ```
 
-With an account key, also set the project header:
+To bill a project with an account key, optionally set the project header:
 
 ```bash
 export ANTHROPIC_CUSTOM_HEADERS="x-veryfront-project-slug: <PROJECT_SLUG>"
@@ -127,7 +127,7 @@ env_key = "VERYFRONT_API_KEY"
 wire_api = "responses"
 ```
 
-With an account key, also add the project header to `config.toml`:
+To bill a project with an account key, optionally add the header to `config.toml`:
 
 ```toml
 [model_providers.veryfront.http_headers]
@@ -148,7 +148,7 @@ export OPENAI_API_KEY="$VERYFRONT_API_KEY"
 aider --model openai/mistral/mistral-small-2503
 ```
 
-With an account key, add the header in `.aider.model.settings.yml`:
+To bill a project with an account key, optionally add the header in `.aider.model.settings.yml`:
 
 ```yaml
 - name: aider/extra_params
@@ -177,7 +177,7 @@ models:
     apiKey: ${{ secrets.VERYFRONT_API_KEY }}
 ```
 
-With an account key, add `requestOptions` to the same model entry:
+To bill a project with an account key, optionally add `requestOptions` to the same model entry:
 
 ```yaml
 models:
@@ -218,7 +218,7 @@ Add a custom OpenAI-compatible provider to `opencode.json`:
 }
 ```
 
-With an account key, add `"headers": { "x-veryfront-project-slug": "<PROJECT_SLUG>" }`
+To bill a project with an account key, optionally add `"headers": { "x-veryfront-project-slug": "<PROJECT_SLUG>" }`
 to `options`. See [OpenCode providers](https://opencode.ai/docs/providers/).
 
 ### Cursor
@@ -230,8 +230,9 @@ guide does not cover Cursor. See [Cursor API keys](https://cursor.com/docs/setti
 
 ## SDKs
 
-With an account key, uncomment the `x-veryfront-project-slug` line in the
-snippet. It sets the client's default headers option: `defaultHeaders` in the
+The snippets work with either key type without a project header. To bill a
+project with an account key, optionally uncomment the `x-veryfront-project-slug`
+line in the snippet. It sets the client's default headers option: `defaultHeaders` in the
 OpenAI and Anthropic TypeScript SDKs, `default_headers` in Python, `headers` in
 the Vercel AI SDK, and `httpOptions.headers` in Google GenAI.
 
@@ -243,7 +244,7 @@ import OpenAI from "openai";
 const client = new OpenAI({
   baseURL: "https://api.veryfront.com/ai/v1",
   apiKey: process.env.VERYFRONT_API_KEY,
-  // Account keys only:
+  // Optional project attribution with an account key:
   // defaultHeaders: { "x-veryfront-project-slug": "<PROJECT_SLUG>" },
 });
 
@@ -264,7 +265,7 @@ from openai import OpenAI
 client = OpenAI(
     base_url="https://api.veryfront.com/ai/v1",
     api_key=os.environ["VERYFRONT_API_KEY"],
-    # Account keys only:
+    # Optional project attribution with an account key:
     # default_headers={"x-veryfront-project-slug": "<PROJECT_SLUG>"},
 )
 
@@ -284,7 +285,7 @@ const client = new Anthropic({
   baseURL: "https://api.veryfront.com/ai",
   apiKey: null,
   authToken: process.env.VERYFRONT_API_KEY,
-  // Account keys only:
+  // Optional project attribution with an account key:
   // defaultHeaders: { "x-veryfront-project-slug": "<PROJECT_SLUG>" },
 });
 
@@ -308,7 +309,7 @@ import { generateText } from "ai";
 const veryfront = createOpenAI({
   baseURL: "https://api.veryfront.com/ai/v1",
   apiKey: process.env.VERYFRONT_API_KEY,
-  // Account keys only:
+  // Optional project attribution with an account key:
   // headers: { "x-veryfront-project-slug": "<PROJECT_SLUG>" },
 });
 
@@ -328,7 +329,7 @@ import { generateText } from "ai";
 const veryfront = createAnthropic({
   baseURL: "https://api.veryfront.com/ai/v1",
   authToken: process.env.VERYFRONT_API_KEY,
-  // Account keys only:
+  // Optional project attribution with an account key:
   // headers: { "x-veryfront-project-slug": "<PROJECT_SLUG>" },
 });
 
@@ -350,7 +351,7 @@ llm = ChatOpenAI(
     model="mistral/mistral-small-2503",
     base_url="https://api.veryfront.com/ai/v1",
     api_key=os.environ["VERYFRONT_API_KEY"],
-    # Account keys only:
+    # Optional project attribution with an account key:
     # default_headers={"x-veryfront-project-slug": "<PROJECT_SLUG>"},
 )
 
@@ -371,7 +372,7 @@ const ai = new GoogleGenAI({
   apiKey: process.env.VERYFRONT_API_KEY,
   httpOptions: {
     baseUrl: "https://api.veryfront.com/ai",
-    // Account keys only:
+    // Optional project attribution with an account key:
     // headers: { "x-veryfront-project-slug": "<PROJECT_SLUG>" },
   },
 });
@@ -403,7 +404,7 @@ console.log(response.text);
 Send one request with the key. A `200` response with a model reply means the
 key, base URL, and model id are correct.
 
-With a project key:
+With a project key or an account key:
 
 ```bash
 curl https://api.veryfront.com/ai/v1/chat/completions \
@@ -412,7 +413,7 @@ curl https://api.veryfront.com/ai/v1/chat/completions \
   -d '{"model":"mistral/mistral-small-2503","messages":[{"role":"user","content":"Say hello."}]}'
 ```
 
-With an account key:
+To bill a project with an account key (optional):
 
 ```bash
 curl https://api.veryfront.com/ai/v1/chat/completions \
@@ -423,7 +424,10 @@ curl https://api.veryfront.com/ai/v1/chat/completions \
 ```
 
 A `401` means the key is missing or invalid. A `400` that asks for a project
-means an account key without the `x-veryfront-project-slug` header.
+means one of two things. The `x-veryfront-project-slug` header names a project
+that does not exist or that the key cannot use, or the credential is a login
+session, not an API key, and names no project. An account key that sends no
+header is not refused: it bills your account's credits.
 
 Every gateway response, including errors and streams, carries an
 `x-request-id` header. Include its value when you report a problem, so the

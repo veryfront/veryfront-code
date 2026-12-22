@@ -45,6 +45,11 @@ const _isCompiledBinary = (() => {
   }
 })();
 
+/** Whether the host runs as a compiled binary rather than from source. */
+export function isCompiledBinaryRuntime(): boolean {
+  return _isCompiledBinary;
+}
+
 function normalizeReadPaths(paths: Array<string | undefined>): string[] {
   const unique = new Set<string>();
   for (const path of paths) {
@@ -56,7 +61,8 @@ function normalizeReadPaths(paths: Array<string | undefined>): string[] {
   return [...unique];
 }
 
-function getDefaultCompiledReadPaths(): string[] {
+/** Framework source directories a compiled project worker may read. */
+export function getCompiledFrameworkReadPaths(): string[] {
   const frameworkRoot = getFrameworkRootFromMeta(import.meta.url);
   return normalizeReadPaths([
     join(frameworkRoot, "src"),
@@ -88,7 +94,7 @@ export function buildWorkerPermissions(
   const env = false;
 
   if (isCompiledBinary) {
-    const compiledReadPaths = options.compiledReadPaths ?? getDefaultCompiledReadPaths();
+    const compiledReadPaths = options.compiledReadPaths ?? getCompiledFrameworkReadPaths();
     if (compiledReadPaths.length === 0) {
       throw new TypeError("Compiled worker framework read scope is unavailable");
     }

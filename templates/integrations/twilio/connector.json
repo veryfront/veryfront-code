@@ -43,13 +43,77 @@
       "id": "twilio__send_sms",
       "name": "Send SMS",
       "description": "Send SMS",
-      "requiresWrite": true
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "contentType": "application/x-www-form-urlencoded",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description": "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true
+          }
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient phone number in E.164 format, e.g. +14155550123",
+            "required": true
+          },
+          "From": {
+            "type": "string",
+            "description": "Twilio sender phone number in E.164 format, e.g. +14155550100",
+            "required": true
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true
+          }
+        }
+      }
     },
     {
       "id": "twilio__send_whatsapp",
       "name": "Send WhatsApp Message",
       "description": "Send WhatsApp message",
-      "requiresWrite": true
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/{accountSid}/Messages.json",
+        "contentType": "application/x-www-form-urlencoded",
+        "params": {
+          "accountSid": {
+            "type": "string",
+            "in": "path",
+            "description": "Twilio Account SID (starts with AC; the same value as TWILIO_ACCOUNT_SID)",
+            "required": true
+          }
+        },
+        "body": {
+          "To": {
+            "type": "string",
+            "description": "Recipient as whatsapp:+E.164, e.g. whatsapp:+14155550123",
+            "required": true
+          },
+          "From": {
+            "type": "string",
+            "description": "WhatsApp-enabled Twilio sender as whatsapp:+E.164, e.g. whatsapp:+14155550100",
+            "required": true
+          },
+          "Body": {
+            "type": "string",
+            "description": "Message text (up to 1600 characters)",
+            "required": true
+          },
+          "MediaUrl": {
+            "type": "string",
+            "description": "Optional public URL of an image or document to attach"
+          }
+        }
+      }
     },
     {
       "id": "twilio__list_messages",

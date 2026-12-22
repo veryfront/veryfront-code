@@ -152,7 +152,13 @@ describe("agent manual pause", () => {
 for (const pauseStep of [1, 2]) {
   it(`retains deferred tool exposure and empty-response recovery at step ${pauseStep}`, async () => {
     const model = scriptedModel([
-      { toolCalls: [{ id: "search-1", name: "tool_search", input: { query: "read_marker" } }] },
+      {
+        toolCalls: [{
+          id: "search-1",
+          name: "veryfront__tool_search",
+          input: { query: "read_marker" },
+        }],
+      },
       {
         parts: [{
           type: "finish",
@@ -431,35 +437,193 @@ it("restores private signed provider metadata after manual pause", async () => {
   assertEquals(body.includes("test-signature"), false);
 });
 
-it("holds an oversized pause until its dispatch stops without claiming confirmation", async () => {
+const PAUSE_REQUESTED_AT = "2026-12-20T12:00:00.000Z";
+
+/** A control plane with a pending pause request, scripted per pause-ack body (#2804). */
+function oversizedPauseControlPlane(input: {
+  refusal: (attempt: number) => Promise<Response>;
+  release?: () => Response;
+  namesRequest?: boolean;
+  stopped?: () => boolean;
+}) {
+  const posts: unknown[] = [];
+  let withdrawn = false;
+  let refusals = 0;
+  const fetch = (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const target = String(url);
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      if ("refused" in body) {
+        return input.refusal(refusals++).then((response) => {
+          if (response.status === 200) withdrawn = true;
+          return response;
+        });
+      }
+      return Promise.resolve(input.release?.() ?? Response.json({ stop: true }));
+    }
+    if (target.includes("pause_request=true")) {
+      if (input.namesRequest === false) {
+        return Promise.resolve(Response.json({ title: "Bad request" }, { status: 400 }));
+      }
+      return Promise.resolve(Response.json({
+        stop: input.stopped?.() ?? false,
+        checkpoint: null,
+        pauseRequested: !withdrawn,
+        pause_requested_at: withdrawn ? null : PAUSE_REQUESTED_AT,
+      }));
+    }
+    if (target.includes("?boundary=true")) {
+      return Promise.resolve(Response.json({
+        stop: input.stopped?.() ?? false,
+        checkpoint: null,
+        pauseRequested: !withdrawn,
+      }));
+    }
+    return Promise.resolve(Response.json({ stop: false, checkpoint: null }));
+  };
+  return { fetch, posts };
+}
+
+const OVERSIZED_REFUSAL = {
+  checkpoint: null,
+  refused: "continuation_too_large",
+  pause_requested_at: PAUSE_REQUESTED_AT,
+};
+
+it("refuses an oversized pause with a typed reason and continues the run (#2804)", async () => {
+  const model = scriptedModel([{ text: "Done" }]);
+  const controlPlane = oversizedPauseControlPlane({
+    refusal: () => Promise.resolve(Response.json({ stop: false })),
+  });
+  const authority = createRunBoundAgentManualPause({
+    apiUrl: "https://api.example.com",
+    runId: "run_oversized_refusal",
+    token: "pause-test-token",
+    signal: new AbortController().signal,
+    fetch: controlPlane.fetch,
+  });
+  const runtime = new AgentRuntime("large-pause-refused", {
+    model: "test/pause",
+    system: "Continue",
+    skills: false,
+    maxSteps: 1,
+    resolveModelTransport: () => ({ model }),
+  }, { manualPause: authority });
+  const entries: LogEntry[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+  let body: string;
+  try {
+    body = await new Response(await runtime.stream(userMessage("x".repeat(2 * 1024 * 1024))))
+      .text();
+  } finally {
+    unsubscribe();
+  }
+  assertEquals(controlPlane.posts.length, 1);
+  const refusal = controlPlane.posts[0] as Record<string, unknown>;
+  assertEquals({ ...refusal, continuation_bytes: undefined }, {
+    ...OVERSIZED_REFUSAL,
+    continuation_bytes: undefined,
+  });
+  assertEquals(
+    typeof refusal.continuation_bytes === "number" &&
+      refusal.continuation_bytes > 2 * 1024 * 1024,
+    true,
+  );
+  assertEquals(model.callCount, 1);
+  assertEquals(body.includes("message-finish"), true);
+  assertEquals(
+    entries.some((entry) =>
+      entry.level === "warn" && entry.message.includes("pause was refused") &&
+      entry.context?.continuationBytes === refusal.continuation_bytes
+    ),
+    true,
+  );
+});
+
+it("resends the identical refusal after a lost reply and then continues (#2804)", async () => {
+  const model = scriptedModel([{ text: "Done" }]);
+  const controlPlane = oversizedPauseControlPlane({
+    refusal: (attempt) =>
+      attempt === 0
+        ? Promise.reject(new TypeError("connection reset"))
+        : Promise.resolve(Response.json({ stop: false })),
+  });
+  const runtime = new AgentRuntime("large-pause-lost-reply", {
+    model: "test/pause",
+    system: "Continue",
+    skills: false,
+    maxSteps: 1,
+    resolveModelTransport: () => ({ model }),
+  }, {
+    manualPause: createRunBoundAgentManualPause({
+      apiUrl: "https://api.example.com",
+      runId: "run_oversized_lost_reply",
+      token: "pause-test-token",
+      signal: new AbortController().signal,
+      fetch: controlPlane.fetch,
+    }),
+  });
+  const body = await new Response(
+    await runtime.stream(userMessage("x".repeat(2 * 1024 * 1024))),
+  ).text();
+  assertEquals(controlPlane.posts.length, 2);
+  assertEquals(controlPlane.posts[0], controlPlane.posts[1]);
+  assertEquals(model.callCount, 1);
+  assertEquals(body.includes("message-finish"), true);
+});
+
+it("stops a stale dispatch whose refusal is answered with stop (#2804)", async () => {
+  const model = scriptedModel([{ text: "unreachable" }]);
+  let superseded = false;
+  const controlPlane = oversizedPauseControlPlane({
+    refusal: () => {
+      superseded = true;
+      return Promise.resolve(Response.json({ stop: true }));
+    },
+    stopped: () => superseded,
+  });
+  const runtime = new AgentRuntime("large-pause-stale", {
+    model: "test/pause",
+    system: "Hold",
+    skills: false,
+    resolveModelTransport: () => ({ model }),
+  }, {
+    manualPause: createRunBoundAgentManualPause({
+      apiUrl: "https://api.example.com",
+      runId: "run_oversized_stale",
+      token: "pause-test-token",
+      signal: new AbortController().signal,
+      fetch: controlPlane.fetch,
+    }),
+  });
+  const body = await new Response(
+    await runtime.stream(userMessage("x".repeat(2 * 1024 * 1024))),
+  ).text();
+  assertEquals(model.callCount, 0);
+  assertEquals(body.includes("message-finish"), false);
+  assertEquals(body.includes('"type":"error"'), false);
+  // The refusal was answered with stop, so only the retirement fallback followed it.
+  assertEquals(controlPlane.posts.map((post) => "refused" in (post as object)), [true, false]);
+});
+
+it("holds an oversized pause until cancelled when the control plane rejects refusals", async () => {
   const model = scriptedModel([{ text: "unreachable" }]);
   const cancellation = new AbortController();
-  let requested = false;
   let cancelled = false;
   let checkedHeldBoundary!: () => void;
   const heldBoundary = new Promise<void>((resolve) => checkedHeldBoundary = resolve);
   let releaseRequested = false;
-  const authority = createRunBoundAgentManualPause({
-    apiUrl: "https://api.example.com",
-    runId: "run_oversized_pause",
-    token: "pause-test-token",
-    signal: cancellation.signal,
-    fetch: (url, init) => {
-      if (init && "method" in init && init.method === "POST") {
-        assertEquals("body" in init ? JSON.parse(String(init.body)) : undefined, {
-          checkpoint: null,
-        });
-        releaseRequested = true;
-        return Promise.resolve(Response.json({ stop: true }));
-      }
-      if (String(url).includes("?boundary=true")) {
-        requested = true;
-        if (releaseRequested) checkedHeldBoundary();
-        return Promise.resolve(
-          Response.json({ stop: cancelled, checkpoint: null, pauseRequested: requested }),
-        );
-      }
-      return Promise.resolve(Response.json({ stop: false, checkpoint: null }));
+  const controlPlane = oversizedPauseControlPlane({
+    namesRequest: false,
+    refusal: () => Promise.resolve(Response.json({ title: "Bad request" }, { status: 400 })),
+    release: () => {
+      releaseRequested = true;
+      return Response.json({ stop: true });
+    },
+    stopped: () => {
+      if (releaseRequested) checkedHeldBoundary();
+      return cancelled;
     },
   });
   const runtime = new AgentRuntime("large-pause", {
@@ -467,7 +631,15 @@ it("holds an oversized pause until its dispatch stops without claiming confirmat
     system: "Hold",
     skills: false,
     resolveModelTransport: () => ({ model }),
-  }, { manualPause: authority });
+  }, {
+    manualPause: createRunBoundAgentManualPause({
+      apiUrl: "https://api.example.com",
+      runId: "run_oversized_pause",
+      token: "pause-test-token",
+      signal: cancellation.signal,
+      fetch: controlPlane.fetch,
+    }),
+  });
   let settled = false;
   const response = new Response(
     await runtime.stream(
@@ -491,8 +663,9 @@ it("holds an oversized pause until its dispatch stops without claiming confirmat
     ]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     assertEquals(settled, false);
-    assertEquals(requested, true);
     assertEquals(model.callCount, 0);
+    // An older control plane cannot name the request, so no refusal is sent at all.
+    assertEquals(controlPlane.posts.every((post) => !("refused" in (post as object))), true);
   } finally {
     clearTimeout(watchdog);
     cancelled = true;

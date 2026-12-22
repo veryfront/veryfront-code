@@ -24,6 +24,7 @@ const PROJECT_ROOT = fromFileUrl(new URL("../..", import.meta.url));
  */
 export const UNTRACEABLE_WORKER_INCLUDES = [
   "src/config/declarative-evaluator-worker-entry.ts",
+  "src/routing/api/module-loader/source-analysis-worker-entry.ts",
   "extensions/ext-react-ssr/src/worker-renderer.ts",
   "extensions/ext-document-kreuzberg/src/upload-extraction-worker.ts",
   "extensions/ext-document-kreuzberg/src/native-progress-extraction-worker.ts",
@@ -47,6 +48,7 @@ export const DEFAULT_INCLUDES = [
   "extensions/ext-cache-redis/src/index.ts",
   "extensions/ext-redis/src/index.ts",
   "extensions/ext-content-mdx/src/index.ts",
+  "extensions/ext-content-mdx/src/markdown-links.ts",
   "extensions/ext-css-lightning/src/index.ts",
   "extensions/ext-css-purgecss/src/index.ts",
   "extensions/ext-css-tailwind/src/index.ts",
@@ -68,6 +70,10 @@ export const DEFAULT_INCLUDES = [
   "extensions/ext-sandbox-shell-tools/src/index.ts",
   "src/rendering/rsc",
   "src/utils/clsx.ts",
+  // Project tasks value-import `veryfront/task` (RetryableError) and are loaded
+  // as real modules at discovery. No CLI module imports it, so compile cannot
+  // discover it.
+  "src/task/index.ts",
   "dist/framework-src",
 ];
 
@@ -75,22 +81,36 @@ export const DEFAULT_INCLUDES = [
  * V8 flags baked into the full binary at compile time.
  *
  * Compiled binaries ignore the DENO_V8_FLAGS environment variable at runtime,
- * so the production chart's `--max-old-space-size=4096` never reached the
- * release binary: every heap OOM over 30 days died at V8's ~2 GiB default
- * while the manifest verifiably set 4096 (veryfront-issue-inbox#269).
+ * so a deployment's `--max-old-space-size` setting never reached the release
+ * binary: every heap OOM over 30 days died at V8's ~2 GiB default while the
+ * manifest verifiably set a higher limit.
  * `deno compile --v8-flags` serializes the flags into the binary's trailer
  * (`"v8_flags":[...]`), which is the only channel through which a compiled
  * artifact gets them. The baked value is final -- a runtime DENO_V8_FLAGS
- * cannot override it -- so 4096 here IS the production heap ceiling, and the
- * chart's env var is documentation only. Production pods are sized (5 Gi
- * limit) around this 4 GiB ceiling; change both together.
+ * cannot override it -- so 2560 here IS the heap ceiling of every server and
+ * CLI process started from this binary, and a deployment's DENO_V8_FLAGS is
+ * documentation only.
+ *
+ * Why 2560: server pods also host per-project runner processes, which share
+ * the container's memory with the server heap, so the server heap has to stay
+ * well below the container limit. 2560 is still above the ~2 GiB V8 default
+ * that every binary ran with before the ceiling was baked in. Keep deployment
+ * manifests that state a heap limit equal to this value.
  *
  * The proxy profile deliberately does not carry these: proxy pods run under a
- * 1536 MiB memory limit (smoke-proxy-memory.sh pins it), and a 4 GiB
+ * 1536 MiB memory limit (smoke-proxy-memory.sh pins it), and a 2.5 GiB
  * old-space ceiling would let the heap grow past the cgroup limit and turn GC
  * back-pressure into OOMKills.
+ *
+ * `--disallow-code-generation-from-strings` makes `eval` and `new Function`
+ * throw `EvalError` in every thread of the binary, including a project runner
+ * the binary starts from itself. Framework code that the binary runs must not
+ * depend on either; `dynamicImport` rejects in a compiled binary.
  */
-export const FULL_PROFILE_V8_FLAGS = ["--max-old-space-size=4096"];
+export const FULL_PROFILE_V8_FLAGS = [
+  "--max-old-space-size=2560",
+  "--disallow-code-generation-from-strings",
+];
 
 export const PROXY_INCLUDES = [
   // Deliberately omits UNTRACEABLE_WORKER_INCLUDES. The standalone proxy
@@ -226,7 +246,7 @@ function workerVfsMarker(include: string): string {
  * array whose tail is the compile invocation's flags, appended after Deno's
  * own defaults (observed on the pinned line:
  * `"v8_flags":["UNUSED_BUT_NECESSARY_ARG0","--stack-size=1024",
- * "--inspector-live-edit","--max-old-space-size=4096"]`). The marker is the
+ * "--inspector-live-edit","--max-old-space-size=2560"]`). The marker is the
  * joined baked flags plus the array's closing `]` rather than one bare
  * quoted flag, so a future embedded source file or asset that merely
  * contains the quoted literal cannot make this check pass vacuously; the
@@ -234,8 +254,8 @@ function workerVfsMarker(include: string): string {
  * compiled artifact, so a Deno release that reordered the trailer would fail
  * loudly there and here, never silently pass. Absence of the marker means
  * the compile invocation dropped the flags and the artifact runs at V8's
- * defaults (veryfront-issue-inbox#269: ~2 GiB instead of the configured
- * 4 GiB). Checked on the artifact rather than by running it because release
+ * defaults (~2 GiB instead of the configured
+ * 2.5 GiB). Checked on the artifact rather than by running it because release
  * builds cross-compile targets the CI host cannot execute.
  */
 export function findMissingBakedV8Flags(

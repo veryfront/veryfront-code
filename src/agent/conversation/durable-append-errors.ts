@@ -59,7 +59,7 @@ export function parseAppendConversationRunEventsErrorBody(bodyText: string): str
 }
 
 const TERMINAL_RUN_APPEND_REJECTION_DETAIL = "Cannot append external events to a terminal run";
-// The api's registered slug for this rejection (veryfront-issue-inbox#757);
+// The api's registered slug for this rejection;
 // preferred over the English detail, which stays as a fallback for api
 // versions that still emit only `validation-failed`.
 const TERMINAL_RUN_APPEND_REJECTION_SLUG = "terminal-run-append-rejected";

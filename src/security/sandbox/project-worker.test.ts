@@ -349,6 +349,7 @@ testSuite("ProjectWorker", () => {
         },
         httpBroker: { url: "http://127.0.0.1:1/fetch", token: "test" },
         netAllowlist: ["127.0.0.1:1"],
+        socketPaths: [],
       },
       close() {
         closeCalls++;
@@ -559,6 +560,24 @@ testSuite("ProjectWorker", () => {
       startupError.message,
       "Custom project worker scripts cannot use unrestricted network permissions",
     );
+  });
+
+  it("refuses to run a custom worker script in a runner process", () => {
+    const worker = new ProjectWorker({
+      projectId: "custom-script-runner",
+      permissions: TEST_PERMISSIONS,
+      requestTimeoutMs: 5_000,
+      allowInternalEgress: false,
+      workerScriptUrl: TEST_WORKER_SCRIPT_URL,
+      runner: "process",
+    });
+
+    assertThrows(
+      () => worker.start(),
+      Error,
+      "Custom project worker scripts cannot run in a runner process",
+    );
+    assertEquals(worker.status, "idle");
   });
 
   it("rejects invalid request timeouts before starting a worker", () => {
@@ -944,7 +963,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
         requestTimeoutMs: 10_000,
         allowInternalEgress: false,
       });
-      let timeout: number | undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
 
       try {
         worker.start();
@@ -1587,7 +1606,7 @@ testSuite("ProjectWorker - real worker request isolation", () => {
     }
   });
 
-  it("does not leak projectEnv overlays between queued back-to-back requests", async () => {
+  it("does not leak projectEnv between overlapping requests", async () => {
     const projectDir = await Deno.makeTempDir();
     const modulePath = await Deno.makeTempFile({ dir: projectDir, suffix: ".mjs" });
     const requestAKey = "VERYFRONT_TEST_REQUEST_A_SECRET";

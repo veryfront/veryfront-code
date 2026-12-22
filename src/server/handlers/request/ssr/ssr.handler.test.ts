@@ -1,4 +1,5 @@
-import { RENDER_ERROR, VeryfrontError } from "#veryfront/errors";
+import { RENDER_ERROR, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import * as React from "react";
@@ -27,6 +28,9 @@ import {
   __trackedRequestIdsForTests,
 } from "#veryfront/utils/perf-timer.ts";
 import { __injectDepsForTests as injectMemoryPressureDeps } from "#veryfront/server/shared/renderer/memory/pressure.ts";
+import { __setHostPageRenderingRefusedForTests } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import { isolatedRenderUnsupported } from "#veryfront/rendering/orchestrator/isolated-page-render.ts";
+import { resolveSSRFailure } from "#veryfront/rendering/ssr-outcome.ts";
 
 describe("server/handlers/request/ssr/ssr.handler", () => {
   describe("SSRHandler metadata", () => {
@@ -887,6 +891,96 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
       assertEquals(renderCalls, 0);
     });
 
+    it("maps an isolated-render refusal to a typed 503 while SSR isolation is requested", async () => {
+      // With WORKER_ISOLATION_SSR the page renders in the project worker. A
+      // feature that cannot run there yet fails closed with a typed 503 that
+      // names it; the handler must surface that refusal, never a host render
+      // or a project 404/error page fallback.
+      __setHostPageRenderingRefusedForTests(true);
+      try {
+        let renderCalls = 0;
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () => {
+            renderCalls++;
+            const failure = resolveSSRFailure(isolatedRenderUnsupported("MDX pages"), {
+              isLocalProject: true,
+            });
+            return Promise.resolve({
+              status: 503,
+              html: "",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure,
+              slug: "private-page",
+            });
+          },
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/private-page"),
+          makeCtx({ isLocalProject: true }),
+        );
+
+        assertEquals(result.response?.status, 503);
+        assertEquals(result.response?.headers.get("cache-control"), "no-store");
+        const problem = await result.response?.json() as { type?: string; detail?: string };
+        assertEquals(
+          problem.type,
+          "https://veryfront.com/docs/code/guides/errors#project-execution-unavailable",
+        );
+        assertStringIncludes(problem.detail ?? "", "WORKER_ISOLATION_SSR");
+        assertStringIncludes(problem.detail ?? "", "MDX pages");
+        assertEquals(renderCalls, 1);
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+    });
+
+    it("serves the framework 404 without probing project 404 or error pages while SSR isolation is requested", async () => {
+      // Custom 404 and error pages would render project code on the host.
+      __setHostPageRenderingRefusedForTests(true);
+      const probed: string[] = [];
+      const adapter = createMockAdapter();
+      adapter.fs.stat = (path: string) => {
+        probed.push(path);
+        return Promise.resolve({
+          isFile: true,
+          isDirectory: true,
+          isSymlink: false,
+          size: 1,
+          mtime: null,
+        });
+      };
+      adapter.fs.exists = (path: string) => {
+        probed.push(path);
+        return Promise.resolve(true);
+      };
+      try {
+        const handler = new SSRHandler(createMockSSRService({
+          renderPage: () =>
+            Promise.resolve({
+              status: 404,
+              html: "<html>not found</html>",
+              isStreaming: false,
+              cacheStrategy: "no-cache" as const,
+              failure: { kind: "not-found" as const },
+              slug: "missing-page",
+            }),
+        }));
+        const result = await handler.handle(
+          new Request("http://localhost/missing-page"),
+          makeCtx({ adapter, isLocalProject: true }),
+        );
+
+        assertEquals(result.response?.status, 404);
+        assertEquals(
+          probed.filter((path) => /404|500|_error|not-found|error\.|\/app(\/|$)/.test(path)),
+          [],
+        );
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+    });
+
     it("renders once the host grants execution", async () => {
       // The granted counterpart to the fail-closed test above. veryfront-code
       // #3364 shipped a hardcoded `true` on a sibling surface that survived
@@ -1221,6 +1315,104 @@ describe("server/handlers/request/ssr/ssr.handler", () => {
 
       assertEquals(result.continue, false);
       assertEquals(result.response!.status, 500);
+    });
+
+    it("tells the client when to retry a page refused by the shared worker pool", async () => {
+      const limit = new WorkerPoolLimitError("project_queue_full", "project queue is full");
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>busy</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 503, error: limit } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), String(limit.retryAfterSeconds));
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
+    it("answers a page that overran its wall-time budget with 504 and no retry hint", async () => {
+      const overran = new WorkerPoolLimitError(
+        "wall_time_budget",
+        "Request exceeded its wall-time budget",
+        "overran",
+      );
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 504,
+            html: "<html>limit</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 504, error: overran } as const,
+            slug: "slow",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/slow"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 504);
+      assertEquals(result.response?.headers.get("retry-after"), null);
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
+    it("tells the client when to retry a page whose project worker was replaced", async () => {
+      const restarted = new WorkerPoolLimitError("cpu_budget", "the worker was replaced");
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>restarted</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: { kind: "overloaded", status: 503, error: restarted } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), "5");
+      assertEquals(result.response?.headers.get("cache-control"), "no-store");
+    });
+
+    it("sends no pool retry hint for other overloads", async () => {
+      const mockService = createMockSSRService({
+        renderPage: () =>
+          Promise.resolve({
+            status: 503,
+            html: "<html>busy</html>",
+            isStreaming: false,
+            cacheStrategy: "no-cache" as const,
+            failure: {
+              kind: "overloaded",
+              status: 503,
+              error: SERVICE_OVERLOADED.create({ detail: "render admission exhausted" }),
+            } as const,
+            slug: "busy",
+          }),
+      });
+      const result = await new SSRHandler(mockService).handle(
+        new Request("http://localhost/busy"),
+        makeCtx(),
+      );
+
+      assertEquals(result.response?.status, 503);
+      assertEquals(result.response?.headers.get("retry-after"), null);
     });
 
     it("returns app-router error boundary HTML without probing legacy error pages", async () => {

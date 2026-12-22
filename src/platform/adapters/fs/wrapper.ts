@@ -1,3 +1,4 @@
+import { delegateCachedSourceObserver } from "./cached-source-observation.ts";
 import type {
   DirEntry,
   FileInfo,
@@ -9,7 +10,12 @@ import type {
   WatchOptions,
 } from "#veryfront/platform/adapters/base.ts";
 import type { DependencyMetadataHistory } from "#veryfront/platform/adapters/dependency-metadata-history.ts";
-import type { ContextualFSAdapter, DirectoryEntry, FSAdapter } from "./veryfront/types.ts";
+import type {
+  ContextualFSAdapter,
+  DirectoryEntry,
+  FSAdapter,
+  ProjectContextOptions,
+} from "./veryfront/types.ts";
 import {
   captureByteReadCapabilities,
   type CapturedByteReaders,
@@ -26,12 +32,7 @@ type CapturedContextRunner = <T>(
   token: string,
   fn: () => Promise<T>,
   projectId?: string,
-  options?: {
-    productionMode?: boolean;
-    releaseId?: string | null;
-    branch?: string | null;
-    environmentName?: string | null;
-  },
+  options?: ProjectContextOptions,
 ) => Promise<T>;
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicTextDecoder = TextDecoder;
@@ -112,12 +113,7 @@ export interface ExtendedFileSystemAdapter extends FileSystemAdapter {
     token: string,
     fn: () => Promise<T>,
     projectId?: string,
-    options?: {
-      productionMode?: boolean;
-      releaseId?: string | null;
-      branch?: string | null;
-      environmentName?: string | null;
-    },
+    options?: ProjectContextOptions,
   ): Promise<T>;
   readFileBytes(path: string): Promise<Uint8Array>;
   readonly maxWholeFileReadBytes?: number;
@@ -212,6 +208,7 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
   #contextRunner: CapturedContextRunner | undefined;
 
   constructor(fsAdapter: FSAdapter) {
+    delegateCachedSourceObserver(this, fsAdapter);
     this._fsAdapter = fsAdapter;
     const readTextFile = captureOptionalMethod(fsAdapter, "readTextFile");
     const readFile = captureOptionalMethod(fsAdapter, "readFile");
@@ -334,12 +331,7 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
         token: string,
         fn: () => Promise<T>,
         projectId?: string,
-        options?: {
-          productionMode?: boolean;
-          releaseId?: string | null;
-          branch?: string | null;
-          environmentName?: string | null;
-        },
+        options?: ProjectContextOptions,
       ) =>
         IntrinsicReflectApply(runWithContext, fsAdapter, [
           projectSlug,
@@ -443,12 +435,7 @@ export class FSAdapterWrapper implements ExtendedFileSystemAdapter {
     token: string,
     fn: () => Promise<T>,
     projectId?: string,
-    options?: {
-      productionMode?: boolean;
-      releaseId?: string | null;
-      branch?: string | null;
-      environmentName?: string | null;
-    },
+    options?: ProjectContextOptions,
   ): Promise<T> {
     const contextRunner = this.#contextRunner;
     if (contextRunner === undefined) {

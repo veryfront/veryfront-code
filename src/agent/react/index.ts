@@ -53,6 +53,9 @@ export type {
 export { normalizeAgentsListResponse, useAgents } from "./use-agents.ts";
 export type { UseAgentsOptions, UseAgentsResult } from "./use-agents.ts";
 
+export { pickAppAgent, useAppAgent } from "./use-app-agent.ts";
+export type { UseAppAgentOptions, UseAppAgentResult } from "./use-app-agent.ts";
+
 export { useCompletion } from "./use-completion.ts";
 export type { UseCompletionOptions, UseCompletionResult } from "./use-completion.ts";
 

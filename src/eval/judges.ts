@@ -1,14 +1,7 @@
-import { resolveRuntimeModel } from "#veryfront/agent/runtime/model-resolution.ts";
-import {
-  loadVeryfrontCloudModelCatalog,
-  type ModelRuntime,
-  resolveModel,
-} from "#veryfront/provider";
-
-/** Longest a judge waits for the served catalog before resolving its model. */
-const CATALOG_MAX_WAIT_MS = 3_000;
+import type { ModelRuntime } from "#veryfront/provider";
 import { generateText } from "#veryfront/runtime/runtime-bridge.ts";
 
+import { withJudgeModel } from "./judge-model.ts";
 import { classifyEvalModelAccessDenial, isEvalModelAccessDeniedError } from "./model-access.ts";
 import type { EvalAnswerGroundednessMetricOptions } from "./types.ts";
 import {
@@ -70,7 +63,6 @@ export interface EvalLlmGroundednessJudgeOptions {
   providerOptions?: Record<string, unknown>;
 }
 
-const DEFAULT_JUDGE_MODEL = "auto";
 const DEFAULT_THRESHOLD = 0.8;
 const DEFAULT_MAX_EVIDENCE_CHARS = 12_000;
 const DEFAULT_MAX_OUTPUT_TOKENS = 800;
@@ -88,18 +80,6 @@ function asJson(value: unknown): string {
 function clampScore(score: number): number {
   if (!Number.isFinite(score)) return 0;
   return Math.max(0, Math.min(1, score));
-}
-
-async function resolveJudgeModel(
-  model: string | ModelRuntime | undefined,
-  signal?: AbortSignal,
-): Promise<ModelRuntime> {
-  if (model && typeof model === "object") return model;
-  // Whether the judge model routes through Veryfront Cloud reads the served catalog.
-  // A cancelled evaluation stops waiting for it at once.
-  await loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS, signal });
-  signal?.throwIfAborted();
-  return resolveModel(resolveRuntimeModel(model ?? DEFAULT_JUDGE_MODEL));
 }
 
 function truncate(value: string, maxChars: number): string {
@@ -251,7 +231,7 @@ END EVALUATION DATA
 function stripJsonFence(value: string): string {
   const trimmed = value.trim();
   if (!trimmed.startsWith("```")) return trimmed;
-  return trimmed.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+  return trimmed.replace(/^```(?:json)?\s*/i, "").trimEnd().replace(/```$/, "").trim();
 }
 
 function extractJsonObject(value: string): string | null {
@@ -383,24 +363,24 @@ function createLlmRubricJudge(
 
   return async (input) => {
     try {
-      const model = await resolveJudgeModel(options.model, input.signal);
-      const response = await generateText({
-        model,
-        messages: [
-          {
-            role: "system",
-            content: buildRubricSystemPrompt(threshold, framing),
-          },
-          {
-            role: "user",
-            content: buildRubricDataPrompt(input, framing),
-          },
-        ],
-        maxOutputTokens,
-        temperature: options.temperature ?? 0,
-        ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
-        ...(input.signal ? { abortSignal: input.signal } : {}),
-      });
+      const response = await withJudgeModel(options.model, input.signal, (model) =>
+        generateText({
+          model,
+          messages: [
+            {
+              role: "system",
+              content: buildRubricSystemPrompt(threshold, framing),
+            },
+            {
+              role: "user",
+              content: buildRubricDataPrompt(input, framing),
+            },
+          ],
+          maxOutputTokens,
+          temperature: options.temperature ?? 0,
+          ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
+          ...(input.signal ? { abortSignal: input.signal } : {}),
+        }));
 
       return parseJudgeResponse(response.text, threshold);
     } catch (error) {
@@ -448,20 +428,24 @@ function createLlmGroundednessJudge(
 
   return async (input) => {
     try {
-      const model = await resolveJudgeModel(validatedOptions.model, input.signal);
-      const response = await generateText({
-        model,
-        messages: [{
-          role: "user",
-          content: buildGroundednessPrompt(input, { threshold, maxEvidenceChars }),
-        }],
-        maxOutputTokens,
-        temperature: validatedOptions.temperature ?? 0,
-        ...(validatedOptions.providerOptions
-          ? { providerOptions: validatedOptions.providerOptions }
-          : {}),
-        ...(input.signal ? { abortSignal: input.signal } : {}),
-      });
+      const response = await withJudgeModel(
+        validatedOptions.model,
+        input.signal,
+        (model) =>
+          generateText({
+            model,
+            messages: [{
+              role: "user",
+              content: buildGroundednessPrompt(input, { threshold, maxEvidenceChars }),
+            }],
+            maxOutputTokens,
+            temperature: validatedOptions.temperature ?? 0,
+            ...(validatedOptions.providerOptions
+              ? { providerOptions: validatedOptions.providerOptions }
+              : {}),
+            ...(input.signal ? { abortSignal: input.signal } : {}),
+          }),
+      );
 
       return parseJudgeResponse(response.text, threshold);
     } catch (error) {

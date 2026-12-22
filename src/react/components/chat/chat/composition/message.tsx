@@ -43,11 +43,12 @@ export type { MessageSourcesProps } from "./message-sources.tsx";
 import { MessageHeader, MessageHeaderCompound } from "./message-header.tsx";
 export type { MessageHeaderNameProps, MessageHeaderTimestampProps } from "./message-header.tsx";
 import {
+  groupKey,
+  MessageAnswerParts,
   MessagePart,
   MessageReasoning,
   MessageSource,
   MessageText,
-  renderAnswerPart,
 } from "./message-body.tsx";
 export type {
   MessagePartProps,
@@ -200,7 +201,7 @@ function MessageRoot(
           // turns are left-aligned with a header (avatar + name + timestamp) on
           // top; user turns are right-aligned and capped at `max-w-[80%]`.
           className={cn(
-            "group/msg flex w-full flex-col gap-1.5 text-[var(--foreground)]",
+            "group/msg flex w-full flex-col gap-2 text-[var(--foreground)]",
             isUser ? "ml-auto max-w-[80%] items-end" : "items-start",
             className,
           )}
@@ -244,22 +245,6 @@ MessageAvatar.displayName = "Message.Avatar";
 // ---------------------------------------------------------------------------
 // Message.Content
 // ---------------------------------------------------------------------------
-
-/** A stable React key for a grouped part (preserves streaming reconciliation). */
-function groupKey(group: PartGroup, index: number): string {
-  switch (group.type) {
-    case "text":
-      return `text-${index}`;
-    case "reasoning":
-      return `reasoning-${index}`;
-    case "step":
-      return `step-${group.stepIndex}`;
-    case "file":
-      return `file-${index}`;
-    default:
-      return group.tool.toolCallId;
-  }
-}
 
 export interface MessageContentProps {
   className?: string;
@@ -345,15 +330,20 @@ function MessageContent({
         className,
       )}
     >
-      {parts.map((group, index) => (
-        <React.Fragment key={groupKey(group, index)}>
-          {compose ? children(group, index) : renderAnswerPart(group, {
-            stepCount,
-            codeBlock,
-            markdownComponents,
-          })}
-        </React.Fragment>
-      ))}
+      {compose
+        ? parts.map((group, index) => (
+          <React.Fragment key={groupKey(group, index)}>
+            {children(group, index)}
+          </React.Fragment>
+        ))
+        : (
+          <MessageAnswerParts
+            parts={parts}
+            stepCount={stepCount}
+            codeBlock={codeBlock}
+            markdownComponents={markdownComponents}
+          />
+        )}
     </div>
   );
 }
@@ -372,7 +362,7 @@ MessageContent.displayName = "Message.Content";
 // ---------------------------------------------------------------------------
 
 const ACTION_BUTTON =
-  "inline-flex items-center justify-center size-7 rounded-full text-[var(--faint)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
+  "inline-flex items-center justify-center size-7 rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
 
 /** Shared props for the individual `Message.*Action` sub-parts. */
 export interface MessageActionProps
@@ -697,8 +687,9 @@ function MessageBranchPicker(): React.ReactElement | null {
 MessageBranchPicker.displayName = "Message.BranchPicker";
 
 // ---------------------------------------------------------------------------
-// Message.Continuing — "Continuing…" shimmer while the turn is still streaming
-// (Studio `ChatMessageView` showContinuing). Renders nothing when not streaming.
+// Message.Continuing — "Continuing…" shimmer while the turn is still streaming,
+// for a composed message. Not in the default anatomy: in a chat, the list's
+// working status is the turn's one status row. Renders nothing when not streaming.
 // ---------------------------------------------------------------------------
 
 function MessageContinuing(
@@ -726,7 +717,7 @@ export type { MessageContentProps as MessageCompoundContentProps, MessageContext
 // Message — render-or-compose
 //
 // `<Message message={msg} />` renders the full Studio anatomy (header, content,
-// reasoning, tools, "Continuing…" shimmer, hover action bar). Pass `children`
+// reasoning, tools, hover action bar). Pass `children`
 // (via `Message.Root`/`Message.Header`/…) to recompose the layout yourself.
 // Mirrors the `Chat` preset: render it, or compose it — userland decides.
 // ---------------------------------------------------------------------------
@@ -748,8 +739,7 @@ function MessageDefault(
       <MessageHeader />
       <MessageContent />
       <MessageSources onSourceClick={onSourceClick} />
-      <MessageContinuing />
-      <div className="mt-1.5 flex items-center gap-0.5">
+      <div className="mt-1 flex h-6 items-center gap-0.5">
         <MessageActionsWrapper />
         <MessageTokens />
       </div>

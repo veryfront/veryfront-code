@@ -34,6 +34,7 @@ import {
 import { isPersistentLocalCacheEnabled } from "#veryfront/cache/backend.ts";
 import { clearTranspileCache, discoverAll } from "#veryfront/discovery";
 import type { DiscoveryConfig } from "#veryfront/discovery";
+import { resolveDevAgentDirs } from "#veryfront/discovery/project-discovery-config.ts";
 import { runWithDevServerCacheDir } from "./cache-context.ts";
 import {
   sealIngressCredentials,
@@ -84,7 +85,7 @@ export class DevServer {
   private adapter!: RuntimeAdapter;
   private server?: Server;
   private appConfig: VeryfrontConfig | undefined;
-  private _nodeWebSocketServerProvider?: Readonly<NodeWebSocketServerProvider>;
+  private _nodeWebSocketServerProvider?: Readonly<NodeWebSocketServerProvider> | null;
   private requestHandler?: RequestHandler;
   private _handler?: DevServerHandler;
   readonly ready: Promise<void>;
@@ -159,6 +160,8 @@ export class DevServer {
         },
       };
     }
+
+    this.options.onConfigResolved?.(this.appConfig);
 
     if (bootstrap.usingFSAdapter) {
       fsAdapterLog.debug(`Using ${bootstrap.fsAdapterType} backend`);
@@ -317,7 +320,7 @@ export class DevServer {
       port: this.options.port,
       hostname: this.options.bindAddress ?? LOCALHOST.IPV4,
       signal: this.options.signal,
-      nodeWebSocketServerProvider: this._nodeWebSocketServerProvider,
+      nodeWebSocketServerProvider: this._nodeWebSocketServerProvider ?? null,
       onListen: ({ port }: { hostname: string; port: number }) => {
         const url = buildLocalhostUrl(port);
         logger.debug(`Dev server running at ${url}`);
@@ -349,7 +352,7 @@ export class DevServer {
   }
 
   /** Extension-provided Node WebSocket implementation captured with this bootstrap generation. */
-  get nodeWebSocketServerProvider(): Readonly<NodeWebSocketServerProvider> | undefined {
+  get nodeWebSocketServerProvider(): Readonly<NodeWebSocketServerProvider> | null | undefined {
     return this._nodeWebSocketServerProvider;
   }
 
@@ -359,7 +362,7 @@ export class DevServer {
     return {
       baseDir: this.options.projectDir,
       toolDirs: discoveryConfig?.tools?.discovery?.paths ?? ["tools"],
-      agentDirs: discoveryConfig?.agents?.discovery?.paths ?? ["agents"],
+      agentDirs: resolveDevAgentDirs(this.appConfig),
       skillDirs: skillDiscoveryEnabled
         ? (discoveryConfig?.skills?.discovery?.paths ?? ["skills"])
         : [],

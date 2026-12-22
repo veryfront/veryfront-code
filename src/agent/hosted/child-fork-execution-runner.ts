@@ -1,6 +1,11 @@
-import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
+import {
+  type HostedInferenceAuthorityOwner,
+  inheritHostedChildInferenceAuthority,
+  restrictHostedChildModelStreamTimeouts,
+} from "./inference-credential.ts";
 import type { HostToolTraceAttributes } from "#veryfront/tool";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
+import type { HistoricalToolOutputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { buildChildRunFailureResult } from "../child-run/execution-snapshot.ts";
 import {
@@ -31,6 +36,7 @@ import {
 import {
   type AgentRuntimeForkStepRunner,
   runAgentRuntimeForkStep,
+  type RunAgentRuntimeForkStepInput,
 } from "../streaming/fork-runtime-stream.ts";
 import {
   getActiveHostedRunEventWriterCapability,
@@ -76,6 +82,21 @@ import {
 
 /** Default value for hosted child fork stream idle timeout ms. */
 export const DEFAULT_HOSTED_CHILD_FORK_STREAM_IDLE_TIMEOUT_MS = 45_000;
+/**
+ * @internal Run one default hosted child step with inherited inference authority.
+ * Inherited model stream budgets apply only when they expire before the child
+ * stream watchdog, so the child reports the model timeout rather than a stall.
+ */
+export function runHostedChildForkRuntimeStep(
+  stepInput: RunAgentRuntimeForkStepInput,
+  forkContext: HostedInferenceAuthorityOwner | undefined,
+  watchdogIdleTimeoutMs: number,
+): ReturnType<typeof runAgentRuntimeForkStep> {
+  if (forkContext) inheritHostedChildInferenceAuthority(stepInput, forkContext);
+  restrictHostedChildModelStreamTimeouts(stepInput, watchdogIdleTimeoutMs);
+  return runAgentRuntimeForkStep(stepInput);
+}
+
 /** Default value for hosted child fork stream active tool timeout ms. */
 export const DEFAULT_HOSTED_CHILD_FORK_STREAM_ACTIVE_TOOL_TIMEOUT_MS = 5 * 60_000;
 /** Default value for hosted child fork stream post tool idle timeout ms. */
@@ -138,6 +159,8 @@ export type ExecuteHostedChildForkWithPreparedToolsInput<
   hostedModel?: boolean;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /** Canonical startup skill selected by the target configuration. */
+  bootstrapSkill?: string;
   maxSteps: number;
   effectivePrompt: string;
   forkContext?: HostedChildForkInstructionsContext;
@@ -439,6 +462,7 @@ async function executeHostedChildForkWithoutWriterAuthority<
         forkModel: input.forkModel,
         hostedModel: input.hostedModel,
         temperature: input.temperature,
+        ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
         ...(input.parallelToolCalls === undefined
           ? {}
           : { parallelToolCalls: input.parallelToolCalls }),
@@ -457,18 +481,38 @@ async function executeHostedChildForkWithoutWriterAuthority<
         childRunMonitorPollIntervalMs: input.childRunMonitorPollIntervalMs ??
           DEFAULT_HOSTED_CHILD_STATUS_POLL_INTERVAL_MS,
         logger: input.logger?.warn ? { warn: input.logger.warn } : undefined,
-        prepareStep: ({ messages, buildInstructions: prepareBuildInstructions, forkToolNames }) =>
-          prepareHostedChildForkRuntimeStepMessages({
-            messages,
-            buildInstructions: prepareBuildInstructions,
-            forkToolNames,
-            providerOptionKey: input.provider,
-            resolveSystem: input.resolveSystem ?? defaultResolveSystem,
-          }),
-        runStep: input.runStep ?? ((stepInput) => {
-          if (input.forkContext) inheritHostedChildInferenceAuthority(stepInput, input.forkContext);
-          return runAgentRuntimeForkStep(stepInput);
-        }),
+        prepareStep: ({ messages, buildInstructions: prepareBuildInstructions, forkToolNames }) => {
+          const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+          try {
+            return prepareHostedChildForkRuntimeStepMessages({
+              messages,
+              buildInstructions: prepareBuildInstructions,
+              forkToolNames,
+              ...(input.bootstrapSkill === undefined
+                ? {}
+                : { bootstrapSkill: input.bootstrapSkill }),
+              providerOptionKey: input.provider,
+              resolveSystem: input.resolveSystem ?? defaultResolveSystem,
+              outputDiagnostics,
+            });
+          } finally {
+            // Also report what was dropped when the step still exceeds its budget.
+            if (outputDiagnostics.length > 0) {
+              input.logger?.debug?.("Hosted child historical tool outputs compacted", {
+                parentRunId: input.parentRunId,
+                childRunId: input.durableChildRun?.childRunId,
+                toolOutputCompactions: outputDiagnostics,
+              });
+            }
+          }
+        },
+        runStep: input.runStep ??
+          ((stepInput) =>
+            runHostedChildForkRuntimeStep(
+              stepInput,
+              input.forkContext,
+              input.idleTimeoutMs ?? DEFAULT_HOSTED_CHILD_FORK_STREAM_IDLE_TIMEOUT_MS,
+            )),
         traceTools,
       });
     const started = await (startupRunEventSink

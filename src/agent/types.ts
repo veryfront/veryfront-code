@@ -3,7 +3,9 @@
  **************************/
 
 import type { ModelRuntime } from "#veryfront/provider/types.ts";
-import type { Tool, ToolExecutionContext } from "#veryfront/tool";
+import type { Tool, ToolApprovalPolicy, ToolExecutionContext } from "#veryfront/tool";
+import type { AgentToolApprovalRule } from "./tool-approval-rules.ts";
+import type { ActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { getTextFromMemoryParts, type Memory } from "#veryfront/agent/memory/memory-interface.ts";
@@ -50,7 +52,22 @@ export type ModelString = string;
 // Import for use in AgentConfig
 import type { EdgeConfig, MemoryConfig } from "./schemas/index.ts";
 
-/** Public API contract for suggestion. */
+/**
+ * One chat starter: inline text (`{ type: "prompt", title, prompt }`), a
+ * reference to a project prompt (`{ type: "prompt", id }`), or a task
+ * (`{ type: "task", id }`).
+ *
+ * A prompt reference names a prompt in `prompts/`. The starter label is the
+ * prompt's `mcp.title`, else its `description`, else the id. Selecting it sends
+ * the prompt's `suggestion`; the prompt is never rendered. A missing prompt, a
+ * prompt with a required argument, or a prompt without a `suggestion` is left
+ * out and logged.
+ *
+ * @example
+ * ```ts
+ * suggestions: [{ type: "prompt", id: "triageTicket" }]
+ * ```
+ */
 export type Suggestion =
   | {
     type: "prompt";
@@ -96,11 +113,40 @@ export type SuggestionConfig =
 /** Source configuration accepted for an agent's suggestions. */
 export type SuggestionsConfig = Suggestions | SuggestionConfig[];
 
+/**
+ * Which calls to one MCP server's tools wait for human approval before they run.
+ *
+ * - `"never"` (the default when omitted): no call waits.
+ * - `"always"`: every call to the server's tools waits.
+ * - `{ tools }`: calls to the named tools wait; other tools run without approval.
+ *
+ * A gated call runs only after a checker approves it through the host's approval channel. A host
+ * without one refuses the call, and the call never reaches the MCP server.
+ */
+export type AgentMcpToolApproval = "never" | "always" | { tools: string[] };
+
+/**
+ * Who may approve a gated MCP tool call, and how long it waits. The same fields as a local tool's
+ * `approval` policy, without `summary`: the checker sees `Approve <tool> on <server>`.
+ */
+export type AgentMcpToolApprovalPolicy = Pick<
+  ToolApprovalPolicy,
+  "approvers" | "stepUpSeconds" | "expiresInSeconds"
+>;
+
 /** Policy for tools exposed by one MCP server. */
 export interface AgentMcpToolPolicy {
+  /** Expose only these tools. */
   allow?: string[];
+  /** Never expose these tools; wins over `allow`. */
   deny?: string[];
-  approval?: "never";
+  /** Calls that wait for human approval. Defaults to `"never"`. */
+  approval?: AgentMcpToolApproval;
+  /**
+   * Who approves the calls `approval` gates, and how long they wait. Required with `approval` other than `"never"`:
+   * there is no default approver, so `approvalPolicy.approvers` must name them.
+   */
+  approvalPolicy?: AgentMcpToolApprovalPolicy;
 }
 
 /** HTTP transport configuration for one MCP server. */
@@ -186,10 +232,21 @@ export interface AgentConfig<TOutput = any> {
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
   /**
+   * Deprecated and ignored. Use the account publication API to publish or
+   * withdraw an agent. Deploys preserve that choice.
+   * @deprecated Use the account publication API.
+   */
+  visibility?: "account" | "project";
+  /**
+   * Set `false` for a sub-agent that people do not pick directly. It stays
+   * callable as a delegate. Defaults to `true`.
+   */
+  listed?: boolean;
+  /**
    * Optional model string in "provider/model" format.
    *
    * When omitted, Veryfront uses the Cloud default with hosted context, or
-   * `openai/gpt-5-nano` with direct credentials. Set `"auto"` to choose
+   * `openai/gpt-5.4-mini` with direct credentials. Set `"auto"` to choose
    * Veryfront Cloud when bootstrap credentials are present, otherwise a
    * configured direct provider key when one exists.
    */
@@ -218,16 +275,40 @@ export interface AgentConfig<TOutput = any> {
   /**
    * Project tools available to this agent.
    *
+   * Set `false` to deny all callable host tools, including framework helpers.
    * Omit to expose no project tools. `true` authorizes the current scoped
-   * catalog behind `tool_search`; an explicit map exposes only those selected
+   * catalog behind `veryfront__tool_search`; an explicit map exposes only those selected
    * schemas immediately.
    */
-  tools?: true | Record<string, Tool | boolean>;
-  /** Load selected tool schemas immediately or discover them through tool_search. */
+  tools?: boolean | Record<string, Tool | boolean>;
+  /** Load selected tool schemas immediately or discover them through veryfront__tool_search. */
   toolLoading?: "eager" | "deferred";
   /**
+   * Expose up to 16 exact authorized tool schemas immediately in deferred mode.
+   * Other tools stay discoverable through `veryfront__tool_search`. In eager mode these
+   * tools are kept when a provider's schema limit caps the catalog. This does
+   * not grant tool access or replace the trusted skill loader. Applies to root
+   * runs; hosted `invoke_agent` child runs do not apply it. Omit to keep the
+   * runtime startup defaults.
+   */
+  eagerTools?: string[];
+  /** Legacy name for `eagerTools`. Prefer `eagerTools`. Setting both to different lists is rejected. */
+  bootstrapTools?: string[];
+  /**
+   * Best-effort initial schemas for up to 16 exact tool names. Only tools in the
+   * final authorized, provider-visible catalog are exposed; missing or denied
+   * tools are ignored. Does not grant access or displace required `eagerTools`
+   * schemas when the model's tool limit is reached. Root runs only.
+   */
+  optionalEagerTools?: string[];
+  /**
+   * Legacy name for `optionalEagerTools`. Prefer `optionalEagerTools`. Setting both to different
+   * lists is rejected.
+   */
+  optionalBootstrapTools?: string[];
+  /**
    * Return references for oversized model-facing tool results, with bounded
-   * get_tool_result reads. Raw results remain available to events and callbacks.
+   * veryfront__get_tool_result reads. Raw results remain available to events and callbacks.
    * Omit or false to preserve inline result behavior.
    */
   toolResultContext?: boolean | ToolResultContextLimits;
@@ -236,8 +317,21 @@ export interface AgentConfig<TOutput = any> {
    * true selects all knowledge; strings and arrays select paths or globs;
    * map entries grant or exclude paths, with exclusions taking precedence.
    * Omission, false, and empty selections do not enable the framework tool.
+   * Where the framework reads the knowledge manifest, a path or glob that
+   * matches no knowledge file fails the agent's knowledge search, naming the
+   * agent and the entry; exclusions that match nothing are allowed. A native
+   * hosted agent stream resolves its scope in Veryfront Cloud's search
+   * endpoint, which validates the selector there instead.
    */
   knowledge?: boolean | string | string[] | Record<string, boolean>;
+  /**
+   * With knowledge enabled, the first model step of each user turn must call
+   * the knowledge search tool, so an answer rests on a search made in that
+   * run. Later steps choose freely. Not forced when the turn has one step left,
+   * or when the model rejects a forced tool (Anthropic with thinking, Kimi).
+   * Default true; false lets the model decide.
+   */
+  knowledgeSearchFirst?: boolean;
   /**
    * Exact registered agent ids this agent may call through scoped
    * `agent_<id>` tools. Each delegate keeps its own model, skills, and tools.
@@ -256,18 +350,35 @@ export interface AgentConfig<TOutput = any> {
   };
   /**
    * Provider-native tools executed by the selected model provider, such as
-   * Anthropic `web_search` and `web_fetch`.
+   * Anthropic `web_search` and `web_fetch`. Web search and web fetch are not
+   * available on Veryfront-hosted models, because Veryfront processes hosted
+   * inference in the EU only. See the Tools guide, "Web search and web fetch".
    */
   providerTools?: string[];
   /** Remote MCP servers available to this agent. */
   mcpServers?: AgentMcpServerConfig[];
+  /**
+   * Approval rules for every tool call this agent makes: its own tools, host and project tools, and MCP and other
+   * remote tools. A matching call asks for approval even when the tool does not; every matching rule and the tool's
+   * own policy combine, each strictness winning, and the call asks once. Every rule names its approvers.
+   * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true, approvers: [list("finance"), role("admin")] }]`.
+   */
+  toolApproval?: readonly AgentToolApprovalRule[];
+  /**
+   * Preview, not yet active: the delegated capabilities this agent may use to act for the person a
+   * run acts for, grouped by tier. Each tool lists the ones it uses in its own `actsForPerson`.
+   * Admin capabilities and `input_requests.answer` are refused. A declaration grants nothing: an
+   * account admin and then the person still have to allow it.
+   * `{ read: ["projects.search"], write: ["schedules.pause"] }`.
+   */
+  actsForPeople?: ActsForPeopleDeclaration;
   maxSteps?: number;
   /**
    * Constrain every response to a schema, produced via `defineSchema((v) => …)`
    * (or any `SchemaValidator`-backed builder), or a raw JSON Schema object.
    *
    * The schema is mapped to the selected provider's native structured-output
-   * field, and the model's text is parsed back into `response.object`. A model
+   * field, and the model's text is parsed back into `response.data` (also available as `response.object`). A model
    * runtime that does not support structured output rejects the request rather
    * than dropping the schema. Raw JSON Schema is validated locally only when
    * the registered validator extension can compile JSON Schema.
@@ -315,21 +426,41 @@ export interface AgentConfig<TOutput = any> {
   onToolResult?: ToolExecutionResultHandler;
   /**
    * Select visible skill IDs or this agent's own skill short names advertised
-   * in this agent's system prompt and authorized for `load_skill`.
+   * in this agent's system prompt and authorized for `veryfront__load_skill`.
    * - omitted or true: include every discovered skill visible to this agent
    * - string or string[]: select visible IDs, own short names, or glob patterns
    * - boolean map: positive grants minus exclusions; exclusions win
    * - empty selections, exclusion-only maps, or false: advertise no skills and do not authorize project or
-   *   configured skills for `load_skill`
+   *   configured skills for `veryfront__load_skill`
    *
    * Discovery happens at startup via discoverAll().
    */
   skills?: SkillSelector;
   /**
+   * Load an authorized skill root through the framework skill loader before
+   * the first model call. Accepts at most one entry: an exact skill ID or the
+   * agent's own short name. Skill references remain deferred. Hosted children
+   * load only their own configured skill, never the parent's startup skill.
+   * Omit or pass an empty list to start without a preloaded skill.
+   */
+  eagerSkills?: string[];
+  /** Legacy name for `eagerSkills`. Prefer `eagerSkills`. Setting both to different skills is rejected. */
+  bootstrapSkill?: string;
+  /**
    * Prompt starters shown on an empty chat.
    *
    * Use a flat array for source and Studio compatibility. The wrapped
-   * `{ welcomeMessage, suggestions }` form remains supported.
+   * `{ welcomeMessage, suggestions }` form remains supported. Each entry is
+   * inline text, `{ title, prompt }`, or a reference to a project prompt by id.
+   *
+   * @example
+   * ```ts
+   * suggestions: [
+   *   "Summarize this ticket",
+   *   { title: "Plan work", prompt: "Turn this idea into a concrete plan." },
+   *   { type: "prompt", id: "triageTicket" },
+   * ]
+   * ```
    */
   suggestions?: SuggestionsConfig;
   /** Set to false to disable the default security middleware */
@@ -356,9 +487,33 @@ export type RuntimeReasoningOption = {
   budgetTokens?: number;
 };
 
+/** Optional per-model deadlines for one streaming model call. */
+export interface ModelStreamTimeouts {
+  /** Time allowed for the first output from each model call. */
+  firstProgressTimeoutMs?: number;
+  /** Time allowed between outputs after progress begins. */
+  semanticIdleTimeoutMs?: number;
+}
+
 /** Public API contract for resolved model transport. */
 export interface ResolvedModelTransport {
   model?: ModelRuntime;
+  /**
+   * Provider credential for this call, used instead of the provider key from
+   * the environment. Supported for the built-in `openai`, `anthropic`,
+   * `google` and `mistral` providers; the base URL still comes from the
+   * environment. Cannot be combined with `model`. The credential is
+   * authoritative: an `authorization` or API-key header in `headers` does not
+   * replace it.
+   *
+   * Returning the property at all asks for the credential: an `undefined` or
+   * otherwise invalid value fails the call instead of falling back to the
+   * environment key. The call goes to the provider directly, even when the
+   * model would otherwise route through Veryfront Cloud. The hook is not
+   * called for a model that a private model resolver serves through Veryfront
+   * Cloud, so a credential has no effect there.
+   */
+  credential?: string;
   headers?: HeadersInit;
   providerOptions?: Record<string, unknown>;
   reasoning?: RuntimeReasoningOption;
@@ -505,8 +660,9 @@ export interface AgentStreamInput {
   onToolCall?: (toolCall: ToolCall) => void;
   onChunk?: (chunk: string) => void;
   /**
-   * Receives the completed response, including the parsed `object` when an
-   * `outputSchema` applies. The payload is the erased response type; use
+   * Receives the completed response, including parsed `data` when an
+   * `outputSchema` applies (`object` is its compatibility alias). The payload is
+   * the erased response type; use
    * `generate()` when the parsed value needs to arrive typed.
    */
   onFinish?: (response: AgentResponse) => void;

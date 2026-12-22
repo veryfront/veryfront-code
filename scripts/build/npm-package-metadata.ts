@@ -1,3 +1,5 @@
+import { BROWSER_MODULE_REPLACEMENTS } from "./browser-safe-exports.mjs";
+
 type PackageJson = {
 	name?: string;
 	version?: string;
@@ -9,7 +11,10 @@ type PackageJson = {
 	peerDependenciesMeta?: Record<string, { optional?: boolean }>;
 	devDependencies?: Record<string, string>;
 	overrides?: Record<string, string>;
+	browser?: Record<string, string | false>;
 };
+
+import { normalizeReactPeerDependencies } from "./npm-react-peers.ts";
 
 import { OPAQUE_DEPENDENCY_VERSIONS } from "../../src/platform/compat/opaque-dependency-versions.ts";
 
@@ -22,7 +27,9 @@ export const ROOT_OPTIONAL_RUNTIME_PEERS = [
 // fallback the optional-peer move silently skips them and the published
 // package.json omits the dependency entirely.
 const ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES: Record<string, string> = {
-	"@huggingface/transformers": `^${OPAQUE_DEPENDENCY_VERSIONS["@huggingface/transformers"]}`,
+	"@huggingface/transformers": `^${
+		OPAQUE_DEPENDENCY_VERSIONS["@huggingface/transformers"]
+	}`,
 };
 
 /**
@@ -50,6 +57,11 @@ const ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES: Record<string, string> = {
  */
 export const ROOT_OPTIONAL_EXTENSION_PEERS = [
 	"@veryfront/ext-content-mdx",
+	// `veryfront knowledge ingest` loads the PDF/Office parser at runtime, so dnt
+	// never sees it. It stays out of the default install (it pulls a native FFI
+	// addon) and is declared here at the root version so npm users have a pinned,
+	// installable remedy. The standalone binary embeds it.
+	"@veryfront/ext-document-kreuzberg",
 ] as const;
 
 export const EXTENSION_OWNED_DEPENDENCIES = [
@@ -138,6 +150,7 @@ export const EXTENSION_OWNED_DEPENDENCIES = [
 	"sharp",
 	"tailwind-scrollbar-hide",
 	"tailwindcss",
+	"tw-animate-css",
 	"tailwindcss-animate",
 	"unified",
 	"unist-util-visit",
@@ -152,16 +165,25 @@ const STALE_DEV_DEPENDENCIES = [
 	"@types/ws",
 ] as const;
 
-const REQUIRED_NPM_OVERRIDES = {
-	protobufjs: "8.6.5",
-} as const;
-
 export function normalizeNpmPackageMetadata(pkg: PackageJson): PackageJson {
-	if (pkg.files) {
-		pkg.files = pkg.files.filter((entry) => entry !== "src" && entry !== "/src");
+	pkg.browser ??= {};
+	for (const [source, replacement] of Object.entries(BROWSER_MODULE_REPLACEMENTS)) {
+		pkg.browser[`./esm/${source.replace(/\.tsx?$/, ".js")}`] =
+			`./esm/${replacement.replace(/\.tsx?$/, ".js")}`;
 	}
 
-	for (const name of [...ROOT_OPTIONAL_RUNTIME_PEERS, ...ROOT_OPTIONAL_EXTENSION_PEERS]) {
+	if (pkg.files) {
+		pkg.files = pkg.files.filter((entry) =>
+			entry !== "src" && entry !== "/src"
+		);
+	}
+
+	for (
+		const name of [
+			...ROOT_OPTIONAL_RUNTIME_PEERS,
+			...ROOT_OPTIONAL_EXTENSION_PEERS,
+		]
+	) {
 		movePackageToOptionalPeer(pkg, name);
 	}
 
@@ -177,18 +199,20 @@ export function normalizeNpmPackageMetadata(pkg: PackageJson): PackageJson {
 	deleteIfEmpty(pkg, "dependencies");
 	deleteIfEmpty(pkg, "optionalDependencies");
 
-	pkg.overrides ??= {};
-	for (const [name, version] of Object.entries(REQUIRED_NPM_OVERRIDES)) {
-		pkg.overrides[name] = version;
-	}
-
+	normalizeReactPeerDependencies(pkg);
 	pinAutomaticDependencyRanges(pkg);
 
 	return pkg;
 }
 
 function pinAutomaticDependencyRanges(pkg: PackageJson): void {
-	for (const key of ["dependencies", "optionalDependencies", "devDependencies"] as const) {
+	for (
+		const key of [
+			"dependencies",
+			"optionalDependencies",
+			"devDependencies",
+		] as const
+	) {
 		const dependencies = pkg[key];
 		if (!dependencies) continue;
 
@@ -204,7 +228,8 @@ function stripLeadingRangeOperator(range: string): string {
 
 function movePackageToOptionalPeer(pkg: PackageJson, name: string): void {
 	const range = pkg.dependencies?.[name] ?? pkg.optionalDependencies?.[name] ??
-		ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES[name];
+		ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES[name] ??
+		firstPartyExtensionPeerFallbackRange(pkg, name);
 	if (!range) return;
 
 	delete pkg.dependencies?.[name];
@@ -215,6 +240,18 @@ function movePackageToOptionalPeer(pkg: PackageJson, name: string): void {
 
 	pkg.peerDependenciesMeta ??= {};
 	pkg.peerDependenciesMeta[name] = { optional: true };
+}
+
+// First-party extensions publish in lockstep with the root package, so an
+// extension dnt cannot trace is pinned to the root version.
+function firstPartyExtensionPeerFallbackRange(
+	pkg: PackageJson,
+	name: string,
+): string | undefined {
+	if (!(ROOT_OPTIONAL_EXTENSION_PEERS as readonly string[]).includes(name)) {
+		return undefined;
+	}
+	return pkg.version;
 }
 
 function deleteIfEmpty(

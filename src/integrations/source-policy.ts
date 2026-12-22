@@ -8,9 +8,23 @@
  */
 
 import type { IntegrationName } from "./schema.ts";
+import { INTEGRATION_NAMES } from "./integration-names.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import {
+  forEachPrivateArray,
+  pushPrivateArray,
+  somePrivateArray,
+} from "#veryfront/security/private-array.ts";
+import { privateTextIncludes } from "#veryfront/security/private-text.ts";
+
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
+import { createPrivateSet } from "#veryfront/security/private-set.ts";
 
 const apply = Reflect.apply;
+const arraySort = Array.prototype.sort;
+const objectKeys = Object.keys;
+const objectHasOwn = Object.hasOwn;
+const freeze = Object.freeze;
 const stringCharCodeAt = String.prototype.charCodeAt;
 const stringIndexOf = String.prototype.indexOf;
 const stringLastIndexOf = String.prototype.lastIndexOf;
@@ -120,19 +134,24 @@ function canonicalizeSourceIntegrationPolicyManifest(
     string,
     { allowedToolIds: readonly string[] | null }
   > = {};
-  for (const integration of Object.keys(manifest.integrations).sort(compareStrings)) {
+  const names = objectKeys(manifest.integrations);
+  apply(arraySort, names, [compareStrings]);
+  forEachPrivateArray(names, (integration) => {
+    if (!objectHasOwn(manifest.integrations, integration)) return;
     const restriction = manifest.integrations[integration];
-    if (!restriction) continue;
+    if (!restriction) return;
     const allowedToolIds = restriction.allowedToolIds === null
       ? null
-      : Object.freeze([...restriction.allowedToolIds].sort(compareStrings));
-    integrations[integration] = Object.freeze({ allowedToolIds });
-  }
+      : freeze(uniqueSorted(restriction.allowedToolIds));
+    defineOwnDataProperty(integrations, integration, freeze({ allowedToolIds }), {
+      enumerable: true,
+    });
+  });
 
-  return Object.freeze({
+  return freeze({
     schemaVersion: 1,
     mode: "allowlist",
-    integrations: Object.freeze(integrations),
+    integrations: freeze(integrations),
   });
 }
 
@@ -157,7 +176,15 @@ export function resolveSourceIntegrationPolicyManifest(
 }
 
 function uniqueSorted(values: readonly string[]): string[] {
-  return [...new Set(values)].sort(compareStrings);
+  const unique = createPrivateSet<string>();
+  const result: string[] = [];
+  forEachPrivateArray(values, (value) => {
+    if (unique.has(value)) return;
+    unique.add(value);
+    pushPrivateArray(result, value);
+  });
+  apply(arraySort, result, [compareStrings]);
+  return result;
 }
 
 /** Build a deterministic manifest from validated `veryfront.config.ts` input. */
@@ -170,18 +197,16 @@ export function normalizeSourceIntegrationPolicy(
     string,
     { allowedToolIds: readonly string[] | null }
   > = {};
-  for (
-    const [integration, restriction] of Object.entries(config.allow).sort(([a], [b]) =>
-      a.localeCompare(b)
-    )
-  ) {
-    if (!restriction) continue;
-    integrations[integration] = {
+  forEachPrivateArray(objectKeys(config.allow), (integration) => {
+    if (!objectHasOwn(config.allow, integration)) return;
+    const restriction = config.allow[integration as IntegrationName];
+    if (!restriction) return;
+    defineOwnDataProperty(integrations, integration, {
       allowedToolIds: restriction.allowedTools === undefined
         ? null
         : uniqueSorted(restriction.allowedTools),
-    };
-  }
+    }, { enumerable: true });
+  });
 
   return canonicalizeSourceIntegrationPolicyManifest({
     schemaVersion: 1,
@@ -214,15 +239,19 @@ export function intersectSourceIntegrationPolicies(
     { allowedToolIds: readonly string[] | null }
   > = {};
   for (const integration of Object.keys(left.integrations).sort(compareStrings)) {
+    if (
+      !objectHasOwn(left.integrations, integration) ||
+      !objectHasOwn(right.integrations, integration)
+    ) continue;
     const leftRestriction = left.integrations[integration];
     const rightRestriction = right.integrations[integration];
     if (!leftRestriction || !rightRestriction) continue;
-    integrations[integration] = {
+    defineOwnDataProperty(integrations, integration, {
       allowedToolIds: intersectAllowedToolIds(
         leftRestriction.allowedToolIds,
         rightRestriction.allowedToolIds,
       ),
-    };
+    }, { enumerable: true });
   }
 
   return canonicalizeSourceIntegrationPolicyManifest({
@@ -262,11 +291,88 @@ function slice(value: string, start: number, end?: number): string {
     : apply(stringSlice, value, [start, end]);
 }
 
+/** Catalog integration names, captured before project code runs. */
+const catalogIntegrationNames = createPrivateSet<string>(INTEGRATION_NAMES);
+
+/** The namespace a registered MCP server can never use: it names the platform's own tools. */
+const RESERVED_MCP_SERVER_SLUG = "veryfront";
+const MIN_MCP_SERVER_SLUG_LENGTH = 2;
+const MAX_MCP_SERVER_SLUG_LENGTH = 40;
+/**
+ * Longest full `<slug>__<tool>` name the Veryfront API serves for a registered
+ * MCP server. The API drops a longer name as unservable, so the runtime never
+ * treats one as a registered server tool.
+ */
+export const MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH = 64;
+
+/** A registered MCP server slug: `^[a-z][a-z0-9-]{1,39}$`. */
+function mcpServerSlug(value: string): boolean {
+  if (value.length < MIN_MCP_SERVER_SLUG_LENGTH || value.length > MAX_MCP_SERVER_SLUG_LENGTH) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index++) {
+    const code = apply(stringCharCodeAt, value, [index]) as number;
+    const allowed = code >= 97 && code <= 122 ||
+      (index > 0 && (code >= 48 && code <= 57 || code === 45));
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+/** A tool name as a registered MCP server serves it: `^[A-Za-z0-9_-]+$`. */
+function mcpServerToolSegment(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let index = 0; index < value.length; index++) {
+    const code = apply(stringCharCodeAt, value, [index]) as number;
+    const allowed = code >= 97 && code <= 122 || code >= 65 && code <= 90 ||
+      code >= 48 && code <= 57 || code === 45 || code === 95;
+    if (!allowed) return false;
+  }
+  return true;
+}
+
+/**
+ * Parse the name the Veryfront API serves a tool of a project's registered MCP
+ * server under: `<slug>__<tool>`, split at the first `__`. The slug is never
+ * `veryfront` or a catalog integration name, so a catalog name keeps the
+ * stricter canonical grammar. Whether the project registers the slug is known
+ * only to the API.
+ */
+export function parseRegisteredMcpServerToolName(
+  toolName: string,
+): { slug: string; tool: string } | null {
+  if (
+    typeof toolName !== "string" || toolName.length > MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH
+  ) {
+    return null;
+  }
+  const separator = stringIndex(stringIndexOf, toolName, "__");
+  if (separator <= 0) return null;
+  const slug = slice(toolName, 0, separator);
+  const tool = slice(toolName, separator + 2);
+  if (
+    !mcpServerSlug(slug) || slug === RESERVED_MCP_SERVER_SLUG ||
+    catalogIntegrationNames.has(slug) || !mcpServerToolSegment(tool)
+  ) {
+    return null;
+  }
+  return { slug, tool };
+}
+
 /**
  * Parse the canonical API tool name (`integration__tool_id`). Aliases and
  * alternate separators are intentionally not accepted at this policy layer.
+ * A tool of a registered MCP server (`<slug>__<tool>`) is also accepted, with
+ * the slug as its integration: its tool part keeps the server's own spelling.
  */
 export function parseIntegrationToolIdentity(toolName: string): IntegrationToolIdentity | null {
+  const canonical = parseCanonicalIntegrationToolIdentity(toolName);
+  if (canonical !== null) return canonical;
+  const registered = parseRegisteredMcpServerToolName(toolName);
+  return registered === null ? null : { integration: registered.slug, toolId: registered.tool };
+}
+
+function parseCanonicalIntegrationToolIdentity(toolName: string): IntegrationToolIdentity | null {
   const separator = stringIndex(stringIndexOf, toolName, "__");
   if (
     separator <= 0 ||
@@ -294,12 +400,13 @@ export function isIntegrationToolAllowedBySourcePolicy(
   if (policy.mode === "unrestricted") return true;
 
   const identity = parseIntegrationToolIdentity(toolName);
-  if (!identity) return !toolName.includes("__");
+  if (!identity) return !privateTextIncludes(toolName, "__");
 
+  if (!objectHasOwn(policy.integrations, identity.integration)) return false;
   const restriction = policy.integrations[identity.integration];
   if (!restriction) return false;
   return restriction.allowedToolIds === null ||
-    restriction.allowedToolIds.includes(identity.toolId);
+    somePrivateArray(restriction.allowedToolIds, (id) => id === identity.toolId);
 }
 
 /** Filter canonical tool names while leaving non-integration tools untouched. */

@@ -1,3 +1,6 @@
+import type { captureSSRReactRuntimeIdentity } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 /**
  * VF module resolver for SSR transformed code.
  *
@@ -12,6 +15,7 @@ import { getMdxEsmSsrCacheDir } from "#veryfront/transforms/mdx/esm-module-loade
 import {
   createModuleFetcherContext,
   fetchAndCacheModule,
+  TransformTreeTimeoutError,
 } from "#veryfront/transforms/mdx/esm-module-loader/module-fetcher/index.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
@@ -34,10 +38,14 @@ interface ResolveVfModuleImportsOptions {
    */
   dev: boolean;
   reactVersion?: string;
+  reactRuntimeIdentity?: ReturnType<typeof captureSSRReactRuntimeIdentity>;
   moduleServerOrigin?: string;
   dependencyPinningCacheKey?: string;
   dependencyPinningDependencies?: Readonly<Record<string, string>>;
+  dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
   dependencyPinningSource?: DependencyPinningSourceInput;
+  /** Cancels module resolution together with the transform that needs it. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -93,12 +101,23 @@ export async function resolveVfModuleImports(
       contentSourceId: options.contentSourceId,
       dev: options.dev,
       reactVersion: options.reactVersion,
+      ...(options.reactRuntimeIdentity
+        ? {
+          reactRuntimeIdentity: {
+            ...options.reactRuntimeIdentity,
+            reactVersion: options.reactVersion ?? options.reactRuntimeIdentity.reactVersion ??
+              REACT_DEFAULT_VERSION,
+          },
+        }
+        : {}),
       moduleServerOrigin: options.moduleServerOrigin,
       dependencyPinningCacheKey: options.dependencyPinningCacheKey,
       dependencyPinningDependencies: options.dependencyPinningDependencies,
+      dependencyPinningConfiguredVersions: options.dependencyPinningConfiguredVersions,
       dependencyPinningSource: options.dependencyPinningSource,
       projectSlug: options.projectId,
       strictMissingModules: false,
+      signal: options.signal,
     },
   );
 
@@ -108,6 +127,10 @@ export async function resolveVfModuleImports(
         const cachedFilePath = await fetchAndCacheModule(path, fetcherContext);
         return { specifier, path, cachedFilePath };
       } catch (error) {
+        // A cancelled transform, or one past its module resolution deadline,
+        // must fail rather than emit unresolved imports.
+        options.signal?.throwIfAborted();
+        if (error instanceof TransformTreeTimeoutError) throw error;
         logger.warn("Failed to fetch _vf_modules import", {
           file: options.filePath.slice(-40),
           path,

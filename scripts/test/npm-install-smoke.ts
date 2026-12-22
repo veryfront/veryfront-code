@@ -5,7 +5,8 @@
  * throwaway npm project, that:
  *   1. a `veryfront` install with co-published required packages runs the CLI
  *      and activates first-party extensions under Node and Deno
- *   2. the @huggingface/transformers optional peer is declared
+ *   2. the @huggingface/transformers and @veryfront/ext-document-kreuzberg
+ *      optional peers are declared (the latter pinned to the root version)
  *   3. loading a missing extension fails naming the installable package
  *   4. installing @veryfront/ext-auth-jwt makes the extension load
  *   5. a broken transitive dependency surfaces the real error, not a
@@ -29,6 +30,8 @@
  *  10. the managed broker executes through a separate executor process,
  *      retains persistence during shutdown, and keeps synthetic credentials
  *      out of project-controlled hooks
+ *  11. the Linux Actions opt-in runs the retained header/body credential probes
+ *      in separate installed-package Node processes with cleared environments
  *
  * The runtime under test stays the packed npm artifact under the ambient Node
  * version: this orchestrator only spawns `npm`, `node`, and `deno eval`
@@ -40,6 +43,11 @@
  */
 
 import { fromFileUrl } from "#std/path";
+import {
+  installedCredentialProbeProfile,
+  runInstalledCredentialProbes,
+  withInstalledProbeCleanup,
+} from "./installed-credential-probes.ts";
 import {
   formatNpmCompatibilityArtifactCliError,
   loadNpmCompatibilityArtifact,
@@ -431,6 +439,28 @@ function sanitizeDiagnostics(text: string): string {
   return redactAbsolutePaths(sanitized);
 }
 
+/**
+ * Pin every first-party package, direct or transitive, to its release asset
+ * and close the registry to the @veryfront scope: any first-party package npm
+ * would still fetch from the registry fails the install.
+ */
+export async function pinReleaseAssets(
+  workDir: string,
+  overrides: Record<string, string>,
+): Promise<void> {
+  const manifestPath = `${workDir}/package.json`;
+  const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
+  manifest.overrides = { ...overrides };
+  await Deno.writeTextFile(
+    manifestPath,
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  await Deno.writeTextFile(
+    `${workDir}/.npmrc`,
+    `@veryfront:registry=${CLOSED_FIRST_PARTY_REGISTRY}\n`,
+  );
+}
+
 /** Deterministic ordinal ordering, matching the Bash glob expansion order. */
 function compareOrdinal(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -459,7 +489,24 @@ interface InstallPlan {
   /** Registry mode only: the package names and exact version under test. */
   registryPackageNames?: string[];
   registryVersion?: string;
+  /**
+   * Release-asset mode only: every first-party package installs from its
+   * release asset URL, pinned by `overrides`, with the registry closed to the
+   * @veryfront scope so nothing first-party can come from npm.
+   */
+  releaseAssetOverrides?: Record<string, string>;
 }
+
+/** Release asset file name of a first-party package, as `npm pack` names it. */
+export function releaseAssetName(packageName: string, version: string): string {
+  if (packageName === "veryfront") return `veryfront-${version}.tgz`;
+  const match = /^@veryfront\/(ext-[a-z0-9][a-z0-9-]*)$/.exec(packageName);
+  if (!match) fail(`package ${packageName} has no release asset name`);
+  return `veryfront-${match[1]}-${version}.tgz`;
+}
+
+/** An unreachable registry for the @veryfront scope in release-asset mode. */
+export const CLOSED_FIRST_PARTY_REGISTRY = "https://registry.invalid/";
 
 function parseRegistryConfiguration(): {
   registryUrl: string;
@@ -467,6 +514,7 @@ function parseRegistryConfiguration(): {
   authSpec: string;
   packageNames: string[];
   version: string;
+  releaseAssetOverrides?: Record<string, string>;
 } {
   const version = Deno.env.get("VF_NPM_REGISTRY_VERSION")!;
   const packages = Deno.env.get("VF_NPM_REGISTRY_PACKAGES");
@@ -483,6 +531,38 @@ function parseRegistryConfiguration(): {
   if (authority === "" || authority.includes("@")) {
     fail("registry URL authority is invalid");
   }
+  // While npm refuses the core package, the release ships it as a tested
+  // tarball. The core then installs from that exact file; every other package
+  // still installs from the registry at the same exact version.
+  const coreTarball = Deno.env.get("VF_NPM_REGISTRY_CORE_TARBALL") ?? "";
+  if (
+    coreTarball !== "" &&
+    (!coreTarball.startsWith("/") ||
+      coreTarball.split("/").at(-1) !== `veryfront-${version}.tgz`)
+  ) {
+    fail(
+      "core tarball must be an absolute path to the exact veryfront version",
+    );
+  }
+
+  // Release-asset mode installs every first-party package from the release
+  // download URL of this exact version instead of the registry.
+  const releaseAssetUrl = Deno.env.get("VF_NPM_RELEASE_ASSET_URL") ?? "";
+  if (releaseAssetUrl !== "") {
+    if (coreTarball !== "") {
+      fail("release-asset mode and a core tarball are exclusive");
+    }
+    if (
+      !releaseAssetUrl.startsWith("https://") ||
+      releaseAssetUrl.includes("?") || releaseAssetUrl.includes("#") ||
+      !releaseAssetUrl.endsWith(`/v${version}`)
+    ) {
+      fail(
+        "release asset URL must be the HTTPS download URL of this exact release",
+      );
+    }
+  }
+  const releaseAssetOverrides: Record<string, string> = {};
 
   const rootSpecs: string[] = [];
   const packageNames: string[] = [];
@@ -496,7 +576,13 @@ function parseRegistryConfiguration(): {
     ) {
       fail("registry package list contains an invalid package name");
     }
-    const spec = `${packageName}@${version}`;
+    let spec = packageName === "veryfront" && coreTarball !== ""
+      ? coreTarball
+      : `${packageName}@${version}`;
+    if (releaseAssetUrl !== "") {
+      spec = `${releaseAssetUrl}/${releaseAssetName(packageName, version)}`;
+      releaseAssetOverrides[packageName] = spec;
+    }
     packageNames.push(packageName);
     if (packageName === AUTH_PACKAGE) {
       authSpec = spec;
@@ -510,22 +596,65 @@ function parseRegistryConfiguration(): {
   if (!authSpec) {
     fail(`registry package list is missing ${AUTH_PACKAGE}`);
   }
-  return { registryUrl, rootSpecs, authSpec, packageNames, version };
+  if (coreTarball !== "" && !rootSpecs.includes(coreTarball)) {
+    fail(
+      "core tarball was given but the registry package list has no veryfront",
+    );
+  }
+  return {
+    registryUrl,
+    rootSpecs,
+    authSpec,
+    packageNames,
+    version,
+    ...(releaseAssetUrl === "" ? {} : { releaseAssetOverrides }),
+  };
 }
+
+/** How the Deno load checks treat the consumer's node_modules. */
+let denoNodeModulesDir: "auto" | "manual" = "auto";
 
 async function prepareArtifacts(workDir: string): Promise<InstallPlan> {
   if (Deno.env.get("VF_NPM_REGISTRY_VERSION")) {
     smokeFailureStatus = 22;
-    const { registryUrl, rootSpecs, authSpec, packageNames, version } =
-      parseRegistryConfiguration();
+    const {
+      registryUrl,
+      rootSpecs,
+      authSpec,
+      packageNames,
+      version,
+      releaseAssetOverrides,
+    } = parseRegistryConfiguration();
+    if (releaseAssetOverrides) {
+      // URL dependencies need the npm-built node_modules, as a core tarball does.
+      denoNodeModulesDir = "manual";
+    }
+    const coreSpec = rootSpecs.find((spec) => spec.startsWith("/"));
+    let installSpecs = rootSpecs;
+    if (coreSpec) {
+      const stat = await Deno.stat(coreSpec).catch(() => undefined);
+      if (!stat?.isFile) fail("core tarball is missing");
+      // The tested core installs from a local tarball and every extension
+      // still installs from the registry, as a consumer would while npm lacks
+      // the core. Deno must then use that npm-built node_modules (manual):
+      // its auto mode re-resolves package.json, links node_modules/veryfront
+      // to the .tgz file itself and fails with os error 20.
+      const name = coreSpec.split("/").at(-1)!;
+      await Deno.copyFile(coreSpec, `${workDir}/${name}`);
+      installSpecs = rootSpecs.map((spec) =>
+        spec === coreSpec ? `./${name}` : spec
+      );
+      denoNodeModulesDir = "manual";
+    }
     smokeFailureStatus = 21;
     return {
-      rootInstallSpecs: rootSpecs,
+      rootInstallSpecs: installSpecs,
       authInstallSpecs: [authSpec],
       npmEnv: { NPM_CONFIG_REGISTRY: registryUrl },
       registryMode: true,
       registryPackageNames: packageNames,
       registryVersion: version,
+      ...(releaseAssetOverrides ? { releaseAssetOverrides } : {}),
     };
   }
 
@@ -735,6 +864,58 @@ if (typeof extension.EsbuildBundler !== 'function') {
 }
 `;
 
+const DENO_NOT_FOUND_SCRIPT = `
+const { isNotFoundError, isCanonicalNotFoundError } = await import(
+  './node_modules/veryfront/esm/src/platform/compat/not-found-error.js'
+);
+const missing = new Deno.errors.NotFound('synthetic missing file');
+for (const error of [missing, new Error('wrapped', { cause: missing })]) {
+  if (!isNotFoundError(error) || !isCanonicalNotFoundError(error)) {
+    throw new Error('Packed classifier lost native Deno NotFound identity');
+  }
+}
+if (isCanonicalNotFoundError({ code: 'ENOENT' })) {
+  throw new Error('Packed strict classifier accepted an error-shaped record');
+}
+let hooks = 0;
+const hostile = new Proxy(missing, {
+  get() { hooks++; throw new Error('unexpected get'); },
+  getPrototypeOf() { hooks++; throw new Error('unexpected prototype read'); },
+  getOwnPropertyDescriptor() { hooks++; throw new Error('unexpected descriptor read'); },
+});
+const accessor = new Error('accessor');
+Object.defineProperty(accessor, 'cause', {
+  get() { hooks++; throw new Error('unexpected cause getter'); },
+});
+for (const error of [hostile, accessor]) {
+  if (isNotFoundError(error) || isCanonicalNotFoundError(error)) {
+    throw new Error('Packed classifier accepted hostile error hooks');
+  }
+}
+if (hooks !== 0) throw new Error('Packed classifier invoked project hooks');
+const nativeDeno = Deno;
+for (const mutation of ['namespace accessor', 'namespace proxy', 'version accessor', 'build accessor']) {
+  const owner = mutation.startsWith('namespace') ? globalThis : nativeDeno;
+  const key = mutation.startsWith('namespace') ? 'Deno' : mutation === 'version accessor' ? 'version' : 'build';
+  const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+  const fail = () => { hooks++; throw new Error('late project hook invoked'); };
+  try {
+    Object.defineProperty(owner, key, mutation === 'namespace proxy'
+      ? { configurable: true, value: new Proxy(nativeDeno, { get: fail, getOwnPropertyDescriptor: fail, getPrototypeOf: fail }) }
+      : { configurable: true, get: fail });
+    const classifier = await import(
+      './node_modules/veryfront/esm/src/platform/compat/not-found-error.js?late-' + encodeURIComponent(mutation)
+    );
+    if (!classifier.isCanonicalNotFoundError(missing) || !classifier.isCanonicalNotFoundError(new Error('wrapped', { cause: missing }))) {
+      throw new Error('Packed late-import classifier lost native identity');
+    }
+  } finally {
+    Object.defineProperty(owner, key, descriptor);
+  }
+}
+if (hooks !== 0) throw new Error('Packed late import invoked project hooks');
+`;
+
 const AUTH_IMPORT_SCRIPT = `
 import('./node_modules/veryfront/esm/src/extensions/first-party-import.js').then(async (m) => {
   await m.importFirstPartyExtensionModule('ext-auth-jwt', '@veryfront/ext-auth-jwt');
@@ -840,7 +1021,7 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
   );
   const denoLoad = await run("deno", [
     "eval",
-    "--node-modules-dir=auto",
+    `--node-modules-dir=${denoNodeModulesDir}`,
     DENO_BUNDLER_SCRIPT,
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (denoLoad.code !== 0) {
@@ -848,18 +1029,34 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
       `Deno could not load the packed bundler extension\n${denoLoad.combined}`,
     );
   }
+  const denoNotFound = await run("deno", [
+    "eval",
+    `--node-modules-dir=${denoNodeModulesDir}`,
+    DENO_NOT_FOUND_SCRIPT,
+  ], { cwd: workDir, timeoutMs: 120_000 });
+  if (denoNotFound.code !== 0) {
+    fail(`Packed Deno absence classifier failed\n${denoNotFound.combined}`);
+  }
 }
 
 async function checkOptionalPeer(workDir: string): Promise<void> {
-  console.log("== 2. root install: transformers optional peer declared");
+  console.log("== 2. root install: optional peers declared");
   const peers = await run("node", [
     "-e",
     `
 const p = require('./node_modules/veryfront/package.json');
 if (!p.peerDependencies?.['@huggingface/transformers']) process.exit(1);
 if (p.peerDependenciesMeta?.['@huggingface/transformers']?.optional !== true) process.exit(1);
+if (p.peerDependencies?.['@veryfront/ext-document-kreuzberg'] !== p.version) process.exit(2);
+if (p.peerDependenciesMeta?.['@veryfront/ext-document-kreuzberg']?.optional !== true) process.exit(2);
+if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
 `,
   ], { cwd: workDir, timeoutMs: 120_000 });
+  if (peers.code === 2) {
+    fail(
+      "@veryfront/ext-document-kreuzberg must be an optional peer at the root version",
+    );
+  }
   if (peers.code !== 0) {
     fail(
       "@huggingface/transformers optional peer missing from root package.json",
@@ -1296,7 +1493,101 @@ module.exports = {
   }
 }
 
+// The starter's Markdown renderer imports react-markdown and remark-gfm from
+// esm.sh, which the dev server fetches while it renders the page. A CDN stall
+// then failed the release gate although the packed artifact was fine
+// (veryfront-issue-inbox#4036). The timed starter render uses a local
+// renderer instead, and the CDN-backed renderer moves to its own page, checked
+// last, whose esm.sh outages are reported as such and never fail the smoke.
+const CDN_MARKDOWN_ROUTE = "npm-cdn-markdown";
+const CDN_MARKDOWN_TEXT = "cdn markdown smoke";
+// The statuses shouldRetryHttpModuleFetch retries, once retries run out.
+export const ESM_SH_OUTAGE: RegExp =
+  /Failed to fetch https?:\/\/esm\.sh\/[^\s"]*: (?:5\d\d|408|425|429|[A-Z][A-Za-z]*Error)\b/;
+
+async function isolateStarterCdnImports(workDir: string): Promise<void> {
+  const rendererPath = `${workDir}/app/markdown-renderer.tsx`;
+  const renderer = await Deno.readTextFile(rendererPath);
+  if (!renderer.includes("react-markdown@")) {
+    fail(
+      "the ai-agent starter's Markdown renderer no longer imports react-markdown",
+    );
+  }
+  await writeFixtureTree({
+    [`${workDir}/app/${CDN_MARKDOWN_ROUTE}/markdown-renderer.tsx`]: renderer,
+    [`${workDir}/app/${CDN_MARKDOWN_ROUTE}/page.tsx`]: `"use client";
+
+import { MarkdownRenderer } from "./markdown-renderer.tsx";
+
+export default function CdnMarkdownPage(): React.JSX.Element {
+  return <MarkdownRenderer source="**${CDN_MARKDOWN_TEXT}**" />;
+}
+`,
+    [rendererPath]: `"use client";
+
+import type { MarkdownRendererProps } from "veryfront/markdown";
+
+export function MarkdownRenderer({ source }: MarkdownRendererProps): React.JSX.Element {
+  return <div>{source}</div>;
+}
+`,
+  });
+}
+
+async function checkStarterCdnMarkdown(
+  server: DevServer,
+  devUrl: string,
+): Promise<void> {
+  console.log(
+    "== 8c. starter Markdown renderer through esm.sh (CDN availability reported separately)",
+  );
+  const logStart = server.log().length;
+  let status = 0;
+  let body = "";
+  let error = "";
+  try {
+    const page = await fetchWithTimeout(
+      `${devUrl}${CDN_MARKDOWN_ROUTE}`,
+      // Long enough for every module fetch to finish its bounded retries, so
+      // an outage reaches its terminal error before this request gives up.
+      120_000,
+      {
+        headers: { accept: "text/html" },
+      },
+    );
+    status = page.status;
+    body = page.body;
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : String(cause);
+  }
+  if (
+    status === 200 && body.includes(`<strong>${CDN_MARKDOWN_TEXT}</strong>`)
+  ) {
+    console.log("esm.sh served the starter's Markdown modules.");
+    return;
+  }
+  const requestLog = server.log().slice(logStart);
+  // Only the terminal fetch error proves an outage: a retry warning can be
+  // followed by a successful retry and an unrelated failure. A 4xx other than
+  // 429 means the resolver asked for a wrong URL, which is a real regression.
+  if (ESM_SH_OUTAGE.test(requestLog)) {
+    console.log(
+      `::warning::esm.sh did not serve the starter's Markdown modules (status ${
+        status || error
+      }); the packed artifact passed every other check. This is a CDN outage, not an artifact failure.`,
+    );
+    return;
+  }
+  fail(
+    `starter Markdown page failed without an esm.sh fetch failure (status ${
+      status || error
+    })`,
+    requestLog,
+  );
+}
+
 async function writeStarterFixtures(workDir: string): Promise<void> {
+  await isolateStarterCdnImports(workDir);
   await writeFixtureTree({
     [`${workDir}/app/api/npm-smoke/route.ts`]:
       `export function GET(): Response {
@@ -1522,7 +1813,7 @@ async function checkStarterDevServer(
   let ready = false;
   for (let attempt = 0; attempt < 120; attempt++) {
     if (server.exited()) break;
-    if (server.log().includes("Ready in")) {
+    if (server.log().includes("✓ App ready")) {
       ready = true;
       break;
     }
@@ -1554,7 +1845,16 @@ async function checkStarterDevServer(
       server.log(),
     );
   }
-  if (!/<title[^>]*>Assistant<\/title>/.test(page.body)) {
+  // The starter names no agent id, so its title is the resolved agent's name
+  // and the server has no agent to resolve from: the document ships the
+  // fallback and the client swaps in the agent's name once `GET /api/agents`
+  // answers. Asserting a fixed name here is what hard-wired `assistant` into
+  // the template. That the route and the page resolve the right agent — and
+  // keep working when it is renamed — is covered by
+  // `src/agent/ag-ui/app-agent.test.ts` and the isolated-route integration
+  // test; what this asserts is that the document renders a managed title at
+  // all, which is what broke when the page went blank.
+  if (!/<title[^>]*data-vf-head="true"[^>]*>Chat<\/title>/.test(page.body)) {
     fail(
       `packed ai-agent starter response did not contain its title\n${
         page.body.slice(0, 2_000)
@@ -1708,6 +2008,50 @@ async function checkWorkflowTimeout(
   }
 }
 
+async function checkBrowserClientBuild(workDir: string): Promise<void> {
+  console.log("== packed browser exports and pages client build (#5165)");
+  const bundles = await runChecked("browser export bundles", "node", [
+    `${ROOT_DIR}/scripts/test/npm-browser-exports-smoke.mjs`,
+  ], { cwd: workDir, timeoutMs: 120_000 });
+
+  console.log(bundles.stdout);
+  const fixture = `${workDir}/browser-client-build`;
+  await writeFixtureTree({
+    [`${fixture}/package.json`]: JSON.stringify({
+      private: true,
+      type: "module",
+    }),
+    [`${fixture}/veryfront.config.ts`]:
+      `import { defineConfig } from "veryfront";
+export default defineConfig({ router: "pages" });
+`,
+    [`${fixture}/components/SaveButton.tsx`]: `'use client';
+import * as client from "veryfront/index.client";
+import { Head } from "veryfront/head";
+// Keep every value export live so adding a server-only export fails this build.
+(globalThis as any).browserExports = client;
+export default function SaveButton() {
+  return <><Head><title>Browser client build</title></Head><button onClick={() =>
+    fetch('/api/save', { method: 'POST', headers: client.csrfMutationHeaders('/api/save') })
+  }>Save</button></>;
+}
+`,
+    [`${fixture}/pages/index.tsx`]:
+      `import SaveButton from '../components/SaveButton';
+export default function Home() { return <main><h1>Hello</h1><SaveButton /></main>; }
+`,
+  });
+  const build = await runChecked("pages client production build", "node", [
+    `${workDir}/node_modules/veryfront/bin/veryfront.js`,
+    "build",
+  ], {
+    cwd: fixture,
+    env: { VERYFRONT_NO_UPDATE_CHECK: "1" },
+    timeoutMs: 300_000,
+  });
+  console.log(build.stdout);
+}
+
 async function checkManagedBroker(workDir: string): Promise<void> {
   console.log("== packed managed broker: process boundary and settlement");
   const fixtureDir = `${workDir}/managed-broker`;
@@ -1729,6 +2073,8 @@ async function checkManagedBroker(workDir: string): Promise<void> {
       PATH: Deno.env.get("PATH") ?? "",
       NODE_ENV: "production",
       VF_DISABLE_LRU_INTERVAL: "1",
+      GITHUB_ACTIONS: Deno.env.get("GITHUB_ACTIONS") ?? "",
+      RUNNER_OS: Deno.env.get("RUNNER_OS") ?? "",
     },
     timeoutMs: 480_000,
   });
@@ -1771,11 +2117,75 @@ async function runSmoke(workDir: string): Promise<void> {
       cwd: workDir,
       timeoutMs: 60_000,
     });
+    if (plan.releaseAssetOverrides) {
+      await pinReleaseAssets(workDir, plan.releaseAssetOverrides);
+    }
     await npmInstall(workDir, plan, plan.rootInstallSpecs);
+    if (plan.registryMode) {
+      // This consumer tests the exact first-party release just published.
+      // Retain Deno's default age guard for every other dependency.
+      await Deno.writeTextFile(
+        `${workDir}/deno.json`,
+        JSON.stringify({
+          minimumDependencyAge: {
+            age: "P1D",
+            exclude: plan.registryPackageNames?.filter((name) =>
+              name === "veryfront" || name.startsWith("@veryfront/")
+            ).map((name) => `npm:${name}`),
+          },
+        }),
+      );
+    }
+
+    if (Deno.args.includes("--browser-only")) {
+      await checkBrowserClientBuild(workDir);
+      return;
+    }
 
     if (Deno.args.includes("--managed-broker-only")) {
       await checkManagedBroker(workDir);
       return;
+    }
+
+    if (
+      installedCredentialProbeProfile({
+        args: Deno.args,
+        githubActions: Deno.env.get("GITHUB_ACTIONS"),
+        githubJob: Deno.env.get("GITHUB_JOB"),
+      })
+    ) {
+      const result = await runInstalledCredentialProbes({
+        githubActions: Deno.env.get("GITHUB_ACTIONS"),
+        runnerOs: Deno.env.get("RUNNER_OS"),
+        execute: async (fixture) => {
+          const directory = await Deno.makeTempDir({
+            dir: workDir,
+            prefix: "credential-probe-",
+          });
+          return await withInstalledProbeCleanup(async () => {
+            const path = `${directory}/${fixture}`;
+            await Deno.copyFile(
+              `${ROOT_DIR}/tests/integration/agent/fixtures/${fixture}`,
+              path,
+            );
+            return await runChecked("installed credential boundary", "node", [
+              path,
+            ], {
+              cwd: workDir,
+              clearEnv: true,
+              env: {
+                PATH: Deno.env.get("PATH") ?? "",
+                HOME: directory,
+                TMPDIR: directory,
+                NODE_ENV: "production",
+                VF_DISABLE_LRU_INTERVAL: "1",
+              },
+              timeoutMs: 45_000,
+            });
+          }, () => Deno.remove(directory, { recursive: true }));
+        },
+      });
+      console.log(JSON.stringify(result));
     }
 
     await checkRootInstall(workDir);
@@ -1787,6 +2197,7 @@ async function runSmoke(workDir: string): Promise<void> {
     await checkRunsSdkExport(workDir);
     await checkInitIntegrations(workDir);
     await checkNodeTypeScriptConfig(workDir);
+    await checkBrowserClientBuild(workDir);
 
     await writeStarterFixtures(workDir);
     const devPort = Deno.env.get("VF_NPM_SSR_SMOKE_PORT") || "43119";
@@ -1794,6 +2205,7 @@ async function runSmoke(workDir: string): Promise<void> {
     devServer = startDevServer(workDir, devPort);
     const { csrfToken } = await checkStarterDevServer(devServer, devUrl);
     await checkWorkflowTimeout(devServer, devUrl, csrfToken);
+    await checkStarterCdnMarkdown(devServer, devUrl);
 
     await shutdown();
     await checkManagedBroker(workDir);

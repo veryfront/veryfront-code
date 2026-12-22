@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
 import { createProxyHandler } from "./handler.ts";
+import { createTestServiceToken } from "./_test-service-token.ts";
 import { createProjectMetadataClient } from "./project-metadata-client.ts";
 import { RoutingRefreshScheduler } from "./routing-refresh-scheduler.ts";
 
@@ -30,7 +31,9 @@ describe("background routing producer ownership", () => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname === "/auth/token") {
         return Response.json({
-          access_token: "service-token",
+          access_token: createTestServiceToken({
+            projectId: `proj-${String(JSON.parse(String(init?.body)).custom_domain)[0]}`,
+          }),
           token_type: "Bearer",
           expires_in: 3600,
         });

@@ -1,3 +1,4 @@
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import type { HostToolSet } from "#veryfront/tool";
 
@@ -19,6 +20,40 @@ import {
   type ProjectSteeringPaths,
 } from "../project/steering-mutation.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+
+const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+const objectHasOwn = Object.hasOwn;
+
+/** Resolve legacy selectors only against an existing trusted canonical binding. */
+function resolveHostedChildToolSelectors(
+  names: readonly string[] | undefined,
+  tools: HostToolSet,
+): string[] | undefined {
+  const isTrustedBinding = (name: string): boolean => {
+    const descriptor = objectGetOwnPropertyDescriptor(tools, name);
+    return descriptor !== undefined && objectHasOwn(descriptor, "value") &&
+      hasTrustedHostToolProvenance(descriptor.value);
+  };
+  const resolveSelector = (name: string): string => {
+    if (
+      name.includes("__") || objectGetOwnPropertyDescriptor(tools, name) !== undefined
+    ) return name;
+    const canonicalName = `veryfront__${name}`;
+    return isTrustedBinding(canonicalName) ? canonicalName : name;
+  };
+  return names === undefined ? undefined : [
+    ...new Set(names.map((name) => {
+      const resolved = resolveSelector(name);
+      if (objectGetOwnPropertyDescriptor(tools, resolved) !== undefined) return resolved;
+      // A selector under either name of a renamed platform tool selects the
+      // trusted binding that exists under the other name.
+      const renamed = renamedPlatformToolNameCounterpart(name);
+      if (renamed === undefined) return resolved;
+      const resolvedRenamed = resolveSelector(renamed);
+      return isTrustedBinding(resolvedRenamed) ? resolvedRenamed : resolved;
+    })),
+  ];
+}
 
 /** Input payload for hosted child requested tools. */
 export interface HostedChildRequestedToolsInput {
@@ -43,6 +78,8 @@ const DEFAULT_ARTIFACT_TOOL_NAMES = ["create_file", "update_file"].flatMap(
 export const DEFAULT_HOSTED_CHILD_EXCLUDED_TOOL_NAMES: ReadonlySet<string> = new Set([
   "studio_panel_control",
   "studio_suggestions",
+  "veryfront__studio_panel_control",
+  "veryfront__studio_suggestions",
   "form_input",
   "veryfront__form_input",
   "invoke_agent",
@@ -223,14 +260,15 @@ export function selectHostedChildForkRuntimeTools(input: {
   forkTools: HostToolSet;
   requestedTools?: readonly string[];
 }): HostedChildForkRuntimeToolSelectionResult {
-  if (input.requestedTools === undefined) {
+  const requestedTools = resolveHostedChildToolSelectors(input.requestedTools, input.forkTools);
+  if (requestedTools === undefined) {
     return {
       ok: true,
       forkTools: input.forkTools,
     };
   }
 
-  if (input.requestedTools.length === 0) {
+  if (requestedTools.length === 0) {
     return {
       ok: true,
       forkTools: {},
@@ -253,9 +291,7 @@ export function selectHostedChildForkRuntimeTools(input: {
     }),
     ...providerNativeNames,
   ]);
-  const unavailableRequested = input.requestedTools.filter((toolName) =>
-    !availableNames.has(toolName)
-  );
+  const unavailableRequested = requestedTools.filter((toolName) => !availableNames.has(toolName));
   if (unavailableRequested.length > 0) {
     return {
       ok: false,
@@ -265,7 +301,7 @@ export function selectHostedChildForkRuntimeTools(input: {
     };
   }
 
-  const allowedSet = new Set(input.requestedTools);
+  const allowedSet = new Set(requestedTools);
   const forkTools: HostToolSet = {};
   for (const [toolName, toolDefinition] of Object.entries(input.forkTools)) {
     if (allowedSet.has(toolName)) {
@@ -273,7 +309,7 @@ export function selectHostedChildForkRuntimeTools(input: {
     }
   }
 
-  const requestedAvailableToolNames = [...new Set(input.requestedTools)];
+  const requestedAvailableToolNames = [...new Set(requestedTools)];
   const includesProviderNativeTool = requestedAvailableToolNames.some((toolName) =>
     providerNativeNames.has(toolName)
   );
@@ -313,15 +349,22 @@ export function selectDefaultHostedChildForkRuntimeTools(input: {
   forkTools: HostToolSet;
   effectivePrompt: string;
   requestedTools?: readonly string[];
+  allowedTools?: readonly string[];
   excludedTools?: ReadonlySet<string>;
 }): HostedChildForkRuntimeToolSelectionResult {
+  const requestedTools = resolveHostedChildToolSelectors(
+    input.requestedTools ?? input.allowedTools,
+    input.forkTools,
+  );
+  const allowedTools = resolveHostedChildToolSelectors(input.allowedTools, input.forkTools);
+  const allowed = allowedTools === undefined ? undefined : new Set(allowedTools);
   const effectiveRequestedTools = sanitizeDefaultHostedChildRequestedTools({
     prompt: input.effectivePrompt,
-    requestedTools: input.requestedTools,
+    requestedTools,
     excludedTools: input.excludedTools,
   });
 
-  const explicitNames = new Set(input.requestedTools ?? []);
+  const explicitNames = new Set(requestedTools ?? []);
   const availableNames = new Set(getForkRuntimeAllowedToolNames({
     provider: input.provider,
     forkModel: input.forkModel,
@@ -333,7 +376,8 @@ export function selectDefaultHostedChildForkRuntimeTools(input: {
     hostedModel: input.hostedModel,
     forkTools: input.forkTools,
     requestedTools: effectiveRequestedTools?.filter((name) =>
-      explicitNames.has(name) || availableNames.has(name)
+      (allowed === undefined || allowed.has(name)) &&
+      (explicitNames.has(name) || availableNames.has(name))
     ),
   });
 }
@@ -347,6 +391,7 @@ export function prepareDefaultHostedChildForkRuntimeTools(input: {
   forkTools: HostToolSet;
   effectivePrompt: string;
   requestedTools?: readonly string[];
+  allowedTools?: readonly string[];
   excludedTools?: ReadonlySet<string>;
   activeProjectId?: string | null;
   activeBranchId?: string | null;
@@ -361,6 +406,7 @@ export function prepareDefaultHostedChildForkRuntimeTools(input: {
     forkTools: input.forkTools,
     effectivePrompt: input.effectivePrompt,
     requestedTools: input.requestedTools,
+    allowedTools: input.allowedTools,
     excludedTools: input.excludedTools,
   });
   if (!selectedTools.ok) {
@@ -409,6 +455,7 @@ export async function prepareDefaultHostedChildForkToolAssembly(input: {
   hostedModel?: boolean;
   effectivePrompt: string;
   requestedTools?: readonly string[];
+  allowedTools?: readonly string[];
   excludedTools?: ReadonlySet<string>;
   activeProjectId?: string | null;
   activeBranchId?: string | null;
@@ -428,6 +475,7 @@ export async function prepareDefaultHostedChildForkToolAssembly(input: {
     forkTools: toolSources.forkTools,
     effectivePrompt: input.effectivePrompt,
     requestedTools: input.requestedTools,
+    allowedTools: input.allowedTools,
     excludedTools: input.excludedTools,
     activeProjectId: input.activeProjectId,
     activeBranchId: input.activeBranchId,

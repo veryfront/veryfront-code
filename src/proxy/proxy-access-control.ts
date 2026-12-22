@@ -25,7 +25,7 @@ export interface ProxyPrincipal {
   environmentAccess?: { projectId: string; environmentId: string };
 }
 
-const ENVIRONMENT_ACCESS_TOKEN_USE = "environment_access";
+export const ENVIRONMENT_ACCESS_TOKEN_USE = "environment_access";
 const ENVIRONMENT_GATE_AUDIENCE = "environment-gate";
 
 function hasGateAudience(payload: unknown): boolean {
@@ -67,6 +67,11 @@ export interface ProxyAccessError {
   status: number;
   message: string;
   redirectUrl?: string;
+  /**
+   * Sign-in address for a refused, signed-in visitor, so a page can offer to
+   * switch account. Built by the same builder as `redirectUrl`.
+   */
+  switchAccountUrl?: string;
 }
 
 function getAuthProvider(): AuthProvider {
@@ -219,36 +224,14 @@ export async function extractProxyPrincipal(
 }
 
 /**
- * Apex domains that may host the sign-in page, most specific first.
+ * The platform's own apex domains, most specific first. Each hosts its own
+ * sign-in page, and only hosts under one of them count as hosted deployments.
  *
- * The result is always one of these constants, never a value taken from the
+ * A sign-in host is always one of these constants, never a value taken from the
  * request, so a forged Host header cannot redirect a user off-platform.
  */
 const SIGN_IN_APEX_DOMAINS = ["veryfront.org", "veryfront.com"] as const;
 const DEFAULT_SIGN_IN_APEX = "veryfront.com";
-
-/**
- * Pick the sign-in host matching the environment the request arrived on.
- *
- * This used to be hardcoded to production. A staging visitor was therefore sent
- * to veryfront.com to sign in, received a cookie scoped to that domain, and
- * returned to a veryfront.org host that never receives it, so the redirect loop
- * could not close and staging previews were unreachable while signed in.
- */
-function resolveSignInApex(hostname: string, isHostedProductionDeployment: boolean): string {
-  // Production-mode deployments keep the default apex. `*.production.veryfront.org`
-  // has signed in at veryfront.com since #1827, and which environment owns that
-  // hostname is not derivable from the code, so it is left alone rather than
-  // changed on an assumption. Only preview hosts, which the cluster shows split
-  // cleanly (production serves *.preview.veryfront.com, staging serves
-  // *.preview.veryfront.org), are routed by apex here.
-  if (isHostedProductionDeployment) return DEFAULT_SIGN_IN_APEX;
-
-  for (const apex of SIGN_IN_APEX_DOMAINS) {
-    if (hostname === apex || stringEndsWith(hostname, `.${apex}`)) return apex;
-  }
-  return DEFAULT_SIGN_IN_APEX;
-}
 
 /**
  * Build the Studio sign-in URL for a protected proxy request.
@@ -261,6 +244,7 @@ const NativeURL = URL;
 const NativeEncodeURIComponent = encodeURIComponent;
 const IntrinsicReflectApply = Reflect.apply;
 const StringPrototypeEndsWith = String.prototype.endsWith;
+const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
 const URLProtocolGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "protocol")!.get!;
 const URLUsernameGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "username")!.get!;
 const URLPasswordGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "password")!.get!;
@@ -311,9 +295,45 @@ function isTrustedProxyReturnHost(requestHostname: string, configuredHostname: s
     stringEndsWith(requestHostname, `.${configuredHostname}`);
 }
 
-function isHostedProductionHostname(hostname: string): boolean {
-  return stringEndsWith(hostname, ".production.veryfront.org") ||
-    stringEndsWith(hostname, ".production.veryfront.com");
+/**
+ * Whether every dot-separated label is non-empty and made of `a-z`, `0-9` and
+ * `-` only: the rule `isHostedVeryfrontDomain` applies in the domain parser.
+ * The host parser accepts names such as `a..veryfront.com`, `x_y.veryfront.com`
+ * and `evil.tld;.veryfront.com`; none of them names a deployment.
+ *
+ * Written against captured intrinsics like the rest of this boundary, so it
+ * holds after a String or RegExp method is patched. The lock test in
+ * `proxy-access-control.test.ts` fails if the two rules drift apart.
+ */
+function hasWellFormedHostLabels(hostname: string): boolean {
+  let labelLength = 0;
+  for (let index = 0; index < hostname.length; index++) {
+    const code = IntrinsicReflectApply(StringPrototypeCharCodeAt, hostname, [index]) as number;
+    if (code === 0x2e) {
+      if (labelLength === 0) return false;
+      labelLength = 0;
+      continue;
+    }
+    const isLowerAlpha = code >= 0x61 && code <= 0x7a;
+    const isDigit = code >= 0x30 && code <= 0x39;
+    if (!isLowerAlpha && !isDigit && code !== 0x2d) return false;
+    labelLength++;
+  }
+  return labelLength > 0;
+}
+
+/**
+ * The platform apex a host is, or sits under as a hosted deployment, if any.
+ *
+ * Staging serves `*.veryfront.org` (it resolves to cname.veryfront.org, like the
+ * staging API); production serves `*.veryfront.com`. A custom domain, or any
+ * other host, has none.
+ */
+function resolveHostedApex(hostname: string): string | undefined {
+  for (const apex of SIGN_IN_APEX_DOMAINS) {
+    if (isTrustedProxyReturnHost(hostname, apex)) return apex;
+  }
+  return undefined;
 }
 
 /** Parse operator configuration once; request handling retains only immutable strings. */
@@ -357,17 +377,25 @@ export function createProxyAuthRedirectBuilder(configuredOrigin?: string) {
       return `${origin}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
     }
 
-    const isHostedProductionDeployment = isHostedProductionHostname(requestHostname);
-    // For hosted production, preserve the absolute origin so the user returns to
-    // the correct subdomain — but rebuild it from the allowlisted hostname and the
-    // already-sanitized path instead of the raw request URL. This prevents
-    // userinfo/port/other components of the inbound URL from smuggling a foreign
-    // target into the `from` param (open-redirect hardening).
-    const returnTarget = isHostedProductionDeployment
+    // Every hosted deployment signs in on its own apex and returns to its own
+    // host. Sign-in used to be hardcoded to production: a staging visitor got a
+    // veryfront.com cookie that never reaches a veryfront.org host. The return
+    // address used to be absolute for production hosts only: a visitor to any
+    // other environment host landed on Studio instead of the app.
+    //
+    // The absolute address is rebuilt from the normalized platform hostname and
+    // the already-sanitized path, never from the raw request URL, so userinfo,
+    // a port or a `//host` path cannot smuggle a foreign target into `from`.
+    // A custom domain keeps a path-only `from` (open-redirect hardening).
+    // The bare apex is the sign-in host itself, so a path is already complete.
+    // A name that is not made of well-formed labels (`a..veryfront.com`,
+    // `x_y.veryfront.com`) is no deployment host and keeps the path too.
+    const hostedApex = resolveHostedApex(requestHostname);
+    const returnTarget = hostedApex && requestHostname !== hostedApex &&
+        hasWellFormedHostLabels(requestHostname)
       ? `https://${requestHostname}${returnPath}`
       : returnPath;
-
-    const signInApex = resolveSignInApex(requestHostname, isHostedProductionDeployment);
+    const signInApex = hostedApex ?? DEFAULT_SIGN_IN_APEX;
     return `https://${signInApex}/sign-in?from=${NativeEncodeURIComponent(returnTarget)}`;
   };
 }
@@ -470,7 +498,11 @@ export async function checkProtectedProxyAccess(input: {
         environmentName: matchingEnv.name,
         userId,
       });
-      return { status: 403, message: "Access denied" };
+      return {
+        status: 403,
+        message: "Access denied",
+        switchAccountUrl: buildProxyAuthRedirectUrl(url, input.requestHost),
+      };
     }
   }
   if (!isProjectMember(users, userId)) {
@@ -479,7 +511,11 @@ export async function checkProtectedProxyAccess(input: {
       environmentName: matchingEnv.name,
       userId,
     });
-    return { status: 403, message: "Access denied" };
+    return {
+      status: 403,
+      message: "Access denied",
+      switchAccountUrl: buildProxyAuthRedirectUrl(url, input.requestHost),
+    };
   }
 
   return null;

@@ -54,6 +54,26 @@ Deno.test("isHostedChildCreateFileAlreadyExistsResult rejects successful or unkn
   assertEquals(isHostedChildCreateFileAlreadyExistsResult(42), false);
 });
 
+Deno.test("structured create-file conditions decide collisions independently of message text", () => {
+  for (
+    const result of [
+      { isError: true, _meta: { condition: { slug: "resource-already-exists" } } },
+      { error: "tool_error", condition: { slug: "resource-already-exists" } },
+      { output: { isError: true, _meta: { condition: { slug: "resource-already-exists" } } } },
+    ]
+  ) {
+    assertEquals(isHostedChildCreateFileAlreadyExistsResult(result), true);
+  }
+  assertEquals(
+    isHostedChildCreateFileAlreadyExistsResult({
+      isError: true,
+      _meta: { condition: { slug: "concurrency-error" } },
+      message: "File already exists",
+    }),
+    false,
+  );
+});
+
 Deno.test("normalizeHostedChildArtifactPath normalizes project artifact paths", () => {
   assertEquals(normalizeHostedChildArtifactPath("docs/report.md"), "/docs/report.md");
   assertEquals(normalizeHostedChildArtifactPath("./plans/report.md"), "/plans/report.md");
@@ -201,4 +221,58 @@ Deno.test("canonical child file writes report artifact paths", () => {
       "/report.md",
     );
   }
+});
+
+Deno.test("withHostedChildRerunnableFileWriteFallbacks never falls back after an approval refusal", async () => {
+  const updates: unknown[] = [];
+  const refusal = {
+    status: "not_approved",
+    outcome: "denied",
+    tool: "create_file",
+    comment: "file already exists, leave it",
+    message: 'The call to "create_file" was denied: file already exists, leave it',
+  };
+  const tools = withHostedChildRerunnableFileWriteFallbacks({
+    tools: {
+      create_file: { execute: () => refusal },
+      update_file: { execute: (input) => updates.push(input) },
+    },
+  });
+
+  const result = await tools.create_file?.execute?.({
+    project_reference: "project-1",
+    path: "/plans/report.md",
+    content: "# Report",
+  });
+
+  assertEquals(result, refusal);
+  assertEquals(updates, []);
+});
+
+Deno.test("withHostedChildRerunnableFileWriteFallbacks runs the fallback update as the create's own call", async () => {
+  const callIds: Array<string | undefined> = [];
+  const tools = withHostedChildRerunnableFileWriteFallbacks({
+    tools: {
+      create_file: {
+        execute: (_input, context) => {
+          callIds.push(context?.toolCallId);
+          return { isError: true, message: "File already exists" };
+        },
+      },
+      update_file: {
+        execute: (_input, context) => {
+          callIds.push(context?.toolCallId);
+          return { success: true };
+        },
+      },
+    },
+  });
+
+  await tools.create_file?.execute?.(
+    { project_reference: "project-1", path: "/plans/report.md", content: "# Report" },
+    { toolCallId: "call-1" },
+  );
+
+  // The gate keys a gated update by its tool name, so it still asks for its own approval.
+  assertEquals(callIds, ["call-1", "call-1"]);
 });

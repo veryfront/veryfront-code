@@ -13,6 +13,7 @@ import {
   createVeryfrontApiOriginBoundOutboundFetch,
   guardedExactHttpLoopbackOutboundFetch,
 } from "#veryfront/security/http/outbound-fetch.ts";
+import { readUnverifiedTokenUse } from "#veryfront/security/unverified-token-claims.ts";
 import type { SandboxClientOptions } from "./types.ts";
 
 const NativeURL = URL;
@@ -20,6 +21,10 @@ const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringReplace = String.prototype.replace;
 const urlOriginGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
+
+/** The token use of the credential a sandbox command holds as `VERYFRONT_API_TOKEN`. */
+const SANDBOX_EXECUTION_TOKEN_USE = "sandbox_execution";
+
 function trimString(value: string | undefined): string | undefined {
   return value === undefined ? undefined : applyIntrinsic(stringTrim, value, []) as string;
 }
@@ -54,31 +59,29 @@ export function fetchSandboxRuntimeUrl(url: string, init?: RequestInit): Promise
   return createHostInternalOriginBoundOutboundFetch(url)(url, init);
 }
 
+function sandboxApiUrlEnvironmentKey(): "VERYFRONT_API_URL" | "VERYFRONT_API_BASE_URL" {
+  return getHostEnv("VERYFRONT_API_URL") ? "VERYFRONT_API_URL" : "VERYFRONT_API_BASE_URL";
+}
+
 export function resolveSandboxApiUrl(options: SandboxClientOptions = {}): string {
   const url = options.apiUrl || getCurrentVeryfrontCloudContext()?.apiBaseUrl ||
-    getHostEnv("VERYFRONT_API_URL");
-  if (url) return applyIntrinsic(stringReplace, url, [/\/+$/, ""]) as string;
+    getHostEnv(sandboxApiUrlEnvironmentKey());
+  if (url) return applyIntrinsic(stringReplace, url, [/(?<!\/)\/+$/, ""]) as string;
 
   // Fail closed: never silently default to the production API while attaching an
-  // ambient auth token — a missing VERYFRONT_API_URL in staging/CI would
+  // ambient auth token — missing API URL configuration in staging/CI would
   // otherwise send credentialed traffic to prod. Require an explicit value.
   throw CONFIG_INVALID.create({
-    detail: "Sandbox API URL not configured. Set VERYFRONT_API_URL or pass apiUrl explicitly.",
+    detail:
+      "Sandbox API URL not configured. Set VERYFRONT_API_URL or VERYFRONT_API_BASE_URL, or pass apiUrl explicitly.",
   });
 }
 
-export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): string {
-  const explicitToken = trimString(options.authToken);
-  if (explicitToken) return explicitToken;
-
-  // Caller-selected origins form a separate credential domain. Ambient
-  // host login credentials can be reused only for the host API. A credential
-  // already bound to the current request remains caller-owned unless it is
-  // the host-private login credential.
-  const selectedApiUrl = resolveSandboxApiUrl(options);
-  const scopedContext = getCurrentVeryfrontCloudContext();
-  const scopedToken = trimString(scopedContext?.apiToken);
-  const scopedApiUrl = trimString(scopedContext?.apiBaseUrl);
+function resolveScopedSandboxAuthToken(
+  selectedApiUrl: string,
+  scopedToken: string | undefined,
+  scopedApiUrl: string | undefined,
+): string | undefined {
   if (scopedApiUrl && sameApiOrigin(selectedApiUrl, scopedApiUrl)) {
     if (scopedToken) return scopedToken;
     throw CONFIG_INVALID.create({
@@ -91,6 +94,67 @@ export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): str
       detail: "Sandbox auth must match the scoped Veryfront API URL.",
     });
   }
+
+  return undefined;
+}
+
+function resolveEnvironmentSandboxAuthToken(
+  options: SandboxClientOptions,
+  selectedApiUrl: string,
+): string | undefined {
+  if (options.apiUrl === undefined) {
+    const environmentToken = trimString(getHostEnv("VERYFRONT_API_TOKEN"));
+    if (environmentToken) {
+      if (getHostSecret("VERYFRONT_API_TOKEN") === environmentToken) {
+        if (isHostApiOrigin(selectedApiUrl)) {
+          requireHostPrivateApiHttps(selectedApiUrl);
+          return environmentToken;
+        }
+        throw CONFIG_INVALID.create({
+          detail: "Sandbox auth must be provided explicitly for a custom API URL.",
+        });
+      }
+      const tokenFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_TOKEN");
+      const urlFromEnvFile = hasEnvFileValueSource(sandboxApiUrlEnvironmentKey());
+      if (tokenFromEnvFile === urlFromEnvFile) return environmentToken;
+      throw CONFIG_INVALID.create({
+        detail: "Sandbox API URL and auth token must come from matching environment sources.",
+      });
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Resolves the credential the sandbox client sends. A sandbox command's own
+ * credential is refused: it is minted for one command's API calls and never
+ * creates or controls sandboxes.
+ */
+export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): string {
+  const token = resolveSandboxAuthTokenCandidate(options);
+  if (readUnverifiedTokenUse(token) === SANDBOX_EXECUTION_TOKEN_USE) {
+    throw CONFIG_INVALID.create({
+      detail: "A sandbox command credential cannot create or control sandboxes.",
+    });
+  }
+  return token;
+}
+
+function resolveSandboxAuthTokenCandidate(options: SandboxClientOptions): string {
+  const explicitToken = trimString(options.authToken);
+  if (explicitToken) return explicitToken;
+
+  // Caller-selected origins form a separate credential domain. Ambient
+  // host login credentials can be reused only for the host API. A credential
+  // already bound to the current request remains caller-owned unless it is
+  // the host-private login credential.
+  const selectedApiUrl = resolveSandboxApiUrl(options);
+  const scopedContext = getCurrentVeryfrontCloudContext();
+  const scopedToken = trimString(scopedContext?.apiToken);
+  const scopedApiUrl = trimString(scopedContext?.apiBaseUrl);
+  const scopedAuthToken = resolveScopedSandboxAuthToken(selectedApiUrl, scopedToken, scopedApiUrl);
+  if (scopedAuthToken !== undefined) return scopedAuthToken;
 
   const requestToken = trimString(getRuntimeRequestContext()?.token);
   if (requestToken) {
@@ -105,26 +169,8 @@ export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): str
     return requestToken;
   }
 
-  if (options.apiUrl === undefined) {
-    const environmentToken = trimString(getHostEnv("VERYFRONT_API_TOKEN"));
-    if (environmentToken) {
-      if (getHostSecret("VERYFRONT_API_TOKEN") === environmentToken) {
-        if (isHostApiOrigin(selectedApiUrl)) {
-          requireHostPrivateApiHttps(selectedApiUrl);
-          return environmentToken;
-        }
-        throw CONFIG_INVALID.create({
-          detail: "Sandbox auth must be provided explicitly for a custom API URL.",
-        });
-      }
-      const tokenFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_TOKEN");
-      const urlFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_URL");
-      if (tokenFromEnvFile === urlFromEnvFile) return environmentToken;
-      throw CONFIG_INVALID.create({
-        detail: "Sandbox API URL and auth token must come from matching environment sources.",
-      });
-    }
-  }
+  const environmentToken = resolveEnvironmentSandboxAuthToken(options, selectedApiUrl);
+  if (environmentToken !== undefined) return environmentToken;
 
   if (!isHostApiOrigin(selectedApiUrl)) {
     throw CONFIG_INVALID.create({
@@ -140,6 +186,6 @@ export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): str
 
   throw CONFIG_INVALID.create({
     detail:
-      "Sandbox auth not configured. Set VERYFRONT_API_TOKEN, provide request-scoped Veryfront credentials, or pass authToken explicitly.",
+      "Sandbox auth not configured. Set VERYFRONT_API_KEY, provide request-scoped Veryfront credentials, or pass authToken explicitly.",
   });
 }

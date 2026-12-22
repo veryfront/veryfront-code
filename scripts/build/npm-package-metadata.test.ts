@@ -1,3 +1,5 @@
+import { normalizeBrowserModule } from "./browser-package.ts";
+import { assertThrows } from "#std/assert";
 import { STANDARD_ROOT_NPM_EXTENSION_DIRECTORIES } from "#veryfront/extensions/first-party-defaults.ts";
 import {
   assertEquals,
@@ -207,6 +209,14 @@ it("npm lifecycle probe installs auto-loaded extensions in a real consumer layou
   const source = await Deno.readTextFile("scripts/build/build-npm-dnt.ts");
 
   assertStringIncludes(source, '"--install-links"');
+  assertEquals(
+    source.slice(
+      source.indexOf("async function installBuiltNpmLifecycleConsumer"),
+      source.indexOf("async function runNpmRootImportLifecycleProbe"),
+    ).includes('"--legacy-peer-deps"'),
+    false,
+    "lifecycle consumers install required React peers through normal npm resolution",
+  );
   assertStringIncludes(source, 'const agent = await import("veryfront/agent")');
   assertStringIncludes(source, "agent.parseRuntimeSkillMetadata(");
   assertStringIncludes(
@@ -497,7 +507,11 @@ const ROOT_BUNDLED_EXTENSIONS = new Set([
 // The framework and ext-dev-ui-react both consume the application's React
 // generation. The root-bundled schema adapter also owns Zod. These remain
 // root dependencies when another extension uses them.
-const ROOT_SHARED_EXTENSION_DEPENDENCIES = new Set(["react", "react-dom", "zod"]);
+const ROOT_SHARED_EXTENSION_DEPENDENCIES = new Set([
+  "react",
+  "react-dom",
+  "zod",
+]);
 
 it("EXTENSION_OWNED_DEPENDENCIES stays in sync with extension manifests", async () => {
   const denoConfig = JSON.parse(
@@ -543,6 +557,16 @@ it("EXTENSION_OWNED_DEPENDENCIES stays in sync with extension manifests", async 
 });
 
 describe("normalizeNpmPackageMetadata", () => {
+  it("shares React and its renderer with the consumer instead of installing split nested peers", () => {
+    const pkg = normalizeNpmPackageMetadata({
+      dependencies: { react: "19.2.4", "react-dom": "19.2.4", zod: "^4.3.6" },
+    });
+    assertEquals(pkg.dependencies, { zod: "4.3.6" });
+    assertEquals(pkg.peerDependencies?.react, "^19.2.4");
+    assertEquals(pkg.peerDependencies?.["react-dom"], "^19.2.4");
+    assertEquals(pkg.peerDependenciesMeta?.react, undefined);
+  });
+
   it("removes source files from the published npm file list", () => {
     const pkg = normalizeNpmPackageMetadata({
       files: ["esm", "script", "src", "bin", "README.md"],
@@ -556,7 +580,7 @@ describe("normalizeNpmPackageMetadata", () => {
       acorn: "8.17.0",
       "acorn-jsx": "5.3.2",
       micromark: "4.0.2",
-      parse5: "7.3.0",
+      parse5: "8.1.1",
       "mdast-util-mdx": "3.0.0",
       "micromark-extension-mdx-expression": "3.0.1",
       "micromark-extension-mdx-jsx": "3.0.2",
@@ -634,6 +658,40 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"], {
       optional: true,
     });
+  });
+
+  // `veryfront knowledge ingest` loads @veryfront/ext-document-kreuzberg at
+  // runtime, so dnt never sees it. The npm package must still declare it as an
+  // optional peer at the root version: the parser stays out of the default
+  // install (supply-chain boundary), but npm users get a declared, pinned
+  // remedy instead of an undeclared runtime lookup.
+  it("declares the Kreuzberg document extension as an optional peer at the root version", () => {
+    const pkg = normalizeNpmPackageMetadata({
+      name: "veryfront",
+      version: "0.1.1300",
+      dependencies: { zod: "4.3.6" },
+    });
+
+    assertEquals(pkg.dependencies, { zod: "4.3.6" });
+    assertEquals(pkg.optionalDependencies, undefined);
+    assertEquals(
+      pkg.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
+      "0.1.1300",
+    );
+    assertEquals(
+      pkg.peerDependenciesMeta?.["@veryfront/ext-document-kreuzberg"],
+      { optional: true },
+    );
+    // The same lockstep fallback applies to every first-party extension peer,
+    // so an untraced MDX extension is also pinned to the root version.
+    assertEquals(
+      pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
+      "0.1.1300",
+    );
+    assertEquals(
+      pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"],
+      { optional: true },
+    );
   });
 
   it("keeps opt-in feature packages out of automatic npm installs", () => {
@@ -786,9 +844,7 @@ describe("normalizeNpmPackageMetadata", () => {
       "@huggingface/transformers": "^4.3.0",
       react: "^19.0.0",
     });
-    assertEquals(pkg.overrides, {
-      protobufjs: "8.6.5",
-    });
+    assertEquals(pkg.overrides, undefined);
   });
 });
 
@@ -801,8 +857,14 @@ describe("npm supply-chain policy", () => {
     assertEquals(exports["./chat/ag-ui"], "./src/chat/ag-ui.ts");
     assertEquals(exports["./chat/protocol"], "./src/chat/protocol.ts");
     assertEquals(exports["./events/ag-ui"], "./src/events/ag-ui/public.ts");
-    assertEquals(imports["veryfront/events/ag-ui"], "./src/events/ag-ui/public.ts");
-    assertEquals(imports["#veryfront/events/ag-ui"], "./src/events/ag-ui/public.ts");
+    assertEquals(
+      imports["veryfront/events/ag-ui"],
+      "./src/events/ag-ui/public.ts",
+    );
+    assertEquals(
+      imports["#veryfront/events/ag-ui"],
+      "./src/events/ag-ui/public.ts",
+    );
   });
 
   it("exports agent-service evals without legacy agent testing", async () => {
@@ -820,6 +882,13 @@ describe("npm supply-chain policy", () => {
     );
     assertEquals(exports["./agent/testing"], undefined);
     assertEquals(imports["veryfront/agent/testing"], undefined);
+  });
+
+  it("keeps the browser async-context replacement scoped to browser resolution", () => {
+    assertEquals(normalizeNpmPackageMetadata({}).browser, {
+      "./esm/src/platform/compat/async-context.js":
+        "./esm/src/platform/polyfills/node-async-hooks.js",
+    });
   });
 
   it("keeps browser-safe export patches aligned to public exports", async () => {
@@ -1123,9 +1192,13 @@ describe("npm generated integration artifacts", () => {
     const buildNpmTask = denoConfig.tasks?.["build:npm"];
 
     assertEquals(typeof buildNpmTask, "string");
+    assertEquals(buildNpmTask.includes("scripts/build/build-npm.ts"), true);
+    const orchestrator = await Deno.readTextFile(
+      new URL("./build-npm.ts", import.meta.url),
+    );
     assertEquals(
-      buildNpmTask.indexOf("scripts/build/generate-integrations-module.ts") <
-        buildNpmTask.indexOf("scripts/build/build-npm-dnt.ts"),
+      orchestrator.indexOf("scripts/build/generate-integrations-module.ts") <
+        orchestrator.indexOf('import("./build-npm-dnt.ts")'),
       true,
     );
   });
@@ -1164,7 +1237,35 @@ describe("npm generated integration artifacts", () => {
     );
     assertStringIncludes(
       source,
-      'pkg.files = ["esm", "script", "bin", "assets", "tsconfig.json", "LICENSE", "NOTICE", "README.md"];',
+      'pkg.files = ["esm", "script", "bin", "assets", "docs", "tsconfig.json", "LICENSE", "NOTICE", "README.md"];',
     );
   });
+});
+
+Deno.test("browser modules use native globals without importing dnt's server runtime", () => {
+  assertEquals(
+    normalizeBrowserModule(`import "../../_dnt.polyfills.js";
+import * as dntShim from "../../_dnt.shims.js";
+const owner = dntShim.dntGlobalThis;
+const token = dntShim.crypto.randomUUID();
+const runtime = dntShim.Deno;
+const timer = dntShim.setTimeout(() => {}, 1);
+`),
+    `const owner = globalThis;
+const token = globalThis.crypto.randomUUID();
+const runtime = globalThis.Deno;
+const timer = globalThis.setTimeout(() => {}, 1);
+`,
+  );
+});
+
+Deno.test("browser normalization rejects an unsupported server shim", () => {
+  assertThrows(
+    () =>
+      normalizeBrowserModule(
+        'import * as dntShim from "../_dnt.shims.js";\ndntShim.process.cwd();',
+      ),
+    Error,
+    "Unsupported dnt shim",
+  );
 });

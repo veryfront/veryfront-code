@@ -6,8 +6,88 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { rewriteDiscoveryImports, rewriteForDeno } from "./import-rewriter.ts";
 
 describe("discovery/import-rewriter", () => {
-  it("rewrites veryfront public imports for Deno temp module imports", () => {
-    const transformed = rewriteForDeno(
+  it("only resolves actual imports alongside seeded source in Node discovery", async () => {
+    const seed = [
+      `const tool = 'import { tool } from "veryfront/tool";\\nimport { defineSchema } from "veryfront/schemas";';`,
+      'const example = `export { x } from "../lib.js"; import("veryfront/tool")`;',
+      '// import { tool } from "veryfront/tool";',
+    ].join("\n");
+    const resolved = import.meta.resolve("veryfront/tool");
+    const seen: string[] = [];
+    const output = await rewriteDiscoveryImports(
+      [
+        'import { tool } from "veryfront/tool";',
+        seed,
+        'const lazy = import("veryfront/tool");',
+      ].join("\n"),
+      "/project",
+      createFileSystem(),
+      "/project/evals",
+      {
+        resolveSpecifier(specifier) {
+          seen.push(specifier);
+          return import.meta.resolve(specifier);
+        },
+      },
+    );
+
+    assertEquals(
+      output,
+      [
+        `import { tool } from "${resolved}";`,
+        seed,
+        `const lazy = import("${resolved}");`,
+      ].join("\n"),
+    );
+    assertEquals(seen, ["veryfront/tool"]);
+  });
+
+  it("preserves import examples in Deno discovery, including compiled binaries", async () => {
+    const seed = [
+      `const tool = 'import { tool } from "veryfront/tool";';`,
+      'const example = `import("zod"); export { x } from "../lib.js";`;',
+    ].join("\n");
+    for (const compiled of [false, true]) {
+      const output = await rewriteForDeno(
+        [seed, 'import { tool } from "veryfront/tool";', 'const lazy = import("zod");'].join("\n"),
+        "/project/evals",
+        { compiled },
+      );
+      assertStringIncludes(output, seed);
+      assertStringIncludes(output, 'const lazy = import("npm:zod");');
+      assertStringIncludes(
+        output,
+        compiled
+          ? 'globalThis.__VERYFRONT_MODULES__["veryfront/tool"]'
+          : import.meta.resolve("veryfront/tool"),
+      );
+    }
+  });
+
+  it("keeps unresolved Deno imports intact while rewriting adjacent literal imports", async () => {
+    const source = [
+      "import 'veryfront/unknown';",
+      "import 'veryfront/tool';",
+      "const load = import( /* lazy */ 'zod' );",
+      "const sample = `import 'veryfront/tool';`;",
+    ];
+    const output = await rewriteForDeno(source.join("\n"), "/project/evals", {
+      compiled: false,
+      resolveSpecifier(specifier) {
+        if (specifier === "veryfront/unknown") throw new Error("unknown export");
+        return import.meta.resolve(specifier);
+      },
+    });
+    assertEquals(output.split("\n"), [
+      source[0],
+      `import "${import.meta.resolve("veryfront/tool")}";`,
+      'const load = import( /* lazy */ "npm:zod" );',
+      source[3],
+    ]);
+  });
+
+  it("rewrites veryfront public imports for Deno temp module imports", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import { createValidatedHandler } from "veryfront";',
         'import { defineSchema } from "veryfront/schemas";',
@@ -30,8 +110,8 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "veryfront/'), false);
   });
 
-  it("rewrites supported veryfront public imports to globals in compiled Deno binaries", () => {
-    const transformed = rewriteForDeno(
+  it("rewrites supported veryfront public imports to globals in compiled Deno binaries", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import { createValidatedHandler } from "veryfront";',
         'import { defineSchema } from "veryfront/schemas";',
@@ -76,10 +156,10 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "veryfront/'), false);
   });
 
-  it("rewrites the chat uploads route handler import in compiled Deno binaries", () => {
+  it("rewrites the chat uploads route handler import in compiled Deno binaries", async () => {
     // app/api/uploads/route.ts mounts the framework handler; it must resolve
     // from the bundled module registry, not as an unresolvable bare specifier.
-    const transformed = rewriteForDeno(
+    const transformed = await rewriteForDeno(
       'import { createChatUploadHandler } from "veryfront/chat/uploads";',
       "/project/app/api/uploads",
       { compiled: true },
@@ -92,8 +172,22 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "veryfront/'), false);
   });
 
-  it("prefixes arbitrary bare npm imports with npm: for Deno temp module imports", () => {
-    const transformed = rewriteForDeno(
+  it("rewrites the conversations SDK import in compiled Deno binaries", async () => {
+    const transformed = await rewriteForDeno(
+      'import { Conversation, createConversationsApiTransport } from "veryfront/conversations";',
+      "/project/app/api/chat",
+      { compiled: true },
+    );
+
+    assertStringIncludes(
+      transformed,
+      'const { Conversation, createConversationsApiTransport } = globalThis.__VERYFRONT_MODULES__["veryfront/conversations"]',
+    );
+    assertEquals(transformed.includes('from "veryfront/'), false);
+  });
+
+  it("prefixes arbitrary bare npm imports with npm: for Deno temp module imports", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import pdfParse from "pdf-parse";',
         'import mammoth from "mammoth";',
@@ -111,8 +205,8 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "mammoth"'), false);
   });
 
-  it("prefixes bare side-effect imports for Deno temp module imports", () => {
-    const transformed = rewriteForDeno(
+  it("prefixes bare side-effect imports for Deno temp module imports", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import "reflect-metadata";',
         'import "dotenv/config";',
@@ -126,8 +220,8 @@ describe("discovery/import-rewriter", () => {
     assertStringIncludes(transformed, 'from "npm:zod"');
   });
 
-  it("leaves node: and relative side-effect imports untouched", () => {
-    const transformed = rewriteForDeno(
+  it("leaves node: and relative side-effect imports untouched", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import "node:crypto";',
         'import "./side-effects.ts";',
@@ -139,8 +233,8 @@ describe("discovery/import-rewriter", () => {
     assertStringIncludes(transformed, 'import "./side-effects.ts"');
   });
 
-  it("rewrites `export … from` re-exports of bare npm packages for Deno", () => {
-    const transformed = rewriteForDeno(
+  it("rewrites `export … from` re-exports of bare npm packages for Deno", async () => {
+    const transformed = await rewriteForDeno(
       [
         'export { z } from "zod";',
         'export * from "pdf-parse";',
@@ -155,8 +249,8 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "pdf-parse";'), false);
   });
 
-  it("does not rewrite `import type` / `export type` lines for Deno", () => {
-    const transformed = rewriteForDeno(
+  it("does not rewrite `import type` / `export type` lines for Deno", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import type { ZodSchema } from "zod";',
         'export type { ZodSchema } from "zod";',
@@ -172,8 +266,8 @@ describe("discovery/import-rewriter", () => {
     assertStringIncludes(transformed, 'import { z, type ZodTypeAny } from "npm:zod"');
   });
 
-  it("leaves node:, file:, relative, and veryfront specifiers untouched", () => {
-    const transformed = rewriteForDeno(
+  it("leaves node:, file:, relative, and veryfront specifiers untouched", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import fs from "node:fs";',
         'import path from "node:path";',
@@ -191,8 +285,8 @@ describe("discovery/import-rewriter", () => {
     assertStringIncludes(transformed, 'from "https://esm.sh/some-pkg"');
   });
 
-  it("resolves parent-relative specifiers to absolute file:// URLs for Deno", () => {
-    const transformed = rewriteForDeno(
+  it("resolves parent-relative specifiers to absolute file:// URLs for Deno", async () => {
+    const transformed = await rewriteForDeno(
       [
         'import { helper } from "../lib/util.ts";',
         'export { shared } from "../../shared/index.ts";',

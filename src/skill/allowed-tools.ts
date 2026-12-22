@@ -7,8 +7,7 @@
  *
  * A skill's `allowed-tools` frontmatter is deliberately *not* enforced. The
  * Agent Skills specification defines that field as pre-approval: tools the
- * agent may run without prompting, not an authorization boundary. See
- * veryfront/veryfront-issue-inbox#406.
+ * agent may run without prompting, not an authorization boundary.
  *
  * @module
  */

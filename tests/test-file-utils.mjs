@@ -426,6 +426,35 @@ export function splitIntoShards(files, shardCount) {
 }
 
 /**
+ * Longest-first split by recorded duration. Each shard lists its files
+ * longest-first so the slowest files start before the queue drains; files
+ * without a measurement use `fallback`. Ties keep code-unit order, so the
+ * result is deterministic.
+ *
+ * @param {string[]} files
+ * @param {number} shardCount
+ * @param {Readonly<Record<string, number>>} durations
+ * @param {number} [fallback]
+ * @returns {string[][]}
+ */
+export function splitIntoShardsByDuration(files, shardCount, durations, fallback = 1) {
+  const total = Math.max(1, Math.min(shardCount, files.length || 1));
+  const weight = (file) => Object.hasOwn(durations, file) ? durations[file] : fallback;
+  const ordered = [...new Set(files)].sort(compareCodeUnits)
+    .sort((a, b) => weight(b) - weight(a));
+  const shards = Array.from({ length: total }, () => ({ files: [], load: 0 }));
+  for (const file of ordered) {
+    const target = shards.reduce(
+      (best, candidate) => candidate.load < best.load ? candidate : best,
+      shards[0],
+    );
+    target.files.push(file);
+    target.load += weight(file);
+  }
+  return shards.map((shard) => shard.files);
+}
+
+/**
  * @param {string[]} files
  * @param {{ include?: string[]; exclude?: string[] }} [filters]
  * @param {string} [cwd]

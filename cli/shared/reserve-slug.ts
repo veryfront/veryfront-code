@@ -24,6 +24,9 @@ export interface ReserveResult {
 
 export interface ReserveProjectSlugOptions {
   allowAlternativeSlug?: boolean;
+  /** Display name for the created project. Defaults to a name derived from the slug. */
+  name?: string;
+  transport?: typeof fetch;
 }
 
 export class ProjectSlugConflictError extends Error {
@@ -49,11 +52,11 @@ export async function reserveProjectSlug(
   apiUrl: string = getApiUrl(env),
   options: ReserveProjectSlugOptions = {},
 ): Promise<ReserveResult> {
-  const name = slugToName(slug);
+  const name = options.name?.trim() || slugToName(slug);
   let currentSlug = slug;
 
   for (let attempt = 1; attempt <= MAX_SLUG_ATTEMPTS; attempt++) {
-    const result = await tryCreateProject(currentSlug, name, token, apiUrl);
+    const result = await tryCreateProject(currentSlug, name, token, apiUrl, options.transport);
 
     if (result.success) {
       return {
@@ -82,9 +85,10 @@ async function tryCreateProject(
   name: string,
   token: string,
   apiUrl: string,
+  transport: typeof fetch = fetch,
 ): Promise<CreateProjectResult> {
   try {
-    const response = await fetch(`${apiUrl.replace(/\/+$/, "")}/projects`, {
+    const response = await transport(`${apiUrl.replace(/(?<!\/)\/+$/, "")}/projects`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,

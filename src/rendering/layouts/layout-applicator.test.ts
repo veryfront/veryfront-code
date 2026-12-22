@@ -16,6 +16,8 @@ import {
   resetReactCache,
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import { FILE_NOT_FOUND } from "#veryfront/errors/error-registry/general.ts";
+import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
+import type { ContentProcessor } from "#veryfront/extensions/content/index.ts";
 import { isVeryfrontError } from "#veryfront/errors";
 
 /** Passthrough stand-ins for the framework providers, so the tree stays readable. */
@@ -66,6 +68,7 @@ function createPageInfo(
  */
 function createApplicator(
   overrides: Partial<LayoutApplicationOptions> = {},
+  dependencies: ConstructorParameters<typeof LayoutApplicator>[1] = {},
 ): LayoutApplicator {
   const applicator = new LayoutApplicator({
     projectDir: "/project",
@@ -80,7 +83,7 @@ function createApplicator(
     environment: "production",
     reactVersion: "19.1.1",
     ...overrides,
-  });
+  }, dependencies);
 
   (applicator as unknown as { frameworkProviderModulesPromise: Promise<ProviderModules> })
     .frameworkProviderModulesPromise = Promise.resolve({
@@ -92,6 +95,75 @@ function createApplicator(
 }
 
 describe("LayoutApplicator helpers", () => {
+  for (const stage of ["source", "prepared", "mdx compile", "mdx load"] as const) {
+    it(`rejects a failed ${stage} App instead of rendering without its providers`, async () => {
+      __setServerModuleLoaderForTests(() => Promise.resolve({ default: React }));
+      const extension = stage.startsWith("mdx") ? "mdx" : "tsx";
+      const appPath = `/project/components/app.${extension}`;
+      const adapter = createAdapter({ [appPath]: "export default function App() {}" });
+      const failure = new Error("App transform failed");
+      const previous = tryResolve<ContentProcessor>("ContentProcessor");
+      let compiled = false;
+      let loaded = false;
+      if (stage.startsWith("mdx")) {
+        const compileMdx: ContentProcessor["compileMdx"] = () => {
+          compiled = true;
+          if (stage === "mdx compile") return Promise.reject(failure);
+          return Promise.resolve({
+            compiledCode: "export default function App() {}",
+            frontmatter: {},
+            globals: {},
+          });
+        };
+        register<ContentProcessor>("ContentProcessor", {
+          compileMdx,
+          compileMarkdown: compileMdx,
+          getRemarkPlugins: () => [],
+          getRehypePlugins: () => [],
+        });
+      }
+      if (stage === "prepared") {
+        Object.defineProperty(adapter, "moduleLoader", {
+          value: {
+            importModule: (reference: RuntimeModuleReference) => {
+              if (reference.kind === "source") return Promise.reject(failure);
+              return Promise.resolve({ default: React });
+            },
+          },
+        });
+      }
+      const applicator = createApplicator({
+        adapter,
+        config: { app: `components/app.${extension}` },
+      }, {
+        loadComponentFromSource: () => {
+          loaded = true;
+          return Promise.reject(failure);
+        },
+      });
+      try {
+        const error = await assertRejects(() =>
+          applicator.applyLayouts(
+            React.createElement("main"),
+            createPageInfo("/project/pages/page.tsx", "page"),
+            undefined,
+            [],
+          )
+        );
+        if (!isVeryfrontError(error)) throw new Error("Expected a typed App failure");
+        assertEquals(error.slug, "component-error");
+        assertStrictEquals(error.cause, failure);
+        assertEquals(loaded, stage === "source" || stage === "mdx load");
+        assertEquals(compiled, stage.startsWith("mdx"));
+      } finally {
+        if (stage.startsWith("mdx")) {
+          unregister("ContentProcessor");
+          if (previous !== undefined) register("ContentProcessor", previous);
+        }
+      }
+    });
+  }
+
   for (const stage of ["providers", "mdx app"] as const) {
     it(`cancels a stalled prepared ${stage} import`, async () => {
       const appPath = "/project/components/app.mdx";
@@ -437,6 +509,7 @@ describe("LayoutApplicator helpers", () => {
   });
 
   it("loads a hosted-preview App component with the preview environment", async () => {
+    __setServerModuleLoaderForTests(() => Promise.resolve({ default: React }));
     const appPath = "/project/components/app.tsx";
     const adapter = {
       fs: {
@@ -601,6 +674,7 @@ describe("LayoutApplicator helpers", () => {
   });
 
   it("preserves reserved component compilation failures as private causes", async () => {
+    __setServerModuleLoaderForTests(() => Promise.resolve({ default: React }));
     const failure = new Error("reserved component compilation failed");
     const applicator = new LayoutApplicator(
       {

@@ -4,6 +4,8 @@ import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
+import { namesInvalidatedFile } from "./invalidation-state.ts";
+import { runWithoutAmbientAbortSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { InFlightRequestDeduper } from "./in-flight-dedupe.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
@@ -15,6 +17,7 @@ import {
   createNotFoundLikeError,
   getResolvedCacheKey,
   isNotFoundLikeError,
+  isReadPathInvalidated,
   READ_OPERATION_EXTENSION_PRIORITY as EXTENSION_PRIORITY,
   requiresExactPublishedPath,
   splitKnownFileExtension,
@@ -98,11 +101,12 @@ export class ReadOperations {
     cacheKey: string,
     snapshotVersion: number | undefined,
     invalidated: boolean,
+    pathGeneration: number,
   ): string {
     const token = currentRequestContext()?.token;
     const authority = token ? requestAuthorityFingerprint(token) : "adapter";
     return `${cacheKey}:authority:${authority}:snapshot:${snapshotVersion ?? "unknown"}:` +
-      `invalidated:${invalidated ? "yes" : "no"}`;
+      `invalidated:${invalidated ? "yes" : "no"}:path:${pathGeneration}`;
   }
 
   private syncRequestBranchScope(): string | null | undefined {
@@ -148,10 +152,29 @@ export class ReadOperations {
             requestBranch,
           });
 
-        try {
+        const hasExplicitFileExtension = () => {
           const lastSlash = normalizedPath.lastIndexOf("/");
-          const hasExplicitExtension = hasKnownExtension ||
-            normalizedPath.indexOf(".", lastSlash + 1) !== -1;
+          return hasKnownExtension || normalizedPath.includes(".", lastSlash + 1);
+        };
+        const rethrowUnlessMissing = (error: unknown) => {
+          if (!isNotFoundLikeError(error)) throw error;
+        };
+        const publishedFallback = (error: unknown) => {
+          if (!isPublished || !isNotFoundLikeError(error)) throw error;
+          if (requiresExactPublishedPath(apiPath)) throw error;
+          const split = splitKnownFileExtension(apiPath);
+          if (!split) throw error;
+          return split;
+        };
+        const failRead = (error: unknown): never => {
+          if (isNotFoundLikeError(error)) {
+            throw createNotFoundLikeError(normalizedPath);
+          }
+          throw error;
+        };
+
+        try {
+          const hasExplicitExtension = hasExplicitFileExtension();
           if (!hasExplicitExtension) {
             for (const candidate of buildExtensionCandidatePaths(normalizedPath)) {
               const candidateApiPath = this.getOriginalApiPath?.(candidate) ?? candidate;
@@ -164,7 +187,7 @@ export class ReadOperations {
                   true,
                 );
               } catch (error) {
-                if (!isNotFoundLikeError(error)) throw error;
+                rethrowUnlessMissing(error);
               }
             }
           }
@@ -177,10 +200,7 @@ export class ReadOperations {
               effectiveContentContext,
             );
           } catch (error) {
-            if (!isPublished || !isNotFoundLikeError(error)) throw error;
-            if (requiresExactPublishedPath(apiPath)) throw error;
-            const split = splitKnownFileExtension(apiPath);
-            if (!split) throw error;
+            const split = publishedFallback(error);
             for (const extension of EXTENSION_PRIORITY) {
               if (extension === split.originalExtension) continue;
               try {
@@ -192,16 +212,13 @@ export class ReadOperations {
                   true,
                 );
               } catch (candidateError) {
-                if (!isNotFoundLikeError(candidateError)) throw candidateError;
+                rethrowUnlessMissing(candidateError);
               }
             }
             throw error;
           }
         } catch (error) {
-          if (isNotFoundLikeError(error)) {
-            throw createNotFoundLikeError(normalizedPath);
-          }
-          throw error;
+          return failRead(error);
         }
       },
       { "fs.path": path, "fs.maximum_bytes": admittedLimit },
@@ -216,6 +233,7 @@ export class ReadOperations {
     expectedMissing = false,
   ): Promise<Uint8Array> {
     const options = expectedMissing ? { expectedMissing: true } : undefined;
+    const clientContext = () => context ? toClientContext(context) : undefined;
     return isPublished
       ? this.client.getPublishedFileContentBytesWithinLimit(
         apiPath,
@@ -228,7 +246,7 @@ export class ReadOperations {
         apiPath,
         admittedLimit,
         options,
-        context ? toClientContext(context) : undefined,
+        clientContext(),
       );
   }
 
@@ -356,6 +374,9 @@ export class ReadOperations {
     }
 
     const match = await this.fileListIndex.match(normalizedPath, fileListCacheKey, ctx);
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (match.status === "hit" && match.content !== undefined) {
       logContentMetric("FILE_LIST_HIT", {
         path: normalizedPath,
@@ -395,8 +416,18 @@ export class ReadOperations {
     const fileCachePrefix = ctx ? buildFileCacheKeyPrefix(ctx) : undefined;
     const isInvalidated = () =>
       fileCachePrefix !== undefined &&
-      (this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false);
-    const inFlightKey = this.getInFlightKey(cacheKey, snapshotVersion, isInvalidated());
+      ((this.contextProvider?.isPersistentCacheInvalidated?.(fileCachePrefix) ?? false) ||
+        isReadPathInvalidated(this.contextProvider, ctx, normalizedPath));
+    // A file poke keeps the snapshot version, so each one needs its own key.
+    const inFlightKey = this.getInFlightKey(
+      cacheKey,
+      snapshotVersion,
+      isInvalidated(),
+      this.contextProvider?.getPathInvalidationGeneration?.(
+        ctx,
+        (path) => namesInvalidatedFile([path], normalizedPath),
+      ) ?? 0,
+    );
     if (signal === undefined) {
       const existingEntry = this.inFlightRequests.get(inFlightKey);
       if (existingEntry) {
@@ -437,47 +468,52 @@ export class ReadOperations {
       isProduction && !isInvalidated() &&
       (snapshotVersion === undefined || this.getSourceSnapshotVersion?.() === snapshotVersion);
     const fetchStartTime = performance.now();
-    const fetchPromise = (async () => {
-      try {
-        const result = isPublished
-          ? await this.fetchPublishedContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            ctx?.releaseId ?? null,
-            ctx?.environmentName ?? null,
-            shouldCache,
-            expectedMissing,
-            signal,
-          )
-          : await this.fetchDraftContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            shouldCache,
-            expectedMissing,
-            ctx?.branch,
-            signal,
-          );
+    const startFetch = () =>
+      (async () => {
+        try {
+          const result = isPublished
+            ? await this.fetchPublishedContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              ctx?.releaseId ?? null,
+              ctx?.environmentName ?? null,
+              shouldCache,
+              expectedMissing,
+              signal,
+            )
+            : await this.fetchDraftContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              shouldCache,
+              expectedMissing,
+              ctx?.branch,
+              signal,
+            );
 
-        const fetchDuration = Math.round(performance.now() - fetchStartTime);
+          const fetchDuration = Math.round(performance.now() - fetchStartTime);
 
-        // Record fetch completion with timing for per-request metrics
-        logContentMetric("NETWORK_FETCH_COMPLETE", {
-          path: normalizedPath,
-          mode: ctx?.sourceType ?? "unknown",
-          durationMs: fetchDuration,
-          contentLength: result.length,
-          isPreviewMode,
-        });
+          // Record fetch completion with timing for per-request metrics
+          logContentMetric("NETWORK_FETCH_COMPLETE", {
+            path: normalizedPath,
+            mode: ctx?.sourceType ?? "unknown",
+            durationMs: fetchDuration,
+            contentLength: result.length,
+            isPreviewMode,
+          });
 
-        return result;
-      } finally {
-        if (signal === undefined) {
-          this.inFlightRequests.delete(inFlightKey);
+          return result;
+        } finally {
+          if (signal === undefined) {
+            this.inFlightRequests.delete(inFlightKey);
+          }
         }
-      }
-    })();
+      })();
+    // A shared flight must not inherit one caller's ambient abort signal.
+    const fetchPromise = signal === undefined
+      ? runWithoutAmbientAbortSignal(startFetch)
+      : startFetch();
 
     if (signal === undefined) {
       this.inFlightRequests.set(inFlightKey, fetchPromise, Date.now());
@@ -556,6 +592,9 @@ export class ReadOperations {
       fileListCacheKey,
       ctx,
     );
+    if (isReadPathInvalidated(this.contextProvider, ctx, normalizedPath)) {
+      return { status: "unavailable", fresh: false };
+    }
     if (resolved.status !== "hit" || !resolved.path || resolved.content === undefined) {
       return resolved;
     }
@@ -741,6 +780,37 @@ export class ReadOperations {
     const requestCached = this.getRequestScopedHit(normalizedPath, cacheKey, ctx);
     if (requestCached !== null) return requestCached;
 
+    // A release's files never change, so once its file list is indexed, a
+    // name the list cannot satisfy is absent for good. Answer that from memory
+    // instead of asking the persistent cache, which is a remote round trip.
+    //
+    // The cache can hold content under a name the list lacks, because a read
+    // that fell back to a sibling extension stores what it found under the
+    // name that was asked for. So a name counts as absent only when every
+    // name such a fallback could have served it from is absent too: the
+    // extension candidates of a name without a source extension, and the
+    // sibling extensions of a name with one.
+    if (
+      isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
+      apiPath === normalizedPath
+    ) {
+      const candidates = [normalizedPath];
+      if (!optional) {
+        const split = hasKnownExt && !requiresExactPublishedPath(apiPath)
+          ? splitKnownFileExtension(apiPath)
+          : null;
+        if (split) {
+          candidates.push(...buildExtensionCandidatePaths(split.basePath));
+        } else if (!hasKnownExt) {
+          candidates.push(...buildExtensionCandidatePaths(normalizedPath));
+        }
+      }
+      const knownMissing = candidates.every((candidate) =>
+        this.fileListIndex.isKnownMissing(candidate, fileListCacheKey, effectiveContentContext)
+      );
+      if (knownMissing) throw createNotFoundLikeError(normalizedPath);
+    }
+
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,
       cacheKeyPrefix,
@@ -855,7 +925,8 @@ export class ReadOperations {
         scopedCacheKeyPrefix,
         cacheKey,
         isProduction,
-        skipPersistentCaches,
+        skipPersistentCaches ||
+          isReadPathInvalidated(this.contextProvider, effectiveContentContext, normalizedPath),
         effectiveContentContext,
         signal,
       );

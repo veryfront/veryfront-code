@@ -18,7 +18,9 @@ import type { FeedbackValue } from "../components/message-feedback.tsx";
 import { useChatScroll } from "../hooks/use-stick-to-bottom.ts";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import { PendingMessage } from "./pending-message.tsx";
+import { getWorkingStatus, WorkingStatus } from "../components/working-status.tsx";
 import { Message } from "./message.tsx";
+import { ErrorBanner } from "./error-banner.tsx";
 import { useChatContextOptional } from "../contexts/chat-context.tsx";
 
 /** Props accepted by chat message list. */
@@ -46,6 +48,11 @@ export interface ChatMessageListProps {
   // Feedback
   onFeedback?: (messageId: string, feedback: FeedbackValue) => void;
 
+  /** A failed turn. Its notice ends the transcript, after the last message, as in Studio. */
+  error?: Error | null;
+  /** Retries the failed turn from the notice's "Try again". */
+  onRetry?: () => void;
+
   className?: string;
   /** Compose the viewport. Defaults to `<ChatMessageList.Content />`. */
   children?: React.ReactNode;
@@ -65,6 +72,8 @@ interface ChatMessageListContextValue {
   onFeedback?: (messageId: string, feedback: FeedbackValue) => void;
   contentRef: React.RefObject<HTMLElement | null>;
   lastMessage?: ChatMessage;
+  error?: Error | null;
+  onRetry?: () => void;
 }
 
 const [ChatMessageListContext, useChatMessageList] = createStrictContext<
@@ -98,8 +107,11 @@ function ChatMessageListContent({
     onFeedback,
     contentRef,
     lastMessage,
+    error,
+    onRetry,
   } = useChatMessageList();
   const chat = useChatContextOptional();
+  const working = isLoading ? getWorkingStatus(messages, chat?.streamingMessageId) : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;
@@ -110,7 +122,7 @@ function ChatMessageListContent({
   return (
     <div
       ref={setContentRef}
-      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-6", className)}
+      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-5", className)}
       {...props}
     >
       {children ?? (
@@ -137,6 +149,8 @@ function ChatMessageListContent({
           })}
 
           {isLoading && lastMessage?.role !== "assistant" && <PendingMessage />}
+          {working && <WorkingStatus key={working.key} phase={working.phase} />}
+          {error && <ErrorBanner layout="inline" error={error} onRetry={onRetry} />}
         </>
       )}
     </div>
@@ -157,6 +171,8 @@ function ChatMessageListBase(
     getBranches,
     switchBranch,
     onFeedback,
+    error,
+    onRetry,
     className,
     children,
     ref,
@@ -209,6 +225,16 @@ function ChatMessageListBase(
     scrollToBottom("smooth");
   }, [lastMessage, scrollToBottom]);
 
+  // A failed turn ends the transcript, so its notice and retry are below the
+  // fold for a reader who scrolled up. Bring each new failure into view once.
+  const shownErrorRef = React.useRef<Error | null>(null);
+  React.useEffect(() => {
+    const failure = error ?? null;
+    if (failure === shownErrorRef.current) return;
+    shownErrorRef.current = failure;
+    if (failure) scrollToBottom("smooth");
+  }, [error, scrollToBottom]);
+
   const contextValue = React.useMemo<ChatMessageListContextValue>(() => ({
     messages,
     isLoading,
@@ -220,6 +246,8 @@ function ChatMessageListBase(
     onFeedback,
     contentRef,
     lastMessage,
+    error,
+    onRetry,
   }), [
     messages,
     isLoading,
@@ -231,6 +259,8 @@ function ChatMessageListBase(
     onFeedback,
     contentRef,
     lastMessage,
+    error,
+    onRetry,
   ]);
 
   return (

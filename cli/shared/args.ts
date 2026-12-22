@@ -6,6 +6,10 @@
  * @module cli/shared/args
  */
 
+import { parseBooleanValue } from "./boolean-value.ts";
+import { CLI_FLAG_ALIASES, GLOBAL_BOOLEAN_FLAGS } from "./global-flags.ts";
+export { GLOBAL_BOOLEAN_FLAGS } from "./global-flags.ts";
+
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import type { Schema } from "veryfront/extensions/schema";
 import { COMMANDS } from "../help/command-definitions.ts";
@@ -89,6 +93,33 @@ function validateKnownOptions<T>(
     { issues: [] },
   );
   return { success: false, error };
+}
+
+/**
+ * A string option given with no value (`--project` at the end, or followed by
+ * another flag) reaches the command parser as boolean `true`. Coercing that
+ * would act on a resource named "true", so it is a usage error instead. With
+ * `allowBlank: false`, an empty or blank value is rejected the same way.
+ */
+function findValuelessStringOption<T>(
+  args: ParsedArgs,
+  argMap: ArgMap<T>,
+  { allowBlank }: { allowBlank: boolean },
+): SafeParseResult<undefined> {
+  for (const spec of Object.values(argMap) as (ArgSpec | undefined)[]) {
+    if (spec?.type !== "string") continue;
+    for (const key of spec.keys) {
+      const value = args[key];
+      if (value === undefined || typeof value === "number") continue;
+      if (typeof value === "string" && (allowBlank || value.trim() !== "")) continue;
+      const error = Object.assign(
+        new Error(`Option ${optionName(key)} requires a value.`),
+        { issues: [] },
+      );
+      return { success: false, error };
+    }
+  }
+  return { success: true, data: undefined };
 }
 
 function coerceValue(
@@ -184,8 +215,15 @@ export function createArgParser<T>(
       if (!knownOptions.success) return knownOptions;
     }
 
+    const valueless = findValuelessStringOption(args, argMap, { allowBlank: true });
+    if (!valueless.success) return valueless;
+
     const result = schema.safeParse(extractArgs(args, argMap));
     if (result.success) {
+      // A blank value the schema accepted still names nothing. Checked after
+      // the schema so a command's own rule for that option is reported first.
+      const blank = findValuelessStringOption(args, argMap, { allowBlank: false });
+      if (!blank.success) return blank;
       return { success: true, data: result.data };
     }
     const message = result.issues?.map((i) => i.message).join("; ") ?? "Validation failed";
@@ -316,6 +354,11 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "desc",
     "slug",
   ],
+  link: [
+    ...CommonArgs.projectSlug.keys,
+    ...CommonArgs.projectDir.keys,
+  ],
+  unlink: CommonArgs.projectDir.keys,
   lock: ["project"],
   mcp: ["port"],
   merge: CommonArgs.into.keys,
@@ -369,7 +412,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
   styles: ["subcommand", "config"],
   task: ["name", "config"],
   test: ["filter"],
-  up: CommonArgs.projectDir.keys,
+  up: [...CommonArgs.projectDir.keys, "name"],
   uploads: [
     ...CommonArgs.projectSlug.keys,
     ...CommonArgs.projectDir.keys,
@@ -397,20 +440,6 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
   ],
   workflow: ["action", "name", "input"],
 };
-
-/** Boolean options accepted by every command, regardless of the command word. */
-export const GLOBAL_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
-  "help",
-  "version",
-  "json",
-  "yes",
-  "quiet",
-  "verbose",
-  "no-input",
-  "no-color",
-  "color",
-  "no-animation",
-]);
 
 function getDocumentedFlagKind(
   key: string,
@@ -475,9 +504,12 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-input",
   "no-split",
   "no-ssg",
+  "no-sync",
   "no-tui",
+  "no-upload-original",
   "okf-bundle",
   "open",
+  "overwrite-local",
   "parallel",
   "prefetch",
   "prune",
@@ -504,32 +536,6 @@ function isBooleanFlag(key: string, positionalArgs: string[]): boolean {
   const documentedKind = getDocumentedFlagKind(key, positionalArgs);
   if (documentedKind !== undefined) return documentedKind === "boolean";
   return BOOLEAN_FLAGS.has(key);
-}
-
-function parseBooleanValue(value: unknown): boolean | undefined {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") {
-    if (value === 1) return true;
-    if (value === 0) return false;
-    return undefined;
-  }
-  if (typeof value !== "string") return undefined;
-
-  switch (value.trim().toLowerCase()) {
-    case "true":
-    case "1":
-    case "yes":
-    case "on":
-      return true;
-    case "false":
-    case "0":
-    case "no":
-    case "off":
-    case "":
-      return false;
-    default:
-      return undefined;
-  }
 }
 
 function isValue(arg: string | undefined): boolean {
@@ -730,16 +736,6 @@ function parse(
 /** Parse raw CLI arguments into a structured `ParsedArgs` object with aliases. */
 export function parseCliArgs(args: string[]): ParsedArgs {
   return parse(args, {
-    alias: {
-      h: "help",
-      v: "version",
-      q: "quiet",
-      f: "force",
-      s: "strict",
-      j: "json",
-      o: "output",
-      y: "yes",
-      m: "mode",
-    },
+    alias: CLI_FLAG_ALIASES,
   }) as ParsedArgs;
 }

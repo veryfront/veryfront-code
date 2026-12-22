@@ -1,7 +1,7 @@
 ---
 title: "Agent service runtime"
 description: "Run Veryfront agents as separately deployed services."
-order: 19
+order: 550
 ---
 
 An agent service runs your agent as its own process, independent of the app server. Use it when you need a separate process boundary, direct control-plane registration, remote MCP tools, or deployment-owned service telemetry. Use a normal in-app route for everything else.
@@ -15,43 +15,61 @@ server do not require a `service.ts` entrypoint. Add one only when you
 intentionally run the standalone Agent Service process described in this guide.
 
 Managed runtimes can execute a connected agent from another project's immutable
-release. The control plane authorizes the connection before dispatch: `run.project`
-identifies the project that owns conversations, runs, tools, and billing, while
-`sourceProject` identifies the project and environment supplying agent definitions.
-The signed request audience remains the source runtime's project. Registration
-alone does not authorize another project or relax the runtime's signature checks.
+release. The consuming project owns conversations, runs, tools and billing. The
+source project supplies agent definitions. Registration alone does not authorize
+cross-project access.
 
-Source reads use a separate, read-only `credentials.sourceAuthToken`. The source
-project's environment variables and runtime token are not passed to the connected
-execution. Platform tool calls and inference use the consuming run's credentials.
-Child runs must inherit the authorized source connection through the control plane.
+Source selection and execution placement are independent.
+`sourceTargetEnvironmentId` and `sourceTargetBranchId` select source separately
+from the `runtimeTarget*` execution selectors. Keep the immutable release ID
+when selecting an execution target for a release. A branch source executing on
+an environment must set `sourceTargetBranchId` to its branch ID or `null` for
+the root branch; omission is rejected on that path. Release sources need neither
+source-target ID. Legacy invocations retain their matching environment or preview
+selection. Upgrade the runtime before enabling independent selectors.
 
-Connected execution evaluates project modules in an invocation-specific registry
-namespace, including discovery under the consuming project's credential context.
-This prevents reuse of closures containing the source project's secrets or a
-previous invocation's credentials. Framework registries and evaluated-module cache
-entries are retired when the response completes, fails, or is cancelled. Deno's
-ESM module map itself lasts for the process lifetime. The managed shared renderer
-pool bounds this retention with memory-triggered, graceful pod recycling. Dedicated
-runtime deployments need their own equivalent recycling policy before enabling
-repeated connected runs; the shared pool's policy does not cover those deployments.
+Connected execution uses the consuming run's credentials for tools and inference.
+Source reads use a separate read-only source credential, sent in the `x-veryfront-source-token` header. The source project's environment
+variables and runtime token are not passed to the run. Child agents inherit the
+authorized connection.
 
-Connected agents and their child agent runs are supported. Starting, resuming, or
-retrying a source-defined durable workflow from connected execution is rejected
-before accessing the workflow backend. Durable workflow recovery needs a separate
-persisted source authorization and credential-renewal contract; ordinary same-project
-workflows and explicit calls to the consuming project's existing APIs keep their
-existing behavior.
+For repeated connected runs on a dedicated runtime, configure graceful process
+recycling to bound retained modules. The managed shared runtime provides this
+policy; dedicated deployments must provide their own.
+
+Connected agents and their child agent runs are supported. Starting, resuming or
+retrying a source-defined durable workflow from connected execution is rejected.
+Same-project workflows and calls to the consuming project's APIs remain supported.
+
+## Runtime identity
+
+Accepted authenticated service invocations report the receiving process through
+`x-veryfront-runtime-id`, `x-veryfront-runtime-name`, and
+`x-veryfront-runtime-mode: service` response headers. The ID remains the same for
+the process lifetime. Each replica and restarted process has a different ID, even
+when several replicas share one service URL.
+
+Set `VERYFRONT_RUNTIME_NAME` in the trusted service environment to override the
+hostname used as the display name. The trimmed name must contain at most 128
+UTF-16 code units, valid Unicode, and no control characters. The name header uses
+`encodeURIComponent` encoding. These headers identify the accepting process;
+they do not grant access. Existing runtime-owner URL headers remain unchanged.
+
+Signed managed agent streams report the same host-owned process identity on
+HTTP 200 SSE responses. Error responses omit it.
 
 ## Prerequisites
 
 - At least one agent in `agents/` that the service should expose (see
   [Agents](./agents.md)).
 - A deployment target you can run a long-running Node process on.
-- For Veryfront Cloud registration: `VERYFRONT_API_TOKEN`,
+- For Veryfront Cloud registration: `VERYFRONT_API_KEY`,
   `VERYFRONT_PROJECT_ID` or `VERYFRONT_PROJECT_SLUG`, and a publicly
   reachable `VERYFRONT_AGENT_SERVICE_URL`. See
   [Configuration](./configuration.md) for the full list.
+- For an installation whose API gives the service its own login: set
+  `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+  `VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` instead of a key or token.
 - Immutable deployment metadata for `runtimeSource` when the control plane
   invokes the service.
 - An immutable deployment artifact tag when release qualification needs the
@@ -81,34 +99,6 @@ trace hooks, or application-error reporters. The framework-owned
 `veryfront serve` runtime owns this setup on shared and managed dedicated
 servers.
 
-The standalone service shares a process with the Agent code it loads. Use it
-for trusted code. Captured request accessors protect specific ingress operations;
-they do not provide process isolation for request bodies or credentials.
-
-Custom host route handlers receive the original request and remain responsible
-for authentication and credential handling.
-Dispatch visits the host route table and matched path segments by index so a
-replaced array iterator cannot inject a handler before host authentication.
-CORS allowlist membership, response header writes, and route path parsing also
-use captured operations.
-
-Sparse route, origin, method, and header arrays ignore inherited
-entries. Route handlers retain ordinary-object params; decoded keys bypass
-inherited setters.
-
-Framework responses supply explicit status, status text, and empty-header defaults
-to native constructors. These defaults override writable inherited data properties,
-including CORS headers for a denied origin, and apply only to omitted values.
-If `Object.prototype` defines an accessor for `headers`, `status`, or `statusText`,
-response construction throws a `TypeError` before native option conversion can
-invoke it.
-
-On Node, non-writable inherited data properties for these fields also
-cause native construction to throw a `TypeError`. The runtime does not remove
-these properties, return an empty response, or
-retry with weaker CORS rules. Invalid response values still fail native
-validation, and host handler errors propagate unchanged.
-
 The service discovers the same project primitives as the app runtime:
 
 - `agents/`
@@ -122,11 +112,6 @@ The service discovers the same project primitives as the app runtime:
 When exactly one code or markdown agent is discovered, that agent becomes the
 default for direct `/api/runs` requests. Pass `agentId` when the service exposes
 multiple agents and direct requests need a predictable default.
-
-Hosted tool execution preserves the selected agent ID and durable run ID. Remote
-tool calls carry these identities so they match the run authorization claims.
-If you customize `createTaskContext`, return the resolved `agentId` in that context.
-Hosted execution uses that identity, including any normalization your hook applies.
 
 ## Keep agent behavior in project files
 
@@ -164,14 +149,32 @@ For non-standard project layouts, configure discovery paths in
 ## Configure registration
 
 Control-plane registration is convention-first. In `auto` mode, the service
-registers only when `VERYFRONT_API_TOKEN` and
-`VERYFRONT_AGENT_SERVICE_URL` are present. Registration also requires the
-immutable `runtimeSource` binding described below.
+registers only when `VERYFRONT_API_KEY` and
+`VERYFRONT_AGENT_SERVICE_URL` are present, or when `VERYFRONT_AGENT_SERVICE_URL`
+and both `VERYFRONT_AGENT_SERVICE_CLIENT_ID` and
+`VERYFRONT_AGENT_SERVICE_CLIENT_SECRET` are present. With the client ID and
+secret, the service gets its own token from `/auth/token`, renews it before it
+expires, and ignores `VERYFRONT_API_KEY`. Setting only one of the two is a
+startup error. Leave `VERYFRONT_API_TOKEN_FILE`
+unset: when it is set, even to an empty value, the service does not read
+`VERYFRONT_API_KEY`, so `auto` mode skips registration and `enabled` mode fails
+at startup. Registration also requires the immutable `runtimeSource` binding
+described below.
 
 ```bash
 VERYFRONT_API_URL=https://api.example.com
-VERYFRONT_API_TOKEN=<TOKEN>
+VERYFRONT_API_KEY=<API_KEY>
 VERYFRONT_PROJECT_ID=<PROJECT_ID>
+VERYFRONT_AGENT_SERVICE_URL=https://agent.example.com
+VERYFRONT_AGENT_SERVICE_REGISTRATION=auto
+```
+
+With the service's own login instead of a key:
+
+```bash
+VERYFRONT_API_URL=https://api.example.com
+VERYFRONT_AGENT_SERVICE_CLIENT_ID=<CLIENT_ID>
+VERYFRONT_AGENT_SERVICE_CLIENT_SECRET=<CLIENT_SECRET>
 VERYFRONT_AGENT_SERVICE_URL=https://agent.example.com
 VERYFRONT_AGENT_SERVICE_REGISTRATION=auto
 ```
@@ -287,6 +290,23 @@ for third-party servers.
 This service startup config uses `endpoint` and `headers`. Per-agent config in
 `agent({ mcpServers })` uses `transport`, `auth`, and `toolPolicy`.
 
+An agent exposes every tool of its MCP server that the server's `toolPolicy`
+allows. To use some of a server's tools, name them in `tools`. The agent then
+exposes only the named tools of that server. Set a name to `false` to exclude
+it, or set `tools: false` to turn off every tool.
+
+```ts
+import { agent } from "veryfront/agent";
+
+export default agent({
+  id: "wiki-assistant",
+  system: "Answer questions about open source projects.",
+  mcpServers: [
+    { id: "deepwiki", transport: { type: "http", url: "https://mcp.deepwiki.com/mcp" } },
+  ],
+});
+```
+
 ```ts
 import {
   startNodeVeryfrontCloudAgentService,
@@ -313,6 +333,65 @@ await startNodeVeryfrontCloudAgentService({
   ],
 });
 ```
+
+### Require approval for MCP tool calls
+
+Use `toolPolicy.approval` to make calls to a server's tools wait for a person
+to approve them, the same maker-checker flow as a local tool with `approval`.
+It applies to HTTP MCP servers, `veryfrontApiMcpServer()`,
+`veryfrontStudioMcpServer()`, and generic servers in the service startup
+config.
+
+| Value              | Behavior                                                    |
+| ------------------ | ----------------------------------------------------------- |
+| omitted, `"never"` | No call waits for approval. This is the default.            |
+| `"always"`         | Every call to the server's tools waits for approval.        |
+| `{ tools: [...] }` | Calls to the named tools wait. Other tools run without one. |
+
+```ts
+import { agent } from "veryfront/agent";
+import { role } from "veryfront/tool";
+
+export default agent({
+  id: "crm-assistant",
+  system: "Help with customer records.",
+  mcpServers: [{
+    id: "crm",
+    transport: { type: "http", url: "https://crm.example.com/mcp" },
+    auth: { type: "bearer", token: "<TOKEN>" },
+    toolPolicy: {
+      deny: ["export_all_contacts"],
+      approval: { tools: ["update_contact", "delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")], stepUpSeconds: 300 },
+    },
+  }],
+});
+```
+
+`deny` and `allow` decide first: a denied tool is refused, never sent for
+approval. Approval does not change which tools the agent lists. A gated
+tool's declared result also admits the refusal it returns when a checker
+denies the call.
+
+`approvalPolicy` names who approves, and is required whenever `approval`
+gates calls: there is no default approver. It takes `approvers`,
+`stepUpSeconds`, and `expiresInSeconds` with the same rules as a local tool's
+`approval`. Build approvers with `user()`, `role()`, or `list()` from
+`veryfront/tool`, or write the same objects in markdown frontmatter. A gating
+`approval` without `approvalPolicy.approvers` fails when the server is
+configured, naming the server and the fix. The checker sees
+`Approve <tool> on <server>`.
+
+A gated call reaches the MCP server only after a checker approves it, and it
+runs once with the approved arguments. A denied, expired, or withdrawn call
+returns a `not_approved` result to the model and never reaches the server.
+
+The host must provide an approval channel. Veryfront Cloud runs provide one.
+A standalone runtime without one refuses every gated call with a
+`PERMISSION_DENIED` error that says the runtime has no approval channel, and
+the call never reaches the server. To run gated tools standalone, pass a
+`requestToolApproval` gate in the tool execution context, for example one
+built with `createInputRequestApprovalGate()` from `veryfront/tool`.
 
 If `mcpServers` is omitted, the Veryfront Cloud preset includes
 `veryfrontApiMcpServer()` by default. Pass `mcpServers: []` to run without
@@ -414,9 +493,13 @@ Services that use Veryfront Cloud project steering can reuse
 
 Managed brokers can use `createManagedBrokerProjectState()` from
 `veryfront/agent/managed-broker` for project instructions and skill catalogs.
+Release-bound reads use immutable release-file routes with the source credential;
+they do not use draft file routes with a release query parameter.
+Directory prefixes remain literal even when their names contain glob characters.
+The client filters release results exactly while preserving page, byte and entry bounds.
 The executor sends its effective tool selection on each steering refresh. The
 broker validates that selection against the installed grant before constructing
-instructions, and includes skills only when `load_skill` remains available.
+instructions, and includes skills only when `veryfront__load_skill` remains available.
 Refreshes without a tool selection omit the skill catalog.
 
 Managed broker ingress checks application strings and property names for known
@@ -429,14 +512,50 @@ Closing the managed broker handler or aborting its service signal returns 503
 `BROKER_UNAVAILABLE` for pending admission. Request-only cancellation returns 499
 `BROKER_INGRESS_ABORTED`.
 
+## Bound model stream progress
+
+Set `VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS` and
+`VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS` in the service environment to
+bound how long each streamed agent model call waits for semantic output. The first
+budget covers the wait for the first text, reasoning, or tool output, with a
+default of `60000`. The second covers the gap between outputs once progress
+begins, with a default of `15000`.
+
+```bash
+VERYFRONT_CHAT_STREAM_IDLE_TIMEOUT_MS=120000
+VERYFRONT_MODEL_STREAM_FIRST_PROGRESS_TIMEOUT_MS=30000
+VERYFRONT_MODEL_STREAM_SEMANTIC_IDLE_TIMEOUT_MS=10000
+```
+
+Both budgets must stay below `VERYFRONT_CHAT_STREAM_IDLE_TIMEOUT_MS` (default
+`150000`), because the watchdog would otherwise fire first and report a generic
+stall instead of the fixed `FIRST_PROGRESS_TIMEOUT` code. The effective
+first-progress budget counts twice, because a stream that times out before any
+output can be replayed once. In the example, `30000` uses a `60000` window. The
+service rejects an explicitly set budget at or above that watchdog when it
+creates the chat runtime, and the error names both variables and their
+effective values. When a variable is unset and its default does not fit, for
+example with the watchdog pinned to the previous `120000` default, the service
+uses the largest budget that fits while leaving at least 1 second or 10% of
+the watchdog for the retry (`54000` for first progress) and logs a one-time
+warning instead of rejecting requests.
+
+Delegated child agents inherit a budget only when its window is shorter than
+the child stream watchdog (`45000`). A longer budget leaves that child on the
+framework default. See
+[Configuration](./configuration.md#model-stream-progress-budgets) for every
+related variable.
+
 ## Keep inference authority separate
 
-Signed runtime invocations may include an optional
-`credentials.inferenceAuthToken` alongside the broader
-`credentials.authToken`. The inference credential is bound to the exact run and
-agent and is intended only for attributed Veryfront Cloud model requests. It is
-size-bounded to 16 KB, uses visible ASCII token characters, and remains optional
-so existing producers and consumers stay compatible.
+Signed runtime invocations may carry an optional inference credential in the
+`x-veryfront-inference-token` header, beside the broader
+`credentials.authToken` in the body. The inference credential is bound to the
+exact run and agent and is intended only for attributed Veryfront Cloud model
+requests. It is size-bounded to 16 KB and uses visible ASCII token characters.
+The runtime removes the header before project code runs. It refuses an
+invocation whose body carries `credentials.inferenceAuthToken` or
+`credentials.sourceAuthToken`.
 
 Treat this as trusted-host authority. Do not copy it into project context,
 tools, logs, durable request payloads, or a general API client. Framework-managed
@@ -444,7 +563,7 @@ agent services bind it only after the signed invocation and run-event credential
 have been verified, bypass project model overrides for Veryfront Cloud models,
 and send it only to an HTTPS (or loopback development) gateway. Custom runtime
 adapters should follow the same boundary: use `authToken` for project and
-control-plane operations, and expose `inferenceAuthToken` only to the model
+control-plane operations, and expose the inference credential only to the model
 subprocess's Veryfront Cloud gateway configuration.
 
 ## Use lower-level helpers
@@ -667,72 +786,31 @@ retirement, even when the caller's cancellation signal remains live.
 
 ### Broker composition
 
-The hosted service's `DELETE /api/runs/:runId` route requires verified cancellation
-authority for that exact run before changing execution state or remembering a
-delayed-start cancellation. The default runtime verifies the API's existing signed
-cancellation bearer with its configured public key. Two claim shapes are accepted,
-one for each shape the API mints: a project- and run-scoped `veryfront-server`
-service-account bearer carrying `tokenUse: project_scoped_service_account`, and,
-for a run with no project, the requester's own session bearer, which carries no
-`tokenUse` at all.
+The hosted service's `DELETE /api/runs/:runId` route requires verified
+cancellation authority for that run. The default runtime verifies the signed
+bearer with its configured public key. A user token without a matching run claim
+or a development callback that only decodes a token is insufficient. Custom route sets must
+supply `verifyRunCancellationToken`; omission returns HTTP 403. Request-owned
+AG-UI streams also support cancellation through their request signal.
 
-Both shapes are pinned by a contract fixture holding payloads
-captured from the API's minting code, so a claim change on either side fails a
-test instead of rejecting every cancellation in production. A general user token
-without a matching run claim is insufficient, and development decode-only
-authentication does not grant cancellation. Custom route sets must supply
-`verifyRunCancellationToken`; omission returns HTTP 403.
+`createAgUiCancelHandler` and `createAgUiResumeHandler` require an
+`authorizeRunControl` decision. Authority applies only to the approved run and
+operation; do not use project middleware as a substitute.
 
-The API retains actor and
-collaborator authorization before minting the runtime credential. Request-owned
-AG-UI streams still support cancellation through their request signal.
+Resume is served at `POST /api/control-plane/runs/:runId/resume` and
+`POST /api/runs/:runId/resume`. Both require a valid run-bound bearer before
+changing the waiting run. Projectless resume is unsupported. Custom route sets
+must supply `verifyRunResumeToken`; omission returns HTTP 403.
 
-The requirement sits at the effect, not only at that route. `createAgUiCancelHandler`
-and `createAgUiResumeHandler` both require an `authorizeRunControl` decision, and the
-session manager takes verified authority rather than a run id for the cancel-and-tombstone
-and resume paths. The run the effect reaches is read out of that authority, so a
-surface that mounts either handler cannot reach the registry without a decision, and
-authority granted for one run or operation cannot be redirected to another. Run
-control the runtime itself performs, such as a session or waiting timeout, still
-cancels by run id and cannot create a delayed-start cancellation.
+Resume and cancel handlers enforce a 1 MiB body limit before authentication,
+run-ID resolution or authorization. Oversized declared or chunked bodies return
+HTTP 413 and cancel the remaining stream. Authentication receives a separate
+request with the bounded original body, so reading JSON does not consume the
+handler's input. Cancellation without a body remains supported.
 
-Resume carries the same contract. The default runtime verifies the bearer the API
-signs for `POST /api/control-plane/runs/:runId/resume` against the same public key.
-The default route set also serves `POST /api/runs/:runId/resume` with the same
-verification and signal handler.
-
-Both routes refuse an invalid bearer before
-changing the waiting run. Resume has no separate mint: the API signs it with the run-bound service credential it already
-uses for the stream, so two claim shapes are accepted, both bound to one run and one
-project. A run whose record names an actor service account and an agent access grant
-carries `tokenUse: run_scoped_service_account` with that grant recorded in the token;
-every other project-bound run carries the `veryfront-server` service-account bearer
-with `tokenUse: project_scoped_service_account`.
-
-The API refuses to resume a run with
-no project before it mints anything, so no projectless resume shape exists. Both
-shapes are pinned by a contract fixture holding payloads captured from the API's
-signing path, including the scope ordering, which differs between the two mints. The
-grant relation is recorded rather than re-derived, so the API's collaborator policy
-stays the API's decision.
-
-Custom route sets that serve resume must supply
-`verifyRunResumeToken`; omission returns HTTP 403. Both resume routes enforce the
-1 MiB request-body limit on the incoming stream before calling custom authentication.
-Authentication receives a separate request with the bounded original body, so it may
-read JSON without consuming the signal handler's input.
-
-Oversized declared or chunked
-bodies return HTTP 413 before authentication and cancel the remaining stream.
-Standalone resume and cancel handlers apply the same bound before run-id resolvers
-and authorizers receive a body. Cancellation without a body remains supported.
-
-Cancellation claims and request bindings must be own data properties. The route
-also rejects inherited `then` properties before authentication and rechecks after
-asynchronous verification. This prevents known thenable pollution from replacing
-JWT verification results. These checks do not isolate arbitrary project code
-running in the service process; use a separate trusted broker process for that
-boundary.
+Cancellation claims and request bindings must be own data properties. These
+checks do not isolate arbitrary project code in the service process. Use a
+separate trusted broker process for that boundary.
 
 The broker owns HTTP authentication, credentials, model and tool authorization,
 and durable persistence. Executor facades call these capabilities through the
@@ -749,18 +827,77 @@ direct `POST /api/ag-ui` requests with request-owned SSE. Its ingress must suppl
 project requests return HTTP 403 before preparation or allocation; projectless
 requests can still proceed.
 
+For signed canonical project runs, `createCanonicalManagedBrokerHandler` combines
+the signed ingress with API lifecycle reads, exact-run persistence, and immutable
+project steering. It requires the admission's signed canonical UUID and append
+cursors and an independent terminal credential. Missing admission state and
+terminal runs are refused before executor preparation. Source reads use the
+source credential and captured release; event and completion writes use the
+consuming run's separate authority. Tool-call admission and runtime observations
+remain explicit deployment opt-ins.
+
+The deployment must still supply `prepareExecutor` with its trusted executor
+image, allocator, model and tool grants, initial checkpoints and execution
+lifetime. The adapter checks source owner, selected entrypoint, agent, run,
+conversation, message, project and actor bindings before allocation. It preserves
+the signed resume decision and owns persistence cleanup. This adapter alone does
+not register a serving process or advertise the publication protocol.
+SSE output is persisted before forwarding each chunk, and its terminal event
+waits for canonical finalization. Persistence failures cannot acknowledge success.
+Terminal ownership is reserved before request acceptance and retained through
+cancellation or executor expiry, so retirement cannot skip finalization.
+
+Account-agent publication chats are off by default. A run whose agent comes
+from its own project keeps the project scope, as before. A publication dispatch
+(another project's release selected by exact entrypoint) is refused unless the
+deployment sets `accountAgentPublications: true`. With it, each publication run
+must carry the API's signed `accountAgentPublication` binding, and the broker
+serves it only in the consuming account's execution home, for the exact
+publication access, source project, release, agent and person the binding
+names. A missing, malformed or mismatched binding is refused before the
+lifecycle read, the single-use admission claim and executor preparation.
+`prepareExecutor` receives the resulting `runScope`; it is broker data, never
+executor data. Source and release reads use only the source credential. The run,
+writer and terminal credentials stay in the broker, and the executor appends
+events through the broker's opaque persistence handle.
+
+The scope is enforced at admission only. It is not yet recorded in run events
+or passed to the executor; the deployment's `prepareExecutor` may use it.
+
+A publication run's tools can act for its person through `context.asPerson`
+(preview) when the broker also has `readBrokerCredential` and
+`toolCallAdmissions`. A tool's request reaches the broker on its own tool
+stream. The broker refuses a capability the tool did not declare, then calls
+`POST /runs/{run_id}/delegated-actions` with the run's writer token, its workload
+credential and the tool call's admission receipt, and returns only the route's
+status and body to the tool. No credential reaches the executor. Project runs,
+and brokers without the credential or tool-call admissions, give tools no
+`asPerson`.
+
+`createInstalledCanonicalAgentService` takes the same `accountAgentPublications`
+option. Without it, its capabilities report omits `account_agent_publications`,
+so the API never selects it for a publication chat. With it, the report
+advertises `account_agent_publications` version 3: version 2's single-use
+admission plus the signed binding. An API that only speaks version 2 does not
+select the broker. Enable the option only once the API signs the binding into
+publication dispatches. The option also turns on tool-call admissions, so with
+`readBrokerCredential` a publication run's declared tools get `asPerson`.
+Without the option, the service records no tool-call admissions.
+
 Configure each direct
 adapter's owner in trusted service configuration; project owners reject requests
 for other projects before preparation or allocation. Their `prepare` callbacks
 receive private broker authority and bounded executor data separately. Resolve
 immutable sources and capabilities in the broker before returning the executor
-start input. For signed control-plane managed brokers, when the returned start
-input includes `trustedRuntime`, the handler binds the broker-admitted
-`privateAuthority.apiAuthToken` as `trustedRuntime.hostedKnowledgeAuthToken` and
-the host-owned API base URL as `trustedRuntime.hostedKnowledgeApiUrl`, so
-framework knowledge retrieval stays broker-owned, targets the runtime's API
-origin, and remains outside executor wire data. Without that trusted-runtime
-credential, managed framework knowledge is denied.
+start input. For runs that need `trustedRuntime`, construct the broker with
+`createTrustedManagedExecutorBroker` from `veryfront/agent/trusted-broker`.
+Its start contract requires `trustedRuntime`; the ordinary
+`createManagedExecutorBroker` rejects that configuration. The trusted broker
+process must not load project-authored modules or callbacks.
+
+For signed control-plane invocations, this configuration enables framework
+knowledge retrieval while keeping its credential and API origin outside executor
+data. Without it, managed framework knowledge is denied.
 
 These adapters share admission, duplicate handling, and retirement
 with the signed adapter.
@@ -831,6 +968,41 @@ controls. The npm smoke jobs run the suite on the minimum supported Node version
 and the current CI version. These checks use local synthetic services. Verify
 the deployed artifact and isolation configuration separately before traffic cutover.
 
+## Mount managed agents in the production proxy
+
+`startProductionServer` accepts a deployment-owned `managedAgents` option with
+`signedStream`, `durableStart`, `agUi`, `cancel`, and `resume` handlers plus a
+readiness callback. Its optional `capabilities` handler must verify the signed
+metadata request and advertise only a qualified execution profile. Omitting
+that handler refuses capability requests; mounting routes does not enable
+account chat or advertise a protocol.
+
+This option requires proxy mode with host project execution disabled. It handles
+only the fixed managed-agent routes, before application proxy source resolution.
+Each handler retains its own authentication and exact-run authorization. Request
+credentials remain in the private ingress credential store, not restored to
+headers or passed to project code. Application HTTP and health routes retain
+their existing handlers. Agent response bodies remain in the server shutdown
+drain until consumption or cancellation; the deployment still owns broker
+shutdown and settlement.
+
+Use `createCanonicalManagedBrokerService` when mounting canonical execution and
+its control handlers together. Its canonical `handle`, `cancel` and `resume`
+handlers share one bounded run owner. Construct the service once per deployment,
+not once per request. The preparation callback receives the owned signal and a
+host-only `waitForToolResult` callback; neither belongs in executor JSON. Service
+cleanup retires that exact owner, so a stale callback cannot attach to a resumed
+run. Stop confirmation is withheld until persistence and executor cleanup settle.
+The API's JSON `confirmStopped` flag and the legacy query flag use the same stop
+receipt contract. Call service `close` during process shutdown, and retain the
+allocator-pool shutdown and settlement described above.
+
+The option supplies routing, not deployment policy. Configure the canonical
+preparation handler, trusted immutable image selection, allocator, model and tool
+authority, cancellation/resume handlers and their lifecycle before enabling
+traffic. The separate signed project `execute` path also needs its own serving
+qualification; it is not converted into an agent stream by this mount.
+
 ## Verify it worked
 
 Start the service entrypoint and call the run route directly. The default
@@ -847,29 +1019,3 @@ A working service streams AG-UI events back. If Veryfront Cloud registration
 is enabled, the service should also appear in the cloud dashboard's agent
 service list after the first heartbeat
 (`VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS`).
-
-Broker model output limits and provider-tool descriptors must stay within the installed model grant.
-Each broker tool capability must also stay within the installed tool allowlist. Startup rejects broader
-broker authority before allocating an executor.
-
-Preparation uses the narrower broker model output
-limits and provider-tool list, so its default model requests fit the broker policy. Anthropic thinking
-with an additive token budget reserves that budget from the total allowance before preparation chooses
-the completion limit. Adaptive thinking uses the total allowance without an additive reservation.
-
-Preparation rejects an explicit completion limit that exceeds the remainder. Source IDs must
-belong to the installed host-facade or remote-source grants. Owner-scoped tool selectors use the same
-canonical names for capability checks and steering refreshes.
-
-Trusted ingress must provide `tools.catalog` with the complete tool inventory and ownership metadata,
-including project-local tools that have no broker capability. The broker resolves short selectors to
-owned tools first, then validates source capabilities against those exact IDs. Preparation and steering
-refreshes receive the same resolved grant.
-
-A shadowed global tool does not gain authority from an owned
-tool's short selector. The catalog must come from trusted source metadata before executor discovery.
-For selected host tools, the broker includes the catalog's owner and short-name mapping in the
-validated installation.
-
-Rebuilt executor facades retain that mapping, so an agent's short selector
-continues to select the same canonical tool. Remote source listings do not supply ownership authority.
