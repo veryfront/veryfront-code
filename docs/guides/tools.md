@@ -627,7 +627,8 @@ export default agent({
   id: "treasury",
   toolApproval: [
     { tools: ["transfer_*", "payments__*"], approvers: [list("finance")] },
-    { destructive: true, approvers: [role("admin")] },
+    // Shares list("finance") with the rule above, so a destructive transfer still has an approver.
+    { destructive: true, approvers: [list("finance"), role("admin")] },
   ],
 });
 ```

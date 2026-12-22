@@ -3,8 +3,8 @@ import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/er
 import type { HostToolSet, RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
 import {
   askToolCallApproval,
-  assertToolApprovalNamesApprovers,
   combineToolApprovalPolicies,
+  namesNoApproversDetail,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
@@ -120,14 +120,8 @@ export function assertValidMcpToolApproval(
 ): void {
   assertValidApproval(policy?.approval, label);
   const approvalPolicy = snapshotMcpApprovalPolicy(policy, label);
-  if (isApprovalOff(policy?.approval)) return;
-  try {
-    assertToolApprovalNamesApprovers(approvalPolicy, "approvalPolicy");
-  } catch (error) {
-    if (error instanceof VeryfrontError) {
-      throw invalidApproval(label, error.detail ?? error.message);
-    }
-    throw error;
+  if (!isApprovalOff(policy?.approval) && approvalPolicy.approvers === undefined) {
+    throw invalidApproval(label, namesNoApproversDetail("approvalPolicy"));
   }
 }
 

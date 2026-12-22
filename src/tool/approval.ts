@@ -447,10 +447,12 @@ export function assertToolApprovalNamesApprovers(
   subject: string,
 ): void {
   if (policy.approvers !== undefined) return;
-  throw INVALID_ARGUMENT.create({
-    detail:
-      `${subject} names no approvers. There is no default approver: name who may approve, for example ${NAME_APPROVERS_FIX}`,
-  });
+  throw INVALID_ARGUMENT.create({ detail: namesNoApproversDetail(subject) });
+}
+
+/** @internal Why a policy that names nobody is refused, and the fix: `<subject> names no approvers. …`. */
+export function namesNoApproversDetail(subject: string): string {
+  return `${subject} names no approvers. There is no default approver: name who may approve, for example ${NAME_APPROVERS_FIX}`;
 }
 
 /** The most different approvers a call may require (`quorum`). */
