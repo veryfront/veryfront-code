@@ -355,8 +355,9 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
   const outputSchema = entry.outputSchema === undefined
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
+  const registeredMcpServer = readRegisteredMcpServer(entry);
   const definition: ToolDefinition = {
-    registeredMcpServer: readRegisteredMcpServer(entry),
+    ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
     parameters: normalizeParameters(entry.inputSchema, entry.name),

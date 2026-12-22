@@ -438,8 +438,9 @@ export function getRuntimeForwardedIntegrationToolDefs(
         typeof def.description === "string",
     )
     .map((def) => {
+      const registeredMcpServer = readRegisteredMcpServer(def);
       const definition: ToolDefinition = {
-        registeredMcpServer: readRegisteredMcpServer(def),
+        ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
         name: def.name,
         description: def.description,
         parameters: typeof def.parameters === "object" && def.parameters !== null &&

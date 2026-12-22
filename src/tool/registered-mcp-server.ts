@@ -6,7 +6,9 @@ const regExpTest = RegExp.prototype.test;
 const apply = Reflect.apply;
 const registrationId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function ownData(value: object, key: string): unknown {
+/** Read an own data property; an accessor is never read, it fails the metadata. */
+function ownData(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
   const descriptor = getOwnPropertyDescriptor(value, key);
   if (descriptor && !("value" in descriptor)) {
     throw new TypeError("Invalid registered MCP server approval metadata");
