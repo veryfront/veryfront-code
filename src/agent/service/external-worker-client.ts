@@ -192,6 +192,10 @@ const RegisterExternalAgentWorkerResponseSchema = lazySchema(
   ),
 );
 
+const ExternalAgentWorkerDeletionSchema = lazySchema(
+  defineSchema<ExternalAgentWorkerDeletion>((v) => v.object({ ok: v.literal(true) })),
+);
+
 type RunCredentials = {
   auth_token: string;
   run_event_token: string;
@@ -255,8 +259,8 @@ export interface ExternalAgentWorkerClientOptions {
   ownershipProbe?: AgentWorkerRuntimeOwnershipProbe;
 }
 
-/** Input payload for register external agent worker. */
-export interface RegisterExternalAgentWorkerInput {
+/** Input payload for create external agent worker. */
+export interface CreateExternalAgentWorkerInput {
   projectReference: string;
   implementationKind: string;
   implementationDisplayName: string;
@@ -264,6 +268,13 @@ export interface RegisterExternalAgentWorkerInput {
   displayName?: string;
   metadata?: Record<string, unknown>;
 }
+
+/**
+ * Previous name of {@link CreateExternalAgentWorkerInput}.
+ *
+ * @deprecated Use {@link CreateExternalAgentWorkerInput}.
+ */
+export type RegisterExternalAgentWorkerInput = CreateExternalAgentWorkerInput;
 
 /** Input payload for claim external agent worker run. */
 export interface ClaimExternalAgentWorkerRunInput {
@@ -273,13 +284,30 @@ export interface ClaimExternalAgentWorkerRunInput {
   leaseDurationSeconds: number;
 }
 
-/** Input payload for record external agent worker session. */
-export interface RecordExternalAgentWorkerSessionInput {
+/** Input payload for renew external agent worker run lease. */
+export type RenewExternalAgentWorkerRunLeaseInput = ClaimExternalAgentWorkerRunInput & {
+  runId: string;
+};
+
+/** Input payload for update external agent worker run session. */
+export interface UpdateExternalAgentWorkerRunSessionInput {
   workerId: string;
   runId: string;
   sessionKey: string;
   status?: "active" | "completed" | "failed" | "cancelled";
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * Previous name of {@link UpdateExternalAgentWorkerRunSessionInput}.
+ *
+ * @deprecated Use {@link UpdateExternalAgentWorkerRunSessionInput}.
+ */
+export type RecordExternalAgentWorkerSessionInput = UpdateExternalAgentWorkerRunSessionInput;
+
+/** Result of delete external agent worker: the API acknowledgement. */
+export interface ExternalAgentWorkerDeletion {
+  ok: true;
 }
 
 /** Input payload for complete external agent worker run. */
@@ -302,14 +330,18 @@ export interface AppendExternalAgentWorkerRunEventsInput {
 /** Public API contract for external agent worker client. */
 export interface ExternalAgentWorkerClient {
   /**
-   * Register a worker for a project. Calls the Veryfront API operation
+   * Create a worker for a project. Calls the Veryfront API operation
    * `createAgentWorker` (`POST /agent-workers/projects/{project_reference}/workers`).
    */
-  registerWorker(input: RegisterExternalAgentWorkerInput): Promise<ExternalAgentWorker>;
+  createWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker>;
+  /** @deprecated Use {@link ExternalAgentWorkerClient.createWorker}. */
+  registerWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker>;
   /**
    * Report that a worker is alive. Calls the Veryfront API operation
    * `heartbeatAgentWorker` (`POST /agent-workers/workers/{worker_id}/heartbeat`).
    */
+  heartbeat(workerId: string): Promise<ExternalAgentWorker>;
+  /** @deprecated Use {@link ExternalAgentWorkerClient.heartbeat}. */
   heartbeatWorker(workerId: string): Promise<ExternalAgentWorker>;
   /**
    * Claim the next queued run for a worker. Calls the Veryfront API operation
@@ -323,17 +355,32 @@ export interface ExternalAgentWorkerClient {
    * (`POST /agent-workers/workers/{worker_id}/runs/{run_id}/lease`).
    * Returns `null` when the lease cannot be renewed.
    */
-  renewLease(input: ClaimExternalAgentWorkerRunInput & { runId: string }): Promise<
+  renewRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    ExternalAgentWorkerRun | null
+  >;
+  /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
+  renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerRun | null
   >;
   /**
-   * Record the worker session for a claimed run. Calls the Veryfront API operation
+   * Update the worker session for a claimed run. Calls the Veryfront API operation
    * `updateAgentWorkerRunSession`
    * (`PUT /agent-workers/workers/{worker_id}/runs/{run_id}/session`).
    */
-  recordSession(input: RecordExternalAgentWorkerSessionInput): Promise<
+  updateRunSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
     ExternalAgentWorkerSession
   >;
+  /** @deprecated Use {@link ExternalAgentWorkerClient.updateRunSession}. */
+  recordSession(input: UpdateExternalAgentWorkerRunSessionInput): Promise<
+    ExternalAgentWorkerSession
+  >;
+  /**
+   * Delete a worker so it stops claiming runs for its project. Calls the
+   * Veryfront API operation `deleteAgentWorker`
+   * (`DELETE /agent-workers/workers/{worker_id}`) with the client's API token,
+   * which needs the `project.runtime.manage` permission.
+   */
+  deleteWorker(workerId: string): Promise<ExternalAgentWorkerDeletion>;
   appendRunEvents(input: AppendExternalAgentWorkerRunEventsInput): Promise<void>;
   completeRun(input: CompleteExternalAgentWorkerRunInput): Promise<void>;
 }
@@ -385,8 +432,8 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return schema.parse(await apply(responseJson, response, []));
   }
 
-  async registerWorker(
-    input: RegisterExternalAgentWorkerInput,
+  async createWorker(
+    input: CreateExternalAgentWorkerInput,
   ): Promise<ExternalAgentWorker> {
     const response = await this.#request(
       `/agent-workers/projects/${encodeURIComponent(input.projectReference)}/workers`,
@@ -407,7 +454,11 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return response.worker;
   }
 
-  async heartbeatWorker(workerId: string): Promise<ExternalAgentWorker> {
+  registerWorker(input: CreateExternalAgentWorkerInput): Promise<ExternalAgentWorker> {
+    return this.createWorker(input);
+  }
+
+  async heartbeat(workerId: string): Promise<ExternalAgentWorker> {
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(workerId)}/heartbeat`,
       lazySchema(
@@ -419,6 +470,20 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       { workerId },
     );
     return response.worker;
+  }
+
+  heartbeatWorker(workerId: string): Promise<ExternalAgentWorker> {
+    return this.heartbeat(workerId);
+  }
+
+  async deleteWorker(workerId: string): Promise<ExternalAgentWorkerDeletion> {
+    const response = await this.#request(
+      `/agent-workers/workers/${encodeURIComponent(workerId)}`,
+      ExternalAgentWorkerDeletionSchema,
+      { method: "DELETE" },
+    );
+    apply(mapDelete, this.#workerTokensByWorkerId, [workerId]);
+    return response;
   }
 
   #probeCredentials(
@@ -590,8 +655,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return response.run;
   }
 
-  async renewLease(
-    input: ClaimExternalAgentWorkerRunInput & { runId: string },
+  renewLease(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<ExternalAgentWorkerRun | null> {
+    return this.renewRunLease(input);
+  }
+
+  async renewRunLease(
+    input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerRun | null> {
     const previousCredentials = apply(mapGet, this.#runCredentials, [input.runId]) as
       | RunCredentials
@@ -665,8 +736,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return response.run;
   }
 
-  async recordSession(
-    input: RecordExternalAgentWorkerSessionInput,
+  recordSession(
+    input: UpdateExternalAgentWorkerRunSessionInput,
+  ): Promise<ExternalAgentWorkerSession> {
+    return this.updateRunSession(input);
+  }
+
+  async updateRunSession(
+    input: UpdateExternalAgentWorkerRunSessionInput,
   ): Promise<ExternalAgentWorkerSession> {
     const response = await this.#request(
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${

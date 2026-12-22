@@ -19,7 +19,7 @@ push service with a public endpoint and an immutable deployment source, use
 
 - A Veryfront project with `veryfront` installed.
 - A token with project editor access (to create the conversation and root run)
-  and `project.runtime.manage` permission (to register and manage the worker).
+  and `project.runtime.manage` permission (to create and delete the worker).
 - An inference provider configured for the local runtime. See
   [Providers](./providers.md).
 - The project UUID. Keep the API token on the server.
@@ -91,14 +91,14 @@ export async function POST(request: Request): Promise<Response> {
   const client = createExternalAgentWorkerClient({ apiUrl, authToken: token });
   // Each demonstration gets its own worker so another process cannot claim it.
   const workerKey = `runtime-demo:${crypto.randomUUID()}`;
-  const worker = await client.registerWorker({
+  const worker = await client.createWorker({
     projectReference: projectId,
     implementationKind: "veryfront-local",
     implementationDisplayName: "Veryfront local runtime",
     workerKey,
     displayName: "Runtime connection demo",
   });
-  await client.heartbeatWorker(worker.id);
+  await client.heartbeat(worker.id);
 
   const conversation = await Conversation.create(
     { projectReference: projectId, title: "Runtime connection demo" },
@@ -269,13 +269,19 @@ See [Runs](./runs.md) for additional read and inspection operations.
 ## Operate a long-running worker
 
 The demonstration claims and executes one short run per request. A persistent
-worker must heartbeat its registration, claim only its implementation and
-worker key, and call `renewLease` before the active lease expires. The client
+worker must call `heartbeat` for its worker, claim only its implementation and
+worker key, and call `renewRunLease` before the active lease expires. The client
 replaces its private run credentials when renewal returns fresh authority.
 Stop execution when renewal returns `null`, cancellation is reported, or
 ownership cannot be confirmed. Pass an abort signal to your agent.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an
-ambiguous terminal response without an idempotency strategy. Retire demo
-workers through `DELETE /agent-workers/workers/<WORKER_ID>` when finished.
+ambiguous terminal response without an idempotency strategy. Delete demo
+workers with `client.deleteWorker(worker.id)` when finished. The client sends
+the delete with its project token, which needs the `project.runtime.manage`
+permission, and the worker stops claiming runs.
+
+Each worker is one of the project's agent runtimes. Studio lists them on the
+project's Runtimes tab, and the `list_agent_runtimes` MCP tool lists them one
+page at a time.

@@ -294,7 +294,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
     const operation = admissionTail.then(async () => {
       if (closed) throw new Error("Veryfront local runtime is closed.");
       input.signal.throwIfAborted();
-      worker ??= client.registerWorker({
+      worker ??= client.createWorker({
         projectReference: options.projectId,
         implementationKind: "veryfront-local",
         implementationDisplayName: "Veryfront local",
@@ -306,7 +306,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
       });
       const registered = await worker;
       input.signal.throwIfAborted();
-      await client.heartbeatWorker(registered.id);
+      await client.heartbeat(registered.id);
       input.signal.throwIfAborted();
       // A failed response does not tell us whether admission committed. Keep the
       // write identity until its run receipt arrives, including across cloned retries.
@@ -568,7 +568,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         const renewAuthority = () => {
           if (finishing) return Promise.resolve();
           if (renewal !== undefined) return renewal;
-          renewal = client.renewLease({
+          renewal = client.renewRunLease({
             workerId: registered.id,
             runId: claim.run_id,
             leaseDurationSeconds: 60,

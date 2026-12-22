@@ -995,8 +995,8 @@ describe("agent/ag-ui-handler", () => {
     };
     const runtime = createConnectedLocalRuntime(options, {
       client: {
-        registerWorker: () => Promise.resolve({ id: "worker" }),
-        heartbeatWorker: () => Promise.resolve({}),
+        createWorker: () => Promise.resolve({ id: "worker" }),
+        heartbeat: () => Promise.resolve({}),
         claimRun: () =>
           Promise.resolve({
             run_id: "run-1",

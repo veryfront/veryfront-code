@@ -139,7 +139,7 @@ function requestBody(call: FetchCall): unknown {
 }
 
 describe("external agent worker client", () => {
-  it("registers a worker and uses its scoped worker token for worker-owned requests", async () => {
+  it("creates a worker and uses its scoped worker token for worker-owned requests", async () => {
     const { calls, fetchImpl } = fetchSequence(
       jsonResponse({ worker: worker(), token: WORKER_TOKEN }, 201),
       jsonResponse({ worker: worker({ status: "online" }) }),
@@ -150,7 +150,7 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
 
-    const registeredWorker = await client.registerWorker({
+    const registeredWorker = await client.createWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-codex",
       implementationDisplayName: "Veryfront Codex",
@@ -158,7 +158,7 @@ describe("external agent worker client", () => {
       displayName: "Local Codex",
       metadata: { workspaceIsolation: "project-conversation" },
     });
-    await client.heartbeatWorker(registeredWorker.id);
+    await client.heartbeat(registeredWorker.id);
 
     assertEquals(
       String(calls[0]?.[0]),
@@ -179,6 +179,103 @@ describe("external agent worker client", () => {
     assertEquals(authorization(calls[1]!), `Bearer ${WORKER_TOKEN}`);
     assertEquals(calls[0]?.[1]?.method, "POST", "registering a worker must POST the registration");
     assertEquals(calls[1]?.[1]?.method, "POST", "a worker heartbeat must POST to the endpoint");
+  });
+
+  it("deletes a worker with the API token and stops using its worker token", async () => {
+    const { calls, fetchImpl } = fetchSequence(
+      jsonResponse({ worker: worker(), token: WORKER_TOKEN }, 201),
+      jsonResponse({ ok: true }),
+      jsonResponse({ worker: worker() }),
+    );
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+    });
+
+    const created = await client.createWorker({
+      projectReference: PROJECT_REFERENCE,
+      implementationKind: "veryfront-codex",
+      implementationDisplayName: "Veryfront Codex",
+      workerKey: "local-codex",
+    });
+    assertEquals(await client.deleteWorker(created.id), { ok: true });
+    await client.heartbeat(created.id);
+
+    assertEquals(String(calls[1]?.[0]), `${API_URL}/agent-workers/workers/${WORKER_ID}`);
+    assertEquals(calls[1]?.[1]?.method, "DELETE", "deleting a worker must DELETE the worker");
+    assertEquals(
+      authorization(calls[1]!),
+      `Bearer ${API_TOKEN}`,
+      "deleteAgentWorker authorizes the project token, not the worker token",
+    );
+    assertEquals(authorization(calls[2]!), `Bearer ${API_TOKEN}`);
+  });
+
+  it("rejects a worker deletion the API refuses or does not acknowledge", async () => {
+    const { fetchImpl } = fetchSequence(
+      new Response("worker not found", { status: 400 }),
+      jsonResponse({ ok: false }),
+    );
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+    });
+
+    await assertRejects(() => client.deleteWorker(WORKER_ID), VeryfrontError, "worker not found");
+    await assertRejects(() => client.deleteWorker(WORKER_ID));
+  });
+
+  it("keeps the deprecated worker method names on the same endpoints", async () => {
+    const { calls, fetchImpl } = fetchSequence(
+      jsonResponse({ worker: worker(), token: WORKER_TOKEN }, 201),
+      jsonResponse({ worker: worker() }),
+      jsonResponse({
+        session: {
+          id: "55555555-5555-4555-8555-555555555555",
+          run_id: RUN_ID,
+          implementation_kind: "veryfront-codex",
+          worker_id: WORKER_ID,
+          session_key: "codex-session-1",
+          status: "active",
+        },
+      }),
+      jsonResponse({ run: null }),
+    );
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+    });
+
+    const registered = await client.registerWorker({
+      projectReference: PROJECT_REFERENCE,
+      implementationKind: "veryfront-codex",
+      implementationDisplayName: "Veryfront Codex",
+      workerKey: "local-codex",
+    });
+    await client.heartbeatWorker(registered.id);
+    await client.recordSession({
+      workerId: WORKER_ID,
+      runId: RUN_ID,
+      sessionKey: "codex-session-1",
+    });
+    assertEquals(
+      await client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
+      null,
+    );
+
+    assertEquals(
+      calls.map(([url, init]) => [init?.method, String(url)]),
+      [
+        ["POST", `${API_URL}/agent-workers/projects/${PROJECT_REFERENCE}/workers`],
+        ["POST", `${API_URL}/agent-workers/workers/${WORKER_ID}/heartbeat`],
+        ["PUT", `${API_URL}/agent-workers/workers/${WORKER_ID}/runs/${RUN_ID}/session`],
+        ["POST", `${API_URL}/agent-workers/workers/${WORKER_ID}/runs/${RUN_ID}/lease`],
+      ],
+    );
+    assertEquals(authorization(calls[3]!), `Bearer ${WORKER_TOKEN}`);
   });
 
   it("claims runs, records sessions, appends events, and completes runs through the external worker contract", async () => {
@@ -227,7 +324,7 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
 
-    const registeredWorker = await client.registerWorker({
+    const registeredWorker = await client.createWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-codex",
       implementationDisplayName: "Veryfront Codex",
@@ -244,7 +341,7 @@ describe("external agent worker client", () => {
       run?.request_snapshot?.taskId,
       "issue-27-veryfront-studio-agent-implementation",
     );
-    await client.recordSession({
+    await client.updateRunSession({
       workerId: registeredWorker.id,
       runId: RUN_ID,
       sessionKey: "codex-session-1",
@@ -326,12 +423,12 @@ describe("external agent worker client", () => {
       readExternalAgentWorkerRunAuthority(client, RUN_ID).inference_token,
       "inference-first",
     );
-    await client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
+    await client.renewRunLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
     assertEquals(
       readExternalAgentWorkerRunAuthority(client, RUN_ID).inference_token,
       "inference-renewed",
     );
-    await client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
+    await client.renewRunLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
     await assertRejects(async () => readExternalAgentWorkerRunAuthority(client, RUN_ID));
   });
 
@@ -346,7 +443,7 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
-    await client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
+    await client.renewRunLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 });
     await assertRejects(
       () => client.completeRun({ runId: RUN_ID, status: "completed" }),
       Error,
@@ -430,7 +527,7 @@ describe("external agent worker client", () => {
     });
 
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
-    const renewed = await client.renewLease({
+    const renewed = await client.renewRunLease({
       workerId: WORKER_ID,
       runId: RUN_ID,
       leaseDurationSeconds: 30,
@@ -509,7 +606,7 @@ describe("external agent worker client", () => {
     });
 
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
-    const renewed = await client.renewLease({
+    const renewed = await client.renewRunLease({
       workerId: WORKER_ID,
       runId: RUN_ID,
       leaseDurationSeconds: 30,
@@ -669,7 +766,7 @@ describe("external agent worker client", () => {
 
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
     await assertRejects(
-      () => client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
+      () => client.renewRunLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
       Error,
       "stale generation outcome is ambiguous",
     );
@@ -730,7 +827,7 @@ describe("external agent worker client", () => {
     });
 
     await client.claimRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
-    const renewed = await client.renewLease({
+    const renewed = await client.renewRunLease({
       workerId: WORKER_ID,
       runId: RUN_ID,
       leaseDurationSeconds: 30,
@@ -798,7 +895,7 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
 
-    const registeredWorker = await client.registerWorker({
+    const registeredWorker = await client.createWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-codex",
       implementationDisplayName: "Veryfront Codex",
@@ -836,13 +933,13 @@ it("worker credentials bypass project-replaced Response readers", async () => {
       intercepted++;
       return Reflect.apply(originalText, this, []);
     };
-    await client.registerWorker({
+    await client.createWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-local",
       implementationDisplayName: "Veryfront local",
       workerKey: "local",
     });
-    await assertRejects(() => client.heartbeatWorker(WORKER_ID), Error, "host error");
+    await assertRejects(() => client.heartbeat(WORKER_ID), Error, "host error");
     assertEquals(intercepted, 0);
   } finally {
     Response.prototype.json = originalJson;

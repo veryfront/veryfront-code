@@ -161,6 +161,10 @@ unset: when it is set, even to an empty value, the service does not read
 at startup. Registration also requires the immutable `runtimeSource` binding
 described below.
 
+Registration creates an agent push runtime service for the service URL, and
+the service sends its heartbeats to it. The push runtime service is one of the
+project's agent runtimes, so Studio lists it on the project's Runtimes tab.
+
 ```bash
 VERYFRONT_API_URL=https://api.example.com
 VERYFRONT_API_KEY=<API_KEY>
