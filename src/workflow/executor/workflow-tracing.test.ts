@@ -655,7 +655,7 @@ describe("workflow/executor tracing", () => {
             steps: [parallel("fan", [step("body", {
               tool: createTool("body", () => {
                 calls++;
-                if (!succeeds || calls < 3) throw new Error(secret);
+                if (!succeeds || calls < 3) throw new Error(`ECONNRESET ${secret}`);
                 return { ok: true };
               }),
             })], { retry: { maxAttempts: 3, backoff: "fixed", initialDelay: 1 } })],
