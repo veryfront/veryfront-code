@@ -614,14 +614,13 @@ it("proxy binary smoke runs only for same-repository pull requests", async () =>
   );
 });
 
-it("full binary bakes the production heap limit as compile-time V8 flags", () => {
-  // Compiled binaries ignore DENO_V8_FLAGS at runtime, so the production
-  // chart's `--max-old-space-size=4096` never reached the release binary:
-  // every heap OOM in 30 days died at V8's ~2 GiB default while the manifest
-  // verifiably set 4096. `deno compile --v8-flags`
-  // is the only channel through which a compiled artifact gets the flag.
-  // 4096 pins the deployment contract: production pods are sized (5 Gi limit)
-  // around a 4 GiB heap ceiling.
+it("full binary bakes the server heap limit as compile-time V8 flags", () => {
+  // Compiled binaries ignore DENO_V8_FLAGS at runtime, so a deployment's
+  // `--max-old-space-size` never reaches the release binary: every heap OOM in
+  // 30 days died at V8's ~2 GiB default while the manifest verifiably set a
+  // higher limit. `deno compile --v8-flags` is the only channel through which
+  // a compiled artifact gets the flag. 2560 pins the deployment contract:
+  // server pods leave the rest of their memory to project runner processes.
   const args = createCompileArgs({
     entrypoint: "cli/main.ts",
     extraIncludes: [],
@@ -631,10 +630,10 @@ it("full binary bakes the production heap limit as compile-time V8 flags", () =>
   assertEquals(
     args.some((arg) =>
       arg.startsWith("--v8-flags=") &&
-      arg.slice("--v8-flags=".length).split(",").includes("--max-old-space-size=4096")
+      arg.slice("--v8-flags=".length).split(",").includes("--max-old-space-size=2560")
     ),
     true,
-    `full profile must bake --max-old-space-size=4096 at compile time, got v8 flag args: ${
+    `full profile must bake --max-old-space-size=2560 at compile time, got v8 flag args: ${
       JSON.stringify(args.filter((arg) => arg.startsWith("--v8-flags")))
     }`,
   );
@@ -652,13 +651,13 @@ it("full binary bakes code generation from strings off", () => {
 
   assertEquals(
     args.filter((arg) => arg.startsWith("--v8-flags")),
-    ["--v8-flags=--max-old-space-size=4096,--disallow-code-generation-from-strings"],
+    ["--v8-flags=--max-old-space-size=2560,--disallow-code-generation-from-strings"],
   );
 });
 
 it("proxy binary keeps V8's default heap ceiling", () => {
   // Proxy pods run under a 1536 MiB memory limit (smoke-proxy-memory.sh pins
-  // it). A baked 4 GiB old-space ceiling would let the heap grow past the
+  // it). A baked 2.5 GiB old-space ceiling would let the heap grow past the
   // cgroup limit and turn GC back-pressure into OOMKills.
   const args = createCompileArgs({
     extraIncludes: [],

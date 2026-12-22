@@ -70,6 +70,7 @@ const EXPECTED_PAIRS = [
     "list_all_conversation_child_agent_run_summaries",
     "list_all_conversation_child_run_summaries",
   ],
+  ["list_schedule_agent_run_summaries", "list_schedule_run_summaries"],
 ] as const;
 
 describe("renamed platform tool names", () => {

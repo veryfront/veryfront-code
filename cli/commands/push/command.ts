@@ -50,6 +50,7 @@ import { ProjectSlugConflictError, reserveProjectSlug } from "#cli/shared/reserv
 import {
   DEPLOYMENT_ERROR,
   INVALID_ARGUMENT,
+  PERMISSION_DENIED,
   PREVIEW_HOSTNAME_TOO_LONG,
   PROJECT_SLUG_TAKEN,
   PUSH_CONFLICT,
@@ -726,17 +727,44 @@ function buildFileUrl(projectSlug: string, path: string, branchId: string | null
   return branchId ? `${base}?branch_id=${branchId}` : base;
 }
 
+interface UploadResult {
+  uploaded: number;
+  failed: number;
+  conflicts: string[];
+  applied: string[];
+  permissionError?: VeryfrontError;
+}
+
+function uploadPermissionError(client: ApiClient, error: unknown, path: string): VeryfrontError {
+  const sources = {
+    env: "shell environment",
+    "env-file": "project .env file",
+    "config-file": "config file",
+    "token-store": "veryfront login",
+  };
+  const source = client.apiTokenSource ? sources[client.apiTokenSource] : "unknown source";
+  return PERMISSION_DENIED.create({
+    detail: `Permission denied while uploading ${
+      sanitizeTerminalDiagnosticText(path)
+    }. Token source: ${source}. Check that this token has write access to this project. ${
+      sanitizeTerminalDiagnosticText(error instanceof Error ? error.message : String(error))
+    }`,
+    context: { tokenSource: client.apiTokenSource ?? "unknown" },
+  });
+}
+
 export async function uploadFiles(
   client: ApiClient,
   projectSlug: string,
   branchId: string | null,
   ops: UploadOp[],
   dryRun: boolean,
-): Promise<{ uploaded: number; failed: number; conflicts: string[]; applied: string[] }> {
+): Promise<UploadResult> {
   let uploaded = 0;
   let failed = 0;
   const conflicts: string[] = [];
   const applied: string[] = [];
+  let permissionError: VeryfrontError | undefined;
 
   for (const op of ops) {
     if (dryRun) {
@@ -763,12 +791,17 @@ export async function uploadFiles(
         conflicts.push(op.path);
         break;
       }
+      if (getErrorStatus(error) === 403) {
+        permissionError = uploadPermissionError(client, error, op.path);
+        failed++;
+        break;
+      }
       cliLogger.error(`Failed to upload ${op.path}:`, error);
       failed++;
     }
   }
 
-  return { uploaded, failed, conflicts, applied };
+  return { uploaded, failed, conflicts, applied, ...(permissionError ? { permissionError } : {}) };
 }
 
 function reportDeleteFailure(path: string, error: unknown): void {
@@ -858,7 +891,7 @@ async function uploadForcedPlannedFiles(
   remoteFiles: readonly RemoteFile[],
   ignoreChecker: IgnoreChecker,
   uploads: readonly UploadOp[],
-): Promise<{ uploaded: number; failed: number; conflicts: string[]; applied: string[] }> {
+): Promise<UploadResult> {
   const remoteSnapshot = await buildManagedRemoteSnapshot(remoteFiles, ignoreChecker, false);
   const restoreUploads: UploadOp[] = [];
   for (const upload of uploads) {
@@ -945,7 +978,10 @@ function attachProtectedDeleteContext(
   if (error instanceof VeryfrontError) {
     try {
       defineOwnProperty(error, "context", {
-        value: { protectedDeleted: normalized },
+        value: {
+          ...(typeof error.context === "object" && error.context !== null ? error.context : {}),
+          protectedDeleted: normalized,
+        },
         configurable: true,
         enumerable: true,
         writable: true,
@@ -2372,7 +2408,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
         : `Creating branch "${branchName}"...`;
       spinner = quiet || jsonOutput ? createNoopSpinner() : createSpinner(uploadMsg);
 
-      let uploadResult = {
+      let uploadResult: UploadResult = {
         uploaded: 0,
         failed: 0,
         conflicts: [] as string[],
@@ -2487,7 +2523,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           uploadOps.filter((op) => appliedUploads.has(op.path)),
           [],
         );
-        throw new Error(
+        throw uploadResult.permissionError ?? new Error(
           `Push failed for ${uploadResult.failed} file${
             uploadResult.failed === 1 ? "" : "s"
           }. Remote files were not deleted.`,
@@ -2595,6 +2631,12 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
             }
             if (lateUploadResult.failed > 0) {
               await writeVerifiedAppliedSyncTarget();
+              if (lateUploadResult.permissionError) {
+                throw attachProtectedDeleteContext(
+                  lateUploadResult.permissionError,
+                  protectedDeleteContext(),
+                );
+              }
               throw pushMutationError(
                 `Push failed for ${lateUploadResult.failed} file${
                   lateUploadResult.failed === 1 ? "" : "s"
@@ -2676,6 +2718,12 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           }
           if (repairUploadResult.failed > 0) {
             await writeVerifiedAppliedSyncTarget();
+            if (repairUploadResult.permissionError) {
+              throw attachProtectedDeleteContext(
+                repairUploadResult.permissionError,
+                protectedDeleteContext(),
+              );
+            }
             throw pushMutationError(
               `Push failed for ${repairUploadResult.failed} file${
                 repairUploadResult.failed === 1 ? "" : "s"

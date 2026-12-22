@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { createDependencySnapshotStoreHandle } from "#veryfront/platform/adapters/dependency-snapshot-store.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -1195,6 +1196,40 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
     assertEquals(response.status, 500);
     assertEquals(observedSignal?.aborted, true);
     assertEquals(observedSignal?.reason, reason);
+  });
+
+  it("answers 499 when the HTTP client disconnected", async () => {
+    using time = new FakeTime();
+    const caller = new AbortController();
+    const started = Promise.withResolvers<void>();
+
+    setRendererInitializer(
+      createInitializer((_slug, _ctx, options) => {
+        started.resolve();
+        return new Promise<PageDataResponse>((_, reject) => {
+          options?.abortSignal?.addEventListener(
+            "abort",
+            () => reject(options.abortSignal?.reason),
+            { once: true },
+          );
+        });
+      }),
+    );
+
+    const responsePromise = callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json", {
+        headers: { cookie: "session=caller" },
+        signal: caller.signal,
+      }),
+      makeCtx(),
+    );
+    await started.promise;
+
+    caller.abort(createClientDisconnectedError());
+    await time.tickAsync(0);
+
+    const response = await responsePromise;
+    assertEquals(response.status, 499);
   });
 
   it("detaches a cancelled request without aborting a shared page-data fill", async () => {

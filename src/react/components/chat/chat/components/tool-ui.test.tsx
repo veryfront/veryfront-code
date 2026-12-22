@@ -1359,6 +1359,13 @@ describe("approval lifecycle cards", () => {
     });
   }
 
+  it("shows no decision buttons for an approval decided elsewhere", () => {
+    const html = renderToString(
+      <Message message={{ id: "a", role: "assistant", parts: [tool, lifecycle()] }} />,
+    );
+    assertEquals(html.includes("you approve your own calls"), false);
+  });
+
   // These tests run in the reader view (NODE_ENV=production), where a tool call
   // is one plain line and its result never reaches the page. The approval card
   // names what is being decided, so it keeps the summary and the arguments; the

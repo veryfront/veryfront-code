@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { waitFor } from "#veryfront/testing/deno-compat.ts";
 import {
@@ -65,6 +65,23 @@ describe("rendering/orchestrator/html-project-css", () => {
   });
 
   describe("startProjectCSSPreparation", () => {
+    it("detaches a cancelled render without cancelling another render's CSS", async () => {
+      const owner = new AbortController();
+      const pending = Promise.withResolvers<{ css: string; hash: string; fromCache: boolean }>();
+      const prepare = (abortSignal?: AbortSignal) =>
+        startProjectCSSPreparation(
+          { slug: "docs", options: { abortSignal } } as any,
+          { environment: "production", projectSlug: "demo" } as any,
+          { getProjectCSS: () => pending.promise },
+        )!;
+      const first = prepare(owner.signal);
+      const second = prepare();
+      owner.abort(new Error("render gone"));
+      pending.resolve({ css: "body{}", hash: "abc", fromCache: false });
+      await assertRejects(() => first, Error, "render gone");
+      assertEquals((await second)?.hash, "abc");
+    });
+
     it("skips project CSS generation outside production published contexts", () => {
       let called = false;
 

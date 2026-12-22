@@ -372,7 +372,7 @@ describe("canonical npm artifact workflow", () => {
     assertEquals(node.name, "tests (node shard ${{ matrix.shard }}/4)");
     assertEquals(
       strategy["fail-fast"],
-      "${{ github.event_name == 'merge_group' }}",
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
     );
     assertEquals(matrix.shard, [1, 2, 3, 4]);
     assert(

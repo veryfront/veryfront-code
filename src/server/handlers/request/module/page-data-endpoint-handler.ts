@@ -7,6 +7,10 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { markRequestProfilePhase } from "#veryfront/observability";
 import { HTTP_GATEWAY_TIMEOUT } from "#veryfront/utils/constants/http.ts";
 import { serverLogger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { Singleflight, waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import { requestHasCacheSensitiveState } from "#veryfront/cache/request-cacheability.ts";
@@ -251,6 +255,10 @@ export function handlePageDataEndpoint(
             .build(payload.body, 200),
         );
       } catch (e) {
+        if (isClientDisconnectedError(e)) {
+          serverLogger.info("[page-data] Stopped: the client disconnected", { pathname });
+          return respondPageData(clientClosedRequestResponse());
+        }
         const unavailable = snapshotStoreFailureResponse(
           e,
           createResponseBuilder(ctx),

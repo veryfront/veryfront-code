@@ -97,33 +97,43 @@ export interface IsolatedRenderSupportInput {
 }
 
 /**
+ * The first feature of this page that isolated rendering cannot serve yet, or
+ * `undefined` when the page can render in the project worker.
+ */
+export async function isolatedRenderBlocker(
+  input: IsolatedRenderSupportInput,
+): Promise<string | undefined> {
+  const extension = getExtensionName(input.pageInfo.entity.path);
+  if (extension !== "tsx" && extension !== "jsx") {
+    return extension === "ts" || extension === "js" ? "script pages" : "MDX and Markdown pages";
+  }
+  if (input.layoutBundle) return "frontmatter layouts";
+  if (input.nestedLayouts.some((layout) => layout.kind !== "tsx" || !layout.componentPath)) {
+    return "MDX layouts";
+  }
+  const config = input.config ?? ({} as VeryfrontConfig);
+  if (resolveRouterModeForPage(input.projectDir, input.pageInfo.entity.path, config) === "app") {
+    return "App Router pages";
+  }
+  const dependencyPinning = input.options.dependencyPinningCacheKey;
+  if (dependencyPinning !== undefined && dependencyPinning !== "off") {
+    return "dependency-pinned React versions";
+  }
+  if (await resolveAppComponentPath(input.projectDir, input.adapter, config)) {
+    return "a custom App component";
+  }
+  if (await input.hasClientPageIsland()) return "client page islands";
+  return undefined;
+}
+
+/**
  * Refuse, before any data or render work, every page this slice cannot render.
  */
 export async function assertIsolatedRenderSupported(
   input: IsolatedRenderSupportInput,
 ): Promise<void> {
-  const extension = getExtensionName(input.pageInfo.entity.path);
-  if (extension !== "tsx" && extension !== "jsx") {
-    throw isolatedRenderUnsupported(
-      extension === "ts" || extension === "js" ? "script pages" : "MDX and Markdown pages",
-    );
-  }
-  if (input.layoutBundle) throw isolatedRenderUnsupported("frontmatter layouts");
-  if (input.nestedLayouts.some((layout) => layout.kind !== "tsx" || !layout.componentPath)) {
-    throw isolatedRenderUnsupported("MDX layouts");
-  }
-  const config = input.config ?? ({} as VeryfrontConfig);
-  if (resolveRouterModeForPage(input.projectDir, input.pageInfo.entity.path, config) === "app") {
-    throw isolatedRenderUnsupported("App Router pages");
-  }
-  const dependencyPinning = input.options.dependencyPinningCacheKey;
-  if (dependencyPinning !== undefined && dependencyPinning !== "off") {
-    throw isolatedRenderUnsupported("dependency-pinned React versions");
-  }
-  if (await resolveAppComponentPath(input.projectDir, input.adapter, config)) {
-    throw isolatedRenderUnsupported("a custom App component");
-  }
-  if (await input.hasClientPageIsland()) throw isolatedRenderUnsupported("client page islands");
+  const feature = await isolatedRenderBlocker(input);
+  if (feature !== undefined) throw isolatedRenderUnsupported(feature);
 }
 
 export interface IsolatedPageRenderInput {

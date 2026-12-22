@@ -523,12 +523,10 @@ export async function prepareHostedKnowledgeLookup(
     if (!binding) return null;
     let sourceToken: string | undefined, sourceExpiresAt = binding.expiresAt;
     if (shared) {
-      const bodySourceToken = read(credentials, "sourceAuthToken");
-      if (
-        ingressSourceToken !== null && bodySourceToken !== undefined &&
-        ingressSourceToken !== bodySourceToken
-      ) return null;
-      const originalSourceToken = ingressSourceToken ?? bodySourceToken;
+      // The source credential arrives only as its ingress header; a body that
+      // carries one is refused (veryfront-issue-inbox#4594).
+      if (read(credentials, "sourceAuthToken") !== undefined) return null;
+      const originalSourceToken = ingressSourceToken;
       const source = read(body, "agentSource"),
         type = read(source, "type"),
         releaseId = read(source, "releaseId");

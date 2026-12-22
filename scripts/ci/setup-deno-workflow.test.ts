@@ -1449,7 +1449,7 @@ describe("parallel integration workflow contract", () => {
     const strategy = asRecord(job.strategy, "integration strategy");
     assertEquals(
       strategy["fail-fast"],
-      "${{ github.event_name == 'merge_group' }}",
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
     );
     assertEquals(asRecord(strategy.matrix, "integration matrix").shard, [
       1,

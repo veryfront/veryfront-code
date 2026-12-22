@@ -20,7 +20,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
-import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
+import { makeTempDir, waitFor } from "#veryfront/testing/deno-compat.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { __resetPoolForTests, getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
@@ -71,6 +71,7 @@ function resolveData(
   pagePath: string,
   slug: string,
   nestedLayouts: Array<{ kind: string; componentPath: string }> = [],
+  abortSignal?: AbortSignal,
 ): Promise<DataResolution> {
   const url = new URL(`http://localhost/${slug}`);
   return runWithExactSourceIntegrationPolicy(
@@ -80,6 +81,7 @@ function resolveData(
       (pipeline as any).resolveDataFetching(slug, pagePath, nestedLayouts, {
         url,
         request: new Request(url),
+        abortSignal,
         dependencyPinningCacheKey: "off",
       }) as Promise<DataResolution>,
   );
@@ -303,6 +305,33 @@ export default function Page() {
     assertEquals((globalThis as Record<string, unknown>)[HOST_MARKER], undefined);
   });
 
+  it("terminates the active data worker on render abort", async () => {
+    enableDataIsolation();
+    await __resetPoolForTests();
+    const { projectDir, pagePath } = await writeProject(
+      "isolated-data-abort",
+      `export function getServerData() { return new Promise(() => {}); }
+export default function Page() { return null; }`,
+    );
+    const owner = new AbortController();
+    const reason = new Error("cancelled data render");
+    const result = resolveData(
+      createPipeline(projectDir, "project-a"),
+      pagePath,
+      "",
+      [],
+      owner.signal,
+    );
+    const rejected = assertRejects(() => result);
+    const workers = () => Object.values(getWorkerPool().getStats().workers);
+    await waitFor(() => workers().some((worker) => worker.activeRequests === 1));
+    owner.abort(reason);
+    assertEquals((await rejected) === reason, true);
+    assert(
+      workers().every((worker) => worker.status === "terminated" || worker.status === "crashed"),
+    );
+  });
+
   it("stops the worker at the data deadline instead of letting it spin on", async () => {
     enableDataIsolation();
     await __resetPoolForTests();
@@ -397,6 +426,7 @@ export default function Layout({ children }: { children: unknown }) {
       "isolated-static-cache",
       `let runs = 0;
 export function getStaticData(ctx: Record<string, unknown>) {
+  if (!(ctx.signal instanceof AbortSignal)) throw new Error("missing static signal");
   runs++;
   return {
     props: { runs, sawRequest: "request" in ctx, sawQuery: "query" in ctx },
@@ -425,7 +455,8 @@ export default function Page() {
     const { projectDir, pagePath } = await writeProject(
       "isolated-server-data-per-request",
       `let runs = 0;
-export function getServerData() {
+export function getServerData(ctx: {signal: AbortSignal}) {
+  if (!(ctx.signal instanceof AbortSignal)) throw new Error("missing server signal");
   runs++;
   return { props: { runs } };
 }

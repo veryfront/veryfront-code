@@ -81,18 +81,24 @@ export const DEFAULT_INCLUDES = [
  * V8 flags baked into the full binary at compile time.
  *
  * Compiled binaries ignore the DENO_V8_FLAGS environment variable at runtime,
- * so the production chart's `--max-old-space-size=4096` never reached the
- * release binary: every heap OOM over 30 days died at V8's ~2 GiB default
- * while the manifest verifiably set 4096.
+ * so a deployment's `--max-old-space-size` setting never reached the release
+ * binary: every heap OOM over 30 days died at V8's ~2 GiB default while the
+ * manifest verifiably set a higher limit.
  * `deno compile --v8-flags` serializes the flags into the binary's trailer
  * (`"v8_flags":[...]`), which is the only channel through which a compiled
  * artifact gets them. The baked value is final -- a runtime DENO_V8_FLAGS
- * cannot override it -- so 4096 here IS the production heap ceiling, and the
- * chart's env var is documentation only. Production pods are sized (5 Gi
- * limit) around this 4 GiB ceiling; change both together.
+ * cannot override it -- so 2560 here IS the heap ceiling of every server and
+ * CLI process started from this binary, and a deployment's DENO_V8_FLAGS is
+ * documentation only.
+ *
+ * Why 2560: server pods also host per-project runner processes, which share
+ * the container's memory with the server heap, so the server heap has to stay
+ * well below the container limit. 2560 is still above the ~2 GiB V8 default
+ * that every binary ran with before the ceiling was baked in. Keep deployment
+ * manifests that state a heap limit equal to this value.
  *
  * The proxy profile deliberately does not carry these: proxy pods run under a
- * 1536 MiB memory limit (smoke-proxy-memory.sh pins it), and a 4 GiB
+ * 1536 MiB memory limit (smoke-proxy-memory.sh pins it), and a 2.5 GiB
  * old-space ceiling would let the heap grow past the cgroup limit and turn GC
  * back-pressure into OOMKills.
  *
@@ -102,7 +108,7 @@ export const DEFAULT_INCLUDES = [
  * depend on either; `dynamicImport` rejects in a compiled binary.
  */
 export const FULL_PROFILE_V8_FLAGS = [
-  "--max-old-space-size=4096",
+  "--max-old-space-size=2560",
   "--disallow-code-generation-from-strings",
 ];
 
@@ -240,7 +246,7 @@ function workerVfsMarker(include: string): string {
  * array whose tail is the compile invocation's flags, appended after Deno's
  * own defaults (observed on the pinned line:
  * `"v8_flags":["UNUSED_BUT_NECESSARY_ARG0","--stack-size=1024",
- * "--inspector-live-edit","--max-old-space-size=4096"]`). The marker is the
+ * "--inspector-live-edit","--max-old-space-size=2560"]`). The marker is the
  * joined baked flags plus the array's closing `]` rather than one bare
  * quoted flag, so a future embedded source file or asset that merely
  * contains the quoted literal cannot make this check pass vacuously; the
@@ -249,7 +255,7 @@ function workerVfsMarker(include: string): string {
  * loudly there and here, never silently pass. Absence of the marker means
  * the compile invocation dropped the flags and the artifact runs at V8's
  * defaults (~2 GiB instead of the configured
- * 4 GiB). Checked on the artifact rather than by running it because release
+ * 2.5 GiB). Checked on the artifact rather than by running it because release
  * builds cross-compile targets the CI host cannot execute.
  */
 export function findMissingBakedV8Flags(

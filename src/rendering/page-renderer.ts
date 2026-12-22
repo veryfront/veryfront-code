@@ -11,6 +11,8 @@ import type { ComponentProps, EntityInfo, MDXComponents, PageBundle } from "#ver
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { handleComponentPage, prepareComponentPageBundle } from "./component-handling.ts";
 import { handleMDXPage } from "./page-rendering.ts";
+import { SSR_RENDER_TIMEOUT_MS } from "./orchestrator/module-collection.ts";
+import { withDeadlineSignal } from "./utils/stream-utils.ts";
 import { handleScriptPage } from "./script-page-handling.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { ComponentRegistry } from "./ssr/component-registry.ts";
@@ -243,21 +245,29 @@ export class PageRenderer {
           const scriptResult = await withSpan(
             "render.handle_script",
             () =>
-              handleScriptPage(pageInfo, slug, {
-                mode: this.mode,
-                reactPeers: options?.reactPeers,
-                config: this.config,
-                projectDir: this.projectDir,
-                adapter: this.adapter,
-                params: options?.params,
-                url: options?.url,
-                props: options?.props,
-                nonce: options?.nonce,
-                releaseId: options?.releaseId,
-                dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
-                dependencyPinningDependencies: options?.dependencyPinningDependencies,
-                dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
-              }),
+              withDeadlineSignal(
+                (signal) =>
+                  handleScriptPage(pageInfo, slug, {
+                    signal,
+                    mode: this.mode,
+                    reactPeers: options?.reactPeers,
+                    config: this.config,
+                    projectDir: this.projectDir,
+                    adapter: this.adapter,
+                    params: options?.params,
+                    url: options?.url,
+                    props: options?.props,
+                    nonce: options?.nonce,
+                    releaseId: options?.releaseId,
+                    dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+                    dependencyPinningDependencies: options?.dependencyPinningDependencies,
+                    dependencyPinningConfiguredVersions: options
+                      ?.dependencyPinningConfiguredVersions,
+                  }),
+                SSR_RENDER_TIMEOUT_MS,
+                `Script rendering for ${slug}`,
+                options?.abortSignal,
+              ),
             { "render.script_path": pageInfo.entity.path },
           );
 
