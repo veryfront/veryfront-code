@@ -423,8 +423,8 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(testAgent.clearMemoryCalls, 0);
   });
 
-  it("retains the implicit authorizer when options specify undefined", async () => {
-    const handler = createAgUiHandler({ authorize: () => false }, { authorize: undefined });
+  it("authorizes implicit routes with the public options overload", async () => {
+    const handler = createAgUiHandler({ authorize: () => false });
     assertEquals((await handler(agUiRequest())).status, 401);
   });
 
