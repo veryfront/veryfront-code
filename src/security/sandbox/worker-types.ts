@@ -128,6 +128,8 @@ export type WorkerRequest =
   | RenderSSRRequest;
 
 export interface ExecuteAppRouteRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-app-route";
   id: string;
@@ -150,6 +152,8 @@ export interface ExecuteAppRouteRequest {
 }
 
 export interface ExecutePagesRouteRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-pages-route";
   id: string;
