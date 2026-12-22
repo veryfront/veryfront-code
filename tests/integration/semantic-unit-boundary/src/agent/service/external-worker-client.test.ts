@@ -249,20 +249,38 @@ describe("external agent worker client", () => {
       fetch: fetchImpl,
     });
 
-    const registered = await client.registerWorker({
+    // The method names deployed workers still call, typed here without their deprecation so the calls read as the
+    // compatibility check they are.
+    const deployed: {
+      registerWorker(input: {
+        projectReference: string;
+        implementationKind: string;
+        implementationDisplayName: string;
+        workerKey: string;
+      }): Promise<{ id: string }>;
+      heartbeatWorker(workerId: string): Promise<unknown>;
+      recordSession(
+        input: { workerId: string; runId: string; sessionKey: string },
+      ): Promise<unknown>;
+      renewLease(
+        input: { workerId: string; runId: string; leaseDurationSeconds: number },
+      ): Promise<unknown>;
+    } = client;
+
+    const registered = await deployed.registerWorker({
       projectReference: PROJECT_REFERENCE,
       implementationKind: "veryfront-codex",
       implementationDisplayName: "Veryfront Codex",
       workerKey: "local-codex",
     });
-    await client.heartbeatWorker(registered.id);
-    await client.recordSession({
+    await deployed.heartbeatWorker(registered.id);
+    await deployed.recordSession({
       workerId: WORKER_ID,
       runId: RUN_ID,
       sessionKey: "codex-session-1",
     });
     assertEquals(
-      await client.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
+      await deployed.renewLease({ workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 }),
       null,
     );
 
