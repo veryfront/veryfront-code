@@ -27,6 +27,7 @@ import {
 } from "./chat-request-parser.ts";
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
+  getHostedChatRequestSchema,
   MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS,
   MAX_HOSTED_CHAT_REQUEST_MESSAGES,
 } from "./chat-request.ts";
@@ -345,7 +346,7 @@ describe("agent/hosted-chat-request", () => {
       { href: "/projects/acme/runs/run_1", active: true },
       { href: "/projects/acme/schedules", active: false },
     ];
-    const parsed = hostedChatRequestSchema.parse({
+    const parsed = getHostedChatRequestSchema().parse({
       messages: [],
       context: { projectId: null, branchId: null, tabs },
     });
@@ -362,7 +363,7 @@ describe("agent/hosted-chat-request", () => {
     ];
     for (const candidate of refused) {
       assertEquals(
-        hostedChatRequestSchema.safeParse({
+        getHostedChatRequestSchema().safeParse({
           messages: [],
           context: { projectId: null, branchId: null, tabs: candidate },
         }).success,

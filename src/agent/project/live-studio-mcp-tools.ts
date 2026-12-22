@@ -165,7 +165,7 @@ async function loadStudioMcpState(input: {
         identity.authToken,
         identity.projectId,
         input.conversationId,
-        { ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}) },
+        { studioTabs: input.studioTabs },
       );
     },
   });

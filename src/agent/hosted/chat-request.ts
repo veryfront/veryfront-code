@@ -682,7 +682,9 @@ export function buildHostedChatRequestInputFromRuntimeAgentInvocation(
   const studioTabsContext = getChatRequestContextSchema().safeParse({
     projectId: null,
     branchId: null,
-    ...(isRecord(studioItem) && isRecord(studioItem.data) ? { tabs: studioItem.data.tabs } : {}),
+    ...(studioItem?.type === "json" && isRecord(studioItem.data)
+      ? { tabs: studioItem.data.tabs }
+      : {}),
   });
   const tabs = studioTabsContext.success ? studioTabsContext.data.tabs : undefined;
   const runtimeTargetKind = getRuntimeTargetKind(input.run.project.runtimeTargetKind);
