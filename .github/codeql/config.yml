@@ -1,8 +1,9 @@
 name: Veryfront source analysis
 
-# These generated metadata copies duplicate inputs that remain scanned under
-# templates/integrations and templates/files. Keep the generators, authored
-# sources, tests, and the security-and-quality query suite in scope.
+# Exclude generated metadata, preserving generators, authored code, tests, and
+# security-and-quality. Template source code remains scanned. connector.json
+# inputs are not extracted by CodeQL: _data.ts is excluded as generated data,
+# with freshness enforced by generate:manifests:check.
 paths-ignore:
   - src/integrations/_data.ts
   - templates/manifest.json

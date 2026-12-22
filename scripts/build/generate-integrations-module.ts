@@ -3,7 +3,7 @@
  * Validates every connector against the Zod schema at build time.
  *
  * Usage:
- *   deno run -A scripts/build/generate-integrations-module.ts
+ *   deno run -A scripts/build/generate-integrations-module.ts [--check]
  */
 
 import { createZodAdapter } from "../../extensions/ext-schema-zod/src/adapter.ts";
@@ -23,9 +23,12 @@ const summaryPath = "./src/integrations/_tool_summaries.ts";
 
 const connectors: IntegrationConfig[] = [];
 const icons: [string, string][] = [];
-const historicalToolSummaries: [string, NonNullable<
-  NonNullable<IntegrationConfig["tools"][number]["endpoint"]>["response"]
->["historicalSummary"]][] = [];
+const historicalToolSummaries: [
+  string,
+  NonNullable<
+    NonNullable<IntegrationConfig["tools"][number]["endpoint"]>["response"]
+  >["historicalSummary"],
+][] = [];
 const errors: string[] = [];
 
 function getNamespacedToolId(connectorName: string, toolId: string): string {
@@ -33,7 +36,9 @@ function getNamespacedToolId(connectorName: string, toolId: string): string {
   return toolId.startsWith(prefix) ? toolId : `${prefix}${toolId}`;
 }
 
-function normalizeConnectorToolIds(connector: IntegrationConfig): IntegrationConfig {
+function normalizeConnectorToolIds(
+  connector: IntegrationConfig,
+): IntegrationConfig {
   return {
     ...connector,
     tools: connector.tools.map((tool) =>
@@ -77,7 +82,9 @@ for await (const entry of Deno.readDir(integrationsDir)) {
       };
     } else if (typeof setupGuide === "string" && setupGuide.length > 0) {
       // Markdown-string guides (legacy authoring style) become a single step.
-      json.setupGuide = { steps: [{ title: "Setup guide", description: setupGuide }] };
+      json.setupGuide = {
+        steps: [{ title: "Setup guide", description: setupGuide }],
+      };
     } else {
       json.setupGuide = undefined;
     }
@@ -135,9 +142,7 @@ const connectorLines = formatGeneratedModuleEntries(
 );
 
 const iconLines = formatGeneratedModuleEntries(
-  icons.map(([name, svg]) =>
-    `  ${JSON.stringify(name)}: ${JSON.stringify(svg)}`
-  ),
+  icons.map(([name, svg]) => `  ${JSON.stringify(name)}: ${JSON.stringify(svg)}`),
 );
 
 const historicalToolSummaryLines = formatGeneratedModuleEntries(
@@ -146,9 +151,7 @@ const historicalToolSummaryLines = formatGeneratedModuleEntries(
   ),
 );
 
-await Deno.writeTextFile(
-  dataPath,
-  `// Auto-generated — do not edit
+const dataSource = `// Auto-generated — do not edit
 import type { IntegrationConfig } from "./schema.ts";
 
 export const connectors: IntegrationConfig[] = [
@@ -158,33 +161,58 @@ ${connectorLines}
 export const icons: Record<string, string> = {
 ${iconLines}
 };
-`,
-);
+`;
 
-await Deno.writeTextFile(
-  summaryPath,
-  `// Auto-generated — do not edit
+const summarySource = `// Auto-generated — do not edit
 import type { IntegrationEndpointHistoricalSummary } from "./schema.ts";
 
 export const historicalToolSummaries: Record<string, IntegrationEndpointHistoricalSummary> = {
 ${historicalToolSummaryLines}
 };
-`,
-);
+`;
 
-const fmt = new Deno.Command(Deno.execPath(), {
-  args: ["fmt", dataPath, summaryPath],
-  stdout: "inherit",
-  stderr: "inherit",
-});
-const fmtStatus = await fmt.output();
-if (!fmtStatus.success) {
-  throw new Error(`Failed to format generated integration modules`);
+// Format in memory so --check never rewrites the committed modules.
+async function formatSource(source: string): Promise<string> {
+  const child = new Deno.Command(Deno.execPath(), {
+    args: ["fmt", "--ext=ts", "-"],
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  const writer = child.stdin.getWriter();
+  await writer.write(new TextEncoder().encode(source));
+  await writer.close();
+  const result = await child.output();
+  if (!result.success) {
+    throw new Error("Failed to format generated integration modules");
+  }
+  return new TextDecoder().decode(result.stdout);
 }
 
-console.log(
-  `✅ Generated ${dataPath} (${connectors.length} connectors, ${icons.length} icons)`,
-);
-console.log(
-  `✅ Generated ${summaryPath} (${historicalToolSummaries.length} summary contracts)`,
-);
+const outputs = [
+  [dataPath, await formatSource(dataSource)],
+  [summaryPath, await formatSource(summarySource)],
+];
+if (Deno.args.includes("--check")) {
+  const stale: string[] = [];
+  for (const [path, source] of outputs) {
+    const existing = await Deno.readTextFile(path).catch((error) => {
+      if (error instanceof Deno.errors.NotFound) return null;
+      throw error;
+    });
+    if (existing !== source) stale.push(path);
+  }
+  if (stale.length > 0) {
+    console.error(`${stale.join(", ")} is stale. Run deno task generate.`);
+    Deno.exit(1);
+  }
+  console.log("Generated integration modules are current.");
+} else {
+  for (const [path, source] of outputs) await Deno.writeTextFile(path, source);
+  console.log(
+    `Generated ${dataPath} (${connectors.length} connectors, ${icons.length} icons)`,
+  );
+  console.log(
+    `Generated ${summaryPath} (${historicalToolSummaries.length} summary contracts)`,
+  );
+}
