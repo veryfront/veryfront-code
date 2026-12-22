@@ -7,7 +7,7 @@ import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
 import { join } from "veryfront/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { privateTextTrim } from "#cli/private-text";
-import { setEnv } from "#cli/process-env";
+import { captureHostApiEnvironment, setEnv } from "#cli/process-env";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
@@ -47,7 +47,6 @@ import {
   type IntegrationDiagnosticSnapshot,
   snapshotIntegrationDiagnostics,
 } from "./unconnected-integrations.ts";
-import { captureHostApiEnvironment } from "#cli/process-env";
 import { resolveApiCredentialCandidatesForAuth, resolveApiUrlTrust } from "#cli/shared/config";
 import { captureDevDisplayOptions } from "./display-options.ts";
 import { captureLocalWorkerName } from "./worker-name.ts";

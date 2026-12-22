@@ -32,10 +32,11 @@ Leave dev running and send the starter a message from another process.
 Use the port dev printed if it differs from 3000.
 
 ```bash
+csrf_token="local-check"
 curl -N http://localhost:3000/api/ag-ui \
   -H "Content-Type: application/json" \
-  -H "Cookie: __Host-vf_csrf=local-check" \
-  -H "x-csrf-token: local-check" \
+  --cookie "__Host-vf_csrf=${csrf_token}" \
+  -H "x-csrf-token: ${csrf_token}" \
   -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is two plus two?"}]}]}'
 ```
 

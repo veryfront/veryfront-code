@@ -23,14 +23,7 @@ interface DeviceLoginOptions {
   wait?: (ms: number) => Promise<void>;
 }
 
-export async function requestDeviceLogin(
-  apiUrl: string,
-  options: DeviceLoginOptions = {},
-): Promise<string> {
-  const transport = options.transport ?? createCloudOnboardingTransport(apiUrl);
-  const show = options.show ?? console.log;
-  const wait = options.wait ??
-    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+function deviceLoginUrl(apiUrl: string): URL {
   const endpoint = apiUrl.replace(/\/+$/, "") + "/auth/device";
   const url = new URL(endpoint);
   if (
@@ -40,6 +33,19 @@ export async function requestDeviceLogin(
   ) {
     throw new Error("Device sign-in requires HTTPS or a local API.");
   }
+  return url;
+}
+
+export async function requestDeviceLogin(
+  apiUrl: string,
+  options: DeviceLoginOptions = {},
+): Promise<string> {
+  const transport = options.transport ?? createCloudOnboardingTransport(apiUrl);
+  const show = options.show ?? console.log;
+  const wait = options.wait ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const url = deviceLoginUrl(apiUrl);
+  const endpoint = url.href;
   async function post(code?: string): Promise<unknown> {
     const response = await transport(code ? endpoint + "/token" : endpoint, {
       method: "POST",
