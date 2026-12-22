@@ -1,5 +1,5 @@
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -55,6 +55,7 @@ describe("host run credential egress", () => {
     const { operation, context, requests } = setup();
     const output = await collect(operation, { routeId: "events", body: "{}" }, context);
     assertEquals(requests.length, 1);
+    assert(requests[0]);
     assertEquals(requests[0].url, "https://api.example.test/runs/fixed/events");
     assertEquals(requests[0].headers.get("authorization"), "Bearer test-event");
     assertEquals(requests[0].redirect, "error");
@@ -67,16 +68,15 @@ describe("host run credential egress", () => {
   });
   it("rejects URLs, headers, methods, unknown routes and oversized bodies before fetch", async () => {
     const { operation, context, requests } = setup();
-    for (
-      const value of [
-        { routeId: "unknown" },
-        { routeId: "https://other.test" },
-        { routeId: "events", url: "https://other.test" },
-        { routeId: "events", headers: { authorization: "replacement" } },
-        { routeId: "events", method: "GET" },
-        { routeId: "events", body: "a".repeat(1_048_577) },
-      ]
-    ) await assertRejects(() => collect(operation, value, context));
+    const invalid: JsonValue[] = [
+      { routeId: "unknown" },
+      { routeId: "https://other.test" },
+      { routeId: "events", url: "https://other.test" },
+      { routeId: "events", headers: { authorization: "replacement" } },
+      { routeId: "events", method: "GET" },
+      { routeId: "events", body: "a".repeat(1_048_577) },
+    ];
+    for (const value of invalid) await assertRejects(() => collect(operation, value, context));
     assertEquals(requests.length, 0);
   });
   it("validates exact HTTPS origins at host admission", () => {
@@ -101,8 +101,10 @@ describe("host run credential egress", () => {
   });
   it("snapshots routes before project requests arrive", async () => {
     const { operation, context, routes, requests } = setup();
+    assert(routes[0]);
     routes[0].url = "https://other.test/";
     await collect(operation, { routeId: "events" }, context);
+    assert(requests[0]);
     assertEquals(requests[0].url, "https://api.example.test/runs/fixed/events");
   });
   it("fails closed for foreign bindings and revocation", async () => {
@@ -146,6 +148,7 @@ describe("host run credential egress", () => {
       );
     });
     const error = await assertRejects(() => collect(operation, { routeId: "events" }, context));
+    assert(error instanceof Error);
     assertEquals(error.message, "Run credential egress unavailable");
     assertEquals(calls, 1);
   });
@@ -191,6 +194,7 @@ describe("host run credential egress", () => {
       throw new Error("test-event private transport detail");
     });
     const error = await assertRejects(() => collect(operation, { routeId: "events" }, context));
+    assert(error instanceof Error);
     assertEquals(error.message, "Run credential egress unavailable");
   });
 });
