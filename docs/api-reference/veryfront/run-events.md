@@ -1,7 +1,7 @@
 ---
 title: "veryfront/run-events"
 description: "The typed run event contract the Veryfront API publishes."
-order: 32
+order: 33
 ---
 
 Every run event surface returns rows that carry a span envelope and a

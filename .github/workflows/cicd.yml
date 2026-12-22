@@ -263,6 +263,12 @@ jobs:
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
           esac
+      - name: Check generated API SDK coverage and drift
+        if: ${{ matrix.check == 'typecheck' }}
+        run: |
+          deno task contracts:api:check
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts
       # test:scripts is a local task; CI needs this focused generator lane.
       - name: Run Runs fixture generator regression tests
         if: ${{ matrix.check == 'typecheck' }}
