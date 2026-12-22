@@ -38,7 +38,7 @@ import {
   discoverRuntimeAgentMarkdownDefinitions,
   discoverRuntimeAgentMarkdownEntrypoint,
 } from "./handlers/runtime-agent-markdown-handler.ts";
-import { beginAgentInventory, recordAgentSource } from "./agent-sources.ts";
+import { beginAgentInventory, finishAgentInventory, recordAgentSource } from "./agent-sources.ts";
 import { filenameToId } from "./discovery-utils.ts";
 
 const logger = agentLogger.component("discovery");
@@ -393,6 +393,12 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
 
   // Discover agents. Keep this phase separate from unrelated global primitive diagnostics.
   const agentErrorStart = result.errors.length;
+  context.onReadError = (file, error) => {
+    result.errors.push({
+      file,
+      error: error instanceof Error ? error : new Error("Directory scan failed"),
+    });
+  };
   if (config.agentEntrypoint) {
     const file = resolveDiscoveryDir(baseDir, config.agentEntrypoint.path);
     const dir = file.slice(0, file.lastIndexOf("/"));
@@ -424,6 +430,8 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     }
   }
 
+  context.onReadError = undefined;
+  finishAgentInventory(result, result.errors.length === agentErrorStart);
   if (config.agentEntrypoint) result.agentEntrypointErrors = result.errors.slice(agentErrorStart);
 
   // Discover resources

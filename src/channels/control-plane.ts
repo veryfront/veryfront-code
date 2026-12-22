@@ -3,7 +3,7 @@ import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent
 import { SECURITY_VIOLATION } from "#veryfront/errors";
 import { createPrivateTextDecoder, encodePrivateText } from "#veryfront/security/private-text.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
-import { readAgentSharingSnapshot } from "#veryfront/agent/factory.ts";
+import { readAgentSharingSnapshot } from "#veryfront/agent/sharing-snapshot.ts";
 import { discoveredAgentSources } from "#veryfront/discovery/agent-sources.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import type { HandlerContext } from "#veryfront/types/server.ts";
@@ -1199,6 +1199,11 @@ export async function listRuntimeAgents(
   const manifest = projectId && releaseId && !preview && entries.length === ids.length
     ? buildAgentSharingManifest(projectId, releaseId, discovery, entries)
     : undefined;
+  if (projectId && releaseId && !preview && !manifest) {
+    agentLogger.component("agent-sharing").warn(
+      "Release agent sharing manifest withheld: incomplete discovery, unsupported source layout, registry mismatch or missing factory snapshot",
+    );
+  }
   const agents = (await Promise.all(
     entries.map(({ id, agent }) => getRuntimeAgentMetadata(id, agent)),
   ))

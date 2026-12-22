@@ -8,6 +8,12 @@ import type { HandlerContext } from "#veryfront/types";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 import { listRuntimeAgents } from "./control-plane.ts";
 
+import { InternalAgentsListHandler } from "#veryfront/server/handlers/request/internal-agents-list.handler.ts";
+import {
+  createControlPlaneSignature,
+  createCtx,
+} from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
+
 const release = {
   projectDir: "/project",
   projectId: "project-one",
@@ -15,7 +21,11 @@ const release = {
   resolvedEnvironment: "production",
 } as HandlerContext;
 
-async function discoverRelease(extraFiles: Record<string, string> = {}, path?: string) {
+async function discoverRelease(
+  extraFiles: Record<string, string> = {},
+  path?: string,
+  unreadable?: string,
+) {
   const adapter = createMockAdapter();
   const files = {
     "agents/sales.ts": `import { agent } from "veryfront/agent";
@@ -26,6 +36,13 @@ async function discoverRelease(extraFiles: Record<string, string> = {}, path?: s
   };
   for (const [file, body] of Object.entries(files)) {
     await adapter.fs.writeFile(`/project/${file}`, body);
+  }
+  if (unreadable) {
+    const readDir = adapter.fs.readDir.bind(adapter.fs);
+    adapter.fs.readDir = (dir) => {
+      if (dir === unreadable) throw new Error("directory unavailable");
+      return readDir(dir);
+    };
   }
   const discovery = await discoverAll({
     baseDir: release.projectDir,
@@ -58,6 +75,51 @@ describe("release agent sharing manifest", () => {
         { id: "seller", source_path: "agents/sales.ts", visibility: "account", listed: true },
       ],
     });
+  });
+
+  it("withholds a manifest when a nested agent directory cannot be read", async () => {
+    const deps = await discoverRelease(
+      {
+        "agents/team/private.ts": `import { agent } from "veryfront/agent";
+        export default agent({ id: "private", visibility: "project", system: "Private." });`,
+      },
+      undefined,
+      "/project/agents/team",
+    );
+    const response = await listRuntimeAgents(release, deps);
+    assertEquals(response.agents.some(({ id }) => id === "seller"), true);
+    assertEquals(response.agent_sharing_manifest, undefined);
+  });
+
+  it("carries the release manifest on the signed HTTP response", async () => {
+    const deps = await discoverRelease();
+    const body = JSON.stringify({
+      requestId: "manifest-1",
+      projectId: "project-one",
+      surface: "studio",
+    });
+    const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
+      requestId: "manifest-1",
+      projectId: "project-one",
+      requestMethod: "POST",
+      requestPath: "/api/control-plane/agents/list",
+    });
+    const result = await new InternalAgentsListHandler(deps).handle(
+      new Request(
+        "https://example.com/api/control-plane/agents/list",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-veryfront-control-plane-jws": jws },
+          body,
+        },
+      ),
+      { ...createCtx(publicKeyPem), ...release },
+    );
+    assertEquals(result.response?.status, 200);
+    assertEquals(
+      (await result.response!.json()).agent_sharing_manifest,
+      (await listRuntimeAgents(release, deps)).agent_sharing_manifest,
+    );
   });
 
   it("keeps omitted factory values distinct from inherited settings", async () => {
@@ -108,6 +170,31 @@ describe("release agent sharing manifest", () => {
     const response = await listRuntimeAgents(release, deps);
     assertEquals(response.agents.length, 2);
     assertEquals(response.agent_sharing_manifest, undefined);
+  });
+
+  it("withholds evidence for barrel duplicates and registry-only inline agents", async () => {
+    for (
+      const files of [
+        { "agents/index.ts": 'export { default } from "./sales.ts";' },
+        {
+          "agents/inline.ts": `import { agent } from "veryfront/agent";
+        agent({ id: "inline", system: "Inline." });`,
+        },
+      ]
+    ) {
+      agentRegistry.clear();
+      const deps = await discoverRelease(files);
+      assertEquals(
+        (await listRuntimeAgents(release, { ...deps, getAgent, getAllAgentIds }))
+          .agent_sharing_manifest,
+        undefined,
+      );
+    }
+  });
+
+  it("keeps complete agent evidence when an unrelated prompt fails", async () => {
+    const deps = await discoverRelease({ "prompts/bad.ts": "throw new Error('bad prompt');" });
+    assertEquals((await listRuntimeAgents(release, deps)).agent_sharing_manifest?.agents.length, 2);
   });
 
   it("does not mistake a replacement config for a factory snapshot", async () => {

@@ -51,8 +51,8 @@ async function findFilesByExtension(
         files.push(...(await findFilesByExtension(filePath, context, extensions)));
       }
     }
-  } catch (_) {
-    /* expected: directory may not exist or be unreadable */
+  } catch (error) {
+    context.onReadError?.(dir, error);
     return files;
   }
 
@@ -147,8 +147,8 @@ export async function listDiscoveryDirectoryEntries(
         isDirectory: entry.isDirectory(),
       });
     }
-  } catch (_) {
-    /* expected: directory may not exist or be unreadable */
+  } catch (error) {
+    context.onReadError?.(dir, error);
     return entries;
   }
 
@@ -166,7 +166,8 @@ export async function discoveryFileExists(
     }
     const { fs } = await getNodeDeps(context);
     return fs.existsSync(path);
-  } catch (_) {
+  } catch (error) {
+    context.onReadError?.(path, error);
     return false;
   }
 }

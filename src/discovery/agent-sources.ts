@@ -37,10 +37,15 @@ export function recordAgentSource(
   inventory.set(id, { path, agent });
 }
 
+/** @internal Withhold evidence when the agent phase did not complete. */
+export function finishAgentInventory(result: DiscoveryResult, complete: boolean): void {
+  if (!complete) sources.set(result, undefined);
+}
+
 /** @internal Read only the original agent registered for each path. */
 export function discoveredAgentSources(result: DiscoveryResult) {
   const inventory = sources.get(result);
-  if (!inventory || result.errors.length || inventory.size !== result.agents.size) return;
+  if (!inventory || inventory.size !== result.agents.size) return;
   for (const [id, entry] of inventory) {
     if (result.agents.get(id) !== entry.agent) return;
   }
