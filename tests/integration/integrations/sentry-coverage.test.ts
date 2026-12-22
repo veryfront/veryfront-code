@@ -4,6 +4,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "#veryfront/integrations/_data.ts";
 import { executeLocalIntegrationEndpoint } from "#veryfront/integrations/local-endpoint-executor.ts";
 
+import { getCatalogToolDefinition } from "#veryfront/integrations/catalog-tool-definition.ts";
+
 const additions = [
   "update_issue",
   "add_comment",
@@ -26,6 +28,10 @@ describe("Sentry incident response coverage", () => {
       assert(tool?.endpoint, `Missing sentry__${id}`);
       assertEquals(tool.requiresWrite, ["update_issue", "add_comment"].includes(id));
       assertEquals(tool.kind, tool.requiresWrite ? "write" : "read");
+      assertEquals(getCatalogToolDefinition(`sentry__${id}`)?.annotations, {
+        readOnlyHint: !tool.requiresWrite,
+        destructiveHint: false,
+      });
     });
   }
 

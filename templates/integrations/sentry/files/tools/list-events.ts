@@ -5,6 +5,7 @@ import { defaultOrganization, incidentRequest } from "../lib/sentry-client.ts";
 export default tool({
   id: "sentry-list-events",
   description: "List Events in Sentry.",
+  annotations: { readOnlyHint: true, destructiveHint: false },
   inputSchema: defineSchema((v) =>
     v.object({
       organizationSlug: v.string().optional().describe(

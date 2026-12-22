@@ -4,6 +4,30 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { incidentRequest } from "../../../templates/integrations/sentry/files/lib/sentry-client.ts";
 
 describe("Sentry scaffold incident transport", () => {
+  it("ships incident tools in the packaged scaffold", async () => {
+    const manifest = JSON.parse(
+      await Deno.readTextFile(new URL("../../../templates/manifest.json", import.meta.url)),
+    );
+    const files = manifest.templates?.["integration:sentry"]?.files ??
+      manifest["integration:sentry"]?.files;
+    for (
+      const id of [
+        "update-issue",
+        "add-comment",
+        "list-comments",
+        "list-activity",
+        "list-events",
+        "get-event",
+        "list-suspect-commits",
+        "list-tag-values",
+        "list-releases",
+        "get-release",
+        "search-events",
+      ]
+    ) {
+      assertEquals(typeof files?.[`tools/${id}.ts`], "string", `Missing scaffold ${id}`);
+    }
+  });
   it("encodes release versions and preserves repeated filters and false values", async () => {
     const previous = Deno.env.get("SENTRY_AUTH_TOKEN");
     Deno.env.set("SENTRY_AUTH_TOKEN", "fixture-only-token");

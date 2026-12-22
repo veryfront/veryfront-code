@@ -922,6 +922,9 @@ export function toolDefinition(
   const definition = freeze({
     name: tool.id,
     description: removeCredentialNames(tool.description, credentialNames),
+    ...(tool.kind
+      ? { annotations: freeze({ readOnlyHint: tool.kind === "read", destructiveHint: false }) }
+      : {}),
     parameters: freeze({
       type: "object",
       properties: freeze(properties),
