@@ -229,9 +229,9 @@ export interface AgentConfig<TOutput = any> {
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
   /**
-   * Where the agent is offered once it is deployed to production. `"account"`
-   * (the default) makes it available in the account; `"project"` keeps it in
-   * its source project. Who gets an account agent is set by sharing, not here.
+   * Deprecated and ignored. Use the account publication API to publish or
+   * withdraw an agent. Deploys preserve that choice.
+   * @deprecated Use the account publication API.
    */
   visibility?: "account" | "project";
   /**
