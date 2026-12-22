@@ -1,13 +1,11 @@
-import {
-  assertEquals,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
 describe("integration module freshness", () => {
   it("checks both formatted outputs without overwriting stale or missing files", async () => {
     const root = new URL("../../../", import.meta.url);
-    const fixture = await Deno.makeTempDir();
+    const fixture = await makeTempDir();
     const run = (check: boolean) =>
       new Deno.Command(Deno.execPath(), {
         cwd: fixture,
