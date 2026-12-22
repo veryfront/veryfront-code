@@ -1605,7 +1605,7 @@ describe("integration endpoint specs", () => {
       ["docs-google", 6],
       ["sheets", 16],
       ["onedrive", 7],
-      ["sharepoint", 7],
+      ["sharepoint", 35],
     ]);
 
     for (
