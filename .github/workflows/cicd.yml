@@ -267,6 +267,12 @@ jobs:
             # from the unit planner, so no other lane runs them.
             scripts) deno task test:scripts ;;
           esac
+      - name: Check generated API SDK coverage and drift
+        if: ${{ matrix.check == 'typecheck' }}
+        run: |
+          deno task contracts:api:check
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
 
   # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
   # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in

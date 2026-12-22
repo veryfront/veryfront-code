@@ -26,6 +26,7 @@ details, see [API reference](../api-reference/index.md).
 | Add pages, layouts, and dynamic routes          | [Pages and routing](./pages-and-routing.md)         |
 | Load data for pages                             | [Data fetching](./data-fetching.md)                 |
 | Add HTTP endpoints                              | [API routes](./api-routes.md)                       |
+| Call typed REST operations                      | [REST API SDK](./api-sdk.md)                        |
 | Add CORS, auth checks, logging, or timeouts     | [Middleware](./middleware.md)                       |
 | Protect application routes with login           | [Application authentication](./application-auth.md) |
 | Allow Google Fonts or other third-party origins | [Security headers and CSP](./security-headers.md)   |

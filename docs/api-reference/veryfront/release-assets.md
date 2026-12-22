@@ -1,7 +1,7 @@
 ---
 title: "veryfront/release-assets"
 description: "Content-addressed release asset build, schema, cache, and consumption contracts."
-order: 29
+order: 30
 ---
 
 ## Import

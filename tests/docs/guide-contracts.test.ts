@@ -64,6 +64,16 @@ async function readPublishedGuide(path: string): Promise<string> {
 }
 
 const GUIDE_CONTRACTS: Record<string, GuideContract> = {
+  "guides/api-sdk.md": {
+    references: ["./runs.md"],
+    snippets: [
+      "createProjectsApi",
+      "ApiConfig",
+      "responseTransport",
+      "project_reference",
+      "maxResponseBytes",
+    ],
+  },
   "guides/connect-runtime.md": {
     references: [
       "./agent-service-runtime.md",
