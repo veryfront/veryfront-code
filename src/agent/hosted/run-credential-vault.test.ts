@@ -125,6 +125,24 @@ describe("host run credential vault", () => {
       "Run credentials unavailable",
     );
   });
+  it("binds operation signals to close, owner cancellation and caller cancellation", () => {
+    for (const method of ["close", "owner", "caller"]) {
+      const { vault, owner, context } = setup();
+      const caller = new AbortController();
+      const signal = vault.signalFor({ ...context, signal: caller.signal });
+      assertEquals(signal.aborted, false);
+      if (method === "close") vault.close();
+      else if (method === "owner") owner.abort();
+      else caller.abort();
+      assertEquals(signal.aborted, true);
+      vault.close();
+    }
+  });
+  it("refuses a lifetime signal for foreign bindings", () => {
+    const { vault, context } = setup();
+    assertThrows(() => vault.signalFor({ ...context, binding: { ...binding, generation: 2 } }));
+    vault.close();
+  });
   it("rejects invalid admission data without including credentials in errors", () => {
     const owner = new AbortController();
     const options = {

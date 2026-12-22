@@ -18,6 +18,8 @@ export interface RunCredentialVault {
     context: ExecutorOperationContext,
     operation: (credentials: Readonly<ExecutorProjectRunCredentials>) => T,
   ): T;
+  /** Bind an admitted operation to revocation, credential expiry and its deadline. */
+  signalFor(context: ExecutorOperationContext): AbortSignal;
   /** Release credential references when the admitted allocation settles. Idempotent. */
   close(): void;
 }
@@ -38,6 +40,7 @@ export function createRunCredentialVault(options: {
   const now = options.now ?? clock;
   const owner = options.signal;
   const expiresAt = options.expiresAtMs;
+  const revocation = new AbortController();
   let expected: ExecutorBinding;
   let retained: Readonly<ExecutorProjectRunCredentials> | undefined;
   try {
@@ -54,12 +57,13 @@ export function createRunCredentialVault(options: {
   }
   function close(): void {
     retained = undefined;
+    revocation.abort();
     owner.removeEventListener("abort", close);
   }
   owner.addEventListener("abort", close, { once: true });
   // Admission may have invoked caller code while snapshotting its inputs.
   if (owner.aborted) close();
-  return freeze({
+  const vault: RunCredentialVault = freeze({
     withCredentials<T>(
       context: ExecutorOperationContext,
       operation: (credentials: Readonly<ExecutorProjectRunCredentials>) => T,
@@ -75,6 +79,21 @@ export function createRunCredentialVault(options: {
       ) throw new Error("Run credentials unavailable");
       return operation(retained);
     },
+    signalFor(context: ExecutorOperationContext): AbortSignal {
+      return vault.withCredentials(context, () => {
+        const remaining = Math.min(expiresAt, context.deadline) - now();
+        if (!finite(remaining) || remaining <= 0) {
+          close();
+          throw new Error("Run credentials unavailable");
+        }
+        return AbortSignal.any([
+          revocation.signal,
+          context.signal,
+          AbortSignal.timeout(Math.min(2_147_483_647, Math.ceil(remaining))),
+        ]);
+      });
+    },
     close,
   });
+  return vault;
 }
