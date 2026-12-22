@@ -801,7 +801,7 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
     "completed",
   ]);
   assertEquals(
-    (response.toolCalls[1]?.result as { nextStep: string }).nextStep,
+    (response.toolCalls[1]!.result as { nextStep: string }).nextStep,
     'Loaded tools: "outlook__b". Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.',
   );
   assertEquals(model.toolNames(2).includes("outlook__b"), true);

@@ -152,7 +152,7 @@ export type ToolSearchResult = {
    */
   loadedCount: number;
   miss: boolean;
-  /** Other authorized group members not returned by this call. */
+  /** Authorized group members still unavailable after this call. */
   remaining?: number;
   /** Matching tools the current tool limit leaves out of the next step. */
   notLoaded?: string[];
@@ -869,20 +869,24 @@ function rankToolExposureMatches(input: {
   const candidates = collectSearchCandidates(input);
   const group = toolGroupQuery(input.query);
   if (group !== undefined) {
-    return sortSearchItems(
+    const availableNames = createPrivateSet(mapPrivateArray(
+      filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
+      (candidate) => candidate.name,
+    ));
+    const members = sortSearchItems(
       mapPrivateArray(
         filterPrivateArray(
           candidates,
           (candidate) =>
+            (candidate.status === "available" || !setHas(availableNames, candidate.name)) &&
             parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
               privateTextSlice(group, 0, group.length - 2),
         ),
         toSearchMatch,
       ),
-      (left, right) =>
-        compareAscii(left.name, right.name) ||
-        (left.status === right.status ? 0 : left.status === "available" ? -1 : 1),
+      (left, right) => compareAscii(left.name, right.name),
     );
+    if (members.length > 0) return members;
   }
 
   // Canonical integration ids are classified before any normalized matching.
@@ -1386,7 +1390,7 @@ export function searchToolExposure(input: {
   const group = toolGroupQuery(input.query);
   const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
-  const ranked = reconcileEvictedMatches(
+  let ranked = reconcileEvictedMatches(
     rankToolExposureMatches({
       query: input.query,
       available: input.available ?? [],
@@ -1395,6 +1399,11 @@ export function searchToolExposure(input: {
     input.state,
     reservation,
   );
+  // Deferred members get the bounded batch before already callable members.
+  // Repeating the group query in the next model step can then reach every member.
+  if (group !== undefined && ranked.length > resultLimit) {
+    ranked = sortSearchItems(ranked, compareToolSearchMatches);
+  }
   if (group === undefined && ranked[0]?.status === "available") {
     const matches = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
@@ -1474,6 +1483,12 @@ export function searchToolExposure(input: {
         loadedCount: 0,
         miss: false,
         ...limited,
+        ...(group === undefined ? {} : {
+          remaining: createPrivateSet(mapPrivateArray(
+            filterPrivateArray(ranked, (match) => match.status !== "available"),
+            (match) => match.name,
+          )).size,
+        }),
       };
     }
   }
@@ -1485,8 +1500,13 @@ export function searchToolExposure(input: {
     miss: loadedMatches.length === 0,
     ...limited,
     ...(group === undefined ? {} : {
-      remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
-        loadedMatches.length,
+      remaining: createPrivateSet(mapPrivateArray(
+        filterPrivateArray(
+          ranked,
+          (match) => match.status !== "available" && !input.state.loadedToolNames.has(match.name),
+        ),
+        (match) => match.name,
+      )).size,
     }),
   };
 }

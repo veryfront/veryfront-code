@@ -106,9 +106,12 @@ integer, or list of strings:
   A namespace prefix such as `{"query":"outlook__"}` selects only authorized tools
   in that exact namespace, returns up to ten members and loads their input schemas
   for the next step without a separate `schema` call. Available and deferred members
-  can appear together. `remaining` counts other matching members, including those
-  excluded by the current schema limit. `search` accepts the same prefix and returns
-  up to ten metadata entries without loading them. Exact-name and phrase queries
+  can appear together. Repeating the query on the next model step prioritizes deferred
+  members so groups larger than ten can load in successive batches. `remaining` counts
+  members still unavailable, including those excluded by the current schema limit.
+  An unmatched group retains integration catalog guidance. `search` accepts the same
+  prefix and returns up to ten metadata entries without loading them; use inventory
+  pagination to browse the rest. Exact-name and phrase queries
   retain their five-result limit.
 
 The startup inventory also lists up to twenty namespace groups from the complete

@@ -2372,3 +2372,58 @@ it("group queries deduplicate available catalog members without consuming a load
   assertEquals(result.loadedCount, 1);
   assertEquals(result.remaining, 0);
 });
+
+it("repeated group queries load remaining members across model steps", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, i) => definition(`outlook__mail_${String(i).padStart(2, "0")}`, "Read mail"),
+  );
+  const state = createToolExposureState();
+  for (const limit of [undefined, 30, 11]) {
+    state.loadedToolNames.clear();
+    const first = createToolExposurePlan({
+      authorized,
+      mode: "deferred",
+      state,
+      maxVisibleTools: limit,
+    });
+    searchToolExposure({
+      query: "outlook__",
+      authorized: first.deferred,
+      available: first.visible,
+      state,
+      step: first,
+      maxLoadedTools: first.maxLoadedTools,
+    });
+    const second = createToolExposurePlan({
+      authorized,
+      mode: "deferred",
+      state,
+      maxVisibleTools: limit,
+    });
+    const result = searchToolExposure({
+      query: "outlook__",
+      // Catalog callers can include already visible definitions too.
+      authorized,
+      available: second.visible,
+      state,
+      step: second,
+      maxLoadedTools: second.maxLoadedTools,
+    });
+    assertEquals(state.loadedToolNames.size, limit === 11 ? 10 : 12);
+    assertEquals(result.remaining, limit === 11 ? 2 : 0);
+  }
+});
+
+it("unmatched namespace searches preserve integration catalog guidance", () => {
+  const authorized = [definition("veryfront__list_integrations", "Find Outlook integrations")];
+  assertEquals(
+    searchToolExposure({ query: "outlook__", authorized, state: createToolExposureState() }).matches
+      .map((m) => m.name),
+    ["veryfront__list_integrations"],
+  );
+  assertEquals(
+    searchToolExposureMetadata({ query: "outlook__", authorized }).matches.map((m) => m.name),
+    ["veryfront__list_integrations"],
+  );
+});
