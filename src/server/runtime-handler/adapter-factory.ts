@@ -20,7 +20,10 @@ import {
   getHostedConfig,
   type PreparedHostedConfigContext,
 } from "#veryfront/config/loader.ts";
-import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
+import {
+  createHostedConfigRequestCancellation,
+  isHostedConfigRequestCancellation,
+} from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import {
   isConfigOptionalControlPlaneRunRequest,
@@ -623,30 +626,43 @@ export async function resolveAdapter(
           }
         };
 
-        const loadInSourceContext = (): Promise<VeryfrontConfig> => {
+        const loadInSourceContext = async (): Promise<VeryfrontConfig> => {
           if (isExtendedFSAdapter(effectiveAdapter.fs) && effectiveAdapter.fs.runWithContext) {
-            return effectiveAdapter.fs.runWithContext(
-              opts.projectSlug!,
-              opts.proxyToken!,
-              loadCurrentConfig,
-              opts.projectId,
-              {
-                productionMode: hosted.sourceContext.productionMode,
-                releaseId: hosted.sourceContext.releaseId,
-                branch: hosted.sourceContext.branch,
-                // The proxy adapter cache key is environment-qualified in preview mode,
-                // so this must be the same value every later request phase passes through
-                // runInProjectFilesystemContext. The preview source context carries no
-                // environment name, and reading only it selected a second concrete adapter
-                // whose per-instance snapshot generation could never match the
-                // config-bound marker.
-                environmentName: hosted.sourceContext.environmentName ??
-                  opts.environmentName ?? null,
-              },
-            );
+            // Only the eager release waiter receives this marked reason. The
+            // config worker keeps the original signal and owns its own errors.
+            const waiter = hosted.sourceContext.productionMode ? new AbortController() : undefined;
+            const cancel = () => waiter?.abort(createHostedConfigRequestCancellation());
+            if (waiter) {
+              if (opts.req.signal.aborted) cancel();
+              else opts.req.signal.addEventListener("abort", cancel, { once: true });
+            }
+            try {
+              return await effectiveAdapter.fs.runWithContext(
+                opts.projectSlug!,
+                opts.proxyToken!,
+                loadCurrentConfig,
+                opts.projectId,
+                {
+                  initializationSignal: waiter?.signal,
+                  productionMode: hosted.sourceContext.productionMode,
+                  releaseId: hosted.sourceContext.releaseId,
+                  branch: hosted.sourceContext.branch,
+                  // The proxy adapter cache key is environment-qualified in preview mode,
+                  // so this must be the same value every later request phase passes through
+                  // runInProjectFilesystemContext. The preview source context carries no
+                  // environment name, and reading only it selected a second concrete adapter
+                  // whose per-instance snapshot generation could never match the
+                  // config-bound marker.
+                  environmentName: hosted.sourceContext.environmentName ??
+                    opts.environmentName ?? null,
+                },
+              );
+            } finally {
+              if (waiter) opts.req.signal.removeEventListener("abort", cancel);
+            }
           }
 
-          return loadCurrentConfig();
+          return await loadCurrentConfig();
         };
 
         const config = await loadInSourceContext();

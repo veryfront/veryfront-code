@@ -23,6 +23,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  */
 
 import { rendererLogger as logger } from "#veryfront/utils";
+import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
@@ -90,8 +91,8 @@ import { LAYOUT_EXTENSIONS } from "../layouts/types.ts";
 import {
   type ProgressTimeoutControl,
   TimeoutError,
+  withDeadlineSignal,
   withProgressTimeoutThrow,
-  withTimeout,
   withTimeoutThrow,
 } from "../utils/stream-utils.ts";
 import { extractCandidates, generateTailwindCSS } from "#veryfront/html/styles-builder/index.ts";
@@ -604,11 +605,12 @@ export class RenderPipeline {
   private async resolveCssFromRenderedHtml(
     html: string,
     projectSlug: string | undefined,
+    signal: AbortSignal,
   ): Promise<string | undefined> {
     const cssHash = extractRenderedCssHash(html);
     if (!cssHash) return undefined;
 
-    const cachedCss = await getCSSByHashAsync(cssHash);
+    const cachedCss = await awaitAbortable(getCSSByHashAsync(cssHash), signal);
     if (cachedCss) return cachedCss;
 
     return await regenerateCSSByHash(cssHash, projectSlug);
@@ -746,6 +748,7 @@ export class RenderPipeline {
     }
 
     const dataContext: DataContext = {
+      signal: options.abortSignal ?? options.request?.signal,
       params,
       query: options.staticDataOnly ? new URLSearchParams() : options.url.searchParams,
       request: options.request ?? new Request(options.url, { method: "GET" }),
@@ -818,7 +821,10 @@ export class RenderPipeline {
       return { params, pageProps, layoutProps };
     }
 
-    const dataWorkerIdentity = await this.resolveDataWorkerIdentity(options);
+    const dataWorkerIdentity = await awaitAbortable(
+      this.resolveDataWorkerIdentity(options),
+      dataContext.signal,
+    );
 
     const dataResults = await profilePhase(
       "render.fetch_data",
@@ -826,36 +832,12 @@ export class RenderPipeline {
         withSpan(
           SpanNames.RENDER_FETCH_DATA,
           () =>
-            withTimeoutThrow(
-              Promise.all(
-                dataJobs.map(async (job) => {
-                  try {
-                    const jobPath = (job as LoadedModule & { path?: string }).path;
-                    const fetchOptions: FetchDataOptions = {
-                      modulePath: jobPath,
-                      projectDir: this.config.projectDir,
-                      ...dataWorkerIdentity,
-                    };
-                    const result = await this.dataFetcher
-                      .fetchData(
-                        job.mod as PageWithData,
-                        dataContext,
-                        this.config.mode,
-                        fetchOptions,
-                      );
-                    return {
-                      ...job,
-                      result,
-                      error: null as Error | null,
-                      serverData: selectsServerData(job.mod as PageWithData, this.config.mode),
-                    };
-                  } catch (error) {
-                    return { ...job, result: null, error: error as Error };
-                  }
-                }),
-              ),
+            withDeadlineSignal(
+              (signal) =>
+                this.fetchHostModuleData(dataJobs, dataContext, signal, dataWorkerIdentity),
               DATA_FETCH_TIMEOUT_MS,
               `Data fetch for ${slug}`,
+              dataContext.signal,
             ),
           { "render.data_job_count": dataJobs.length },
         ),
@@ -880,12 +862,52 @@ export class RenderPipeline {
    * at a time, and they share one `DATA_FETCH_TIMEOUT_MS` budget, the same
    * deadline the host path applies, enforced by terminating the worker.
    */
+  /**
+   * Run each loaded module's data function on the host under `signal`, the
+   * signal the render owns. A module that throws keeps its error for
+   * {@link applyFetchedDataResults} to decide the render.
+   */
+  private fetchHostModuleData(
+    dataJobs: LoadedModule[],
+    dataContext: DataContext,
+    signal: AbortSignal,
+    identity: DataWorkerIdentity,
+  ): Promise<FetchedDataResult[]> {
+    return Promise.all(dataJobs.map(async (job) => {
+      try {
+        const jobPath = (job as LoadedModule & { path?: string }).path;
+        const fetchOptions: FetchDataOptions = {
+          modulePath: jobPath,
+          projectDir: this.config.projectDir,
+          ...identity,
+        };
+        const result = await this.dataFetcher.fetchData(
+          job.mod as PageWithData,
+          { ...dataContext, signal },
+          this.config.mode,
+          fetchOptions,
+        );
+        return {
+          ...job,
+          result,
+          error: null as Error | null,
+          serverData: selectsServerData(job.mod as PageWithData, this.config.mode),
+        };
+      } catch (error) {
+        return { ...job, result: null, error: error as Error };
+      }
+    }));
+  }
+
   private async fetchIsolatedModuleData(
     modulesToLoad: ReadonlyArray<{ type: "page" | "layout"; id: string; path: string }>,
     dataContext: DataContext,
     options: RenderOptions,
   ): Promise<FetchedDataResult[]> {
-    const identity = await this.resolveIsolatedDataWorkerIdentity(options);
+    const identity = await awaitAbortable(
+      this.resolveIsolatedDataWorkerIdentity(options),
+      dataContext.signal,
+    );
     const select = selectDataFunctionFor(this.config.mode, options.staticDataOnly === true);
     const deadline = performance.now() + DATA_FETCH_TIMEOUT_MS;
 
@@ -925,6 +947,7 @@ export class RenderPipeline {
                   serverData: fetcher === "server",
                 });
               } catch (error) {
+                throwIfAborted(dataContext.signal);
                 results.push({ type: job.type, id: job.id, result: null, error: error as Error });
                 // A failed module decides the render; later modules would
                 // only spend the project's budget on a page that cannot be
@@ -1129,20 +1152,24 @@ export class RenderPipeline {
       timing.layoutCollect = Math.round(performance.now() - layoutCollectStart);
 
       const isolatedRender = isSSRIsolationEnabled();
+      const isolatedRenderSupport = {
+        pageInfo,
+        nestedLayouts: layoutResult.nestedLayouts,
+        layoutBundle: layoutResult.layoutBundle,
+        projectDir: this.config.projectDir,
+        adapter: this.config.adapter,
+        config: this.config.config,
+        options,
+        hasClientPageIsland: async () =>
+          (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
+            null,
+      };
       if (isolatedRender) {
         // Refuse a page this worker render cannot serve before its data runs.
-        await assertIsolatedRenderSupported({
-          pageInfo,
-          nestedLayouts: layoutResult.nestedLayouts,
-          layoutBundle: layoutResult.layoutBundle,
-          projectDir: this.config.projectDir,
-          adapter: this.config.adapter,
-          config: this.config.config,
-          options,
-          hasClientPageIsland: async () =>
-            (await this.planClientPageIsland(pageInfo, layoutResult.nestedLayouts, options)) !==
-              null,
-        });
+        await assertIsolatedRenderSupported(isolatedRenderSupport);
+      } else {
+        // Measure, without waiting, what isolated rendering would refuse on this page.
+        void noteIsolatedRenderReadiness(isolatedRenderSupport);
       }
 
       // Preloading imports layout modules on the host.
@@ -1850,63 +1877,23 @@ export class RenderPipeline {
       return { css: cachedCss, cssAction: undefined, cssError: undefined };
     }
 
+    let cssSignal: AbortSignal | undefined;
     try {
-      const cssRenderOptions: InternalRenderOptions = {
-        ...options,
-        delivery: "string",
-        skipCacheCheck: true,
-        skipCachePersist: true,
-        [PRE_RESOLVED_DATA]: dataResolution,
-      };
-
-      const renderResult = await profilePhase(
-        "page_data.css.render_html",
-        () =>
-          withTimeout(
-            this.renderPage(slug, cssRenderOptions),
-            CSS_SSR_TIMEOUT_MS,
-            `CSS SSR for ${slug}`,
-          ),
+      return await withDeadlineSignal(
+        (signal) => {
+          cssSignal = signal;
+          return this.generatePageDataCss(slug, options, dataResolution, cssCacheKey, signal);
+        },
+        CSS_SSR_TIMEOUT_MS,
+        `CSS SSR for ${slug}`,
+        options?.abortSignal,
       );
-
-      if (!renderResult?.html) {
-        return { css: undefined, cssAction: undefined, cssError: undefined };
-      }
-
-      let cssAction: PageDataResponse["cssAction"] | undefined;
-      let css = await profilePhase(
-        "page_data.css.extract_from_html",
-        () =>
-          this.resolveCssFromRenderedHtml(
-            renderResult.html,
-            options?.projectSlug ?? options?.projectId,
-          ),
-      );
-
-      if (css) {
-        resolvePageDataLog.debug("Reused SSR CSS for page data", {
-          slug,
-          cssLength: css.length,
-          source: "rendered-html-hash",
-        });
-      } else if (hasRenderedReleaseAssetCss(renderResult.html)) {
-        cssAction = "clear";
-        resolvePageDataLog.debug("Skipped SPA CSS fallback; rendered HTML uses release CSS asset", {
-          slug,
-        });
-      } else {
-        css = await profilePhase(
-          "page_data.css.generate_from_html",
-          () => this.generatePageCssFromHtml(slug, renderResult.html, options),
-        );
-      }
-
-      throwIfAborted(options?.abortSignal);
-      if (css) cachePageCss(cssCacheKey, css);
-      return { css, cssAction, cssError: undefined };
     } catch (error) {
       // A cancelled request must fail, not resolve with a CSS error.
       throwIfAborted(options?.abortSignal);
+      if (cssSignal?.aborted && error === cssSignal.reason) {
+        return { css: undefined, cssAction: undefined, cssError: undefined };
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.
@@ -1921,6 +1908,70 @@ export class RenderPipeline {
         cssError: `CSS generation failed: ${errorMessage}`,
       };
     }
+  }
+
+  // The render owns the waits. Shared CSS compilation can outlive it.
+  private async generatePageDataCss(
+    slug: string,
+    options: RenderOptions | undefined,
+    dataResolution: DataResolutionResult,
+    cssCacheKey: string,
+    signal: AbortSignal,
+  ): Promise<PageCssResult> {
+    const cssRenderOptions: InternalRenderOptions = {
+      ...options,
+      abortSignal: signal,
+      delivery: "string",
+      skipCacheCheck: true,
+      skipCachePersist: true,
+      [PRE_RESOLVED_DATA]: dataResolution,
+    };
+
+    const renderResult = await profilePhase(
+      "page_data.css.render_html",
+      () => awaitAbortable(this.renderPage(slug, cssRenderOptions), signal),
+    );
+
+    if (!renderResult?.html) {
+      return { css: undefined, cssAction: undefined, cssError: undefined };
+    }
+
+    let cssAction: PageDataResponse["cssAction"] | undefined;
+    let css = await profilePhase(
+      "page_data.css.extract_from_html",
+      () =>
+        awaitAbortable(
+          this.resolveCssFromRenderedHtml(
+            renderResult.html,
+            options?.projectSlug ?? options?.projectId,
+            signal,
+          ),
+          signal,
+        ),
+    );
+
+    if (css) {
+      resolvePageDataLog.debug("Reused SSR CSS for page data", {
+        slug,
+        cssLength: css.length,
+        source: "rendered-html-hash",
+      });
+    } else if (hasRenderedReleaseAssetCss(renderResult.html)) {
+      cssAction = "clear";
+      resolvePageDataLog.debug("Skipped SPA CSS fallback; rendered HTML uses release CSS asset", {
+        slug,
+      });
+    } else {
+      css = await profilePhase(
+        "page_data.css.generate_from_html",
+        () =>
+          awaitAbortable(this.generatePageCssFromHtml(slug, renderResult.html, options), signal),
+      );
+    }
+
+    throwIfAborted(signal);
+    if (css) cachePageCss(cssCacheKey, css);
+    return { css, cssAction, cssError: undefined };
   }
 
   private hasReadyReleaseCss(options: RenderOptions | undefined): boolean {

@@ -106,6 +106,8 @@ export interface MDXGlobals {
 
 /** Runtime page context passed to page components. */
 export interface PageContext {
+  /** Cancels work owned by a script page render. */
+  signal?: AbortSignal;
   slug: string;
   path: string;
   frontmatter: MDXFrontmatter;

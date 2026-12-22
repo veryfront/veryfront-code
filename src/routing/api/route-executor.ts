@@ -22,6 +22,10 @@ import { formatTraceparent } from "#veryfront/observability/tracing/traceparent.
 import type { Span } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger as logger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
@@ -78,7 +82,10 @@ import {
   isExplicitlyLocalProject,
   readOwnDataProperty,
 } from "#veryfront/security/project-locality.ts";
-import { isInfrastructureOnlyRequestHeader } from "#veryfront/security/http/application-request.ts";
+import {
+  inheritLocalAdmission,
+  isInfrastructureOnlyRequestHeader,
+} from "#veryfront/security/http/application-request.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -431,6 +438,10 @@ function handleAPIError(
   pathname: string,
   isLocalProject: boolean,
 ): Response {
+  if (isClientDisconnectedError(error)) {
+    logger.info(`API route in ${pathname} stopped: the client disconnected`);
+    return clientClosedRequestResponse();
+  }
   const detached = detachThrowableForBoundary(error);
   logger.error(`API route error in ${pathname}:`, detached);
 
@@ -1011,6 +1022,8 @@ async function runAgentHandoffOnHost(
   const handler = snapshot.agentId === undefined
     ? createAgUiHandler(options)
     : createAgUiHandler(snapshot.agentId, options);
+  // The host rebuilt this request from the worker's fields; it answers for the client request.
+  inheritLocalAdmission(clientRequest, snapshot.request);
   return await handler(snapshot.request);
 }
 

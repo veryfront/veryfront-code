@@ -12,6 +12,7 @@ import {
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { prepareDeclarativeConfigContext } from "#veryfront/config/declarative-evaluator.ts";
+import type { ProjectContextOptions } from "#veryfront/platform/adapters/fs/veryfront/types.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import { base64urlEncode, base64urlEncodeBytes } from "#veryfront/utils/base64url.ts";
 import { API_CLIENT_ERROR, VeryfrontError } from "#veryfront/errors";
@@ -813,12 +814,7 @@ describe("adapter-factory", () => {
           token: string,
           fn: () => Promise<unknown>,
           projectId?: string,
-          opts?: {
-            productionMode?: boolean;
-            releaseId?: string | null;
-            branch?: string | null;
-            environmentName?: string | null;
-          },
+          opts?: ProjectContextOptions,
         ) => {
           calls.runWithContext = [slug, token, projectId, opts];
           return runWithRequestContext(
@@ -861,11 +857,15 @@ describe("adapter-factory", () => {
       });
 
       assertEquals(result.config?.title, "Veryfront App");
+      const { initializationSignal } = calls.runWithContext![3] as ProjectContextOptions;
+      assertInstanceOf(initializationSignal, AbortSignal);
+      assertEquals(initializationSignal.aborted, false);
       assertEquals(calls.runWithContext, [
         "proxy-slug",
         "tok-123",
         "proj_proxy",
         {
+          initializationSignal,
           productionMode: true,
           releaseId: "rel-1",
           branch: undefined,

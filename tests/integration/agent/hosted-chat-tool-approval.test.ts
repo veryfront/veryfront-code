@@ -4,7 +4,7 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { type Tool, tool, type ToolExecutionContext } from "#veryfront/tool";
+import { role, type Tool, tool, type ToolExecutionContext } from "#veryfront/tool";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { createDefaultHostedChatRuntime } from "#veryfront/agent/hosted/default-chat-runtime.ts";
 import {
@@ -41,7 +41,7 @@ for (
     const gated = tool({
       id: "transfer",
       description: "Transfer the requested amount",
-      approval: {},
+      approval: { approvers: [role("admin")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: (_input, context) => {
         contexts.push(context!);
@@ -123,7 +123,7 @@ for (
             ]);
             assertEquals(first.body.responder_rules, {
               exclude_run_starters: true,
-              required_capability: "project.approvals.decide",
+              approvers: [{ type: "role", role: "admin" }],
             });
             assertExists(first.body.metadata);
             assertEquals(first.key === second.key, false);

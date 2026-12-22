@@ -4,6 +4,7 @@ import type { HostToolSet, RemoteToolSource, ToolExecutionContext } from "#veryf
 import {
   askToolCallApproval,
   combineToolApprovalPolicies,
+  namesNoApproversDetail,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
@@ -109,13 +110,19 @@ function snapshotMcpApprovalPolicy(
   }
 }
 
-/** Validate a policy's approval settings, so a typo fails when the server is configured. */
+/**
+ * Validate a policy's approval settings, so a typo fails when the server is configured. There is no
+ * default approver: an approval that gates calls must name its approvers in `approvalPolicy`.
+ */
 export function assertValidMcpToolApproval(
   policy: AgentMcpToolPolicy | undefined,
   label: string,
 ): void {
   assertValidApproval(policy?.approval, label);
-  snapshotMcpApprovalPolicy(policy, label);
+  const approvalPolicy = snapshotMcpApprovalPolicy(policy, label);
+  if (!isApprovalOff(policy?.approval) && approvalPolicy.approvers === undefined) {
+    throw invalidApproval(label, namesNoApproversDetail("approvalPolicy"));
+  }
 }
 
 /**

@@ -55,7 +55,11 @@ import {
   readProvableLegacyLocalKnowledgeSource,
 } from "./command-helpers.ts";
 import { KnowledgeAllocationSession, type KnowledgeParserInput } from "./parser.ts";
-import { MAX_INDEX_CHUNKS, planKnowledgeDocumentChunks } from "./indexing.ts";
+import {
+  type IndexKnowledgeDocumentInput,
+  MAX_INDEX_CHUNKS,
+  planKnowledgeDocumentChunks,
+} from "./indexing.ts";
 
 describe("provable legacy local knowledge sources", () => {
   it("uses stored provenance and path spelling without inferring URL or upload origins", () => {
@@ -9381,10 +9385,10 @@ it("refuses incomplete cyclic and over-budget remote path listings", async () =>
 });
 
 /** Paged prose long enough to need more chunks than one atomic index request allows. */
-function buildOversizedMarkdown(): string {
+function buildOversizedMarkdown(pages = 400): string {
   const paragraph = "Call me Ishmael, and sail with the crew of the Pequod. ".repeat(40).trim();
   const sections: string[] = ["# Moby-Dick", ""];
-  for (let page = 1; page <= 400; page++) {
+  for (let page = 1; page <= pages; page++) {
     sections.push(`<!-- page ${page} -->`, "", paragraph, "", paragraph, "");
   }
   return sections.join("\n");
@@ -9685,6 +9689,544 @@ describe("ingestResolvedSources part output ownership", () => {
           buildUnrelatedDocument(`uploads/${name}`),
         );
       }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+});
+
+describe("ingestResolvedSources obsolete part retirement", () => {
+  /**
+   * A project scope the run publishes into, resolving a document by the ingest
+   * identity its own metadata carries, as the knowledge lookup endpoint does.
+   */
+  function createRemoteKnowledgeScope() {
+    const byPath = new Map<string, string>();
+    const versions = new Map<string, string>();
+    const deleted: string[] = [];
+    const deleteGuards: string[] = [];
+    return {
+      byPath,
+      deleted,
+      deleteGuards,
+      deps: {
+        findRemoteKnowledgeSource: async (lookup: { sourceKey: string }) => {
+          for (const [path, content] of byPath) {
+            const metadata = inspectOkfDocument(path, content).metadata;
+            if (readKnowledgeIngestSourceKey(metadata) === lookup.sourceKey) {
+              return { path, versionId: versions.get(path)! };
+            }
+          }
+          return undefined;
+        },
+        listRemoteKnowledgeSuffixPaths: async (stem: string) =>
+          new Set([...byPath.keys()].filter((path) => path.startsWith(`${stem}-`))),
+        readRemoteKnowledgeFile: async (remotePath: string) => {
+          const content = byPath.get(remotePath);
+          return content === undefined
+            ? undefined
+            : { content, versionId: versions.get(remotePath) };
+        },
+        deleteRemoteKnowledgeFile: (remotePath: string, expected: { versionId: string }) => {
+          deleteGuards.push(expected.versionId);
+          if (!byPath.delete(remotePath)) throw new Error(`No such document: ${remotePath}`);
+          deleted.push(remotePath);
+          return Promise.resolve();
+        },
+        uploadKnowledgeFile: async (remotePath: string, localPath: string) => {
+          byPath.set(remotePath, await Deno.readTextFile(localPath));
+          const version = versions.get(remotePath) ?? remotePath;
+          const version_id = `v-${version}`;
+          versions.set(remotePath, version_id);
+          return { path: remotePath, version_id };
+        },
+        indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) =>
+          createIndexReceipt(input.published.path),
+      },
+    };
+  }
+
+  function ingestInto(
+    scope: ReturnType<typeof createRemoteKnowledgeScope>,
+    outputDir: string,
+    localPath: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    return ingestResolvedSources(
+      [createUploadSource("uploads/moby-dick.md", localPath)],
+      createKnowledgeCommandArgs(),
+      {
+        client: createMockClient(),
+        projectSlug: "my-project",
+        outputDir,
+        runParser: runKnowledgeParser,
+        ...scope.deps,
+        ...overrides,
+      },
+    );
+  }
+
+  /** The documents a split of this many parts published, part 1 first. */
+  function partPaths(partCount: number): string[] {
+    return Array.from(
+      { length: partCount },
+      (_, index) =>
+        index === 0 ? "knowledge/moby-dick.md" : `knowledge/moby-dick-part-${index + 1}.md`,
+    );
+  }
+
+  for (const timing of ["after part 2", "during part 3 upload"]) {
+    it(`stops a superseded split publication (${timing})`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-superseded-" });
+      try {
+        const scope = createRemoteKnowledgeScope();
+        const localPath = join(tempDir, "moby-dick.md");
+        const indexed: string[] = [];
+        const attempted: string[] = [];
+        const shorten = async () => {
+          await Deno.writeTextFile(localPath, "# New edition\n\nOnly the current text.");
+          const newer = await ingestInto(scope, join(tempDir, "newer"), localPath);
+          assertEquals(newer.failed, []);
+          assertEquals([...scope.byPath.keys()], partPaths(1));
+        };
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(320));
+        const older = await ingestInto(scope, join(tempDir, "older"), localPath, {
+          indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) => {
+            indexed.push(input.published.path);
+            const receipt = await scope.deps.indexKnowledgeDocument(input);
+            if (timing === "after part 2" && indexed.length === 2) await shorten();
+            return receipt;
+          },
+          uploadKnowledgeFile: async (path: string, local: string) => {
+            attempted.push(path);
+            if (timing === "during part 3 upload" && attempted.length === 3) await shorten();
+            return await scope.deps.uploadKnowledgeFile(path, local);
+          },
+        });
+        assertEquals([...scope.byPath.keys()], partPaths(1));
+        assertStringIncludes(scope.byPath.get("knowledge/moby-dick.md")!, "Only the current text.");
+        assertEquals(attempted, partPaths(timing === "after part 2" ? 2 : 3));
+        assertEquals(indexed, partPaths(2));
+        assertEquals(older.failed.map((entry) => entry.reason), ["upload_error"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+  }
+
+  for (const timing of ["first ingest", "previous split", "during discovery", "split to split"]) {
+    it(`preserves a concurrent longer publication (${timing})`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-overlap-" });
+      try {
+        const scope = createRemoteKnowledgeScope();
+        const localPath = join(tempDir, "moby-dick.md");
+        const outputDir = join(tempDir, "older");
+        if (timing === "previous split") {
+          await Deno.writeTextFile(localPath, buildOversizedMarkdown(120));
+          const previous = await ingestInto(scope, outputDir, localPath);
+          assertEquals(previous.failed, []);
+          assert(previous.ingested.length > 1);
+        }
+        const bothSplit = timing === "split to split";
+        let current: string[] = [];
+        const publishLonger = async () => {
+          await Deno.writeTextFile(localPath, buildOversizedMarkdown(bothSplit ? 320 : 160));
+          const newer = await ingestInto(scope, join(tempDir, "newer"), localPath);
+          assertEquals(newer.failed, []);
+          current = newer.ingested.map((entry) => entry.remotePath);
+        };
+        const duringDiscovery = timing === "during discovery";
+        const pages = timing === "previous split" ? 80 : 1;
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(bothSplit ? 160 : pages));
+        const older = await ingestInto(scope, outputDir, localPath, {
+          indexKnowledgeDocument: async (input: IndexKnowledgeDocumentInput) => {
+            const receipt = await scope.deps.indexKnowledgeDocument(input);
+            const path = input.published.path;
+            const { part, part_count } = inspectOkfDocument(path, scope.byPath.get(path)!).metadata;
+            if (!duringDiscovery && part === part_count) await publishLonger();
+            return receipt;
+          },
+          findRemoteKnowledgeSource: async (lookup: { sourceKey: string }) => {
+            if (duringDiscovery && !current.length && lookup.sourceKey.includes("#part-")) {
+              await publishLonger();
+            }
+            return await scope.deps.findRemoteKnowledgeSource(lookup);
+          },
+        });
+        assert(current.length > 1);
+        if (bothSplit) assert(older.ingested.length >= 1);
+        assertEquals(scope.deleted, []);
+        assertEquals([...scope.byPath.keys()].sort(), current.toSorted());
+        assertEquals(older.failed.map((entry) => entry.reason), ["retire_error"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+  }
+
+  it("retires every part a shorter version of the source no longer needs", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-retire-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+      const long = await ingestInto(scope, outputDir, localPath);
+      assertEquals(long.failed, []);
+      const longCount = long.ingested.length;
+      assert(longCount >= 2, `expected a split, got ${longCount} document(s)`);
+      assertEquals(long.ingested.map((entry) => entry.remotePath), partPaths(longCount));
+      // A source with no previous split retires nothing.
+      assertEquals(
+        long.ingested.map((entry) => entry.retired ?? null),
+        long.ingested.map(() => null),
+      );
+      const storedBefore = [...scope.byPath.values()].reduce((total, doc) => total + doc.length, 0);
+
+      // The same source, shortened: it fills fewer parts than it published before.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(200));
+      const short = await ingestInto(scope, outputDir, localPath);
+      assertEquals(short.failed, []);
+      const shortCount = short.ingested.length;
+      assert(shortCount < longCount, `expected fewer parts than ${longCount}, got ${shortCount}`);
+      assertEquals(short.ingested.map((entry) => entry.remotePath), partPaths(shortCount));
+
+      // Every part beyond the new count is gone, deleted from the last down, and
+      // only the source's last entry reports them.
+      const obsolete = partPaths(longCount).slice(shortCount);
+      assertEquals(scope.deleted, [...obsolete].reverse());
+      // Each delete carries the version its identity was confirmed at, so the
+      // content API refuses it when another run republished that part.
+      assertEquals(scope.deleteGuards, [...obsolete].reverse().map((path) => `v-${path}`));
+      assertEquals([...scope.byPath.keys()].sort(), partPaths(shortCount).sort());
+      assertEquals(
+        short.ingested.at(-1)?.retired?.map((part) => part.remotePath),
+        obsolete,
+      );
+      assertEquals(
+        short.ingested.at(-1)?.retired?.map((part) => part.part),
+        obsolete.map((_, index) => shortCount + index + 1),
+      );
+      for (const entry of short.ingested.slice(0, -1)) assertEquals(entry.retired, undefined);
+
+      // The surviving documents hold the new version: the first still opens the
+      // source, and together they carry less than the longer version did.
+      assertStringIncludes(
+        inspectOkfDocument(
+          "knowledge/moby-dick.md",
+          scope.byPath.get("knowledge/moby-dick.md") ?? "",
+        )
+          .body,
+        "# Moby-Dick",
+      );
+      const storedAfter = [...scope.byPath.values()].reduce((total, doc) => total + doc.length, 0);
+      assert(
+        storedAfter < storedBefore,
+        `expected less stored content than ${storedBefore}, got ${storedAfter}`,
+      );
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("retires every later part when the source fits one document again", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-retire-whole-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+      const split = await ingestInto(scope, outputDir, localPath);
+      assertEquals(split.failed, []);
+      const splitCount = split.ingested.length;
+      assert(splitCount >= 2);
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const single = await ingestInto(scope, outputDir, localPath);
+
+      assertEquals(single.failed, []);
+      // One document again, with no part position of its own.
+      assertEquals(single.ingested.length, 1);
+      assertEquals(single.ingested[0]?.remotePath, "knowledge/moby-dick.md");
+      assertEquals(single.ingested[0]?.part, undefined);
+      assertEquals(
+        single.ingested[0]?.retired?.map((part) => part.remotePath),
+        partPaths(splitCount).slice(1),
+      );
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md"]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  for (const initialMode of [true, false]) {
+    it(`keeps local part identities when original uploads change from ${initialMode}`, async () => {
+      const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-local-mode-" });
+      try {
+        const localPath = join(tempDir, "moby-dick.md");
+        const outputDir = join(tempDir, "output");
+        const scope = createRemoteKnowledgeScope();
+        const run = (uploadOriginal: boolean) =>
+          ingestResolvedSources(
+            [createLocalSource(localPath)],
+            { ...createKnowledgeCommandArgs(), uploadOriginal },
+            {
+              client: createMockClient(),
+              projectSlug: "my-project",
+              outputDir,
+              runParser: runKnowledgeParser,
+              ...scope.deps,
+              uploadOriginalFile: async () => {},
+            },
+          );
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+        const split = await run(initialMode);
+        assertEquals(split.failed, []);
+        assert((split.ingested[0]?.partCount ?? 1) >= 3);
+        const resource =
+          inspectOkfDocument("knowledge/moby-dick.md", scope.byPath.get("knowledge/moby-dick.md")!)
+            .metadata.resource;
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(200));
+        const shorter = await run(!initialMode);
+        assertEquals(shorter.failed, []);
+        assert(shorter.ingested.length < split.ingested.length);
+        assertEquals([...scope.byPath.keys()].sort(), partPaths(shorter.ingested.length).sort());
+        assertEquals(
+          inspectOkfDocument("knowledge/moby-dick.md", scope.byPath.get("knowledge/moby-dick.md")!)
+            .metadata.resource,
+          resource,
+        );
+        await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+        const single = await run(!initialMode);
+        assertEquals(single.failed, []);
+        assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+  }
+
+  it("keeps a document that holds a part name without the part's ingest identity", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-retire-byhand-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      // A document the reader wrote by hand, named like a part of this source
+      // and never published by an ingest of it.
+      const byHand = [
+        "---",
+        'type: "Document"',
+        'title: "Notes on Moby-Dick"',
+        'resource: "notes/moby-dick.md"',
+        'source_type: "md"',
+        "generated:",
+        '  by: "veryfront/0.0.0-test"',
+        `  source_key: ${JSON.stringify(JSON.stringify(["upload", "notes/moby-dick.md"]))}`,
+        "---",
+        "",
+        "Written by hand.",
+        "",
+      ].join("\n");
+      scope.byPath.set("knowledge/moby-dick-part-2.md", byHand);
+
+      const result = await ingestInto(scope, outputDir, localPath);
+
+      assertEquals(result.failed, []);
+      assertEquals(result.ingested[0]?.retired, undefined);
+      assertEquals(scope.deleted, []);
+      assertEquals(scope.byPath.get("knowledge/moby-dick-part-2.md"), byHand);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("fails the source when a part it no longer needs cannot be deleted", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-retire-denied-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown());
+      const split = await ingestInto(scope, outputDir, localPath);
+      assertEquals(split.failed, []);
+      const splitCount = split.ingested.length;
+      assert(splitCount >= 2);
+
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const result = await ingestInto(scope, outputDir, localPath, {
+        deleteRemoteKnowledgeFile: () => Promise.reject(new Error("403 Forbidden")),
+      });
+
+      // The run does not report success: the source fails, naming the part it
+      // could not retire, and the document it did publish stays published.
+      assertEquals(result.ingested, []);
+      assertEquals(result.failed.length, 1);
+      assertEquals(result.failed[0]?.reason, "retire_error");
+      assertStringIncludes(result.failed[0]?.message ?? "", "403 Forbidden");
+      assertStringIncludes(
+        result.failed[0]?.message ?? "",
+        `knowledge/moby-dick-part-${splitCount}.md`,
+      );
+      assertEquals(result.failed[0]?.published?.path, "knowledge/moby-dick.md");
+      assertEquals([...scope.byPath.keys()].sort(), partPaths(splitCount).sort());
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("stops a split at its first failed part instead of publishing behind the hole", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-hole-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const peerPath = join(tempDir, "whale.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+      // Long enough to need parts behind the one that fails below.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1200));
+      await Deno.writeTextFile(peerPath, "# Whale\n\nA short note that fits one document.\n");
+
+      const attempted: string[] = [];
+      const upload = scope.deps.uploadKnowledgeFile;
+      const split = await ingestResolvedSources(
+        [
+          createUploadSource("uploads/moby-dick.md", localPath),
+          createUploadSource("uploads/whale.md", peerPath),
+        ],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir,
+          runParser: runKnowledgeParser,
+          ...scope.deps,
+          uploadKnowledgeFile: (remotePath: string, localSourcePath: string) => {
+            attempted.push(remotePath);
+            return remotePath.endsWith("-part-2.md")
+              ? Promise.reject(new Error("503 Service Unavailable"))
+              : upload(remotePath, localSourcePath);
+          },
+        },
+      );
+
+      // Part 1 reports how many parts the source needs, so the run had parts
+      // behind the one that failed.
+      const splitCount = split.ingested[0]?.partCount ?? 1;
+      assert(splitCount >= 3, `expected a split of at least three parts, got ${splitCount}`);
+      // Parts 3 and up are never attempted, though the source needs them. A hole
+      // at position 2 would hide every part behind it from the retirement probe,
+      // which stops at the first position this source has no document for.
+      assertEquals(attempted, [
+        "knowledge/moby-dick.md",
+        "knowledge/moby-dick-part-2.md",
+        // Dropping the parts behind the hole drops this source's parts only:
+        // the next source of the run is ingested as usual.
+        "knowledge/whale.md",
+      ]);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+      assertEquals(split.ingested.map((entry) => entry.remotePath), [
+        "knowledge/moby-dick.md",
+        "knowledge/whale.md",
+      ]);
+      assertEquals(split.failed.length, 1);
+      assertEquals(split.failed[0]?.reason, "upload_error");
+      assertStringIncludes(split.failed[0]?.message ?? "", "503 Service Unavailable");
+
+      // The next ingest therefore sees a contiguous run and finds nothing stale:
+      // the shortened source publishes one document and retires nothing.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const single = await ingestInto(scope, outputDir, localPath);
+
+      assertEquals(single.failed, []);
+      assertEquals(single.ingested.map((entry) => entry.remotePath), ["knowledge/moby-dick.md"]);
+      assertEquals(single.ingested[0]?.retired, undefined);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
+  it("stops queued parts when uploading a local original fails", async () => {
+    const tempDir = await makeTempDir({ prefix: "veryfront-knowledge-part-hole-" });
+    try {
+      const localPath = join(tempDir, "moby-dick.md");
+      const peerPath = join(tempDir, "whale.md");
+      const outputDir = join(tempDir, "output");
+      const scope = createRemoteKnowledgeScope();
+      // Long enough to need parts behind the one that fails below.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1200));
+      await Deno.writeTextFile(peerPath, "# Whale\n\nA short note that fits one document.\n");
+
+      let originalUploads = 0;
+      const attempted: string[] = [];
+      const upload = scope.deps.uploadKnowledgeFile;
+      const split = await ingestResolvedSources(
+        [
+          createLocalSource(localPath),
+          createUploadSource("uploads/whale.md", peerPath),
+        ],
+        createKnowledgeCommandArgs(),
+        {
+          client: createMockClient(),
+          projectSlug: "my-project",
+          outputDir,
+          runParser: runKnowledgeParser,
+          ...scope.deps,
+          uploadOriginalFile: async () => {
+            if (++originalUploads === 2) throw new Error("503 Service Unavailable");
+          },
+          uploadKnowledgeFile: (remotePath: string, localSourcePath: string) => {
+            attempted.push(remotePath);
+            return upload(remotePath, localSourcePath);
+          },
+        },
+      );
+
+      // Part 1 reports how many parts the source needs, so the run had parts
+      // behind the one that failed.
+      const splitCount = split.ingested[0]?.partCount ?? 1;
+      assert(splitCount >= 3, `expected a split of at least three parts, got ${splitCount}`);
+      // Parts 3 and up are never attempted, though the source needs them. A hole
+      // at position 2 would hide every part behind it from the retirement probe,
+      // which stops at the first position this source has no document for.
+      assertEquals(attempted, [
+        "knowledge/moby-dick.md",
+        // Dropping the parts behind the hole drops this source's parts only:
+        // the next source of the run is ingested as usual.
+        "knowledge/whale.md",
+      ]);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
+      assertEquals(split.ingested.map((entry) => entry.remotePath), [
+        "knowledge/moby-dick.md",
+        "knowledge/whale.md",
+      ]);
+      assertEquals(split.failed.length, 1);
+      assertEquals(split.failed[0]?.reason, "upload_error");
+      assertStringIncludes(split.failed[0]?.message ?? "", "503 Service Unavailable");
+
+      // The next ingest therefore sees a contiguous run and finds nothing stale:
+      // the shortened source publishes one document and retires nothing.
+      await Deno.writeTextFile(localPath, buildOversizedMarkdown(1));
+      const single = await ingestResolvedSources([createLocalSource(localPath)], {
+        ...createKnowledgeCommandArgs(),
+        uploadOriginal: false,
+      }, {
+        client: createMockClient(),
+        projectSlug: "my-project",
+        outputDir,
+        runParser: runKnowledgeParser,
+        ...scope.deps,
+      });
+
+      assertEquals(single.failed, []);
+      assertEquals(single.ingested.map((entry) => entry.remotePath), ["knowledge/moby-dick.md"]);
+      assertEquals(single.ingested[0]?.retired, undefined);
+      assertEquals([...scope.byPath.keys()], ["knowledge/moby-dick.md", "knowledge/whale.md"]);
     } finally {
       await Deno.remove(tempDir, { recursive: true });
     }

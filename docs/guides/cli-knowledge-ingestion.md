@@ -41,10 +41,40 @@ a resource of its own: the source's resource with a `#part-N` fragment. Part 1
 keeps the source's resource unchanged. Ingesting the same source again finds
 each part by its own identity and updates it in place.
 
-Ingest does not retire a part the source no longer needs. A shorter version of a
-split source updates the parts it still fills and leaves every later part in
-place, so that part keeps answering from the content of the previous version.
-Delete the obsolete `-part-N` documents after ingesting a source that shrank.
+Ingesting a shorter version of a split source retires the parts it no longer
+needs. Once the last part publishes, ingest looks up the next position by its
+`#part-N` identity and deletes every part beyond the ones the new version fills,
+including all of them when the source fits in one document again. Each retired
+document is reported as `Retired knowledge/<name>-part-3.md (source now needs 2
+parts)`, and in `--json` output under `retired` on the source's last entry. A
+document is retired only when it carries the part's own resource and source key,
+so a file you wrote by hand that happens to be named `<name>-part-3.md` is left
+alone. After finding all obsolete parts, ingest checks that the first document
+still matches the version it published. If another run replaced that document,
+cleanup stops before deleting any parts. Each delete also checks the part's
+version to protect later updates. A conflict or failed delete fails that
+source's ingest. Published documents stay in place. Ingest the source again
+to retry.
+
+Before writing each later part, ingest checks that the first document still
+belongs to this run. If another run replaced it, ingest stops the older
+publication and reports an upload error. If a new part was already being
+created, ingest checks again before indexing and removes only the version
+it just created. Updates require the previous part to still exist at the
+expected version.
+
+For a local source, later ingests keep the resource recorded in its canonical
+document, including when you change whether originals are uploaded. Part
+identities stay stable, so a shorter version can retire the previous parts.
+
+Finding the parts to retire relies on a split having no hole in it, so a part
+whose original upload, publication or indexing fails stops that source at that
+position: its later
+parts are not published, the source is reported as failed, and the other sources
+of the run are ingested as usual. Without that, a part published past the failed
+one would be invisible to the next, shorter ingest, which stops looking at the
+first position the source has no document for. Ingest the source again to
+publish the parts the failure left out.
 
 An OKF bundle document and a binary asset keep the exact document they publish,
 so a bundle document over the chunk cap still fails. Split it by hand and retry.

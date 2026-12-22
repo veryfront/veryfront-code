@@ -9,6 +9,7 @@
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import {
   type ApproverTarget,
+  assertToolApprovalNamesApprovers,
   combineToolApprovalPolicies,
   snapshotToolApprovalPolicy,
   type ToolApprovalPolicy,
@@ -26,7 +27,10 @@ export interface AgentToolApprovalRule {
    * `destructiveHint: false`. As in MCP, a tool without annotations counts as destructive.
    */
   destructive?: true;
-  /** Who may approve a matching call. Without it, the project's approvers decide, unless the tool names its own. */
+  /**
+   * Who may approve a matching call: `[list("finance")]`. Required: there is no default approver, so a rule that
+   * names nobody fails when the agent is defined. Admins approve only when named, as `role("admin")`.
+   */
   approvers?: readonly ApproverTarget[];
   /** Require a checker who signed in within this many seconds. */
   stepUpSeconds?: number;
@@ -146,6 +150,7 @@ function snapshotRule(
   }
   // Checked as a tool's static policy is, so the errors name the rule.
   const snapshot = snapshotToolApprovalPolicy(policy, `${agentId} toolApproval${at}`)!;
+  assertToolApprovalNamesApprovers(snapshot, `Agent "${agentId}" toolApproval${at}`);
   return objectFreeze({
     ...(tools === undefined ? {} : { tools }),
     ...(record.destructive === true ? { destructive: true as const } : {}),

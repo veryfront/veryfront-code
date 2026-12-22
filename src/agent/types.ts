@@ -142,7 +142,10 @@ export interface AgentMcpToolPolicy {
   deny?: string[];
   /** Calls that wait for human approval. Defaults to `"never"`. */
   approval?: AgentMcpToolApproval;
-  /** Approver settings for calls `approval` gates. Requires `approval` other than `"never"`. */
+  /**
+   * Who approves the calls `approval` gates, and how long they wait. Required with `approval` other than `"never"`:
+   * there is no default approver, so `approvalPolicy.approvers` must name them.
+   */
   approvalPolicy?: AgentMcpToolApprovalPolicy;
 }
 
@@ -229,9 +232,9 @@ export interface AgentConfig<TOutput = any> {
   /** Optional summary shown in registry and control-plane listings. */
   description?: string;
   /**
-   * Where the agent is offered once it is deployed to production. `"account"`
-   * (the default) makes it available in the account; `"project"` keeps it in
-   * its source project. Who gets an account agent is set by sharing, not here.
+   * Deprecated and ignored. Use the account publication API to publish or
+   * withdraw an agent. Deploys preserve that choice.
+   * @deprecated Use the account publication API.
    */
   visibility?: "account" | "project";
   /**
@@ -357,8 +360,8 @@ export interface AgentConfig<TOutput = any> {
   /**
    * Approval rules for every tool call this agent makes: its own tools, host and project tools, and MCP and other
    * remote tools. A matching call asks for approval even when the tool does not; every matching rule and the tool's
-   * own policy combine, each strictness winning, and the call asks once.
-   * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true }]`.
+   * own policy combine, each strictness winning, and the call asks once. Every rule names its approvers.
+   * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true, approvers: [list("finance"), role("admin")] }]`.
    */
   toolApproval?: readonly AgentToolApprovalRule[];
   /**

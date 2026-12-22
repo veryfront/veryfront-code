@@ -31,6 +31,9 @@ import {
   withMockFetch,
 } from "#veryfront/testing/mock-fetch.ts";
 import { AGENT_CHECK_HEADER } from "#veryfront/agent/ag-ui/agent-check.ts";
+import { CsrfHandler } from "#veryfront/security/http/csrf/csrf-handler.ts";
+import { applyCsrfCookie } from "#veryfront/security/csrf/helpers.ts";
+import type { HandlerContext } from "#veryfront/types";
 import { ConversationBoundChat } from "./app-mode-chat.tsx";
 
 const UNAVAILABLE = "This chat isn't available right now.";
@@ -51,7 +54,9 @@ function captureWarnings(): { messages: string[]; restore: () => void } {
 }
 
 function installDom(): () => void {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: "https://chat.example.test/",
+  });
   // jsdom has no layout: the message list's stick-to-bottom scroll is a no-op here.
   dom.window.HTMLElement.prototype.scrollTo = () => {};
   const previous = {
@@ -159,7 +164,10 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
    * (`GET /api/agents/assistant`) and one from the chat route (`POST /api/ag-ui`).
    */
   async function renderWithResponses(
-    responses: { metadata: () => Response; chatRoute?: () => Response },
+    responses: {
+      metadata: () => Response;
+      chatRoute?: (init?: RequestInit) => Response | Promise<Response>;
+    },
     read: (rootElement: HTMLElement, agentChecks: number) => void,
     props: Partial<React.ComponentProps<typeof ConversationBoundChat>> = {},
   ): Promise<void> {
@@ -174,7 +182,7 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
           assert(new Headers(init?.headers).has(AGENT_CHECK_HEADER), "an agent check");
           assertEquals(init?.body, undefined, "the check carries no message");
           agentChecks++;
-          return Promise.resolve(responses.chatRoute());
+          return Promise.resolve(responses.chatRoute(init));
         }
         return Promise.reject(new Error(`unexpected request: ${url}`));
       }, async () => {
@@ -229,6 +237,49 @@ describe("ConversationBoundChat — app mode, no ConversationsProvider", () => {
         message.includes('<Chat agentId="assistant">')
       );
       assertEquals(named.length, 1, "the cause is named once for the developer");
+    } finally {
+      warn.restore();
+    }
+  });
+
+  it("shows unavailable when the agent check passes through CSRF protection", async () => {
+    const warn = captureWarnings();
+    const handler = new CsrfHandler();
+    try {
+      await renderWithResponses(
+        {
+          metadata: () => {
+            const headers = new Headers();
+            applyCsrfCookie(
+              new Request(document.baseURI, { headers: { accept: "text/html" } }),
+              headers,
+              true,
+            );
+            for (const cookie of headers.getSetCookie()) document.cookie = cookie;
+            assert(document.cookie.includes("__Host-vf_csrf="), "document receives CSRF cookie");
+            return agentNotFound();
+          },
+          chatRoute: async (init) => {
+            const headers = new Headers(init?.headers);
+            headers.set("cookie", document.cookie);
+            const request = new Request(new URL("/api/ag-ui", document.baseURI), {
+              ...init,
+              headers,
+            });
+            const result = await handler.handle(request, {
+              projectDir: "/tmp/test",
+              adapter: { env: { get: () => undefined } },
+              securityConfig: { csrf: true },
+            } as unknown as HandlerContext);
+            return result.response ?? agentNotFound();
+          },
+        },
+        (rootElement, checks) => {
+          assertEquals(checks, 1);
+          assertStringIncludes(rootElement.textContent ?? "", UNAVAILABLE);
+          assert(rootElement.querySelector("textarea")?.matches(":disabled"));
+        },
+      );
     } finally {
       warn.restore();
     }

@@ -5,6 +5,7 @@ import { FileCache } from "../cache/file-cache.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
 import { namesInvalidatedFile } from "./invalidation-state.ts";
+import { runWithoutAmbientAbortSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { InFlightRequestDeduper } from "./in-flight-dedupe.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
@@ -467,47 +468,52 @@ export class ReadOperations {
       isProduction && !isInvalidated() &&
       (snapshotVersion === undefined || this.getSourceSnapshotVersion?.() === snapshotVersion);
     const fetchStartTime = performance.now();
-    const fetchPromise = (async () => {
-      try {
-        const result = isPublished
-          ? await this.fetchPublishedContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            ctx?.releaseId ?? null,
-            ctx?.environmentName ?? null,
-            shouldCache,
-            expectedMissing,
-            signal,
-          )
-          : await this.fetchDraftContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            shouldCache,
-            expectedMissing,
-            ctx?.branch,
-            signal,
-          );
+    const startFetch = () =>
+      (async () => {
+        try {
+          const result = isPublished
+            ? await this.fetchPublishedContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              ctx?.releaseId ?? null,
+              ctx?.environmentName ?? null,
+              shouldCache,
+              expectedMissing,
+              signal,
+            )
+            : await this.fetchDraftContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              shouldCache,
+              expectedMissing,
+              ctx?.branch,
+              signal,
+            );
 
-        const fetchDuration = Math.round(performance.now() - fetchStartTime);
+          const fetchDuration = Math.round(performance.now() - fetchStartTime);
 
-        // Record fetch completion with timing for per-request metrics
-        logContentMetric("NETWORK_FETCH_COMPLETE", {
-          path: normalizedPath,
-          mode: ctx?.sourceType ?? "unknown",
-          durationMs: fetchDuration,
-          contentLength: result.length,
-          isPreviewMode,
-        });
+          // Record fetch completion with timing for per-request metrics
+          logContentMetric("NETWORK_FETCH_COMPLETE", {
+            path: normalizedPath,
+            mode: ctx?.sourceType ?? "unknown",
+            durationMs: fetchDuration,
+            contentLength: result.length,
+            isPreviewMode,
+          });
 
-        return result;
-      } finally {
-        if (signal === undefined) {
-          this.inFlightRequests.delete(inFlightKey);
+          return result;
+        } finally {
+          if (signal === undefined) {
+            this.inFlightRequests.delete(inFlightKey);
+          }
         }
-      }
-    })();
+      })();
+    // A shared flight must not inherit one caller's ambient abort signal.
+    const fetchPromise = signal === undefined
+      ? runWithoutAmbientAbortSignal(startFetch)
+      : startFetch();
 
     if (signal === undefined) {
       this.inFlightRequests.set(inFlightKey, fetchPromise, Date.now());

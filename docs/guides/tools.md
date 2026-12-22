@@ -545,9 +545,15 @@ A tool with `approval` never runs until someone other than the person who starte
 
 The default `<Chat>` view shows a waiting approval card with the filled summary, the call's arguments and its expiry. The card updates when the request is approved, denied, cancelled or expired. The checker decides through the existing approval channel; the calling chat displays the status.
 
+While `veryfront dev` runs, you test gated tools in your local chat: the waiting card shows **Approve** and **Deny**, and you may approve your own call. The tool still has to name its approvers, but they and the quorum are not checked locally; one answer decides. This works only for chat requests that reach the dev server straight from your machine, never through a proxy or from another site. `veryfront start` and deployed projects never let anyone approve their own call.
+
 ### Name who approves
 
-By default, anyone in the project who may decide approvals can approve the call. Name the approvers in the tool's code to choose who decides instead. Named approvers replace the project's approvers: only they decide the call, and the account's Owners and Admins can no longer decide it unless the list names them, for example with `role("owner")` or `role("admin")`.
+Every `approval` names its approvers. There is no default approver: only the people the tool names decide the call, and the account's Owners and Admins approve only when the list names them, for example with `role("owner")` or `role("admin")`. A tool whose `approval` names no approvers fails when it is defined, so the build, `veryfront dev` and the sync report it:
+
+```text
+Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]
+```
 
 ```ts
 import { defineSchema } from "veryfront/schemas";
@@ -580,7 +586,7 @@ approval: { approvers: [role("admin")], quorum: 2 }
 
 `quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
 
-When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A gate that names no approvers leaves the other gate's list in charge.
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A host gate that names no approvers leaves the other gate's list in charge.
 
 ### Decide per call
 
@@ -601,26 +607,28 @@ export default tool({
 });
 ```
 
-- Return `"not-required"` to run the call without asking, `"required"` to ask the project's approvers, a policy object to ask under it, or `{ denied: true, reason }` to refuse the call without asking. The model reads the reason.
-- A returned policy is checked like a static one. When the function throws, rejects or returns anything else, the call is refused and nobody is asked.
+- Return `"not-required"` to run the call without asking, a policy object that names `approvers` to ask them, or `{ denied: true, reason }` to refuse the call without asking. The model reads the reason.
+- A returned policy is checked like a static one. When it names no approvers, or the function throws, rejects or returns anything else, the call is refused and nobody is asked.
 - The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
 
 ### Approval rules for a whole agent
 
 `toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
 tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
-calls by tool name, where `*` matches any run of characters, or by `destructive: true`, and can name approvers,
-`stepUpSeconds`, `quorum` and `expiresInSeconds`:
+calls by tool name, where `*` matches any run of characters, or by `destructive: true`, names its approvers, and
+can set `stepUpSeconds`, `quorum` and `expiresInSeconds`. A rule that names no approvers fails when the agent is
+defined, as a tool's `approval` does:
 
 ```ts
 import { agent } from "veryfront/agent";
-import { list } from "veryfront/tool";
+import { list, role } from "veryfront/tool";
 
 export default agent({
   id: "treasury",
   toolApproval: [
     { tools: ["transfer_*", "payments__*"], approvers: [list("finance")] },
-    { destructive: true },
+    // Shares list("finance") with the rule above, so a destructive transfer still has an approver.
+    { destructive: true, approvers: [list("finance"), role("admin")] },
   ],
 });
 ```

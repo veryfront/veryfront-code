@@ -94,6 +94,7 @@ export { list, requireToolApproval, role, user } from "./approval.ts";
 export type {
   ApproverAccountRole,
   ApproverTarget,
+  NamedToolApprovalPolicy,
   ToolApproval,
   ToolApprovalContext,
   ToolApprovalDecision,

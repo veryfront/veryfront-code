@@ -6,6 +6,7 @@ import {
   currentRequestContext,
   currentRuntimeRequestContext,
 } from "#veryfront/platform/request-context-access.ts";
+import { resolveRequestSignal } from "./ambient-abort.ts";
 import { computeHashBytes, logger as baseLogger } from "#veryfront/utils";
 import type {
   DependencyArtifactBuildResultBody,
@@ -1407,7 +1408,13 @@ export class VeryfrontAPIOperations {
   private request(endpoint: string, options: TransportRequestInit = {}): Promise<unknown> {
     return withSpan(
       SpanNames.API_REQUEST,
-      () => this.transport.request(`${this.apiBaseUrl}${endpoint}`, options),
+      () => {
+        const signal = resolveRequestSignal(options.signal);
+        return this.transport.request(
+          `${this.apiBaseUrl}${endpoint}`,
+          signal === options.signal ? options : { ...options, signal },
+        );
+      },
       { "api.endpoint": endpoint, "api.base_url": this.apiBaseUrl },
     );
   }

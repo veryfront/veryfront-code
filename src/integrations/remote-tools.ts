@@ -1,3 +1,4 @@
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 /**
@@ -92,6 +93,7 @@ import {
 // ---------------------------------------------------------------------------
 
 interface RemoteToolDefinition {
+  registeredMcpServer?: ToolDefinition["registeredMcpServer"];
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -456,11 +458,13 @@ function parseRemoteToolDefinition(value: unknown): RemoteToolDefinition | undef
     return undefined;
   }
 
+  const registeredMcpServer = readRegisteredMcpServer(value);
   const discovery = readToolDiscoveryMetadata(value);
   return {
     name: value.name,
     description: value.description,
     inputSchema: schemaSnapshot.value,
+    ...(registeredMcpServer ? { registeredMcpServer } : {}),
     ...(discovery ? { discovery } : {}),
   };
 }
@@ -1163,6 +1167,7 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
         parameters: def.inputSchema && Object.keys(def.inputSchema).length > 0
           ? def.inputSchema
           : { type: "object", properties: {} },
+        ...(def.registeredMcpServer ? { registeredMcpServer: def.registeredMcpServer } : {}),
         ...(def.discovery ? { discovery: def.discovery } : {}),
       })),
     };

@@ -56,6 +56,7 @@ import { createExecutorDiscovery } from "#veryfront/agent/hosted/executor-discov
 import { createExecutorRuntimePreparation } from "#veryfront/agent/hosted/executor-runtime-prepare.ts";
 import { createExecutorProjectToolRuntime } from "#veryfront/agent/hosted/executor-project-runtime.ts";
 import { tool } from "#veryfront/tool/factory.ts";
+import { role } from "#veryfront/tool/approval.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { createTrustedManagedRuntime } from "#veryfront/agent/hosted/trusted-managed-runtime.ts";
@@ -1912,7 +1913,7 @@ function trustedFixture(
         installedAgentEntrypoint = input.agentEntrypoint;
         const registered = tool({
           id: "inspect",
-          ...(agentOptions.approval ? { approval: {} } : {}),
+          ...(agentOptions.approval ? { approval: { approvers: [role("admin")] } } : {}),
           description: "Inspect an approved argument",
           inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
           execute: (args, call) => {

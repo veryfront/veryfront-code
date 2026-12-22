@@ -439,7 +439,10 @@ describe("repository hardening", () => {
         }
 
         if (path === ".github/workflows/cicd.yml" && jobName.startsWith("cancel-after-")) {
-          assertEquals(jobIf.trim(), "if: ${{ failure() && github.event_name == 'merge_group' }}");
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+          );
           assertEquals(block.includes("actions/checkout@"), false);
           assertEquals(block.includes("run:"), false);
           assert(
@@ -454,7 +457,11 @@ describe("repository hardening", () => {
           assertEquals(cancellation.includes("pull_request:"), false);
           assertEquals(cancellation.includes("actions/checkout@"), false);
           assertEquals(cancellation.includes("uses:"), false);
-          assert(cancellation.includes("if: ${{ github.event_name == 'merge_group' }}"));
+          assertEquals(
+            jobBlock(cancellation, "cancel").split("\n").find((line) => /^ {4}if:/.test(line))
+              ?.trim(),
+            "if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
+          );
           assert(
             cancellation.includes(
               'run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"',

@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd";
 import { assertEquals } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
+import { list } from "./approval.ts";
 import type { ToolExecutionDataEvent } from "./types.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 
@@ -164,7 +165,7 @@ describe("tool approval lifecycle events", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: { summary: "Transfer {amount} EUR to {to}" },
+      approval: { approvers: [list("finance")], summary: "Transfer {amount} EUR to {to}" },
       inputSchema: defineSchema((v) => v.object({ amount: v.number(), to: v.string() }))(),
       execute: () => ({ ok: true }),
     });
@@ -179,6 +180,11 @@ describe("tool approval lifecycle events", () => {
       },
     });
     assertEquals((result as { status?: string }).status, "not_approved");
+    for (const event of events) {
+      const value = event.value as { inputRequest: { metadata: unknown } };
+      assertEquals(value.inputRequest.metadata, { approval_summary: "Transfer 9 EUR to acme" });
+    }
+
     assertEquals(
       lifecycle(events).map(({ action, inputRequest }) => [action, inputRequest.toolCallId]),
       [["created", "call-1"], ["updated", "call-1"]],
