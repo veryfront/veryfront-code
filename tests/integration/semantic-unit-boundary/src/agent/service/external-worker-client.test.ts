@@ -398,6 +398,144 @@ describe("external agent worker client", () => {
     );
   });
 
+  it("claims and renews with exact event IDs on the exact worker routes", async () => {
+    const exactEventId = "9007199254740993";
+    const exactClaim = () => ({
+      ...claim(),
+      run: {
+        ...claim().run,
+        event_id_encoding: "postgres-bigint-decimal-v1",
+        latest_event_id: exactEventId,
+      },
+    });
+    const { calls, fetchImpl } = fetchSequence(
+      jsonResponse({ worker: worker(), token: WORKER_TOKEN }, 201),
+      jsonResponse(exactClaim()),
+      jsonResponse({
+        ...exactClaim(),
+        credentials: { ...credentials, run_event_token: "renewed-event-token" },
+      }),
+      jsonResponse({ appended: true }),
+      jsonResponse({ run: null }),
+    );
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+    });
+    await client.createWorker({
+      projectReference: PROJECT_REFERENCE,
+      implementationKind: "veryfront-codex",
+      implementationDisplayName: "Veryfront Codex",
+      workerKey: "local-codex",
+    });
+
+    const claimed = await client.claimExactRun({
+      workerId: WORKER_ID,
+      canonicalRunId: CANONICAL_RUN_ID,
+      leaseDurationSeconds: 30,
+    });
+    assertEquals(claimed?.latest_event_id, exactEventId);
+    assertEquals(claimed?.event_id_encoding, "postgres-bigint-decimal-v1");
+    assertEquals(JSON.stringify(claimed).includes("invocation-token"), false);
+    assertEquals(
+      String(calls[1]?.[0]),
+      `${API_URL}/agent-workers/workers/${WORKER_ID}/claim/exact`,
+    );
+    assertEquals(calls[1]?.[1]?.method, "POST");
+    assertEquals(authorization(calls[1]!), `Bearer ${WORKER_TOKEN}`);
+    assertEquals(requestBody(calls[1]!), {
+      lease_duration_seconds: 30,
+      canonical_run_id: CANONICAL_RUN_ID,
+    });
+    assertEquals(
+      readExternalAgentWorkerRunAuthority(client, RUN_ID).run_event_token,
+      "event-token",
+    );
+
+    const renewed = await client.renewExactRunLease({
+      workerId: WORKER_ID,
+      runId: RUN_ID,
+      leaseDurationSeconds: 60,
+    });
+    assertEquals(renewed?.latest_event_id, exactEventId);
+    assertEquals(
+      String(calls[2]?.[0]),
+      `${API_URL}/agent-workers/workers/${WORKER_ID}/runs/${RUN_ID}/lease/exact`,
+    );
+    assertEquals(calls[2]?.[1]?.method, "POST");
+    assertEquals(authorization(calls[2]!), `Bearer ${WORKER_TOKEN}`);
+    assertEquals(requestBody(calls[2]!), { lease_duration_seconds: 60 });
+
+    // The renewed credentials are the ones installed for the run.
+    await client.appendRunEvents({ conversationId: CONVERSATION_ID, runId: RUN_ID, events: [] });
+    assertEquals(authorization(calls[3]!), "Bearer renewed-event-token");
+
+    // A renewal that returns no run drops the run's authority, as on the numeric route.
+    assertEquals(
+      await client.renewExactRunLease({
+        workerId: WORKER_ID,
+        runId: RUN_ID,
+        leaseDurationSeconds: 60,
+      }),
+      null,
+    );
+    await assertRejects(async () => readExternalAgentWorkerRunAuthority(client, RUN_ID));
+  });
+
+  it("rejects an exact claim whose event ID is not canonical decimal text", async () => {
+    for (const latestEventId of [7, "007", "-1", "1e3"]) {
+      const { fetchImpl } = fetchSequence(
+        jsonResponse({
+          ...claim(),
+          run: {
+            ...claim().run,
+            event_id_encoding: "postgres-bigint-decimal-v1",
+            latest_event_id: latestEventId,
+          },
+        }),
+      );
+      const client = createExternalAgentWorkerClient({
+        apiUrl: API_URL,
+        authToken: API_TOKEN,
+        fetch: fetchImpl,
+      });
+      await assertRejects(() =>
+        client.claimExactRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 })
+      );
+      await assertRejects(async () => readExternalAgentWorkerRunAuthority(client, RUN_ID));
+    }
+  });
+
+  it("recovers an exact claim through the exact lease route when the probe outcome is ambiguous", async () => {
+    const exactRun = {
+      ...claim().run,
+      event_id_encoding: "postgres-bigint-decimal-v1",
+      latest_event_id: "12",
+    };
+    const { calls, fetchImpl } = fetchSequence(
+      jsonResponse({ ...claim(), run: exactRun }),
+      jsonResponse({ ...claim(), run: { ...exactRun, latest_external_event_sequence: 7 } }),
+    );
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+      ownershipProbe: throwingProbe(
+        "afterClaim",
+        "Agent worker runtime ownership probe append outcome is ambiguous",
+      ),
+    });
+
+    const claimed = await client.claimExactRun({ workerId: WORKER_ID, leaseDurationSeconds: 30 });
+    assertEquals(claimed?.latest_external_event_sequence, 7);
+    assertEquals(claimed?.latest_event_id, "12");
+    assertEquals(
+      String(calls[1]?.[0]),
+      `${API_URL}/agent-workers/workers/${WORKER_ID}/runs/${RUN_ID}/lease/exact`,
+    );
+  });
+
   it("keeps inference credentials private and refreshes them with the lease", async () => {
     const first = {
       ...claim(),

@@ -274,6 +274,9 @@ worker key, and call `renewRunLease` before the active lease expires. The client
 replaces its private run credentials when renewal returns fresh authority.
 Stop execution when renewal returns `null`, cancellation is reported, or
 ownership cannot be confirmed. Pass an abort signal to your agent.
+A worker that tracks event IDs past `Number.MAX_SAFE_INTEGER` calls
+`claimExactRun` and `renewExactRunLease` instead; they behave the same but
+return `latest_event_id` as decimal text.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an

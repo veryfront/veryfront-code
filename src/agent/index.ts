@@ -1652,6 +1652,8 @@ export {
   type ExternalAgentWorkerClient,
   type ExternalAgentWorkerClientOptions,
   type ExternalAgentWorkerDeletion,
+  type ExternalAgentWorkerExactRun,
+  ExternalAgentWorkerExactRunSchema,
   type ExternalAgentWorkerRequestSnapshot,
   ExternalAgentWorkerRequestSnapshotSchema,
   type ExternalAgentWorkerRun,
