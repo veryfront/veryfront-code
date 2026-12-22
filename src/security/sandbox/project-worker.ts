@@ -8,8 +8,11 @@
  * @module security/sandbox/project-worker
  */
 
+import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { WORKER_CONSOLE_MESSAGE_LIMIT, WorkerConsoleBudget } from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
-import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { getActiveTraceparent, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { validateIsolatedSsrRendererModuleUrl } from "#veryfront/extensions/rendering/index.ts";
 import {
   INVALID_ARGUMENT,
@@ -57,6 +60,7 @@ import {
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
 } from "./worker-types.ts";
 
+const consoleBudget = new WorkerConsoleBudget();
 const logger = serverLogger.component("project-worker");
 const textEncoder = new TextEncoder();
 const NativeMessageChannel = MessageChannel;
@@ -325,6 +329,8 @@ export interface ProjectWorkerOptions {
 }
 
 interface PendingRequest {
+  consoleLogger?: Logger;
+  consoleProject?: string;
   resolve: (value: WorkerResponse) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -869,11 +875,22 @@ export class ProjectWorker {
             reject(timeoutError);
           }, this.requestTimeoutMs);
 
+          const traceparent = getActiveTraceparent();
           const entry: PendingRequest = {
             resolve,
             reject,
             timer,
             expectedTypes: expectedResponseTypes(request),
+            consoleProject: getRequestContext()?.projectId ?? this.projectId,
+            consoleLogger: isRouteRequest(request)
+              ? getRequestLogger()?.child({
+                ...(traceparent
+                  ? { trace_id: traceparent.split("-")[1], span_id: traceparent.split("-")[2] }
+                  : {}),
+                event_kind: "route_console",
+                user_visible: "true",
+              })
+              : undefined,
             ssr,
             hostServices: options.hostServices,
             activeHostCalls: 0,
@@ -1380,6 +1397,22 @@ export class ProjectWorker {
 
     if (isSSRWireMessage(data)) {
       this.handleSSRWireMessage(data);
+      return;
+    }
+
+    if (type === "route-console") {
+      const id = readOwnDataProperty(data, "id");
+      const level = readOwnDataProperty(data, "level");
+      const message = readOwnDataProperty(data, "message");
+      if (
+        typeof id !== "string" || typeof message !== "string" ||
+        message.length > WORKER_CONSOLE_MESSAGE_LIMIT ||
+        (level !== "debug" && level !== "info" && level !== "warn" && level !== "error")
+      ) return;
+      const pending = this.pending.get(id);
+      const requestLogger = pending?.consoleLogger;
+      if (!requestLogger || !consoleBudget.take(pending?.consoleProject ?? this.projectId)) return;
+      requestLogger[level](message);
       return;
     }
 

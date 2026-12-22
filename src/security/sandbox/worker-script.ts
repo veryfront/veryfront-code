@@ -108,6 +108,7 @@ import {
   serializeRouteResponse,
   type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
+import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
 import { encodeSandboxBytesAsBase64, encodeSandboxBytesAsHex } from "./worker-byte-encoding.ts";
@@ -145,6 +146,8 @@ import {
   settleWorkerHostCall,
   settleWorkerRequestHolds,
 } from "./worker-host-call.ts";
+
+installWorkerConsole((message) => sendControlMessage(message));
 
 type InitializeEgressMessage = {
   type: "initialize-egress";
@@ -4132,15 +4135,16 @@ async function processWorkerRequest(
     };
     const outcome = await runWithWorkerHostCalls(
       request.id,
-      async () => {
-        const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
-        // A recorded run flushes its events and finishes after its response
-        // closed. The host ends the runs of a cancelled request itself.
-        if (!running.cancelled) {
-          await settleWorkerRequestHolds();
-        }
-        return routed;
-      },
+      () =>
+        runWithWorkerConsole(request.id, async () => {
+          const routed = await (recorder ? recorder.run(executeRoute) : executeRoute());
+          // A recorded run flushes its events and finishes after its response
+          // closed. The host ends the runs of a cancelled request itself.
+          if (!running.cancelled) {
+            await settleWorkerRequestHolds();
+          }
+          return routed;
+        }),
     );
 
     if (running.cancelled || outcome.kind === "stream") {
