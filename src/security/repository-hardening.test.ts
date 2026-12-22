@@ -439,7 +439,10 @@ describe("repository hardening", () => {
         }
 
         if (path === ".github/workflows/cicd.yml" && jobName.startsWith("cancel-after-")) {
-          assertEquals(jobIf.trim(), "if: ${{ failure() && github.event_name == 'merge_group' }}");
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+          );
           assertEquals(block.includes("actions/checkout@"), false);
           assertEquals(block.includes("run:"), false);
           assert(

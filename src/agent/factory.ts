@@ -4,6 +4,7 @@ import {
   normalizeProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
+import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
 import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
@@ -813,6 +814,7 @@ function createAgent<TOutput = never>(
     shouldAttachAllowedSkillIds,
   });
 
+  recordAgentSharingSnapshot(agentInstance, sharing);
   if (mergedToolsConfig === false) {
     disabledToolsSelectors.set(agentInstance, {
       config: agentInstance.config,

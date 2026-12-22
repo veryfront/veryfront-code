@@ -6,6 +6,7 @@ import {
 import { agentRegistry, registerAgent } from "../../agent/composition/index.ts";
 import { ensureError } from "#veryfront/errors";
 import type { DiscoveryResult, FileDiscoveryContext } from "../types.ts";
+import { recordAgentSource } from "../agent-sources.ts";
 import { trackAgentPath } from "../discovery-utils.ts";
 import {
   discoveryFileExists,
@@ -141,6 +142,7 @@ async function registerMarkdownAgent(
   registerAgent(definition.id, runtimeAgent);
   trackAgentPath(definition.id, file);
   result.agents.set(definition.id, runtimeAgent);
+  recordAgentSource(result, definition.id, file, context.baseDir ?? "");
 }
 
 async function discoverMarkdownAgentCandidate(

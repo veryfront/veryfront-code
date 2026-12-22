@@ -30,6 +30,10 @@ function createRequest() {
       authorization: "Bearer authenticated-user-token",
       "content-type": "application/json",
       "X-Veryfront-Run-Event-Token": "verified-event-token",
+      // The host credentials travel only as sealed ingress headers
+      // (veryfront-issue-inbox#4594); the body must never carry them.
+      "x-veryfront-inference-token": canary,
+      "x-veryfront-source-token": sourceCanary,
     },
     body: JSON.stringify({
       run: {
@@ -46,11 +50,7 @@ function createRequest() {
       tools: [],
       context: [],
       agentSource: runtimeSource,
-      credentials: {
-        authToken: "control-plane-auth-token",
-        inferenceAuthToken: canary,
-        sourceAuthToken: sourceCanary,
-      },
+      credentials: { authToken: "control-plane-auth-token" },
     }),
   });
 }

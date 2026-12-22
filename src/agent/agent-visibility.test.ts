@@ -31,6 +31,16 @@ describe("agent visibility and listed", () => {
     assertEquals(resolveAgentListed(definition), false);
   });
 
+  it("uses listed alone to decide whether a legacy agent appears in the picker", () => {
+    for (const visibility of ["account", "project"]) {
+      assertEquals(resolveAgentListed(parseMarkdown(`visibility: ${visibility}\n`)), true);
+      assertEquals(
+        resolveAgentListed(parseMarkdown(`visibility: ${visibility}\nlisted: false\n`)),
+        false,
+      );
+    }
+  });
+
   it("rejects any other Markdown visibility or listed value", () => {
     assertThrows(
       () => parseMarkdown("visibility: hidden\n"),

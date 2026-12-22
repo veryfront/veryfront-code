@@ -262,7 +262,8 @@ receive HTTP 401 before the agent runs. An unset secret rejects all callers.
 The callback receives a cloned request and can return a boolean or a `Response`,
 synchronously or asynchronously. Return `true` to continue, `false` for HTTP 401,
 or a `Response` to send your own status, headers, and body. A thrown error stops
-the request. Agent checks use the same authorization callback.
+the request with a generic HTTP 500. The request body limit applies before the
+callback runs. Agent checks use the same authorization callback.
 
 For browser chat, validate your application's session cookie in `authorize`.
 Do not ship the bearer secret to the browser. Templates leave authorization off

@@ -109,6 +109,7 @@ const EXISTING_GUIDE_EXAMPLE_SUITE = [
 ] as const;
 
 const THIS_GUIDE_EXAMPLE_SUITE = [
+  "api-sdk.md",
   "csrf-requests.md",
   "eval-comparison.md",
   "eval-reporting.md",
@@ -2085,5 +2086,47 @@ describe("Guide: evals.md", () => {
       report.records[0]?.output,
       "Hello, I checked the duplicate charge and started a refund.",
     );
+  });
+});
+
+describe("Guide: api-sdk.md", () => {
+  it("executes both published project reads through the supplied transport", async () => {
+    const guide = await readGuide("api-sdk.md");
+    const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
+    assertEquals(fences.length, 2);
+    const calls: { path: string; init?: Record<string, unknown> }[] = [];
+    const project = { id: "example" };
+    const config = {
+      transport: {
+        request(path: string, init?: Record<string, unknown>) {
+          calls.push({ path, init });
+          return Promise.resolve(project);
+        },
+      },
+    };
+    const load = async (source: string) => {
+      const rewritten = source
+        .replaceAll(
+          "veryfront/api/client",
+          new URL("../../src/api/client.ts", import.meta.url).href,
+        )
+        .replaceAll(
+          "veryfront/api/projects",
+          new URL("../../src/api/projects.generated.ts", import.meta.url).href,
+        );
+      return await import(`data:application/typescript;base64,${btoa(rewritten)}`);
+    };
+    const first = await load(fences[0]![1]!);
+    const configured = first.configureApi("https://api.veryfront.org", () => "example");
+    assertEquals(typeof configured.transport.request, "function");
+    assertEquals(typeof configured.responseTransport.request, "function");
+    assertEquals(await first.readProject(config, "example/project"), project);
+    assertEquals(calls[0]?.path, "/projects/example%2Fproject");
+    assertEquals(calls[0]?.init?.method, "GET");
+    const second = await load(fences[1]![1]!);
+    const signal = new AbortController().signal;
+    assertEquals(await second.readProjectWithCancellation(config, "example", signal), project);
+    assertEquals(calls[1]?.init?.signal, signal);
+    assertEquals(calls[1]?.init?.maxResponseBytes, 1024 * 1024);
   });
 });

@@ -1,3 +1,4 @@
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -25,10 +26,7 @@ import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./t
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { getHostedToolCallAdmissionRequestFetch } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
-import {
-  isDeploymentPlatformSourceConstruction,
-  takePlatformSourceFactoryClaim,
-} from "./platform-source-claim.ts";
+import { takePlatformSourceFactoryClaim } from "./platform-source-claim.ts";
 import {
   assertNativeRequestProcessing,
   copyNativeHeaders,
@@ -354,7 +352,9 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
   const outputSchema = entry.outputSchema === undefined
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
+  const registeredMcpServer = readRegisteredMcpServer(entry);
   const definition: ToolDefinition = {
+    ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
     parameters: normalizeParameters(entry.inputSchema, entry.name),
@@ -2001,20 +2001,14 @@ function createRemoteMCPToolSourceWithFetch(
  * Create a remote MCP source with the framework's guarded outbound transport.
  *
  * The source does not attach the hosted run's writer token or the tool call's
- * admission receipt. Use {@link claimPlatformRemoteMCPToolSourceFactory} for
- * the deployment's platform sources. For compatibility, a cloud agent service
- * whose `createRemoteToolSource` builds sources with this function, and that
- * has not claimed the platform factory, keeps platform behavior for the
- * servers the service configures.
+ * admission receipt, also when a cloud agent service's `createRemoteToolSource`
+ * builds it. Use {@link claimPlatformRemoteMCPToolSourceFactory} for the
+ * deployment's platform sources.
  */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
-  return createRemoteMCPToolSourceWithFetch(
-    config,
-    () => guardedOutboundFetch,
-    isDeploymentPlatformSourceConstruction(),
-  );
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, false);
 }
 
 /**

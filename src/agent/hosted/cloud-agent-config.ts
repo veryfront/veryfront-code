@@ -24,10 +24,7 @@ import type { SkillDocumentParserProvider } from "#veryfront/extensions/parser/s
 import { getDefaultSkillDocumentParserProvider } from "#veryfront/extensions/parser/skill-defaults.ts";
 import type { RemoteMCPToolSourceConfig, RemoteToolSource } from "#veryfront/tool";
 import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
-import {
-  runDeploymentPlatformSourceFactory,
-  sealPlatformRemoteMCPToolSourceFactory,
-} from "#veryfront/tool/platform-source-claim.ts";
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   resolveBaseDir,
   resolveDefaultProcessTarget,
@@ -53,16 +50,15 @@ export type NodeVeryfrontCloudAgentServiceContext = ReturnType<
 >;
 
 /**
- * Resolve the deployment-owned platform source factory, preserving guarded
- * egress by default. The service only builds sources for its own configured
- * servers here, so these are platform sources.
+ * Resolve the deployment-owned source factory, preserving guarded egress by
+ * default. The default builds platform sources. A deployment factory builds
+ * platform sources only when it uses the factory from
+ * `claimPlatformRemoteMCPToolSourceFactory()`.
  */
 export function getRemoteToolSourceFactory(
   context: Pick<NodeVeryfrontCloudAgentServiceContext, "options">,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
-  const create = context.options.createRemoteToolSource;
-  if (!create) return createPlatformRemoteMCPToolSource;
-  return (config) => runDeploymentPlatformSourceFactory(() => create(config));
+  return context.options.createRemoteToolSource ?? createPlatformRemoteMCPToolSource;
 }
 
 /** Snapshot the deployment-owned replay gate before any request-scoped environment is installed. */

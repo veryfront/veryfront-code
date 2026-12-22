@@ -1,0 +1,3854 @@
+[
+  {
+    "operationId": "acceptAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "acceptRecipientAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "addAccountApproverGroupMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "appendEmbeddingContexts",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "appendExactEmbeddingContexts",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "appendExactRunEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "appendRunEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "authorizeMcpOAuthClient",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "OAuth 2.0 authorization endpoint: it redirects the browser to consent and back to the client (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "callMcpTool",
+    "domain": "mcp",
+    "internal": false,
+    "excluded": "The MCP transport endpoint: MCP clients call it, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "cancelInputRequest",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "cancelRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "cancelSandboxBackgroundCommand",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "cancelSubscription",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "checkBranchMergeEligibility",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "checkChannel",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "checkFeatureGate",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "checkIntegrationReadiness",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "checkProjectFavorite",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "checkSandboxHealth",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "checkSandboxReadiness",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "checkSlackOwnAppToken",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "claimAgentWorkerRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "claimExactAgentWorkerRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "claimRunRuntimeAdmission",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "clearApiKeyInferenceLimits",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "commit",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "commitCanonicalFileIndex",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "completeConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "The provider redirects the browser here, and it redirects the browser back to the app (RFC 6749 section 4.1.2)."
+  },
+  {
+    "operationId": "completeSlackAgentAppAuthorization",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "The provider redirects the browser here, and it redirects the browser back to the app (RFC 6749 section 4.1.2)."
+  },
+  {
+    "operationId": "completeSlackWorkspaceConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "The provider redirects the browser here, and it redirects the browser back to the app (RFC 6749 section 4.1.2)."
+  },
+  {
+    "operationId": "completeSsoSignIn",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "The identity provider redirects the browser here."
+  },
+  {
+    "operationId": "createAccessToken",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccount",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountAccessInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountAgentChatAttachment",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createAccountApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountApproverGroup",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountEmailDomain",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountInvitationLink",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountProject",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createAccountScimToken",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountSsoConnection",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createAgentAvatar",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createAgentLabel",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createAgentPushRuntimeService",
+    "domain": "execution",
+    "internal": true,
+    "module": "internal"
+  },
+  {
+    "operationId": "createAgentWorker",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createBillingPortalSession",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "createBranch",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createBranchApproval",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createBranchPolicy",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createBudget",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "createChannel",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createConnectSession",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createConversation",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createConversationMessage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createConversationMessageBranch",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createConversationParticipant",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createCreditCheckout",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "createDependencyArtifactBuildResult",
+    "domain": "deployments",
+    "internal": true,
+    "module": "internal"
+  },
+  {
+    "operationId": "createDeployment",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "createDomain",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createEnvironment",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createEnvironmentAccessToken",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createEnvironmentServer",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createEnvironmentVariable",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createEval",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "createExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createExternalFolder",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createImageGeneration",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "createInputResponse",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createMagicLinkRequest",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createProject",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createProjectFavorite",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createProjectInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createProjectLabel",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createProjectResource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createPrompt",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createRelease",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "createRetrievalDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "createRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createRunCancellationAcknowledgement",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createRunEventToken",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createRunHeartbeat",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createRunInputRequest",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createRunPauseAcknowledgement",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createSandbox",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createSchedule",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createServer",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createServerEnvironmentLink",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "createSkill",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createSlackAgentApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createSlackOwnApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createSlackOwnAppManifest",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createSlackWorkspaceConnectSession",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createTask",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createTool",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "createUpload",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createUploadFolder",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "createWebhook",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "createWorkflow",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "decideMcpAuthorizationRequest",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "declineRecipientAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteAccountAgentDelegationAllowance",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteAccountApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountApproverGroup",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountEmailDomain",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "deleteAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountScimToken",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountSsoConnection",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteAgentLabel",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteAgentWorker",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteBranch",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteBranchFileChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteBranchFileDraft",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteBranchPolicy",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteBudget",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "deleteCacheEntries",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteCacheEntry",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteChannel",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteChunkEmbedding",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "deleteConnection",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteConversation",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteConversationMessage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteConversationParticipant",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteCurrentUser",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteCurrentUserAvatar",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteDeployment",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "deleteDomain",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteEnvironment",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteEnvironmentVariable",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteEval",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "deleteExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "deleteMyConnectedAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteProject",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteProjectFavorite",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteProjectIntegration",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteProjectIntegrationOAuthApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteProjectInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteProjectLabel",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteProjectMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteProjectResource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deletePrompt",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteRelease",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "deleteRetrievalDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "deleteRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteSandbox",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteSchedule",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteServer",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteServerEnvironmentLink",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "deleteSession",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteSkill",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteSlackAgentApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteSlackOwnApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "deleteTask",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteTool",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "deleteUpload",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteUploadFolder",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteUploadGrant",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteUploadVisibility",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "deleteWebhook",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "deleteWorkflow",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "dismissAccessNotification",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "dismissAccessNotifications",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "dismissBranchApproval",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "dismissInbox",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "exchangeMcpOAuthToken",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "OAuth 2.0 token endpoint (RFC 6749 section 3.2) that MCP clients call directly."
+  },
+  {
+    "operationId": "exportAccountAuditEventsCsv",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "exportAccountAuditEventsJsonl",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "exportKnowledgeBundle",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "failRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "finalizeGatewayBillingGroup",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "finalizeRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "findKnowledgeIngestSource",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "getAccount",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAccountAgentAudience",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountAgentAudiencePeople",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountAgentChatAttachmentUrl",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountAgentDelegationConsent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountAgentPublication",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAccountInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getAccountMemberAiUsageAnalytics",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAccountModelUsage",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getAccountPublishedAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountPublishedAgentAvatar",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAccountRunAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getAccountScim",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAccountSsoConnection",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAgentAvatar",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAgentCapabilities",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAgentSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getAiGatewayAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getApiAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getApiKeyInferenceLimits",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getApiKeyUsage",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getBillingDetails",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getBranch",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchFileChunk",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchFileDiff",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchFileDraft",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchFileVersion",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBranchMergePreview",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getBudget",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getCacheEntry",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getCanonicalEvent",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getChannel",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getChunkEmbedding",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "getConnectionStatus",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getConversation",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getConversationAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getConversationMessage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getConversationReadState",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getCreditBalance",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getCreditUsage",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getCurrentUser",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getDeployment",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getDomain",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getEmbeddingContext",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getEnvironment",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getEnvironmentFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getEnvironmentFileChunk",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getEnvironmentServingSource",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getEnvironmentVariable",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getErrorType",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "getEval",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "getExactRunEvent",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getFileDiff",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getFileVersion",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getInboxCounts",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getInputRequest",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getIntegration",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getIntegrationIcon",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getJwks",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "JSON Web Key Set (RFC 7517) that token verifiers read from the well-known path."
+  },
+  {
+    "operationId": "getKnowledgeGraph",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "getLatestRelease",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getMcpAuthorizationRequest",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getMcpAuthorizationServerMetadata",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "OAuth 2.0 Authorization Server Metadata (RFC 8414) that MCP clients read from the well-known path."
+  },
+  {
+    "operationId": "getMcpPlayground",
+    "domain": "mcp",
+    "internal": false,
+    "excluded": "Answers the MCP playground HTML page for a browser."
+  },
+  {
+    "operationId": "getMcpProtectedResourceMetadata",
+    "domain": "mcp",
+    "internal": false,
+    "excluded": "OAuth 2.0 Protected Resource Metadata (RFC 9728) that MCP clients read from the well-known path."
+  },
+  {
+    "operationId": "getModelProviderIcon",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getProject",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getProjectAiUsageAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getProjectCapabilities",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getProjectCollaboration",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getProjectDependencyHistory",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getProjectIntegration",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getProjectIntegrationOAuthApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getProjectInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getProjectKnowledgeIndexStatus",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "getProjectMcpProtectedResourceMetadata",
+    "domain": "mcp",
+    "internal": false,
+    "excluded": "OAuth 2.0 Protected Resource Metadata (RFC 9728) that MCP clients read from the well-known path."
+  },
+  {
+    "operationId": "getProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getProjectMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getProjectMembersUsage",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getProjectModelUsage",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getProjectProxyAccess",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getProjectProxyRouting",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "getProjectPublicInferenceRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getProjectResource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getProjectTrace",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "getPrompt",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getPublicMcpTool",
+    "domain": "mcp",
+    "internal": false,
+    "module": "mcp"
+  },
+  {
+    "operationId": "getRelease",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getReleaseAssetManifest",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getReleaseFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getReleaseFileChunk",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getReleaseSourceManifest",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunAnalytics",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getRunCancellationStatus",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunEvent",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunEventDataSchema",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunEventsSummary",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunPauseCheckpoint",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunRuntimeOwnership",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunRuntimeRecoveryEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunRuntimeRecoveryOwnership",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRunSnapshot",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getRuntimeVersion",
+    "domain": "platform",
+    "internal": false,
+    "module": "platform"
+  },
+  {
+    "operationId": "getSandbox",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSandboxBackgroundCommand",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSandboxBackgroundCommandOutput",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSandboxCapabilities",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSandboxEnvironment",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSchedule",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getServer",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getSkill",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getSlackOwnAppManifest",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getStyleArtifact",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "getSubscription",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getSubscriptionAddOnPrices",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getTask",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getTool",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getUpload",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getUploadDownloadUrl",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "getUsage",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getUsageSeries",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "getUserAvatar",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getWebhook",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getWorkflow",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "grantAccountAgentDelegationConsent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "heartbeatAgentPushRuntimeService",
+    "domain": "execution",
+    "internal": true,
+    "module": "internal"
+  },
+  {
+    "operationId": "heartbeatAgentWorker",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "heartbeatSandbox",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "importExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "ingestKnowledge",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "installAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "installAgentForProjects",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "leaveProject",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccessibleAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccessNotifications",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountAgentAudienceCandidates",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountAgentChats",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountAgentDelegationAllowances",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountAgentLabels",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountAgentPublications",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountApiKeys",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountApproverGroups",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountAuditEvents",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountBudgets",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listAccountEmailDomains",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountInferenceProviders",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "listAccountInputRequests",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listAccountInvitations",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountInvites",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountMemberDirectory",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountMembers",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountMyAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountProjectAgentPublications",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccountProjectLabels",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listAccountProjects",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listAccountPublishedAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAccounts",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountScimGroups",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAccountUsers",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listAgentCards",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAgentLabels",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAgentTemplates",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAgentToolReferences",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listAllConversationChildAgentRunSummaries",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listApiKeys",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listApiKeysUsage",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listBranchApprovals",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranches",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranchFileChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranchFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranchFileVersions",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranchPolicies",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBranchStatusChecks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listBudgets",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listCacheEntries",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listChannelAgents",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listChannels",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listConnectedAgents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConnections",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listConversationChildAgentRunSummaries",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationChildRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationInputRequests",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationMessageBranches",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationMessages",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationParticipants",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversationRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listConversations",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listCreditPackages",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listCreditTransactions",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listDeployments",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "listDomains",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listEmbeddings",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "listEnvironmentFileChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listEnvironmentFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listEnvironments",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listEnvironmentVariables",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listErrorTypes",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "listEvalRuns",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "listEvals",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "listExactRunEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listExternalFiles",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listFileVersions",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listInbox",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listIntegrations",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listIntegrationTools",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listInvitations",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listInvoices",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listKnowledgeCatalog",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "listKnowledgeFacets",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "listMcpAuthorizationGrants",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listModels",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "listMyConnectedAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listParticipantIdentities",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listPaymentMethods",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listPayments",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "listProjectAlerts",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "listProjectChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectConnections",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listProjectFavorites",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectFileDrafts",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectInputRequests",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listProjectIntegrations",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listProjectInvitations",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listProjectLabels",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectLogs",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "listProjectMcpServers",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listProjectMemberCandidates",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listProjectMembers",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listProjectNames",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectResources",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listProjectRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listProjects",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectTemplates",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listProjectTraces",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "listProjectTraceSpans",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "listProjectWebhookRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listPrompts",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listPublicMcpTools",
+    "domain": "mcp",
+    "internal": false,
+    "module": "mcp"
+  },
+  {
+    "operationId": "listPublicModelCatalog",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "listRecipientAccountInvitations",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listReleaseFileChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listReleaseFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listReleases",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "listResourceTrash",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "listRetrievalDocuments",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "listRunChildRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRunEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRunEventTypes",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRunInputRequests",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRunModelCallInputs",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRunModelCallUsage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listRuns",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listSalesforceObjectFields",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSalesforceObjects",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSandboxBackgroundCommands",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listSandboxes",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listSandboxFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listScheduleAgentRunSummaries",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listSchedules",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listServers",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "listSkills",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listSlackAgentApps",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSlackChannels",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSlackDirectoryChannels",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSlackOwnApps",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSlackWorkspaces",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "listSourceSchedules",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listSourceWebhooks",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listTasks",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listTools",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "listUploadDownloadUrls",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listUploadGrants",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listUploads",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "listWebhookEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listWebhooks",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "listWorkflows",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "mergeBranch",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "moveExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "moveFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "moveResourceToTrash",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "moveUpload",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "moveUploadFolder",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "neutralChatCompletions",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "OpenAI-compatible endpoint: callers use OpenAI clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralCountTokens",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "Anthropic Messages-compatible endpoint: callers use Anthropic clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralDecisions",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "OpenAI-compatible endpoint: callers use OpenAI clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralEmbeddings",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "OpenAI-compatible endpoint: callers use OpenAI clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralGoogleModelList",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "neutralGoogleModelMethod",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "Google Gemini-compatible endpoint: callers use Gemini clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralGooglePrefixedModelMethod",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "Google Gemini-compatible endpoint: callers use Gemini clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralMessages",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "Anthropic Messages-compatible endpoint: callers use Anthropic clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "neutralOpenAiModelList",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "neutralResponses",
+    "domain": "ai-gateway",
+    "internal": false,
+    "excluded": "OpenAI-compatible endpoint: callers use OpenAI clients against the gateway, not a Veryfront SDK method."
+  },
+  {
+    "operationId": "openSandboxTerminal",
+    "domain": "runtime",
+    "internal": false,
+    "excluded": "Answers the terminal HTML page; the browser then opens a WebSocket on the same path."
+  },
+  {
+    "operationId": "patchInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "pauseRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "previewAccountInferenceProvider",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "previewAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "previewAccountInvitationByToken",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "previewAgentAvatars",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "previewSubscriptionChange",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "probeMagicLink",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "publishAccountAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "publishAccountAgentVersion",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "publishKnowledgeBinaryCompanion",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "queryProjectMetrics",
+    "domain": "observability",
+    "internal": false,
+    "module": "observability"
+  },
+  {
+    "operationId": "quoteAccountInvitations",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "readAccessNotification",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "readAccountAuditEventFeed",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "readCacheEntries",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "readEvalSource",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "readExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "readKnowledgeBinaryCompanion",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "readKnowledgeDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "readProjectResourceSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "readPromptSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "readRunArtifact",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "readSandboxFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "readSharedSourceKnowledgeDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "readSkillSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "readTaskSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "readToolSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "readWorkflowSource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "redeemCreditCoupon",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "registerMcpOAuthClient",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "OAuth 2.0 Dynamic Client Registration (RFC 7591) that MCP clients call directly."
+  },
+  {
+    "operationId": "removeAccountApproverGroupMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "removeAccountInferenceProviderCredential",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "renewAgentWorkerRunLease",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "renewExactAgentWorkerRunLease",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "replaceApiKeyInferenceLimits",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "replayWebhookEvent",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "replyToAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "resendAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "resendProjectInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "resolveProjectDependencies",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "restoreResourceFromTrash",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "restoreUpload",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "resumeRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "resumeSubscription",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "retryAccountAgentChatTurn",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "retryKnowledgeIndex",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "revokeAccountInferenceProviderCredential",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "revokeMcpAuthorizationGrant",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "revokeMcpOAuthToken",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "OAuth 2.0 Token Revocation (RFC 7009) that MCP clients call directly."
+  },
+  {
+    "operationId": "rotateWebhookSecret",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "runIntegrationTool",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "runSandboxCommand",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "searchBranchContent",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "searchBranchFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "searchEnvironmentContent",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "searchFileText",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "searchKnowledge",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "searchProjectDefinitions",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "searchProjectTemplates",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "searchReleaseContent",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "searchSharedSourceKnowledge",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "setAccountAgentDelegationAllowance",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "startAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "startConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "Redirects the browser to the provider authorization endpoint (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "startReleaseAssetManifestBuild",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "startSandboxBackgroundCommand",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "startSignIn",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "Redirects the browser to the sign-in provider."
+  },
+  {
+    "operationId": "startSlackAgentAppAuthorization",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "Redirects the browser to the provider authorization endpoint (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "startSlackWorkspaceConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "Redirects the browser to the provider authorization endpoint (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "startStyleArtifactBuild",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "stopAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "streamAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "streamConversationAgentRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "streamInboxEvents",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "streamRunEvents",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "streamSandboxCommand",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "succeedRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "testAccountSsoConnection",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "testProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "uninstallAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateAccount",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountAgentAudience",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateAccountAgentChat",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateAccountApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountApproverGroup",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountBudget",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "updateAccountInferencePolicy",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "updateAccountInferenceProvider",
+    "domain": "ai-gateway",
+    "internal": false,
+    "module": "ai-gateway"
+  },
+  {
+    "operationId": "updateAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountScim",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountScimGroup",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAccountSsoConnection",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateAgentLabel",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateAgentWorkerRunSession",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateApiKey",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateBillingDetails",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "updateBranchFileDraft",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateBranchStatusCheck",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateBudget",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "updateChannel",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "updateConversation",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateConversationBranchSelection",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateConversationMessage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateConversationReadState",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateCurrentUser",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateCurrentUserAvatar",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateDomain",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "updateEnvironment",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "updateEnvironmentVariable",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "updateEval",
+    "domain": "evaluations",
+    "internal": false,
+    "module": "evaluations"
+  },
+  {
+    "operationId": "updateExternalFile",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "updateInputRequest",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateProject",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateProjectIntegration",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "updateProjectLabel",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "updateProjectMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateProjectOwner",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "updateProjectResource",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updatePrompt",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateReleaseAssetManifestState",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "updateRetrievalDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "updateRun",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateSandboxLifetime",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "updateSchedule",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateSkill",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateStyleArtifact",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "updateSubscription",
+    "domain": "billing-usage",
+    "internal": false,
+    "module": "billing-usage"
+  },
+  {
+    "operationId": "updateTask",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateTool",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "updateUploadGrant",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateUploadGrants",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateUploadVisibility",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "updateWebhook",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateWorkflow",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "upsertBranchFileChunks",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "upsertEmbeddings",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
+  },
+  {
+    "operationId": "verifyAccountEmailDomain",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "verifyMagicLink",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "The magic link opens it in a browser, and it redirects the browser into the app."
+  },
+  {
+    "operationId": "withdrawAccountAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "writeCacheEntries",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "writeCacheEntry",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "writeDependencyArtifactAsset",
+    "domain": "deployments",
+    "internal": true,
+    "module": "internal"
+  },
+  {
+    "operationId": "writeEnvironmentVariable",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "writeFile",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
+    "operationId": "writeProjectIntegrationOAuthApp",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "writeReleaseAsset",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "writeReleaseAssetManifest",
+    "domain": "deployments",
+    "internal": false,
+    "module": "deployments"
+  },
+  {
+    "operationId": "writeSandboxFiles",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  }
+]

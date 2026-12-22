@@ -89,6 +89,18 @@ describe("transforms/esm/http-cache-batcher", () => {
   });
 
   describe("reads", () => {
+    it("does not amplify a timed-out batch into individual reads", async () => {
+      const { backend, trips } = createCountingBackend({ latencyMs: 0 });
+      backend.getBatch = () => Promise.reject(new DOMException("Request timed out", "AbortError"));
+      const keys = Array.from({ length: 16 }, (_, index) => `timeout-${index}`);
+
+      assertEquals(
+        await readDistributedKeys(backend, keys),
+        new Map(keys.map((key) => [key, null])),
+      );
+      assertEquals(trips.get, 0, "an aborted batch must not start another round of cache requests");
+    });
+
     it("coalesces concurrent reads into batch requests", async () => {
       const { backend, entries, trips } = createCountingBackend({ latencyMs: 5 });
       for (let index = 0; index < 60; index++) entries.set(`k${index}`, `v${index}`);

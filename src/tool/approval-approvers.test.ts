@@ -181,6 +181,33 @@ describe("approval.approvers", () => {
   });
 });
 
+// There is no default approver (inbox#5942): a tool that asks for approval names who decides.
+describe("a tool's approval without approvers", () => {
+  const define = (approval: unknown) => () =>
+    tool({
+      id: "transfer",
+      description: "Move money",
+      approval: approval as { approvers: [] },
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      execute: () => ({ ok: true }),
+    });
+
+  it("fails when the tool is defined, naming the tool and the fix", () => {
+    for (const approval of [{}, { stepUpSeconds: 60 }, { expiresInSeconds: 600 }]) {
+      assertThrows(
+        define(approval),
+        Error,
+        'Tool "transfer" approval names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+      );
+    }
+  });
+
+  it("lets admins approve only when the tool names them", () => {
+    const transfer = define({ approvers: [role("admin")] })();
+    assertEquals(transfer.approval?.approvers, [role("admin")]);
+  });
+});
+
 describe("createInputRequestApprovalGate with named approvers", () => {
   it("sends the named approvers and no required capability", async () => {
     const { gate, sent } = recordingGate([

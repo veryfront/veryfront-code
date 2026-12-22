@@ -25,6 +25,8 @@ import { DEFAULT_TEMPLATE } from "./catalog.ts";
 
 const getInitArgsSchema = defineSchema((v) =>
   v.object({
+    cloud: v.boolean().optional(),
+    noCloud: v.boolean().optional(),
     name: v.string().optional(),
     template: v.string().optional(),
     runtime: v.string().optional(),
@@ -34,7 +36,7 @@ const getInitArgsSchema = defineSchema((v) =>
     deploy: v.boolean().default(false),
     force: v.boolean().default(false),
     config: v.string().optional(),
-  })
+  }).refine((args) => !(args.cloud && args.noCloud), "Choose either --cloud or --no-cloud")
 );
 
 const InitArgsSchema = lazySchema(getInitArgsSchema);
@@ -63,6 +65,8 @@ function sanitizeInitResultForJson(
 }
 
 export const parseInitArgs = createArgParser(InitArgsSchema, {
+  cloud: { keys: ["cloud"], type: "boolean" },
+  noCloud: { keys: ["no-cloud"], type: "boolean" },
   name: { keys: ["name"], type: "string", positional: 0 },
   template: { keys: ["template", "t"], type: "string" },
   runtime: { keys: ["runtime"], type: "string" },
@@ -87,7 +91,7 @@ export async function handleInitCommand(
   const invocationDir = (dependencies.cwd ?? cwd)();
   const jsonOutput = isJsonMode();
   const nonInteractive = args.yes === true || args.y === true || args["no-input"] === true ||
-    jsonOutput;
+    jsonOutput || parsedArgs.cloud !== undefined || parsedArgs.noCloud === true;
   let name = parsedArgs.name;
   let template = parsedArgs.template as InitTemplate | undefined;
   let integrations: IntegrationName[] | undefined;
@@ -145,11 +149,17 @@ export async function handleInitCommand(
       .map((s) => s.trim()) as IntegrationName[];
   }
   skipEnvPrompt ||= nonInteractive;
-  if (jsonOutput && template === undefined) {
+  if (
+    (jsonOutput || parsedArgs.cloud !== undefined || parsedArgs.noCloud) && template === undefined
+  ) {
     template = DEFAULT_TEMPLATE;
   }
 
+  if (deploy && (parsedArgs.noCloud || parsedArgs.cloud === false)) {
+    throw new Error("--no-cloud cannot be combined with --deploy.");
+  }
   const result = await runInitCommand({
+    cloud: parsedArgs.noCloud ? false : parsedArgs.cloud,
     name,
     template,
     skipInstall,

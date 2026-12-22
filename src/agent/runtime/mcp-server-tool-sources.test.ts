@@ -2159,7 +2159,10 @@ Deno.test("getRuntimeRemoteToolSources gates approval-required HTTP MCP tools be
     mcpServers: [{
       id: "docs",
       transport: { type: "http" as const, url: "https://93.184.216.34/mcp" },
-      toolPolicy: { approval: { tools: ["delete_docs"] } },
+      toolPolicy: {
+        approval: { tools: ["delete_docs"] },
+        approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+      },
     }],
   };
 
@@ -2226,7 +2229,13 @@ Deno.test("getRuntimeRemoteToolSources gates the veryfront-api preset", async ()
   const sources = getRuntimeRemoteToolSources(
     {
       system: "Use project files.",
-      mcpServers: [{ kind: "veryfront-api", toolPolicy: { approval: { tools: ["delete_file"] } } }],
+      mcpServers: [{
+        kind: "veryfront-api",
+        toolPolicy: {
+          approval: { tools: ["delete_file"] },
+          approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+        },
+      }],
     },
     {
       getVeryfrontBootstrap: () => ({
@@ -2271,7 +2280,13 @@ Deno.test("getRuntimeRemoteToolSources gates an injected veryfront-studio source
   const sources = getRuntimeRemoteToolSources(
     {
       system: "Use Studio tools.",
-      mcpServers: [{ kind: "veryfront-studio", toolPolicy: { approval: "always" } }],
+      mcpServers: [{
+        kind: "veryfront-studio",
+        toolPolicy: {
+          approval: "always",
+          approvalPolicy: { approvers: [{ kind: "role" as const, role: "admin" as const }] },
+        },
+      }],
       __vfRemoteToolSources: [injectedStudioSource],
     } as Parameters<typeof getRuntimeRemoteToolSources>[0],
   );

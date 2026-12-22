@@ -29,7 +29,7 @@ source-target ID. Legacy invocations retain their matching environment or previe
 selection. Upgrade the runtime before enabling independent selectors.
 
 Connected execution uses the consuming run's credentials for tools and inference.
-Source reads use the separate read-only `credentials.sourceAuthToken`. The source project's environment
+Source reads use a separate read-only source credential, sent in the `x-veryfront-source-token` header. The source project's environment
 variables and runtime token are not passed to the run. Child agents inherit the
 authorized connection.
 
@@ -160,6 +160,10 @@ unset: when it is set, even to an empty value, the service does not read
 `VERYFRONT_API_KEY`, so `auto` mode skips registration and `enabled` mode fails
 at startup. Registration also requires the immutable `runtimeSource` binding
 described below.
+
+Registration creates an agent push runtime service for the service URL, and
+the service sends its heartbeats to it. The push runtime service is one of the
+project's agent runtimes, so Studio lists it on the project's Runtimes tab.
 
 ```bash
 VERYFRONT_API_URL=https://api.example.com
@@ -373,11 +377,13 @@ approval. Approval does not change which tools the agent lists. A gated
 tool's declared result also admits the refusal it returns when a checker
 denies the call.
 
-`approvalPolicy` is optional and takes `approvers`, `stepUpSeconds`, and
-`expiresInSeconds` with the same rules as a local tool's `approval`. Build
-approvers with `user()`, `role()`, or `list()` from `veryfront/tool`, or write
-the same objects in markdown frontmatter. Without `approvers`, anyone in the
-project who may decide approvals can approve. The checker sees
+`approvalPolicy` names who approves, and is required whenever `approval`
+gates calls: there is no default approver. It takes `approvers`,
+`stepUpSeconds`, and `expiresInSeconds` with the same rules as a local tool's
+`approval`. Build approvers with `user()`, `role()`, or `list()` from
+`veryfront/tool`, or write the same objects in markdown frontmatter. A gating
+`approval` without `approvalPolicy.approvers` fails when the server is
+configured, naming the server and the fix. The checker sees
 `Approve <tool> on <server>`.
 
 A gated call reaches the MCP server only after a checker approves it, and it
@@ -464,6 +470,32 @@ appropriate only for private deployment-local networking; use `https:` for
 public networks. Never put a callback endpoint or a per-request URL in the
 trusted endpoint list.
 
+### Build platform sources with your own factory
+
+`createRemoteToolSource` replaces the default source factory. Inside a hosted
+tool call, only platform sources send the run's writer token and the tool
+call's admission receipt to the Veryfront API MCP endpoint. Sources from
+`createRemoteMCPToolSource` and `createRemoteMCPToolSourceFactoryWithTransport`
+never send them, including the sources in the previous example.
+
+To build platform sources with your own factory, claim the platform factory
+once at startup, before you start the service, and build those sources with it:
+
+```ts
+import { startNodeVeryfrontCloudAgentService, veryfrontApiMcpServer } from "veryfront/agent";
+import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+
+const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
+
+await startNodeVeryfrontCloudAgentService({
+  createRemoteToolSource: (config) => createPlatformSource(config),
+  mcpServers: [veryfrontApiMcpServer()],
+});
+```
+
+The claim works once. A second claim, or a claim after the service starts,
+throws.
+
 ## Refresh runtime state
 
 Use `resolveRuntimeState` when a long-lived service run must refresh
@@ -546,12 +578,14 @@ related variable.
 
 ## Keep inference authority separate
 
-Signed runtime invocations may include an optional
-`credentials.inferenceAuthToken` alongside the broader
-`credentials.authToken`. The inference credential is bound to the exact run and
-agent and is intended only for attributed Veryfront Cloud model requests. It is
-size-bounded to 16 KB, uses visible ASCII token characters, and remains optional
-so existing producers and consumers stay compatible.
+Signed runtime invocations may carry an optional inference credential in the
+`x-veryfront-inference-token` header, beside the broader
+`credentials.authToken` in the body. The inference credential is bound to the
+exact run and agent and is intended only for attributed Veryfront Cloud model
+requests. It is size-bounded to 16 KB and uses visible ASCII token characters.
+The runtime removes the header before project code runs. It refuses an
+invocation whose body carries `credentials.inferenceAuthToken` or
+`credentials.sourceAuthToken`.
 
 Treat this as trusted-host authority. Do not copy it into project context,
 tools, logs, durable request payloads, or a general API client. Framework-managed
@@ -559,7 +593,7 @@ agent services bind it only after the signed invocation and run-event credential
 have been verified, bypass project model overrides for Veryfront Cloud models,
 and send it only to an HTTPS (or loopback development) gateway. Custom runtime
 adapters should follow the same boundary: use `authToken` for project and
-control-plane operations, and expose `inferenceAuthToken` only to the model
+control-plane operations, and expose the inference credential only to the model
 subprocess's Veryfront Cloud gateway configuration.
 
 ## Use lower-level helpers

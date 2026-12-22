@@ -83,6 +83,7 @@ async function verified(
   authToken = token(),
   bodyChanges: Record<string, unknown> = {},
   requestId = "run-1",
+  helperToken?: string,
 ) {
   const body = JSON.stringify({
     run: { runId: "run-1", agentId: "agent-1", project: { projectId: "proj-1" } },
@@ -102,7 +103,10 @@ async function verified(
     return await verifyControlPlaneRequest(
       new Request(`https://example.test/api/control-plane/runs/${requestId}/stream`, {
         method: "POST",
-        headers: { "x-veryfront-control-plane-jws": jws },
+        headers: {
+          "x-veryfront-control-plane-jws": jws,
+          ...(helperToken === undefined ? {} : { "x-veryfront-helper-token": helperToken }),
+        },
       }),
       createCtx(publicKeyPem),
       body,
@@ -255,11 +259,16 @@ describe("verified hosted framework knowledge", () => {
               },
             });
           }
-          lookup = await prepareHostedKnowledgeLookup(rawBody, {
-            projectId: shared ? sharedIds.source : "proj-1",
-            projectReference: shared ? "source-project" : "demo-project",
-            runId: "run-1",
-          }, nativeToken);
+          lookup = await prepareHostedKnowledgeLookup(
+            rawBody,
+            {
+              projectId: shared ? sharedIds.source : "proj-1",
+              projectReference: shared ? "source-project" : "demo-project",
+              runId: "run-1",
+            },
+            nativeToken,
+            sourceToken ?? null,
+          );
           if (!lookup) throw new Error("Missing private lookup");
           assertEquals(await lookup({ query: "returns" }, true), response);
         } finally {
@@ -366,6 +375,60 @@ describe("verified hosted framework knowledge", () => {
       "lookup_target" in (toolToProviderDefinition(custom).parameters.properties ?? {}),
       true,
     );
+  });
+  it("uses the scoped helper for hosted knowledge without exposing it in the claims", async () => {
+    const helper = token({ scope: ["projects:read", "files:read"] });
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    let usedHelper = false;
+    await withMockFetch((input, init) => {
+      usedHelper = new Request(input, init).headers.get("authorization") === `Bearer ${helper}`;
+      return Promise.resolve(Response.json(response));
+    }, async () => {
+      const claims = await verified(run, {}, "run-1", helper);
+      assertEquals(JSON.stringify(claims).includes(helper), false);
+      const result = await runWithVerifiedHostedKnowledge(
+        claims,
+        () => tool().execute({ query: "returns" }),
+      );
+      assertEquals(result, withoutNextPage(response));
+    });
+    assertEquals(usedHelper, true);
+  });
+  it("never falls back to run authority for a mismatched helper", async () => {
+    let requests = 0;
+    await withMockFetch(() => {
+      requests++;
+      return Promise.resolve(Response.json(response));
+    }, async () => {
+      const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+      const scope = ["projects:read"];
+      for (
+        const helper of [
+          "",
+          "invalid",
+          token({ scope, runId: "other-run" }),
+          token({ scope, projectId: "other-project" }),
+          token({ scope, agentId: "other-agent" }),
+          token({ scope, exp: 1 }),
+          token({ scope, tokenUse: "run_scoped_service_account", grantId: "other-grant" }),
+          token({ scope: [] }),
+          token({ scope: ["projects:read", "runs:read"] }),
+          token({ scope: ["projects:read", "integrations:write"] }),
+        ]
+      ) {
+        const claims = await verified(run, {}, "run-1", helper);
+        await assertRejects(
+          async () =>
+            await runWithVerifiedHostedKnowledge(
+              claims,
+              () => tool().execute({ query: "returns" }),
+            ),
+          Error,
+          "Verified hosted knowledge binding is required",
+        );
+      }
+    });
+    assertEquals(requests, 0);
   });
   it("uses one bounded scoped request and ignores caller credentials and targets", async () => {
     await withMockFetch(async (input, init) => {
@@ -737,7 +800,6 @@ describe("verified hosted framework knowledge", () => {
         },
         credentials: {
           authToken: "legacy-body-user-token",
-          ...(shared ? { sourceAuthToken: "source-read-token" } : {}),
         },
         ...(shared
           ? {
@@ -759,7 +821,10 @@ describe("verified hosted framework knowledge", () => {
           tools: [],
         },
       });
-      parseRuntimeAgentRunInvocationValue(JSON.parse(body));
+      parseRuntimeAgentRunInvocationValue(JSON.parse(body), {
+        inferenceAuthToken: null,
+        sourceAuthToken: shared ? "source-read-token" : null,
+      });
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, { projectId });
       const env = {
         CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: publicKeyPem,
@@ -874,6 +939,7 @@ describe("verified hosted framework knowledge", () => {
                 headers: {
                   "content-type": "application/json",
                   ...(credential === undefined ? {} : { "x-token": credential }),
+                  ...(shared ? { "x-veryfront-source-token": "source-read-token" } : {}),
                   "x-veryfront-control-plane-jws": jws,
                 },
                 body,
@@ -1336,6 +1402,12 @@ function sharedExecutionToken(overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+/**
+ * The source credential a shared body travels with. It is sent as the
+ * `x-veryfront-source-token` ingress header, never in the body
+ * (veryfront-issue-inbox#4594); a symbol key keeps it out of `JSON.stringify`.
+ */
+const SHARED_SOURCE = Symbol("shared source token");
 function sharedBody(
   execution = sharedExecutionToken(),
   source = sharedSourceToken(),
@@ -1347,8 +1419,12 @@ function sharedBody(
     executionProject: { projectId: sharedIds.execution, projectSlug: "execution-project" },
     agentSource: { type: "release", releaseId: sharedIds.release },
     agentConfig: { knowledge },
-    credentials: { authToken: execution, sourceAuthToken: source },
+    credentials: { authToken: execution },
+    [SHARED_SOURCE]: source,
   };
+}
+function sharedSourceOf(body: { [SHARED_SOURCE]?: string }): string | null {
+  return body[SHARED_SOURCE] ?? null;
 }
 async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
   const env = {
@@ -1368,6 +1444,77 @@ async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
 }
 
 describe("dual-authority shared framework knowledge", () => {
+  it("keeps source authority separate when the helper carries the worker generation", async () => {
+    await withSharedHost(async () => {
+      const actor = {
+        tokenUse: "run_scoped_service_account",
+        userId: "actor-1",
+        serviceAccountId: "actor-1",
+        grantId: "grant-1",
+      };
+      const run = sharedExecutionToken({
+        ...actor,
+        workerGeneration: undefined,
+        scope: ["projects:read", "files:read", "runs:read"],
+      });
+      const source = sharedSourceToken();
+      const helper = sharedExecutionToken({ ...actor, scope: ["projects:read", "files:read"] });
+      let calls = 0;
+      await withMockFetch((input, init) => {
+        calls++;
+        const request = new Request(input, init);
+        assertEquals(
+          new URL(request.url).pathname,
+          `/runs/${sharedIds.canonical}/knowledge/search`,
+        );
+        assertEquals(request.headers.get("authorization") === `Bearer ${helper}`, true);
+        assertEquals(
+          request.headers.get("x-veryfront-source-authorization") === `Bearer ${source}`,
+          true,
+        );
+        return Promise.resolve(Response.json(response));
+      }, async () => {
+        const claims = await verifyShared(sharedBody(run, source), helper);
+        const result = await runWithVerifiedHostedKnowledge(
+          claims,
+          () => tool().execute({ query: "returns" }),
+        );
+        assertEquals(result, withoutNextPage(response));
+      });
+      assertEquals(calls, 1);
+    });
+  });
+  it("rejects a helper for a different worker on the same canonical run", async () => {
+    await withSharedHost(() =>
+      withMockFetch(() => {
+        throw new Error("Unexpected request");
+      }, async () => {
+        const scope = ["projects:read", "files:read"];
+        const run = sharedExecutionToken({ scope: [...scope, "runs:read"] });
+        const helper = sharedExecutionToken({
+          scope,
+          workerGeneration: {
+            runId: "run-1",
+            projectId: sharedIds.execution,
+            canonicalRunId: sharedIds.canonical,
+            dispatchNonce: sharedIds.release,
+            workerId: "worker-2",
+            transportRecoveryAttempt: 0,
+          },
+        });
+        const claims = await verifyShared(sharedBody(run), helper);
+        await assertRejects(
+          async () =>
+            await runWithVerifiedHostedKnowledge(
+              claims,
+              () => tool().execute({ query: "returns" }),
+            ),
+          Error,
+          "Verified hosted knowledge binding is required",
+        );
+      })
+    );
+  });
   it("uses execution Authorization plus original source authorization on the canonical run endpoint", async () => {
     await withSharedHost(async () => {
       for (
@@ -1398,11 +1545,16 @@ describe("dual-authority shared framework knowledge", () => {
           };
           return Response.json(response);
         }, async () => {
-          const lookup = await prepareHostedKnowledgeLookup(JSON.stringify(body), {
-            projectId: sharedIds.source,
-            projectReference: "source-project",
-            runId: "run-1",
-          }, null);
+          const lookup = await prepareHostedKnowledgeLookup(
+            JSON.stringify(body),
+            {
+              projectId: sharedIds.source,
+              projectReference: "source-project",
+              runId: "run-1",
+            },
+            null,
+            sharedSourceOf(body),
+          );
           if (!lookup) throw new Error("Missing genuine shared lookup");
           assertEquals(await lookup({ query: "returns" }, true), response);
         });
@@ -1433,10 +1585,10 @@ async function prepareShared(
       runId: "run-1",
     },
     execution,
-    source,
+    source ?? sharedSourceOf(body),
   );
 }
-async function verifyShared(body: ReturnType<typeof sharedBody>) {
+async function verifyShared(body: ReturnType<typeof sharedBody>, helperToken?: string) {
   const raw = JSON.stringify(body);
   const { jws, publicKeyPem } = await createControlPlaneSignature(raw, {
     projectId: sharedIds.source,
@@ -1449,7 +1601,13 @@ async function verifyShared(body: ReturnType<typeof sharedBody>) {
     return await verifyControlPlaneRequest(
       new Request(`https://example.test/api/control-plane/runs/${body.run.runId}/stream`, {
         method: "POST",
-        headers: { "x-veryfront-control-plane-jws": jws },
+        headers: {
+          "x-veryfront-control-plane-jws": jws,
+          ...(helperToken === undefined ? {} : { "x-veryfront-helper-token": helperToken }),
+          ...(sharedSourceOf(body) === null
+            ? {}
+            : { "x-veryfront-source-token": sharedSourceOf(body)! }),
+        },
       }),
       { ...createCtx(publicKeyPem), projectId: sharedIds.source, projectSlug: "source-project" },
       raw,
@@ -1505,8 +1663,17 @@ describe("shared credential and source boundaries", () => {
         );
         assertEquals(await prepareShared(sharedBody(source, sharedExecutionToken())), null);
         assertEquals(await prepareShared(sharedBody(undefined, "")), null);
+        // veryfront-issue-inbox#4594: a body source credential is refused, even
+        // one equal to the header.
+        const withBodySource = sharedBody();
         assertEquals(
-          await prepareShared(sharedBody(), null, sharedSourceToken({ exp: now + 55 })),
+          await prepareShared({
+            ...withBodySource,
+            credentials: {
+              ...withBodySource.credentials,
+              sourceAuthToken: sharedSourceOf(withBodySource)!,
+            },
+          } as ReturnType<typeof sharedBody>),
           null,
         );
       });
@@ -1790,9 +1957,12 @@ describe("shared exact document and actual stream activation", () => {
             knowledge: selector,
             tools: [],
           },
-          credentials: { authToken: execution, sourceAuthToken: source },
+          credentials: { authToken: execution },
         });
-        parseRuntimeAgentRunInvocationValue(JSON.parse(body));
+        parseRuntimeAgentRunInvocationValue(JSON.parse(body), {
+          inferenceAuthToken: null,
+          sourceAuthToken: source,
+        });
         const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
           projectId: sharedIds.source,
           audience: "source-project",

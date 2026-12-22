@@ -45,3 +45,7 @@ describe("parseLoginMethod", () => {
     assertEquals(parseLoginMethod(args({ google: false, github: false })), undefined);
   });
 });
+
+it("selects device approval without starting a browser", () => {
+  assertEquals(parseLoginMethod(args({ "no-browser": true })), "device");
+});

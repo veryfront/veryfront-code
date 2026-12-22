@@ -4,6 +4,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
+import { role } from "#veryfront/tool/approval.ts";
 import {
   createExecutorChannel,
   type ExecutorOperation,
@@ -108,7 +109,7 @@ async function fixture(options: {
   const registered = tool({
     id: toolName,
     description: "Inspect a query",
-    ...(options.approval ? { approval: {} } : {}),
+    ...(options.approval ? { approval: { approvers: [role("admin")] } } : {}),
     inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
     execute: (args, call) => {
       assertEquals(call && Object.hasOwn(call, "authToken"), false);

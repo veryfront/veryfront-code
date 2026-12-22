@@ -73,6 +73,7 @@ export async function executeInstalledProjectRun(options: {
   session.preparationSignal?.throwIfAborted();
   const started = sessions.start({
     ...session,
+    readMetricsProjectToken: () => credentials.invocationToken,
     createOperations(binding) {
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
         ...installation,

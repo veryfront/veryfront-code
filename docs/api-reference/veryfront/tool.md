@@ -1,7 +1,7 @@
 ---
 title: "veryfront/tool"
 description: "Define tools with schema-backed inputs for agents and MCP. `toolRegistry` is the local registry. To manage the tool files of a hosted project, use the tools operations of the Veryfront API."
-order: 43
+order: 44
 ---
 
 ## Import
@@ -188,6 +188,7 @@ Create a typed tool definition. A tool declared with `approval` may return a ref
 | `InputRequestApprovalGateOptions`         |                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval-input-request-gate.ts) |
 | `JsonSchema`                              |                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/json-schema.ts)    |
 | `ListProjectScopedRemoteToolNameOptions`  | Options accepted by list project-scoped remote tool name.                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/project-scoped-remote-tools.ts) |
+| `NamedToolApprovalPolicy`                 | An approval policy that names who decides: what a tool's `approval` and an approval function's answer must be.                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/approval.ts)                    |
 | `PersonActionErrorCode`                   | Why a person action did not reach its route.                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
 | `PersonActionMethod`                      | An HTTP method a person action can use.                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |
 | `PersonActionRequest`                     | One Veryfront API request a tool makes for the person (preview).                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/tool/as-person.ts)                   |

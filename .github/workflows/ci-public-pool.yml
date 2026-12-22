@@ -70,7 +70,7 @@ jobs:
     steps:
       # Fail closed on parameters the caller got wrong instead of skipping.
       - name: Validate inputs
-        if: ${{ !(contains(fromJSON('["test-layout","format","lint","typecheck","test-typecheck"]'), inputs.check)) }}
+        if: ${{ !(contains(fromJSON('["test-layout","format","lint","typecheck","test-typecheck","scripts"]'), inputs.check)) }}
         run: |
           echo "::error::Invalid inputs for ci"
           exit 1
@@ -78,7 +78,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Configure test migration baselines
-        if: ${{ inputs.check == 'test-layout' || inputs.check == 'lint' }}
+        if: ${{ inputs.check == 'test-layout' || inputs.check == 'lint' || inputs.check == 'scripts' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -116,7 +116,7 @@ jobs:
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ inputs.check == 'lint' }}
+        if: ${{ inputs.check == 'lint' || inputs.check == 'scripts' }}
         with:
           node-version: "24"
           package-manager-cache: false
@@ -147,11 +147,8 @@ jobs:
               ;;
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
+            scripts) deno task test:scripts ;;
           esac
-      # test:scripts is a local task; CI needs this focused generator lane.
-      - name: Run Runs fixture generator regression tests
-        if: ${{ inputs.check == 'typecheck' }}
-        run: deno task test:file scripts/generate-runs-fixtures.test.ts
 
   # ============================================
   # CI: Tests

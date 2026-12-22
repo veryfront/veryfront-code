@@ -35,6 +35,8 @@ import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { exists } from "#veryfront/platform/compat/fs.ts";
+import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import { installDevApprovalGate } from "#veryfront/tool/approval-dev-gate.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -789,4 +791,69 @@ describe("agent handoff from a project worker", () => {
       assertEquals(__snapshotAgentHandoffForTests(handoff(overrides), signal), null);
     });
   }
+});
+
+describe("the veryfront dev approval channel through an agent API route", () => {
+  function peerRequest(peer: string, headers: Record<string, string> = {}): Request {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { "content-type": "application/json", host: "localhost", ...headers },
+      body: JSON.stringify(defaultAgUiBody()),
+    });
+    recordRequestPeerFromTransport(request, { runtime: "deno", transport: "tcp", hostname: peer });
+    return request;
+  }
+
+  /** Whether the agent got an approval channel, on the host path and on the worker path. */
+  async function gateOnBothPaths(
+    request: () => Request,
+  ): Promise<{ host: string; worker: string }> {
+    const fake = createFakeAgent("assistant", "hi");
+    registerIn("project-a", fake.agent);
+    const answers = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+      hostModule: { POST: createAgUiHandler("assistant") },
+    }, request);
+    assertEquals(answers.host.status, 200);
+    assertEquals(answers.worker.status, 200);
+    const [host, worker] = fake.contexts.map((context) => typeof context?.requestToolApproval);
+    return { host: String(host), worker: String(worker) };
+  }
+
+  let dispose: (() => void) | undefined;
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+  });
+
+  it("gives a chat request straight from this machine the channel, though the route sees a copy", async () => {
+    dispose = installDevApprovalGate();
+    assertEquals(await gateOnBothPaths(() => peerRequest("127.0.0.1")), {
+      host: "function",
+      worker: "function",
+    });
+  });
+
+  for (
+    const [name, request] of [
+      ["from a remote peer", () => peerRequest("192.0.2.10")],
+      ["through a proxy", () => peerRequest("127.0.0.1", { "x-forwarded-for": "203.0.113.10" })],
+      ["from another site", () => peerRequest("127.0.0.1", { "sec-fetch-site": "cross-site" })],
+    ] as const
+  ) {
+    it(`gives a chat request ${name} no channel`, async () => {
+      dispose = installDevApprovalGate();
+      assertEquals(await gateOnBothPaths(request), { host: "undefined", worker: "undefined" });
+    });
+  }
+
+  it("gives no channel when the dev command did not install it", async () => {
+    assertEquals(await gateOnBothPaths(() => peerRequest("127.0.0.1")), {
+      host: "undefined",
+      worker: "undefined",
+    });
+  });
 });

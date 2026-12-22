@@ -15,6 +15,7 @@ import { getHostBootEnv, getHostEnv } from "#veryfront/platform/compat/process/e
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_HELPER_TOKEN_HEADER,
   INGRESS_SOURCE_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
@@ -124,18 +125,16 @@ const verifiedCacheCredentials = new WeakMap<
 >();
 
 /**
- * The shared-source read credential from the signed body, or from its ingress
- * header when the body leaves it out. A body value that differs from the
- * header grants nothing; the invocation parse rejects that request.
+ * The shared-source read credential, from its ingress header only. A body
+ * that carries `credentials.sourceAuthToken` grants nothing; the invocation
+ * parse rejects that request (veryfront-issue-inbox#4594).
  */
 function sourceCacheToken(
   credentials: Record<string, unknown>,
   headerSourceToken: string | null,
 ): unknown {
-  const bodyToken = credentials.sourceAuthToken;
-  if (headerSourceToken === null) return bodyToken;
-  if (bodyToken !== undefined && bodyToken !== headerSourceToken) return undefined;
-  return headerSourceToken;
+  if (ObjectHasOwn(credentials, "sourceAuthToken")) return undefined;
+  return headerSourceToken ?? undefined;
 }
 
 function extractVerifiedCacheCredential(
@@ -438,6 +437,7 @@ export async function verifyControlPlaneRequest(
             },
             readIngressCredential(req, INGRESS_API_TOKEN_HEADER),
             headerSourceToken,
+            readIngressCredential(req, INGRESS_HELPER_TOKEN_HEADER),
           )
           : null,
         expiresAt: claims.exp,

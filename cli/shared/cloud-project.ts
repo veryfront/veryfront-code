@@ -1,6 +1,10 @@
 import { createCloudOnboardingTransport } from "./cloud-onboarding-transport.ts";
 import { getApiUrl } from "./constants.ts";
-import { createApiClient, resolveConfigWithAuthNoModule } from "./config.ts";
+import {
+  createApiClient,
+  resolveConfigWithAuthNoModule,
+  resolveManagementConfigNoModule,
+} from "./config.ts";
 import { getEnvironmentConfig } from "veryfront/config";
 import { inferProjectSlugFromDirectory, persistProjectLink } from "./project-resolution.ts";
 import { saveSharedProjectAssociation } from "./project-link.ts";
@@ -18,14 +22,14 @@ export type CloudProjectChoice = "linked" | "declined" | "cancelled";
 export async function chooseCloudProject(
   projectDir: string,
   prompt: typeof select = select,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; create?: boolean; quiet?: boolean } = {},
 ): Promise<CloudProjectChoice> {
-  const useCloud = await prompt("Use Veryfront Cloud?", [
+  const useCloud = options.create ? "yes" : await prompt("Use Veryfront Cloud?", [
     { value: "yes", label: "Yes" },
     { value: "no", label: "No" },
   ], 0);
   if (useCloud !== "yes") return "declined";
-  const mode = await prompt("Choose a cloud project:", [
+  const mode = options.create ? "new" : await prompt("Choose a cloud project:", [
     { value: "new", label: "Create a new cloud project" },
     { value: "existing", label: "Use an existing cloud project" },
   ], 0);
@@ -36,7 +40,8 @@ export async function chooseCloudProject(
     transport: createCloudOnboardingTransport(getApiUrl(env), options.timeoutMs),
     throwOnCredentialValidationUnavailable: true,
   };
-  const config = await resolveConfigWithAuthNoModule(projectDir, {
+  const resolve = options.create ? resolveManagementConfigNoModule : resolveConfigWithAuthNoModule;
+  const config = await resolve(projectDir, {
     ...env,
     projectSlug: await inferProjectSlugFromDirectory(projectDir),
   }, authOptions);
@@ -85,8 +90,10 @@ export async function chooseCloudProject(
   }
   await persistProjectLink(projectDir, config, project);
   await saveSharedProjectAssociation(projectDir, project.slug, config.apiUrl);
-  console.log(
-    `  ✓ Linked local project to cloud project ${project.slug}. npm run dev syncs source automatically; veryfront push syncs without starting dev.`,
-  );
+  if (!options.quiet) {
+    console.log(
+      `  ✓ Linked local project to cloud project ${project.slug}. npm run dev syncs source automatically; veryfront push syncs without starting dev.`,
+    );
+  }
   return "linked";
 }

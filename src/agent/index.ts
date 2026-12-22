@@ -1647,9 +1647,13 @@ export {
   type ClaimExternalAgentWorkerRunInput,
   type CompleteExternalAgentWorkerRunInput,
   createExternalAgentWorkerClient,
+  type CreateExternalAgentWorkerInput,
   type ExternalAgentWorker,
   type ExternalAgentWorkerClient,
   type ExternalAgentWorkerClientOptions,
+  type ExternalAgentWorkerDeletion,
+  type ExternalAgentWorkerExactRun,
+  ExternalAgentWorkerExactRunSchema,
   type ExternalAgentWorkerRequestSnapshot,
   ExternalAgentWorkerRequestSnapshotSchema,
   type ExternalAgentWorkerRun,
@@ -1659,6 +1663,8 @@ export {
   ExternalAgentWorkerSessionSchema,
   type RecordExternalAgentWorkerSessionInput,
   type RegisterExternalAgentWorkerInput,
+  type RenewExternalAgentWorkerRunLeaseInput,
+  type UpdateExternalAgentWorkerRunSessionInput,
 } from "./service/external-worker-client.ts";
 export {
   buildInvokeAgentChildRunLifecycleCustomEvent,

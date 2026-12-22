@@ -10,7 +10,15 @@ export interface ToolApproval {
   status: "open" | "submitted" | "cancelled" | "expired";
   expiresAt?: string;
   decision?: "approved" | "denied";
+  /**
+   * Where the local chat posts this call's decision, set only under `veryfront dev`, where the developer
+   * approves their own calls. Cloud approvals are decided in the Inbox.
+   */
+  devDecisionUrl?: string;
 }
+
+/** The only place a dev decision may go: the dev server's own approval route on this origin. */
+const DEV_DECISION_URL = /^\/_veryfront\/dev\/tool-approvals\/[0-9a-f-]{36}$/i;
 
 type ApprovalToolPart = ToolPart & { approvalRequest?: ToolApproval };
 
@@ -39,7 +47,9 @@ function readApproval(data: unknown): ToolApproval | undefined {
         );
     })
   ) return;
-  const decision = record(request.metadata)?.decision;
+  const metadata = record(request.metadata);
+  const decision = metadata?.decision;
+  const devDecisionUrl = metadata?.dev_decision_url;
   return {
     id: request.id,
     toolCallId: request.toolCallId,
@@ -47,6 +57,10 @@ function readApproval(data: unknown): ToolApproval | undefined {
     status: request.status as ToolApproval["status"],
     ...(typeof request.expiresAt === "string" ? { expiresAt: request.expiresAt } : {}),
     ...(decision === "approved" || decision === "denied" ? { decision } : {}),
+    ...(request.status === "open" && typeof devDecisionUrl === "string" &&
+        DEV_DECISION_URL.test(devDecisionUrl)
+      ? { devDecisionUrl }
+      : {}),
   };
 }
 

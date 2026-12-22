@@ -2266,7 +2266,7 @@ it("external worker client passes private claim, lease, and cancellation authori
   const claimedRun = await client.claimRun({ workerId, leaseDurationSeconds: 30 });
   assertEquals(claimedRun?.run_id, run().run_id);
   assertEquals(
-    await client.renewLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }),
+    await client.renewRunLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }),
     run(),
   );
   await client.completeRun({ runId: publicRunId, status: "cancelled" });
@@ -2375,7 +2375,7 @@ it("external worker client probes retained authority when lease renewal returns 
 
   await client.claimRun({ workerId, leaseDurationSeconds: 30 });
   assertEquals(
-    await client.renewLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }),
+    await client.renewRunLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }),
     null,
   );
   assertEquals(seen, ["writer-claim"]);
@@ -2417,7 +2417,7 @@ it("external worker client returns probe-advanced event cursors before worker ap
 
   const claimed = await client.claimRun({ workerId, leaseDurationSeconds: 30 });
   assertEquals(claimed?.latest_external_event_sequence, 2);
-  const renewed = await client.renewLease({
+  const renewed = await client.renewRunLease({
     workerId,
     runId: publicRunId,
     leaseDurationSeconds: 30,
@@ -2461,7 +2461,7 @@ it("external worker client clears lost authority before awaiting lease-loss prob
   });
 
   await client.claimRun({ workerId, leaseDurationSeconds: 30 });
-  await client.renewLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }).catch(
+  await client.renewRunLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 }).catch(
     (error: unknown) => {
       assert(error instanceof Error);
       assert(error.message.includes("probe failed"));
@@ -2740,7 +2740,7 @@ it("external worker client installs renewed authority before awaiting renewal pr
   });
 
   await client.claimRun({ workerId, leaseDurationSeconds: 30 });
-  await client.renewLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 });
+  await client.renewRunLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 });
   assertEquals(authorizations, ["Bearer writer-new"]);
 });
 
@@ -2949,7 +2949,7 @@ it("invalidates retained probe inference authority on inference-only renewal and
   await client.claimRun({ workerId, leaseDurationSeconds: 30 });
   assertEquals(retained[0]?.credentials.inferenceToken, "inference-old");
   retained[0]?.credentials.assertInferenceCredentialActive?.();
-  await client.renewLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 });
+  await client.renewRunLease({ workerId, runId: publicRunId, leaseDurationSeconds: 30 });
   assertEquals(retained[1]?.credentials.inferenceToken, "inference-new");
   await assertRejects(
     async () => retained[0]?.credentials.assertInferenceCredentialActive?.(),

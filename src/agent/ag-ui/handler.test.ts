@@ -379,6 +379,64 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(testAgent.clearMemoryCalls, 0);
   });
 
+  it("does not expose authorization schema errors as request errors", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: () => {
+        throw Object.assign(new Error("private session schema"), {
+          issues: [{ path: ["sessionRole"], message: "expected admin" }],
+        });
+      },
+    });
+    const response = await handler(agUiRequest());
+    assertEquals(response.status, 500);
+    assertEquals(await response.json(), { error: "Internal server error" });
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("bounds bodies before exposing them to authorization", async () => {
+    let calls = 0;
+    const handler = createAgUiHandler("missing-auth-agent", {
+      authorize: async (request) => {
+        calls++;
+        await request.text();
+        return false;
+      },
+    });
+    const response = await handler(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        body: "x".repeat(1024 * 1024 + 1),
+      }),
+    );
+    assertEquals(response.status, 413);
+    assertEquals(calls, 0);
+  });
+
+  it("retains the options authorizer when config specifies undefined", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({ agent: testAgent.agent, authorize: undefined }, {
+      authorize: () => false,
+    });
+    assertEquals((await handler(agUiRequest())).status, 401);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("retains the implicit authorizer when options specify undefined", async () => {
+    const handler = createAgUiHandler({ authorize: () => false }, { authorize: undefined });
+    assertEquals((await handler(agUiRequest())).status, 401);
+  });
+
+  it("lets the config authorizer take precedence over the options authorizer", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({ agent: testAgent.agent, authorize: () => false }, {
+      authorize: () => true,
+    });
+    assertEquals((await handler(agUiRequest())).status, 401);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
   it("authorizes agent checks before resolving an agent", async () => {
     const request = new Request("http://localhost/api/ag-ui", {
       method: "POST",
@@ -1065,8 +1123,8 @@ describe("agent/ag-ui-handler", () => {
     };
     const runtime = createConnectedLocalRuntime(options, {
       client: {
-        registerWorker: () => Promise.resolve({ id: "worker" }),
-        heartbeatWorker: () => Promise.resolve({}),
+        createWorker: () => Promise.resolve({ id: "worker" }),
+        heartbeat: () => Promise.resolve({}),
         claimRun: () =>
           Promise.resolve({
             run_id: "run-1",

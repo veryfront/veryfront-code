@@ -124,6 +124,7 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
     id: v.string().min(1),
     name: v.string().min(1),
     description: v.string(),
+    /** @deprecated Ignored. The account publication controls availability. */
     visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
     listed: v.boolean().optional(),
     avatarUrl: v.string().url().optional(),

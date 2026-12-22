@@ -80,6 +80,24 @@ function runtimeAgentInvocation(inferenceAuthToken: string): Record<string, unkn
   };
 }
 
+/**
+ * The invocation request the control plane sends: the inference credential
+ * travels as its sealed ingress header, never in the body
+ * (veryfront-issue-inbox#4594).
+ */
+function runtimeAgentInvocationRequestInit(
+  inferenceAuthToken: string,
+  headers: Record<string, string>,
+): RequestInit {
+  const invocation = runtimeAgentInvocation(inferenceAuthToken);
+  invocation.credentials = { authToken: "broader-runtime-token" };
+  return {
+    method: "POST",
+    headers: { ...headers, "x-veryfront-inference-token": inferenceAuthToken },
+    body: JSON.stringify(invocation),
+  };
+}
+
 async function captureInternalAgentInferenceRequests(
   install: () => {
     run?: <T>(operation: () => Promise<T>) => Promise<T>;
@@ -819,14 +837,10 @@ describe("run-scoped inference credential", () => {
     });
     const invocationRequest = new Request(
       "https://agent.example.test/api/control-plane/runs/run-1/stream",
-      {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          "X-Veryfront-Run-Event-Token": "run-event-token",
-        },
-        body: JSON.stringify(runtimeAgentInvocation("run-scoped-inference-token")),
-      },
+      runtimeAgentInvocationRequestInit("run-scoped-inference-token", {
+        "content-type": "application/json",
+        "X-Veryfront-Run-Event-Token": "run-event-token",
+      }),
     );
     const originalRequestJson = Request.prototype.json;
     const originalJsonParse = JSON.parse;
@@ -1013,11 +1027,12 @@ describe("run-scoped inference credential", () => {
       startDetachedExecution: async () => {},
     });
     const response = await routeSet.handleRuntimeAgentRunInvocationExecuteRequest({
-      request: new Request("https://agent.example.test/api/control-plane/runs/run-1/stream", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(runtimeAgentInvocation("unverified-inference-token")),
-      }),
+      request: new Request(
+        "https://agent.example.test/api/control-plane/runs/run-1/stream",
+        runtimeAgentInvocationRequestInit("unverified-inference-token", {
+          "content-type": "application/json",
+        }),
+      ),
       runId: "run-1",
     });
 

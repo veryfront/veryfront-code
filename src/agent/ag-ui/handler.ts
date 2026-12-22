@@ -1,3 +1,5 @@
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { devApprovalGateFor } from "#veryfront/tool/approval-dev-gate.ts";
 import {
   ConnectedLocalAdmissionError,
   type ConnectedLocalRun,
@@ -59,6 +61,7 @@ import {
   parseAgUiRequestOrError,
 } from "./host-support.ts";
 import {
+  boundAgUiRequestBody,
   createAgUiSchemaValidationErrorResponse,
   extractRequest,
   parseAgUiJsonBody,
@@ -70,7 +73,10 @@ import {
   applyAgUiRuntimeRestrictionsForModel,
   hasAgUiRuntimeRestrictions,
 } from "./runtime-restrictions.ts";
-import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
+import {
+  cancelUnusedRequestBody,
+  createApplicationRequest,
+} from "#veryfront/security/http/application-request.ts";
 import { createHostAgentHandoffResponse, isHostAgentHandoffEnabled } from "./host-agent-handoff.ts";
 import { AGENT_CHECK_ID_HEADER, isAgentCheckRequest } from "./agent-check.ts";
 
@@ -814,6 +820,24 @@ async function getRequiredPrivateApplicationInferenceRuntime(
   throw new Error("Application inference admission was cancelled");
 }
 
+/**
+ * Under `veryfront dev`, a chat request straight from the developer's machine may approve its own
+ * gated calls in the chat. A host that brings its own approval channel keeps it.
+ */
+function devApprovalContext(
+  context: Record<string, unknown>,
+  request: Request,
+  effectiveRunId: unknown,
+  threadId: string,
+): { requestToolApproval?: ToolApprovalGate } {
+  if (typeof context.requestToolApproval === "function") return {};
+  const gate = devApprovalGateFor(request, {
+    runId: String(context.runId ?? effectiveRunId),
+    threadId,
+  });
+  return gate ? { requestToolApproval: gate } : {};
+}
+
 async function createAgUiDirectStreamResponse(
   agent: Agent,
   request: AgUiRequest,
@@ -869,6 +893,7 @@ async function createAgUiDirectStreamResponse(
     const streamContext = {
       ...prepared.context,
       publishDataEvent: toolDataEvents.publishDataEvent,
+      ...devApprovalContext(prepared.context, rawRequest, prepared.effectiveRunId, threadId),
     };
     const onFinish = (response: AgentResponse) => {
       completedResponse = response;
@@ -1051,6 +1076,7 @@ async function createAgUiInjectedToolsStreamResponse(
       const streamContext = {
         ...prepared.context,
         publishDataEvent: toolDataEvents.publishDataEvent,
+        ...devApprovalContext(prepared.context, rawRequest, effectiveRunId, threadId),
       };
       const dispatch = () =>
         streamRun(
@@ -1124,7 +1150,8 @@ export interface AgUiHandlerOptions {
    * Authorize a cloned application request before agent lookup or execution,
    * including agent checks and isolated API routes. Return true to continue,
    * false for HTTP 401, or a Response to stop with a custom response.
-   * Exceptions stop the request. Omit this option to accept callers by default.
+   * Exceptions return a generic HTTP 500. The request body is bounded before
+   * the callback runs. Omit this option to accept callers by default.
    */
   authorize?: (request: Request) => boolean | Response | Promise<boolean | Response>;
   context?:
@@ -1160,7 +1187,7 @@ function mergeConfig(
   options?: AgUiHandlerOptions,
 ): AgUiHandlerConfigWithAgent {
   if (!options) return config;
-  return { ...options, ...config };
+  return { ...options, ...config, authorize: config.authorize ?? options.authorize };
 }
 
 /**
@@ -1298,13 +1325,16 @@ export function createAgUiHandler(
     typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
     !("agent" in agentIdOrConfig)
   ) {
-    options = { ...agentIdOrConfig, ...options };
+    options = {
+      ...agentIdOrConfig,
+      ...options,
+      authorize: options?.authorize ?? agentIdOrConfig.authorize,
+    };
     agentIdOrConfig = undefined;
   }
 
   return async function POST(requestOrCtx: unknown): Promise<Response> {
-    const request = extractRequest(requestOrCtx);
-    const applicationRequest = createApplicationRequest(request);
+    let request = extractRequest(requestOrCtx);
 
     const config = typeof agentIdOrConfig === "object" && agentIdOrConfig !== null &&
         "agent" in agentIdOrConfig
@@ -1312,14 +1342,24 @@ export function createAgUiHandler(
       : undefined;
     const requestOptions = config ?? options;
     if (requestOptions?.authorize) {
+      const bounded = await boundAgUiRequestBody(request, "Invalid AG-UI request", true);
+      if (isResponseLike(bounded)) return bounded;
+      request = bounded;
+    }
+    const applicationRequest = createApplicationRequest(request);
+    if (requestOptions?.authorize) {
+      const authorizationRequest = createApplicationRequest(applicationRequest);
       try {
-        const authorized = await requestOptions.authorize(applicationRequest.clone());
+        const authorized = await requestOptions.authorize(authorizationRequest);
         if (isResponseLike(authorized)) return authorized;
         if (authorized !== true) {
           return Response.json({ error: "Unauthorized" }, { status: 401 });
         }
-      } catch (error) {
-        return createAgUiRequestErrorResponse(error);
+      } catch {
+        // Callback errors can contain private credential or session details.
+        return Response.json({ error: "Internal server error" }, { status: 500 });
+      } finally {
+        cancelUnusedRequestBody(authorizationRequest);
       }
     }
 

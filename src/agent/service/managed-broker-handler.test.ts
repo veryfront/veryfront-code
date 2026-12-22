@@ -1141,11 +1141,7 @@ async function request(
     tools: [],
     context: [],
     agentSource: { type: "release", releaseId: "release-1" },
-    credentials: {
-      authToken: "api-token",
-      inferenceAuthToken: "inference-token",
-      ...(sourceAuthToken ? { sourceAuthToken } : {}),
-    },
+    credentials: { authToken: "api-token" },
   });
   const signed = await createControlPlaneSignature(body, {
     audience: "demo-project",
@@ -1161,6 +1157,8 @@ async function request(
         authorization: "Bearer broker-token",
         "x-veryfront-control-plane-jws": signed.jws,
         "x-veryfront-run-event-token": "event-token",
+        "x-veryfront-inference-token": "inference-token",
+        ...(sourceAuthToken ? { "x-veryfront-source-token": sourceAuthToken } : {}),
       },
       body,
       signal,
@@ -1907,6 +1905,7 @@ describe("managed broker handler", () => {
         const response = await managed.handle(first.request);
         assertEquals(response.status, 202, await response.clone().text());
         assert(started);
+        assertEquals(started.session.readMetricsProjectToken?.(), "source-only-token");
         const gate = getHostedToolApprovalCapability(started, "run-1");
         if (!canonicalMapping) {
           assertEquals(gate, undefined);

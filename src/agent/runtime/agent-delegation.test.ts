@@ -80,6 +80,75 @@ it("delegate tool runs the resolved specialist agent and returns its result", as
   assertEquals(result, { text: "drafted copy", toolCalls: 0, status: "completed" });
 });
 
+// A finite path lets even an unguarded cycle finish without a provider call.
+async function runDelegatePath(root: string | undefined, ...targets: string[]) {
+  const started: string[] = [];
+  let innermost: unknown;
+  async function delegate(selfId: string | undefined, index: number) {
+    const target = targets[index]!;
+    const tools = buildAgentDelegateTools({
+      selfId,
+      delegates: [target],
+      resolveAgent: (id) => ({
+        id,
+        config: {},
+        stream: async ({ onFinish }: { onFinish: (response: unknown) => void }) => {
+          started.push(id);
+          if (index + 1 < targets.length) await delegate(id, index + 1);
+          onFinish({ text: "done", toolCalls: [], status: "completed" });
+          return { toDataStreamResponse: () => new Response("") };
+        },
+      } as unknown as Agent),
+    });
+    const result = await tools[`agent_${target}`]!.execute({ input: "Continue" });
+    innermost ??= result;
+  }
+  await delegate(root, 0);
+  return { started, innermost };
+}
+
+it("local delegation rejects a return to the coordinator before starting it", async () => {
+  assertEquals(await runDelegatePath("lead", "writer", "lead"), {
+    started: ["writer"],
+    innermost: {
+      text: 'Delegation cycle detected for agent "lead".',
+      toolCalls: 0,
+      status: "error",
+    },
+  });
+});
+
+it("local delegation detects repeated specialists even without a coordinator ID", async () => {
+  assertEquals(await runDelegatePath(undefined, "writer", "editor", "writer"), {
+    started: ["writer", "editor"],
+    innermost: {
+      text: 'Delegation cycle detected for agent "writer".',
+      toolCalls: 0,
+      status: "error",
+    },
+  });
+});
+
+it("local delegation allows eight nested calls per branch and stops the ninth", async () => {
+  const eight = ["a", "b", "c", "d", "e", "f", "g", "h"];
+  const [allowed, blocked] = await Promise.all([
+    runDelegatePath("lead", ...eight),
+    runDelegatePath("lead", ...eight, "i"),
+  ]);
+  assertEquals(allowed, {
+    started: eight,
+    innermost: { text: "done", toolCalls: 0, status: "completed" },
+  });
+  assertEquals(blocked, {
+    started: eight,
+    innermost: {
+      text: "Local delegation depth limit exceeded: maximum depth is 8.",
+      toolCalls: 0,
+      status: "error",
+    },
+  });
+});
+
 it("delegate tool keeps host execution fixed to its declared target", async () => {
   const writer = {
     id: "writer",

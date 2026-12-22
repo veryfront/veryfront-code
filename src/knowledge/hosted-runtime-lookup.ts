@@ -367,7 +367,10 @@ async function verifiedTokenPayload(token: string, binding: typeof RUN_BINDING) 
 
 interface InvocationBinding {
   readonly expiresAt: number;
-  readonly canonicalRunId?: string;
+  readonly generation: ReturnType<ReturnType<typeof generationSchema>["parse"]> | undefined;
+  readonly serviceAccountId: string;
+  readonly grantId: string | undefined;
+  readonly scope: unknown;
 }
 const generationSchema = defineSchema((z) =>
   z.object({
@@ -444,7 +447,7 @@ async function invocationBinding(
   projectId: string,
   runId: string,
   agentId: string,
-  shared: boolean,
+  requireGeneration: boolean,
 ): Promise<InvocationBinding | undefined> {
   try {
     const payload = await verifiedTokenPayload(token, RUN_BINDING);
@@ -473,24 +476,62 @@ async function invocationBinding(
       (claims.nbf !== undefined &&
         (typeof claims.nbf !== "number" || claims.nbf > dateNow() / 1000))
     ) return undefined;
+    let grantId: string | undefined;
     if (claims.tokenUse === "project_scoped_service_account") {
       if (claims.serviceAccountId !== getHostBootEnv("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID")) {
         return undefined;
       }
-    } else if (
-      claims.tokenUse !== "run_scoped_service_account" || typeof claims.grantId !== "string" ||
-      !claims.grantId
-    ) return undefined;
-    if (!shared) return { expiresAt: claims.exp };
-    const generation = generationSchema().safeParse(read(payload, "workerGeneration"));
+    } else {
+      if (
+        claims.tokenUse !== "run_scoped_service_account" || typeof claims.grantId !== "string" ||
+        !claims.grantId
+      ) return undefined;
+      grantId = claims.grantId;
+    }
+    const binding = {
+      expiresAt: claims.exp,
+      serviceAccountId: claims.serviceAccountId,
+      grantId,
+      scope: read(payload, "scope"),
+    };
+    const worker = read(payload, "workerGeneration");
+    if (!requireGeneration && worker === undefined) return { ...binding, generation: undefined };
+    const generation = generationSchema().safeParse(worker);
     if (
       !generation.success || generation.data.runId !== runId ||
       generation.data.projectId !== projectId
     ) return undefined;
-    return { expiresAt: claims.exp, canonicalRunId: generation.data.canonicalRunId };
+    return { ...binding, generation: generation.data };
   } catch {
     return undefined;
   }
+}
+
+const arrayIncludes = Array.prototype.includes;
+
+/** A helper can narrow the invocation, never change its actor or add authority. */
+function isScopedHelper(helper: InvocationBinding, run: InvocationBinding): boolean {
+  if (
+    helper.serviceAccountId !== run.serviceAccountId || helper.grantId !== run.grantId ||
+    !arrayIsArray(helper.scope) || !arrayIsArray(run.scope) ||
+    helper.scope.length === 0 || helper.scope.length > 4
+  ) return false;
+  if (
+    run.generation &&
+    (helper.generation?.canonicalRunId !== run.generation.canonicalRunId ||
+      helper.generation.workerId !== run.generation.workerId ||
+      helper.generation.dispatchNonce !== run.generation.dispatchNonce ||
+      helper.generation.transportRecoveryAttempt !== run.generation.transportRecoveryAttempt)
+  ) return false;
+  for (let i = 0; i < helper.scope.length; i++) {
+    const scope = helper.scope[i];
+    if (
+      (scope !== "projects:read" && scope !== "files:read" &&
+        scope !== "integrations:read" && scope !== "integrations:write") ||
+      !apply(arrayIncludes, run.scope, [scope])
+    ) return false;
+  }
+  return true;
 }
 
 /** Called only while authenticating the exact signed ingress body; it grants no ambient scope. */
@@ -499,6 +540,7 @@ export async function prepareHostedKnowledgeLookup(
   identity: { projectId: string; projectReference: string; runId: string },
   ingressApiToken: string | null,
   ingressSourceToken: string | null = null,
+  ingressHelperToken: string | null = null,
 ): Promise<HostedKnowledgeLookup | null> {
   try {
     const body = privateJsonParse(rawBody);
@@ -516,19 +558,26 @@ export async function prepareHostedKnowledgeLookup(
       (shared && read(sourceProject, "projectSlug") !== identity.projectReference)
     ) return null;
     const credentials = read(body, "credentials");
-    const token = ingressApiToken ??
+    const runToken = ingressApiToken ??
       (credentials === undefined ? undefined : read(credentials, "authToken"));
-    if (typeof token !== "string") return null;
+    if (typeof runToken !== "string") return null;
+    // Legacy dispatches omit the helper. A supplied helper must verify on its own.
+    const token = ingressHelperToken ?? runToken;
     const binding = await invocationBinding(token, projectId, identity.runId, agentId, shared);
     if (!binding) return null;
-    let sourceToken: string | undefined, sourceExpiresAt = binding.expiresAt;
+    let expiresAt = binding.expiresAt;
+    if (ingressHelperToken !== null) {
+      // The helper carries the worker generation on shared dispatches.
+      const original = await invocationBinding(runToken, projectId, identity.runId, agentId, false);
+      if (!original || !isScopedHelper(binding, original)) return null;
+      expiresAt = Math.min(expiresAt, original.expiresAt);
+    }
+    let sourceToken: string | undefined;
     if (shared) {
-      const bodySourceToken = read(credentials, "sourceAuthToken");
-      if (
-        ingressSourceToken !== null && bodySourceToken !== undefined &&
-        ingressSourceToken !== bodySourceToken
-      ) return null;
-      const originalSourceToken = ingressSourceToken ?? bodySourceToken;
+      // The source credential arrives only as its ingress header; a body that
+      // carries one is refused (veryfront-issue-inbox#4594).
+      if (read(credentials, "sourceAuthToken") !== undefined) return null;
+      const originalSourceToken = ingressSourceToken;
       const source = read(body, "agentSource"),
         type = read(source, "type"),
         releaseId = read(source, "releaseId");
@@ -545,10 +594,11 @@ export async function prepareHostedKnowledgeLookup(
       );
       if (exp === undefined) return null;
       sourceToken = originalSourceToken;
-      sourceExpiresAt = exp;
+      expiresAt = Math.min(expiresAt, exp);
       const eventCursor = read(run, "eventCursor");
       if (
-        eventCursor !== undefined && read(eventCursor, "canonicalRunId") !== binding.canonicalRunId
+        eventCursor !== undefined &&
+        read(eventCursor, "canonicalRunId") !== binding.generation?.canonicalRunId
       ) return null;
     }
     const config = read(body, "agentConfig");
@@ -556,15 +606,14 @@ export async function prepareHostedKnowledgeLookup(
     if (knowledge !== undefined && !callerSelectorSchema().safeParse(knowledge).success) {
       return null;
     }
-    if (shared && binding.canonicalRunId === undefined) return null;
+    if (shared && binding.generation?.canonicalRunId === undefined) return null;
     const route = shared
-      ? `runs/${encodeComponent(binding.canonicalRunId ?? "")}`
+      ? `runs/${encodeComponent(binding.generation?.canonicalRunId ?? "")}`
       : `projects/${encodeComponent(identity.projectReference)}`;
     const endpoint =
       `${resolveVeryfrontInferenceApiBaseUrlFromHostEnv()}/${route}/knowledge/search`;
     const outbound = createVeryfrontApiOriginBoundOutboundFetch(endpoint);
     // The short control-plane signature admits the run; the native bearer bounds subsequent reads.
-    const expiresAt = Math.min(binding.expiresAt, sourceExpiresAt);
     const requestSchema = inputSchema();
     const searchOutput = outputSchema();
     const documentOutput = documentOutputSchema();

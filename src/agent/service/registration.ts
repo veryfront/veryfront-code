@@ -60,7 +60,7 @@ export type ResolvedAgentServiceRegistrationInput = {
    */
   instanceScopedKey?: boolean;
 };
-/** Public API contract for agent push runtime service rest. */
+/** Agent push runtime service as the Veryfront API answers it. */
 export type AgentPushRuntimeServiceRest = {
   id: string;
   service_name: string;
@@ -81,7 +81,7 @@ export type AgentPushRuntimeServiceRest = {
   created_at: string;
   updated_at: string;
 };
-/** Request payload for register agent push runtime service. */
+/** Request body of `createAgentPushRuntimeService`, which registers an agent push runtime service. */
 export type RegisterAgentPushRuntimeServiceRequest = {
   service_name: string;
   service_key: string;
@@ -272,7 +272,7 @@ export type ResolveAgentServiceRegistrationInputOptions = {
   runtime?: string;
 };
 
-/** Public API contract for agent service registration lifecycle. */
+/** Lifecycle of the agent push runtime service that agent service registration creates. */
 export type AgentServiceRegistrationLifecycle = {
   serviceId: string;
   service: AgentPushRuntimeServiceRest;

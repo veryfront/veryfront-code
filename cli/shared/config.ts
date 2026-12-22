@@ -1416,6 +1416,8 @@ export interface ApiReadOptions {
 }
 
 export interface ApiClient {
+  /** Non-secret provenance of the credential sent by this client. */
+  readonly apiTokenSource?: ApiTokenSource;
   /** Authenticated raw-byte PUT. Never retries or follows redirects. */
   putBytes?<T>(
     path: string,
@@ -1586,6 +1588,7 @@ export function createApiClient(
   }
 
   return {
+    apiTokenSource: config.apiTokenSource,
     putBytes<T>(
       path: string,
       bytes: Uint8Array,
