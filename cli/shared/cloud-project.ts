@@ -53,8 +53,10 @@ async function clearSavedLocalServiceLayer(projectDir: string): Promise<void> {
   for (let i = lines.length - 1; i >= 0; i--) {
     if (lines[i]!.trim() !== SAVED_LOCAL_SERVICE_LAYER) continue;
     const next = lines.toSpliced(i, 1).join("\n");
-    // A matching line inside a quoted multiline value is content, not the setting.
-    if (!sameEnv(parse(next), others)) continue;
+    // A matching line inside a quoted multiline value is content, not the
+    // setting; a blank assignment left behind counts as unset.
+    const { [SERVICE_LAYER_ENV]: left = "", ...after } = parse(next);
+    if (left.trim() || !sameEnv(after, others)) continue;
     await writeTextFile(path, next);
     const source = getEnvSource(SERVICE_LAYER_ENV);
     if (source.source === "env-file" && resolve(source.file) === resolve(path)) {

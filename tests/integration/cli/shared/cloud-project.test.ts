@@ -357,6 +357,7 @@ for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "MI
   it(`preserves an existing ${name} without rewriting .env`, async () => {
     const directory = await makeTempDirWithOptions();
     const previous = getEnv(name);
+    const previousLayer = getEnv("VERYFRONT_SERVICE_LAYER");
     const content = `${name}="<API_KEY>"\nVERYFRONT_SERVICE_LAYER=local\nAPP_NAME=demo\n`;
     try {
       await Deno.writeTextFile(`${directory}/.env`, content);
@@ -381,6 +382,9 @@ for (const name of ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "MI
     } finally {
       if (previous === undefined) deleteEnv(name);
       else setEnv(name, previous);
+      if (previousLayer === undefined) deleteEnv("VERYFRONT_SERVICE_LAYER");
+      else setEnv("VERYFRONT_SERVICE_LAYER", previousLayer);
+      _resetEnvironmentConfig();
       await Deno.remove(directory, { recursive: true });
     }
   });
@@ -602,3 +606,55 @@ for (const kind of ["multiline value", "env.local override"]) {
     }
   });
 }
+
+it("choosing Cloud after own key over a blank service layer turns Cloud back on", async () => {
+  const saved = ["OPENAI_API_KEY", "VERYFRONT_SERVICE_LAYER"].map((name) =>
+    [name, getEnv(name)] as const
+  );
+  try {
+    await withCloudSetup(async (directory) => {
+      deleteEnv("VERYFRONT_SERVICE_LAYER");
+      await Deno.writeTextFile(`${directory}/.env`, "VERYFRONT_SERVICE_LAYER=\n");
+      await chooseCloudProject(
+        directory,
+        (question) =>
+          Promise.resolve(
+            question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+          ),
+        {
+          promptForEnvVars: () =>
+            Promise.resolve({
+              envContent: "",
+              envExampleContent: "",
+              values: { OPENAI_API_KEY: "<API_KEY>" },
+            }),
+        },
+      );
+      await withMockFetch(
+        (() =>
+          Promise.resolve(Response.json({ id: "cloud-new" }, { status: 201 }))) as typeof fetch,
+        async () => {
+          const answers: Record<string, string> = {
+            "How should your agent get a model?": "cloud",
+            "Choose a cloud project:": "new",
+          };
+          await chooseCloudProject(
+            directory,
+            (question) => Promise.resolve(answers[question] ?? null),
+            { quiet: true },
+          );
+        },
+      );
+      assertEquals(
+        parse(await Deno.readTextFile(`${directory}/.env`)).VERYFRONT_SERVICE_LAYER,
+        "",
+      );
+    });
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    _resetEnvironmentConfig();
+  }
+});
