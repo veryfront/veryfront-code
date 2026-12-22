@@ -336,7 +336,15 @@ export function createInstalledCanonicalAgentService(options: {
       const { configuration, projectExecutionConfiguration, verifySelector } =
         await prepareSelector(ingress, runScope, preparationSignal, session);
       const source = await broker.prepareSource({
-        session,
+        session: {
+          ...session,
+          // Source preparation constructs the session before the handler starts it.
+          readMetricsProjectToken: () =>
+            ingress.privateAuthority.sourceAuthToken ??
+              ((ingress.executor.sourceProject ?? run.project).projectId === run.project.projectId
+                ? ingress.privateAuthority.apiAuthToken
+                : undefined),
+        },
         ...(configuration ? { configuration } : {}),
         installation: {
           version: 1,
