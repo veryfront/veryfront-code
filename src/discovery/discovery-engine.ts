@@ -38,6 +38,7 @@ import {
   discoverRuntimeAgentMarkdownDefinitions,
   discoverRuntimeAgentMarkdownEntrypoint,
 } from "./handlers/runtime-agent-markdown-handler.ts";
+import { beginAgentInventory, recordAgentSource } from "./agent-sources.ts";
 import { filenameToId } from "./discovery-utils.ts";
 
 const logger = agentLogger.component("discovery");
@@ -218,6 +219,33 @@ async function discoverItems<T, Candidate, Prepared>(
       }
     };
 
+    const registerCandidate = (
+      candidate: DiscoveryCandidate<Candidate, Prepared>,
+      useExportName: boolean,
+    ): void => {
+      const id = getCandidateId(candidate, file, dir, handler, useExportName);
+      if (resultMap.has(id)) {
+        if (verbose) logger.warn(`Duplicate ${handler.typeName} "${id}" in ${file}; keeping first`);
+      } else {
+        const registered = handler.register(
+          id,
+          candidate.item,
+          file,
+          dir,
+          candidate.exportName,
+          candidate.prepared,
+        );
+        resultMap.set(id, registered);
+        if (verbose) {
+          const suffix = candidate.exportName === "default"
+            ? ""
+            : ` (export: ${candidate.exportName})`;
+          logger.info(`Registered ${handler.typeName}: ${id}${suffix}`);
+        }
+      }
+      if (handler.typeName === "agent") recordAgentSource(result, id, file, context.baseDir ?? "");
+    };
+
     let defaultCandidate: DiscoveryCandidate<Candidate, Prepared> | undefined;
     try {
       const defaultItem = (module as { default?: unknown }).default;
@@ -234,30 +262,7 @@ async function discoverItems<T, Candidate, Prepared>(
 
     if (defaultCandidate !== undefined) {
       try {
-        const id = getCandidateId(
-          defaultCandidate,
-          file,
-          dir,
-          handler,
-          isIndexModule(file),
-        );
-        if (resultMap.has(id)) {
-          if (verbose) {
-            logger.warn(`Duplicate ${handler.typeName} "${id}" in ${file}; keeping first`);
-          }
-          continue;
-        }
-
-        const registered = handler.register(
-          id,
-          defaultCandidate.item,
-          file,
-          dir,
-          "default",
-          defaultCandidate.prepared,
-        );
-        resultMap.set(id, registered);
-        if (verbose) logger.info(`Registered ${handler.typeName}: ${id}`);
+        registerCandidate(defaultCandidate, isIndexModule(file));
         continue;
       } catch (error) {
         recordCandidateError(error);
@@ -282,34 +287,7 @@ async function discoverItems<T, Candidate, Prepared>(
     const useExportNameFallback = candidates.length > 1 || isIndexModule(file);
     for (const candidate of candidates) {
       try {
-        const id = getCandidateId(
-          candidate,
-          file,
-          dir,
-          handler,
-          useExportNameFallback,
-        );
-
-        if (resultMap.has(id)) {
-          if (verbose) {
-            logger.warn(`Duplicate ${handler.typeName} "${id}" in ${file}; keeping first`);
-          }
-          continue;
-        }
-
-        const registered = handler.register(
-          id,
-          candidate.item,
-          file,
-          dir,
-          candidate.exportName,
-          candidate.prepared,
-        );
-        resultMap.set(id, registered);
-
-        if (verbose) {
-          logger.info(`Registered ${handler.typeName}: ${id} (export: ${candidate.exportName})`);
-        }
+        registerCandidate(candidate, useExportNameFallback);
       } catch (error) {
         recordCandidateError(error);
       }
@@ -438,6 +416,7 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
       result.errors.push({ file, error: new TypeError("Unsupported agent source file") });
     }
   } else {
+    beginAgentInventory(result);
     for (const dir of config.agentDirs ?? ["agents"]) {
       const agentDir = resolveDiscoveryDir(baseDir, dir);
       await discoverItems(agentDir, result, context, agentHandler, config.verbose);

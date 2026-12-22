@@ -584,6 +584,20 @@ export function createEphemeralAgentWithRuntimeOptions<TOutput = never>(
   return createAgent(config, { register: false, runtimeOptions });
 }
 
+const sharingSnapshots = createPrivateWeakStore<
+  object,
+  { config: object; sharing: ReturnType<typeof readOwnAgentVisibility> }
+>();
+const getOwnConfigDescriptor = Object.getOwnPropertyDescriptor;
+
+/** @internal Return only the snapshot made for this agent and its original config. */
+export function readAgentSharingSnapshot(agent: Agent) {
+  const saved = sharingSnapshots.get(agent);
+  if (saved && getOwnConfigDescriptor(agent, "config")?.value === saved.config) {
+    return saved.sharing;
+  }
+}
+
 type ObservedSelector = NormalizedProjectKnowledgeScopeSelector | null | undefined;
 const disabledToolsSelectors = createPrivateWeakStore<
   object,
@@ -813,6 +827,7 @@ function createAgent<TOutput = never>(
     shouldAttachAllowedSkillIds,
   });
 
+  sharingSnapshots.set(agentInstance, { config: agentInstance.config, sharing });
   if (mergedToolsConfig === false) {
     disabledToolsSelectors.set(agentInstance, {
       config: agentInstance.config,
