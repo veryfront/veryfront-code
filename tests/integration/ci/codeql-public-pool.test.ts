@@ -208,6 +208,7 @@ describe("CodeQL public analysis", () => {
     assertEquals(init.with, {
       languages: "javascript-typescript",
       queries: "security-and-quality",
+      "config-file": "./.github/codeql/config.yml",
     });
     const options = analyze.with as Record<string, unknown>;
     assertEquals(options.upload, "never");

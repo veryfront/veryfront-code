@@ -1,0 +1,9 @@
+name: Veryfront source analysis
+
+# These generated metadata copies duplicate inputs that remain scanned under
+# templates/integrations and templates/files. Keep the generators, authored
+# sources, tests, and the security-and-quality query suite in scope.
+paths-ignore:
+  - src/integrations/_data.ts
+  - templates/manifest.json
+  - templates/manifest.generated.ts
