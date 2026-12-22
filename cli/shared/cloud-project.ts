@@ -29,7 +29,12 @@ export type CloudProjectChoice = "linked" | "key" | "declined" | "cancelled";
 export async function chooseCloudProject(
   projectDir: string,
   prompt: typeof select = select,
-  options: { timeoutMs?: number; create?: boolean; quiet?: boolean; promptForEnvVars?: typeof promptForEnvVars } = {},
+  options: {
+    timeoutMs?: number;
+    create?: boolean;
+    quiet?: boolean;
+    promptForEnvVars?: typeof promptForEnvVars;
+  } = {},
 ): Promise<CloudProjectChoice> {
   const source = options.create ? "cloud" : await prompt("How should your agent get a model?", [
     {
