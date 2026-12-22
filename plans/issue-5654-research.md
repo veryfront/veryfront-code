@@ -28,9 +28,13 @@ The delivery half of the vendoring pipeline exists and is documented in
   with shared byte, module, depth and time limits. An incomplete graph, an
   unsupported reference, or a limit violation stops publication, so a partial
   graph is never published.
-- A deterministic project cohort for artifact consumption in
+- A deterministic project cohort and mode parser intended for artifact consumption in
   [dependency-artifact-mode.ts](../src/release-assets/dependency-artifact-mode.ts),
-  with modes `off`, `shadow`, `prefer` and `require`.
+  with modes `off`, `shadow`, `prefer` and `require`. This is not a wired
+  consumption path: `getDependencyArtifactModeForProject()` has no caller in
+  `src/` or `cli/` outside its module and tests. Neither tree contains a
+  lookup/ensure endpoint client. Consumer wiring and rollback behavior are new
+  Phase 2 work.
 - An artifact registry in `veryfront-api` with a build lease, an attempt count,
   a policy decision, a published graph, and refcounted assets. Its REST surface
   is `POST /dependency-artifacts/lookup`, `POST /dependency-artifacts/ensure`,
@@ -65,7 +69,7 @@ information, generalized.
 No component of either shape names the export conditions the artifact was built
 for.
 
-## Both runtimes request the same bytes
+## Both rewrite paths use the same upstream URL shape
 
 `dependencyArtifactUpstreamUrl()` composes an `esm.sh` URL through
 `buildEsmShUrl()` in
@@ -78,9 +82,11 @@ denied host fails with `upstream_host_denied`.
 specifiers for the server renderer to the same
 `https://esm.sh/{pkg}?external=react&target=es2022` form the browser path emits.
 The url builder states that identical URLs across SSR and browser are required
-for hydration parity. That requirement is real, but it applies to the React
-singleton, not to package entry selection. Today it also forces both runtimes
-onto one browser-conditioned build.
+for hydration parity. The revised design requires singleton identity within each
+runtime, rather than identical browser and server URLs. The URL shape does not
+express a runtime-specific condition set. It does not
+prove that registry artifacts are currently served to the renderer; that
+consumption path has not been wired.
 
 ## The identity defect
 
@@ -108,15 +114,34 @@ curl -s https://registry.npmjs.org/axios/1.22.0 \
 
 For all three packages the current key
 `(originKey, packageName, exactVersion, subpath, target, externals, ingestProfileRevision)`
-is byte-identical for the browser and the server. The first build to claim the
-key wins, and the other runtime imports a module that was never resolved for it.
-For `axios` the server renders against an HTTP adapter that the browser field
-replaced with a null module. That is the isomorphic-package failure class #616
-recorded.
+is byte-identical for the browser and the server. If both consumers use this
+key, the first build to claim it wins and the other
+runtime can receive an artifact resolved for the wrong conditions. For `axios`,
+a browser-resolved closure replaces the HTTP adapter with a null module; using
+that closure on the server would lose the HTTP adapter. This is the failure
+class to prevent before registry consumption is enabled, not a verified live
+staging failure.
 
 The defect is in identity, not in the graph walker or the store. An artifact
 that is correct for one condition set is a correct artifact. The key must record
 which condition set that was.
+
+Source reproduction of the wiring gap:
+
+```sh
+rg -n 'getDependencyArtifactModeForProject|dependency-artifacts/(lookup|ensure)' src cli
+```
+
+Only the mode module and its tests match. The existing graph validator also
+rejects computed dynamic imports as `non_literal_dynamic_import` regardless of
+mode; the specification preserves this behavior.
+
+The review of the initial specification additionally reproduced two gaps with
+esbuild 0.25.0: an ESM bundle of `react@19.1.0` exposed only a default export,
+and `react-dom@19.1.0` with React external failed on dynamic require. Those
+results demonstrate why resolution options alone are insufficient. The revised
+specification requires a CommonJS facade and external-require conversion, with
+runtime fixtures under both presets; this research ships no adapter.
 
 ## Secondary gaps
 
