@@ -53,8 +53,7 @@
  * ```
  */
 
-// Draft-only #5457 Actions stimulus; remove after recording the failed run.
-export const fleet5457TypecheckDemo: string = 5457;
+// Draft-only #5457 Actions verification: the typecheck stimulus is removed.
 
 // Adapters
 export { createMockAdapter } from "./adapters/mock.ts";
