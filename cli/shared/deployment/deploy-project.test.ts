@@ -2963,25 +2963,29 @@ describe("environment URL readiness", () => {
   });
 
   it("keeps an earlier probe cause when the final attempt is cut off by the deadline", async () => {
+    using time = new FakeTime();
+    let attempts = 0;
     const dnsFailure = () =>
       new TypeError("fetch failed", {
         cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }),
       });
-    const error = await withMockFetch(
-      (_input, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          const signal = init?.signal;
-          const timer = setTimeout(() => reject(dnsFailure()), 5);
-          signal?.addEventListener("abort", () => {
-            clearTimeout(timer);
-            reject(signal.reason);
-          }, { once: true });
-        }),
+    const pending = withMockFetch(
+      () => {
+        attempts++;
+        if (attempts === 1) return Promise.reject(dnsFailure());
+        time.tick(25);
+        return Promise.reject(new DOMException("The probe deadline expired", "TimeoutError"));
+      },
       () =>
         expectErrorMessage(
           () => waitForEnvironmentReady(hostedTarget, { pollIntervalMs: 15, timeoutMs: 40 }),
         ),
     );
+
+    await time.tickAsync(0);
+    await time.tickAsync(15);
+    const error = await pending;
+    assertEquals(attempts, 2);
 
     assertStringIncludes(
       error ?? "",
