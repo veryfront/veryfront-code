@@ -203,7 +203,9 @@ if (Deno.args.includes("--check")) {
     if (existing !== source) stale.push(path);
   }
   if (stale.length > 0) {
-    console.error(`${stale.join(", ")} is stale. Run deno task generate.`);
+    console.error(
+      `${stale.join(", ")} is stale. Run deno run -A scripts/build/generate-integrations-module.ts.`,
+    );
     Deno.exit(1);
   }
   console.log("Generated integration modules are current.");
