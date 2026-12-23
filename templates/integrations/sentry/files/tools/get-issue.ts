@@ -6,7 +6,7 @@ export default tool({
   id: "sentry-get-issue",
   description:
     "Get detailed information about a specific Sentry issue including error details, stack traces, and recent events. Use this to investigate and debug specific errors.",
-  annotations: { readOnlyHint: true, destructiveHint: false },
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       issueId: v.string().describe("The ID of the issue to retrieve"),

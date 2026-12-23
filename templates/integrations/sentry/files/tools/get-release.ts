@@ -5,7 +5,7 @@ import { defaultOrganization, incidentRequest } from "../lib/sentry-client.ts";
 export default tool({
   id: "sentry-get-release",
   description: "Get Release in Sentry.",
-  annotations: { readOnlyHint: true, destructiveHint: false },
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       organizationSlug: v.string().optional().describe(

@@ -6,7 +6,7 @@ export default tool({
   id: "sentry-list-issues",
   description:
     "List issues/errors in a Sentry project with optional filters. Returns issue details including title, status, error count, and last seen date.",
-  annotations: { readOnlyHint: true, destructiveHint: false },
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       projectSlug: v.string().describe(

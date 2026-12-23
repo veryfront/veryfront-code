@@ -6,7 +6,7 @@ export default tool({
   id: "sentry-list-projects",
   description:
     "List all projects in your Sentry organization. Returns project details including name, platform, status, and team information.",
-  annotations: { readOnlyHint: true, destructiveHint: false },
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) => v.object({}))(),
   async execute() {
     const projects = await listProjects();
