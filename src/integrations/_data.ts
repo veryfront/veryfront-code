@@ -18559,6 +18559,58 @@ export const connectors: IntegrationConfig[] = [
       "description": "List active crawls",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
+    }, {
+      "id": "firecrawl__start_extract",
+      "name": "Start Extract",
+      "description": "Start structured extraction",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.firecrawl.dev/v2/extract",
+        "body": {
+          "urls": {
+            "type": "array",
+            "description":
+              "Pages to extract from; a trailing /* covers a whole domain, e.g. https://example.com/*",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+            "required": true,
+          },
+          "prompt": {
+            "type": "string",
+            "description": "What to extract, in plain words; set this, schema, or both",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema of the data to return; set this, prompt, or both",
+          },
+          "enableWebSearch": {
+            "type": "boolean",
+            "description": "Also search the web for data beyond the given URLs (default false)",
+          },
+          "showSources": {
+            "type": "boolean",
+            "description": "Include the sources used for each value (default false)",
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_extract_status",
+      "name": "Get Extract Status",
+      "description": "Get extract status",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/extract/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Extract job ID returned by Start Extract; call again while status is processing",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18601,6 +18653,7 @@ export const connectors: IntegrationConfig[] = [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
         "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
         "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
+        "Start Extract is asynchronous and bills tokens: poll Get Extract Status until status is completed, failed or cancelled; the data field holds the result",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
