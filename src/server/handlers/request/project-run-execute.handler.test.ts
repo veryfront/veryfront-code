@@ -35,7 +35,7 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import type { Agent } from "#veryfront/agent";
 import { agent } from "#veryfront/agent/factory.ts";
-import { type Tool, tool } from "#veryfront/tool";
+import { type Tool, tool, type ToolApproval } from "#veryfront/tool";
 import {
   createWorkflowClient,
   step,
@@ -23589,7 +23589,7 @@ describe("project run tool target", () => {
 
   const transferFunds = (
     execute: (input: { amount: number }) => unknown,
-    approval?: Record<string, unknown>,
+    approval?: ToolApproval,
   ) =>
     tool({
       id: "transfer-funds",
@@ -23632,6 +23632,7 @@ describe("project run tool target", () => {
     });
     assertEquals(body.success, false);
     assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertStringIncludes(String(body.error), 'Tool "transfer-funds" input failed');
     assertExists((body.error_detail as { errors?: unknown[] }).errors);
     assertEquals(entered, 0);
   });
@@ -23655,6 +23656,154 @@ describe("project run tool target", () => {
       approval: { approvers: [{ kind: "list", name: "finance" }], quorum: 2 },
     });
     assertEquals(entered, 0);
+  });
+
+  it("checks omitted arguments as an empty object, ignoring task configuration", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_missing_input", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      config: { amount: 12 },
+    });
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(calls, 0);
+  });
+
+  it("refuses per-call approval without invoking the policy or tool", async () => {
+    const calls: string[] = [];
+    const handler = toolHandler({
+      guarded: tool({
+        id: "guarded",
+        description: "Check per-call approval",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        approval: () => {
+          calls.push("policy");
+          return "not-required" as const;
+        },
+        execute: async () => calls.push("execute"),
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_policy", {
+      kind: "tool",
+      target: "tool:guarded",
+    });
+    assertEquals(body.error_code, "TOOL_APPROVAL_REQUIRED");
+    assertEquals(body.error_detail, { approval: { perCall: true } });
+    assertEquals(calls, []);
+  });
+
+  it("reports an expired tool deadline without entering the tool", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_deadline", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+      deadlineAt: "2000-01-01T00:00:00.000Z",
+    });
+    assertEquals(body.error_code, "RUN_TIMEOUT");
+    assertStringIncludes(String(body.error), "Tool exceeded its execution deadline");
+    assertEquals(calls, 0);
+  });
+
+  it("rejects schema capture for tools before execution", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_snapshot", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+      schema_snapshot_protocol: 1,
+    });
+    assertEquals(body.error, "Schema snapshot protocol is unavailable for tool runs");
+    assertEquals(calls, 0);
+  });
+
+  it("acknowledges cancellation after the tool sees its abort signal and settles", async () => {
+    const controller = new AbortController();
+    const order: string[] = [];
+    const handler = toolHandler({
+      cancellable: tool({
+        id: "cancellable",
+        description: "Cancel this run",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: async (_input, ctx) => {
+          controller.abort(new Error("Run cancelled"));
+          assertEquals(ctx?.abortSignal?.aborted, true);
+          order.push("settled");
+        },
+      }),
+    });
+    const signed = await signedRequest("/api/control-plane/runs/run_tool_stop/execute", {
+      runId: "run_tool_stop",
+      kind: "tool",
+      projectId: "proj-1",
+      target: "tool:cancellable",
+    }, { "x-veryfront-run-stop-token": "opaque-stop-capability" });
+    await withMockFetch(async () => {
+      order.push("acknowledged");
+      return Response.json({ acknowledged: true });
+    }, () =>
+      handler.handle(
+        new Request(signed.request, { signal: controller.signal }),
+        createCtx(signed.publicKeyPem),
+      ));
+    assertEquals(order, ["settled", "acknowledged"]);
+  });
+
+  it("records the tool step around execution with its own status and name", async () => {
+    const runId = "run_tool_observed";
+    const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const events: Record<string, unknown>[] = [];
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        assertEquals(events.filter((e) => e.type === "STEP_STARTED").length, 1);
+        assertEquals(events.some((e) => e.type === "STEP_FINISHED"), false);
+        return { ok: true };
+      }),
+    });
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      {
+        runId,
+        canonicalRunId,
+        projectId,
+        kind: "tool",
+        target: "tool:transfer-funds",
+        input: { amount: 12 },
+      },
+      {
+        "X-Veryfront-Inference-Token": "observation-fixture",
+        "x-veryfront-run-event-token": createProjectRunEventToken({
+          runId,
+          projectId,
+          canonicalRunId,
+        }),
+      },
+    );
+    const ctx = createCtx(publicKeyPem);
+    ctx.projectId = projectId;
+    const result = await withMockFetch(async (_url, init) => {
+      const batch = requestJsonBody(init);
+      assertExists(batch);
+      assert(Array.isArray(batch.events));
+      events.push(...batch.events);
+      return Response.json({
+        run_id: canonicalRunId,
+        latest_event_id: events.length + 1,
+        appended_count: batch.events.length,
+      });
+    }, () => handler.handle(request, ctx));
+    assertExists(result.response);
+    assertEquals((await result.response.json()).success, true);
+    const steps = events.filter((e) => e.type === "STEP_STARTED" || e.type === "STEP_FINISHED");
+    assertEquals(steps.map((e) => [e.type, e.stepName]), [["STEP_STARTED", "tool"], [
+      "STEP_FINISHED",
+      "tool",
+    ]]);
+    assertEquals(steps[1]?.status, "completed");
   });
 
   it("reports a tool that throws as a failed run", async () => {
