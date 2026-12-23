@@ -60,7 +60,9 @@ export const searchBook = tool({
 });
 ```
 
-Both `tool()` and `dynamicTool()` retain a snapshot of these labels. Each label
+Both `tool()` and `dynamicTool()` retain a snapshot of these labels. Remote
+materialization, provider definitions, project catalogs, and hosted tools preserve
+the labels too. Each label
 is optional. You can also declare `waiting` and `stopped`. Use public wording
 without inputs, results, or private paths. Labels must contain 1 to 512 characters.
 

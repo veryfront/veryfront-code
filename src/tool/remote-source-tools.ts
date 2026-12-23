@@ -62,6 +62,7 @@ export function createToolsFromRemoteDefinitions(
       dynamicTool({
         id: toolName,
         description: definition.description,
+        display: definition.display,
         // The remote JSON Schema is provider metadata; the remote server owns
         // semantic validation. Keep the local admission path data-only so a
         // caller-controlled accessor cannot run inside a schema adapter.
