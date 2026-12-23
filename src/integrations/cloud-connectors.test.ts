@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "./_data.ts";
+import { toolDefinition } from "./local-tool-source.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 
 function tool(connector: string, id: string) {
@@ -120,4 +121,66 @@ describe("cloud connector read requests", () => {
       assertEquals(result, fixture);
     });
   }
+  for (const id of ["list_activity_logs", "query_cost"]) {
+    it(`requests the next ${id} page with a decoded continuation token`, async () => {
+      const spec = tool("azure", id);
+      const args = id === "query_cost"
+        ? {
+          subscriptionId: "sub",
+          type: "ActualCost",
+          timeframe: "MonthToDate",
+          dataset: { granularity: "Daily" },
+        }
+        : { subscriptionId: "sub", "$filter": "eventTimestamp ge '2026-12-01T00:00:00Z'" };
+      const path = spec.endpoint!.url.replace("{subscriptionId}", "sub");
+      const nextLink = `${path}?api-version=2025-03-01&$skiptoken=page%2B2%2F%3D%252F`;
+      const first = await executeLocalIntegrationEndpoint({
+        connectorName: "azure",
+        toolId: spec.id!,
+        endpoint: spec.endpoint!,
+        args,
+        authHeaders: {},
+        allowedOrigin: "https://management.azure.com",
+        transport: () =>
+          Promise.resolve(
+            Response.json(id === "query_cost" ? { properties: { nextLink } } : { nextLink }),
+          ),
+      }) as { nextLink?: string; properties?: { nextLink: string } };
+      const token = new URL(first.nextLink ?? first.properties!.nextLink).searchParams.get(
+        "$skiptoken",
+      )!;
+      await executeLocalIntegrationEndpoint({
+        connectorName: "azure",
+        toolId: spec.id!,
+        endpoint: spec.endpoint!,
+        args: { ...args, $skiptoken: token },
+        authHeaders: {},
+        allowedOrigin: "https://management.azure.com",
+        transport: (request) => {
+          const url = new URL(request.url);
+          assertEquals(url.searchParams.get("$skiptoken"), "page+2/=%2F");
+          assertEquals(
+            request.init.body ? JSON.parse(request.init.body as string) : undefined,
+            id === "query_cost"
+              ? { type: "ActualCost", timeframe: "MonthToDate", dataset: { granularity: "Daily" } }
+              : undefined,
+          );
+          return Promise.resolve(Response.json({ value: [] }));
+        },
+      });
+    });
+  }
+  it("publishes string items for Resource Graph scope arrays", () => {
+    const spec = tool("azure", "query_resources");
+    const definition = toolDefinition(spec, spec.endpoint!, []);
+    const properties =
+      (definition.parameters as { properties: Record<string, unknown> }).properties;
+    for (const name of ["subscriptions", "managementGroups"]) {
+      assertEquals(properties[name], {
+        type: "array",
+        items: { type: "string" },
+        description: spec.endpoint!.body![name].description,
+      });
+    }
+  });
 });

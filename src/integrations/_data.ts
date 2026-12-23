@@ -4411,6 +4411,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Comma-separated event fields",
           },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
+          },
         },
       },
     }, {
@@ -4435,8 +4441,16 @@ export const connectors: IntegrationConfig[] = [
             "description": "Resource Graph KQL query",
             "required": true,
           },
-          "subscriptions": { "type": "array", "description": "Subscription IDs to query" },
-          "managementGroups": { "type": "array", "description": "Management group IDs to query" },
+          "subscriptions": {
+            "type": "array",
+            "description": "Subscription IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "managementGroups": {
+            "type": "array",
+            "description": "Management group IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
           "options": {
             "type": "object",
             "description": "Query options, including $top, $skipToken and resultFormat",
@@ -4464,6 +4478,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Cost Management API version",
             "default": "2025-03-01",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
           },
         },
         "body": {
@@ -4547,7 +4567,7 @@ export const connectors: IntegrationConfig[] = [
         "Deallocate (not just stop) releases the compute hardware so the VM stops incurring compute charges; disks continue to bill.",
         "Each Azure resource provider versions its API independently, which is why every tool carries its own api-version default.",
         "List Function and Web Apps returns all Microsoft.Web/sites resources; filter client-side on the 'kind' field (e.g. 'functionapp') to isolate function apps.",
-        "Resource Graph, Monitor metrics and activity logs are read tools even when their HTTP method is POST. Cost queries require Cost Management Reader or equivalent billing access. Query responses retain continuation fields.",
+        "Monitor metrics and activity logs use GET. Resource Graph and cost queries use POST and are read tools. Cost queries require Cost Management Reader or equivalent billing access. Query responses retain continuation fields.",
         "Read Azure Monitor metrics for a top-level resource in a resource group. Discover its provider, type and name with List Resources; nested child resources are not supported.",
         "Read subscription activity events. Supply an eventTimestamp start and end filter; the response retains nextLink for pagination.",
         "Read resource inventory with an Azure Resource Graph KQL query. Use options.$skipToken to continue a previous query; the response retains data and $skipToken.",
