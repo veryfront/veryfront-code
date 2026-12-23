@@ -8229,6 +8229,82 @@ export const connectors: IntegrationConfig[] = [
       "description": "List projects",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.browserbase.com/v1/projects" },
+    }, {
+      "id": "browserbase__fetch_page",
+      "name": "Fetch Page",
+      "description": "Fetch page without browser session",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/fetch",
+        "body": {
+          "url": { "type": "string", "description": "URL to fetch", "required": true },
+          "format": {
+            "type": "string",
+            "description":
+              "Content format: markdown, raw (the body unchanged), or json (needs schema)",
+            "default": "markdown",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema for the data to return when format is json",
+          },
+          "allowRedirects": {
+            "type": "boolean",
+            "description": "Follow HTTP redirects (default false)",
+          },
+          "proxies": {
+            "type": "boolean",
+            "description": "Route the request through Browserbase proxies (default false)",
+          },
+          "allowedDomains": {
+            "type": "array",
+            "description":
+              "Hosts the fetch and its redirects may reach, including subdomains (max 1000); empty allows any host",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "allowInsecureSsl": {
+            "type": "boolean",
+            "description": "TLS certificate checks stay on",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "browserbase__search_web",
+      "name": "Search Web",
+      "description": "Search web",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Search query (max 200 characters)",
+            "required": true,
+          },
+          "numResults": { "type": "number", "description": "Results to return (1-25, default 10)" },
+          "includeDomains": {
+            "type": "array",
+            "description":
+              "Only return results from these domains, e.g. example.com, example.com/docs or *.example.com",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "excludeDomains": {
+            "type": "array",
+            "description":
+              "Never return results from these domains (same formats as includeDomains)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "startPublishedDate": {
+            "type": "string",
+            "description":
+              "Only results published after this RFC 3339 date-time, e.g. 2026-01-01T00:00:00Z",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "active_sessions",
@@ -8272,6 +8348,7 @@ export const connectors: IntegrationConfig[] = [
         "Sessions are billed by browser minutes — release sessions you are done with via the Release Session tool",
         "Driving the browser (navigation, clicks) happens over the session's CDP connectUrl with Playwright/Puppeteer/Stagehand, not through this REST API",
         "keepAlive sessions are only available on paid plans",
+        "Fetch Page and Search Web need no session: use them to read a page or find sources before paying for browser minutes",
       ],
       "documentation": "https://docs.browserbase.com/reference/api/create-a-session",
     },
