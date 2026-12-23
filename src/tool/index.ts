@@ -98,6 +98,7 @@ export type {
   ToolApproval,
   ToolApprovalContext,
   ToolApprovalDecision,
+  ToolApprovalEscalation,
   ToolApprovalFunction,
   ToolApprovalGate,
   ToolApprovalPolicy,

@@ -50,6 +50,8 @@ interface ResponderRules {
   approvers?: WireApprover[];
   /** How many different approvers must approve; sent only above 1. */
   quorum?: number;
+  /** Who else is asked once `after_seconds` pass with nobody having decided; sent only beside `approvers`. */
+  escalation?: { after_seconds: number; approvers: WireApprover[] };
 }
 
 /**
@@ -485,6 +487,7 @@ export function createInputRequestApprovalGate(
       ? dispatched.occurrenceId
       : undefined;
     const approvers = request.policy.approvers;
+    const escalation = request.policy.escalation;
     const rules: ResponderRules = {
       exclude_run_starters: true,
       // Approvers named in code decide alone; without them, the project's approvers do.
@@ -495,6 +498,15 @@ export function createInputRequestApprovalGate(
       // Several approvers must approve; the API settles the request once they have, or on any denial.
       ...(approvers && request.policy.quorum && request.policy.quorum > 1
         ? { quorum: request.policy.quorum }
+        : {}),
+      // More approvers join if nobody decided in time; the API takes it only beside approvers named in code.
+      ...(approvers && escalation
+        ? {
+          escalation: {
+            after_seconds: escalation.afterSeconds,
+            approvers: wireApprovers(escalation.approvers),
+          },
+        }
         : {}),
     };
     // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
@@ -818,7 +830,14 @@ function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderR
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
     (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null) &&
-    (stored?.quorum ?? 1) === (wanted.quorum ?? 1);
+    (stored?.quorum ?? 1) === (wanted.quorum ?? 1) &&
+    escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
+}
+
+/** An escalation's identity: when it comes and whom it asks, in order; null when there is none. */
+function escalationKey(escalation: ResponderRules["escalation"] | null | undefined): string | null {
+  if (escalation === null || escalation === undefined) return null;
+  return `${privateJsonStringify(escalation.after_seconds)}:${approversKey(escalation.approvers)}`;
 }
 
 /**

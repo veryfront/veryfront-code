@@ -7,6 +7,9 @@
  * gated call there keeps failing closed without a host channel. A chat request gets the channel only
  * when it reaches the dev server straight from the developer's machine ({@link devApprovalGateFor}), and
  * a decision is accepted only the same way, at the URL the call announced.
+ *
+ * The developer is the only checker here, so a policy's `approvers`, `quorum` and `escalation` decide nothing: the
+ * dev channel has no escalation and ignores it.
  */
 import { buildInputRequestLifecycleDataEvent } from "#veryfront/agent/input/request-lifecycle.ts";
 import { isTrustedLocalControlRequest } from "#veryfront/security/http/local-control-request.ts";
