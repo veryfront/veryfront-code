@@ -212,7 +212,7 @@ describe("ServiceNow API coverage", () => {
     assert(JSON.stringify(result).includes('"count":"7"'));
   });
 
-  it("reads change requests, their conflicts and a CI's change schedule", async () => {
+  it("reads change requests and their conflicts", async () => {
     const list = await send(
       "servicenow__list_change_requests",
       { sysparm_limit: 10, sysparm_offset: 20 },
@@ -231,13 +231,40 @@ describe("ServiceNow API coverage", () => {
     );
     assertEquals(conflicts.request.method, "GET");
     assertEquals(conflicts.request.url.pathname, `/api/sn_chg_rest/change/${SYS_ID}/conflict`);
+  });
 
+  it("requests a CI change window and reads the available slots by worker ID", async () => {
+    const workerId = "abcd1234abcd1234abcd1234abcd1234";
+    const pending = { worker: { sysId: workerId }, state: { value: 1 } };
     const schedule = await send(
       "servicenow__get_ci_change_schedule",
-      { ciSysId: SYS_ID },
-      { result: [] },
+      { ciSysId: SYS_ID, duration_in_seconds: 1800 },
+      { result: pending },
     );
     assertEquals(schedule.request.url.pathname, `/api/sn_chg_rest/change/ci/${SYS_ID}/schedule`);
+    assertEquals(schedule.request.url.searchParams.get("duration_in_seconds"), "1800");
+    assertEquals(schedule.result, pending);
+
+    const complete = {
+      state: { value: 3 },
+      payload: { spans: [{ start: { value: "2026-12-24 09:00:00" } }] },
+    };
+    const slots = await send(
+      "servicenow__get_change_worker",
+      { sysId: workerId },
+      { result: complete },
+    );
+    assertEquals(slots.request.method, "GET");
+    assertEquals(slots.request.url.pathname, `/api/sn_chg_rest/change/worker/${workerId}`);
+    assertEquals(slots.result, complete);
+  });
+
+  it("refuses a CI schedule request without a duration before sending it", async () => {
+    await rejects(
+      "servicenow__get_ci_change_schedule",
+      { ciSysId: SYS_ID },
+      'duration_in_seconds" is required',
+    );
   });
 
   it("starts a conflict check and deletes a change request as writes", async () => {
@@ -347,6 +374,12 @@ describe("ServiceNow API coverage", () => {
     }) as Record<string, unknown>;
     assertEquals(result.content_base64, "ZGlzayBmdWxsCg==");
     assertEquals(result.content_type, "text/plain");
+  });
+
+  it("declares the supported kind for each ServiceNow tool", () => {
+    for (const tool of servicenow!.tools) {
+      assertEquals(tool.kind, tool.requiresWrite ? "write" : "read", tool.id);
+    }
   });
 
   it("marks every tool that changes the instance as a write", () => {

@@ -52623,6 +52623,18 @@ export const connectors: IntegrationConfig[] = [
         "name": "ServiceNow Service Catalog API",
         "enableUrl":
           "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html",
+      }, {
+        "name": "ServiceNow Change Management API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/change-management-api.html",
+      }, {
+        "name": "ServiceNow Attachment API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AttachmentAPI.html",
+      }, {
+        "name": "ServiceNow Aggregate API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AggregateAPI.html",
       }],
       "keyName": "SERVICENOW_ACCESS_TOKEN",
       "headerName": "Authorization",
@@ -52635,7 +52647,7 @@ export const connectors: IntegrationConfig[] = [
       "sensitive": true,
     }, {
       "name": "SERVICENOW_ACCESS_TOKEN",
-      "description": "ServiceNow OAuth access token for the Table API",
+      "description": "ServiceNow OAuth access token for the configured instance",
       "required": true,
       "sensitive": true,
     }],
@@ -52644,6 +52656,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Incidents",
       "description": "List incidents",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident",
@@ -52681,6 +52694,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Incident",
       "description": "Get incident",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident/{sysId}",
@@ -52705,6 +52719,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Incident",
       "description": "Create incident",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident",
@@ -52730,6 +52745,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Incident",
       "description": "Update incident",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident/{sysId}",
@@ -52759,6 +52775,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Interactions",
       "description": "List interactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction",
@@ -52796,6 +52813,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Interaction",
       "description": "Get interaction",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction/{sysId}",
@@ -52820,6 +52838,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Interaction",
       "description": "Create interaction",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction",
@@ -52846,6 +52865,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Interaction",
       "description": "Update interaction",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction/{sysId}",
@@ -52872,6 +52892,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Requests",
       "description": "List requests",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_request",
@@ -52909,6 +52930,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Request",
       "description": "Get request",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_request/{sysId}",
@@ -52933,6 +52955,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Request",
       "description": "Order catalog item",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url":
@@ -52964,6 +52987,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Request Items",
       "description": "List request items",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
@@ -53001,6 +53025,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Request Item",
       "description": "Get request item",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item/{sysId}",
@@ -53025,6 +53050,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Request Item",
       "description": "Create request item",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
@@ -53059,6 +53085,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Knowledge Base",
       "description": "Search knowledge base",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/kb_knowledge",
@@ -53095,6 +53122,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Users",
       "description": "Search users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sys_user",
@@ -53131,6 +53159,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Table Records",
       "description": "List records in any table",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}",
@@ -53147,7 +53176,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Encoded ServiceNow query, for example active=true^ORDERBYDESCsys_updated_on",
+              "Encoded ServiceNow query, for example active=true^ORDERBYDESCsys_updated_on^ORDERBYsys_id",
           },
           "sysparm_limit": {
             "type": "number",
@@ -53186,6 +53215,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Table Record",
       "description": "Get one record from any table",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
@@ -53223,6 +53253,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Table Record",
       "description": "Create a record in any table",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}",
@@ -53231,7 +53262,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$",
           },
@@ -53263,6 +53294,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Table Record",
       "description": "Update a record in any table",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
@@ -53271,7 +53303,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$",
           },
@@ -53309,6 +53341,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Delete Table Record",
       "description": "Delete a record in any table",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "DELETE",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
@@ -53317,7 +53350,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$",
           },
@@ -53334,6 +53367,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Table Stats",
       "description": "Count or aggregate table records",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/stats/{tableName}",
@@ -53350,7 +53384,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Encoded ServiceNow query the aggregate runs over, for example priority=1^opened_at>=javascript:gs.beginningOfLastWeek()",
+              "Encoded ServiceNow query the aggregate runs over, for example priority=1^opened_at>=javascript:gs.beginningOfThisWeek()",
           },
           "sysparm_count": {
             "type": "boolean",
@@ -53397,6 +53431,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Change Requests",
       "description": "List change requests",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change",
@@ -53405,7 +53440,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Encoded ServiceNow query, for example active=true^ORDERBYDESCstart_date",
+              "Encoded ServiceNow query, for example active=true^ORDERBYDESCstart_date^ORDERBYsys_id",
           },
           "sysparm_limit": {
             "type": "number",
@@ -53427,6 +53462,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Change Request",
       "description": "Get change request",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}",
@@ -53445,6 +53481,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Change Conflicts",
       "description": "Get change request conflicts",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}/conflict",
@@ -53463,6 +53500,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Check Change Conflicts",
       "description": "Start change conflict check",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}/conflict",
@@ -53479,8 +53517,10 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "servicenow__get_ci_change_schedule",
       "name": "Get CI Change Schedule",
-      "description": "Get configuration item change schedule",
+      "description":
+        "Find change windows for a configuration item. Pass the returned worker.sysId to Get Change Worker for the available slots.",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/ci/{ciSysId}/schedule",
@@ -53491,6 +53531,33 @@ export const connectors: IntegrationConfig[] = [
             "description": "Configuration item (cmdb_ci) sys_id",
             "required": true,
           },
+          "duration_in_seconds": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Time needed for the change in whole seconds, for example 1800 for 30 minutes.",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_change_worker",
+      "name": "Get Change Worker",
+      "description":
+        "Read change worker status and the available slots in payload.spans when scheduling completes.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/worker/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "worker.sysId returned by Get CI Change Schedule",
+            "required": true,
+          },
         },
         "response": { "transform": "result" },
       },
@@ -53499,6 +53566,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Delete Change Request",
       "description": "Delete change request",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "DELETE",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}",
@@ -53516,6 +53584,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Catalogs",
       "description": "List service catalogs",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/catalogs",
@@ -53540,6 +53609,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Catalog Categories",
       "description": "List catalog categories",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -53571,6 +53641,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Catalog Category",
       "description": "Get catalog category",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -53590,6 +53661,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Catalog Items",
       "description": "List or search catalog items",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/items",
@@ -53629,6 +53701,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Catalog Item",
       "description": "Get catalog item with its variables",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/items/{itemSysId}",
@@ -53648,6 +53721,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Attachments",
       "description": "List attachments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment",
@@ -53678,6 +53752,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Attachment",
       "description": "Get attachment metadata",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}",
@@ -53696,6 +53771,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download Attachment",
       "description": "Download attachment content",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}/file",
@@ -53714,6 +53790,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload Attachment",
       "description": "Attach a file to a record",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/file",
@@ -53755,6 +53832,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Delete Attachment",
       "description": "Delete attachment",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "DELETE",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}",
@@ -53805,7 +53883,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Set the instance and the token",
         "description":
-          "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com, and SERVICENOW_ACCESS_TOKEN to the access token. Veryfront sends the token as an Authorization: Bearer header on the Table API and Service Catalog API.",
+          "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com. Set SERVICENOW_ACCESS_TOKEN to the access token. Veryfront uses this bearer token for the Table, Service Catalog, Change Management, Attachment and Aggregate APIs.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -53815,7 +53893,8 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
         "Every tool that creates, updates, orders, uploads or deletes is marked as a write and needs write authority; the list, get, search, stats and download tools are read-only. Delete Table Record, Delete Change Request and Delete Attachment remove data for good, and Create Request starts catalog fulfilment and approvals, so allow them only where that is wanted.",
-        "List and search tools page with sysparm_offset: keep sysparm_limit and raise sysparm_offset by it to read past the first page.",
+        "Use a dedicated account with the minimum table permissions. Generic table writes can change roles, group membership, approvals and server scripts if the account has access. Allow each generic table write and delete tool by name only where needed.",
+        "Keep sysparm_limit fixed and increase sysparm_offset by that amount for each page. Where sysparm_query is available, use ORDERBYsys_id or append ^ORDERBYsys_id to break ties. Records can move between pages if the sort fields change.",
         "Write a value into an encrypted field with sysparm_input_display_value set to true.",
         "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
       ],

@@ -17,6 +17,18 @@
       {
         "name": "ServiceNow Service Catalog API",
         "enableUrl": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html"
+      },
+      {
+        "name": "ServiceNow Change Management API",
+        "enableUrl": "https://www.servicenow.com/docs/r/api-reference/rest-apis/change-management-api.html"
+      },
+      {
+        "name": "ServiceNow Attachment API",
+        "enableUrl": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AttachmentAPI.html"
+      },
+      {
+        "name": "ServiceNow Aggregate API",
+        "enableUrl": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AggregateAPI.html"
       }
     ]
   },
@@ -57,7 +69,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_incident",
@@ -84,7 +97,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__create_incident",
@@ -124,7 +138,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__update_incident",
@@ -171,7 +186,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__list_interactions",
@@ -209,7 +225,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_interaction",
@@ -236,7 +253,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__create_interaction",
@@ -280,7 +298,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__update_interaction",
@@ -327,7 +346,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__list_requests",
@@ -365,7 +385,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_request",
@@ -392,7 +413,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__create_request",
@@ -424,7 +446,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__list_request_items",
@@ -462,7 +485,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_request_item",
@@ -489,7 +513,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__create_request_item",
@@ -546,7 +571,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__search_knowledge",
@@ -584,7 +610,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__search_users",
@@ -622,7 +649,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__list_table_records",
@@ -643,7 +671,7 @@
           "sysparm_query": {
             "type": "string",
             "in": "query",
-            "description": "Encoded ServiceNow query, for example active=true^ORDERBYDESCsys_updated_on"
+            "description": "Encoded ServiceNow query, for example active=true^ORDERBYDESCsys_updated_on^ORDERBYsys_id"
           },
           "sysparm_limit": {
             "type": "number",
@@ -675,7 +703,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_table_record",
@@ -714,7 +743,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__create_table_record",
@@ -728,7 +758,7 @@
           "tableName": {
             "type": "string",
             "in": "path",
-            "description": "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "description": "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$"
           },
@@ -754,7 +784,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__update_table_record",
@@ -768,7 +799,7 @@
           "tableName": {
             "type": "string",
             "in": "path",
-            "description": "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "description": "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$"
           },
@@ -800,7 +831,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__delete_table_record",
@@ -814,7 +846,7 @@
           "tableName": {
             "type": "string",
             "in": "path",
-            "description": "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "description": "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
             "required": true,
             "pattern": "^[a-z0-9_]+$"
           },
@@ -825,7 +857,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__get_table_stats",
@@ -846,7 +879,7 @@
           "sysparm_query": {
             "type": "string",
             "in": "query",
-            "description": "Encoded ServiceNow query the aggregate runs over, for example priority=1^opened_at>=javascript:gs.beginningOfLastWeek()"
+            "description": "Encoded ServiceNow query the aggregate runs over, for example priority=1^opened_at>=javascript:gs.beginningOfThisWeek()"
           },
           "sysparm_count": {
             "type": "boolean",
@@ -888,7 +921,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__list_change_requests",
@@ -902,7 +936,7 @@
           "sysparm_query": {
             "type": "string",
             "in": "query",
-            "description": "Encoded ServiceNow query, for example active=true^ORDERBYDESCstart_date"
+            "description": "Encoded ServiceNow query, for example active=true^ORDERBYDESCstart_date^ORDERBYsys_id"
           },
           "sysparm_limit": {
             "type": "number",
@@ -919,7 +953,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_change_request",
@@ -940,7 +975,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_change_conflicts",
@@ -961,7 +997,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__check_change_conflicts",
@@ -982,12 +1019,13 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__get_ci_change_schedule",
       "name": "Get CI Change Schedule",
-      "description": "Get configuration item change schedule",
+      "description": "Find change windows for a configuration item. Pass the returned worker.sysId to Get Change Worker for the available slots.",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -998,12 +1036,41 @@
             "in": "path",
             "description": "Configuration item (cmdb_ci) sys_id",
             "required": true
+          },
+          "duration_in_seconds": {
+            "type": "number",
+            "in": "query",
+            "description": "Time needed for the change in whole seconds, for example 1800 for 30 minutes.",
+            "required": true
           }
         },
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
+    },
+    {
+      "id": "servicenow__get_change_worker",
+      "name": "Get Change Worker",
+      "description": "Read change worker status and the available slots in payload.spans when scheduling completes.",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/worker/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "worker.sysId returned by Get CI Change Schedule",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "result"
+        }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__delete_change_request",
@@ -1021,7 +1088,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__list_catalogs",
@@ -1047,7 +1115,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__list_catalog_categories",
@@ -1079,7 +1148,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_catalog_category",
@@ -1100,7 +1170,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__list_catalog_items",
@@ -1141,7 +1212,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_catalog_item",
@@ -1162,7 +1234,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__list_attachments",
@@ -1193,7 +1266,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__get_attachment",
@@ -1214,7 +1288,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__download_attachment",
@@ -1235,7 +1310,8 @@
         "response": {
           "encoding": "base64"
         }
-      }
+      },
+      "kind": "read"
     },
     {
       "id": "servicenow__upload_attachment",
@@ -1278,7 +1354,8 @@
         "response": {
           "transform": "result"
         }
-      }
+      },
+      "kind": "write"
     },
     {
       "id": "servicenow__delete_attachment",
@@ -1296,7 +1373,8 @@
             "required": true
           }
         }
-      }
+      },
+      "kind": "write"
     }
   ],
   "prompts": [
@@ -1328,7 +1406,7 @@
     },
     {
       "name": "SERVICENOW_ACCESS_TOKEN",
-      "description": "ServiceNow OAuth access token for the Table API",
+      "description": "ServiceNow OAuth access token for the configured instance",
       "required": true,
       "sensitive": true
     }
@@ -1354,7 +1432,7 @@
       {
         "step": 3,
         "title": "Set the instance and the token",
-        "description": "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com, and SERVICENOW_ACCESS_TOKEN to the access token. Veryfront sends the token as an Authorization: Bearer header on the Table API and Service Catalog API."
+        "description": "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com. Set SERVICENOW_ACCESS_TOKEN to the access token. Veryfront uses this bearer token for the Table, Service Catalog, Change Management, Attachment and Aggregate APIs."
       },
       {
         "step": 4,
@@ -1365,7 +1443,8 @@
     "notes": [
       "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
       "Every tool that creates, updates, orders, uploads or deletes is marked as a write and needs write authority; the list, get, search, stats and download tools are read-only. Delete Table Record, Delete Change Request and Delete Attachment remove data for good, and Create Request starts catalog fulfilment and approvals, so allow them only where that is wanted.",
-      "List and search tools page with sysparm_offset: keep sysparm_limit and raise sysparm_offset by it to read past the first page.",
+      "Use a dedicated account with the minimum table permissions. Generic table writes can change roles, group membership, approvals and server scripts if the account has access. Allow each generic table write and delete tool by name only where needed.",
+      "Keep sysparm_limit fixed and increase sysparm_offset by that amount for each page. Where sysparm_query is available, use ORDERBYsys_id or append ^ORDERBYsys_id to break ties. Records can move between pages if the sort fields change.",
       "Write a value into an encrypted field with sysparm_input_display_value set to true.",
       "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically."
     ],
