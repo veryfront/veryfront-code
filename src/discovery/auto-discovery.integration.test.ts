@@ -528,7 +528,7 @@ describe(
         assertEquals(result.errors, []);
         assertEquals(result.evals.has("research"), true);
         assertEquals(result.evals.has("first"), false);
-        assertEquals(result.evals.get("custom-research")?.source?.exportName, "first");
+        assertEquals(result.evals.get("research")?.source?.exportName, "first");
         assertEquals(result.evals.has("eval:research"), true);
       } finally {
         await Deno.remove(tempDir, { recursive: true });
