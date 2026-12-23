@@ -159,6 +159,52 @@ describe(
       assertEquals(result.prompts.size >= 1, true);
     });
 
+    it("registers a prompt under its declared id, else under its file name", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-prompt-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/prompts`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/prompts/triage-ticket.ts`,
+          [
+            'import { prompt } from "veryfront/prompt";',
+            "",
+            "export default prompt({",
+            '  id: "triage-ticket",',
+            '  description: "Triage a ticket",',
+            '  content: "Triage {ticket}",',
+            "});",
+          ].join("\n"),
+        );
+        await Deno.writeTextFile(
+          `${tempDir}/prompts/summarize-thread.ts`,
+          [
+            'import { prompt } from "veryfront/prompt";',
+            "",
+            "export default prompt({",
+            '  description: "Summarize a thread",',
+            '  content: "Summarize {thread}",',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.prompts.keys()).sort(), [
+          "summarizeThread",
+          "triage-ticket",
+        ]);
+        assertEquals(result.prompts.get("triage-ticket")?.id, "triage-ticket");
+        assertEquals(result.prompts.get("summarizeThread")?.id, "summarizeThread");
+        assertExists(promptRegistry.get("triage-ticket"));
+        assertExists(promptRegistry.get("summarizeThread"));
+        assertEquals(promptRegistry.get("triageTicket"), undefined);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
     it("should register discovered tools in registry", async () => {
       await discoverAll({
         baseDir: getFixturePath(),

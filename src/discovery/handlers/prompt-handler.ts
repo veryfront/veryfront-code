@@ -11,7 +11,12 @@ export const promptHandler: DiscoveryHandler<Prompt> = {
   typeName: "prompt",
   validate: (item): item is Prompt =>
     item !== null && typeof item === "object" && typeof (item as Prompt).getContent === "function",
-  getId: (_item, file) => filenameToId(file),
+  getId: (prompt, file) =>
+    typeof prompt.id === "string" &&
+      prompt.id.trim().length > 0 &&
+      prompt.id !== prompt.__veryfrontGeneratedId
+      ? prompt.id
+      : filenameToId(file),
   register: (id, prompt) => {
     const promptWithId = { ...prompt, id };
     registerPrompt(id, promptWithId);
