@@ -1,21 +1,23 @@
 # SharePoint coverage
 
-Refs: veryfront/veryfront-issue-inbox#5538, #5528, #5888.
-
 The hosted catalog uses `connector.json`. Template client helpers alone do not
-publish hosted tools. The catalog now covers the high-priority list, library,
-file organization, sharing permission and Excel workbook operations from #5538.
+publish hosted tools. The catalog covers the high-priority list, library, file
+organization and Excel workbook operations, and reading sharing permissions.
 Existing site search and default-library tools retain their inputs. Use
 `list_drives`, `list_library_root` and `list_folder_children` for other libraries.
 List responses retain the Graph envelope, including `@odata.nextLink`. Where
 supported, pass its `$skiptoken` to the same list tool; table rows use `$skip`.
 
-Each SharePoint tool declares a `kind` and `requiresWrite`. The kind is catalog
-metadata, not approval enforcement. **Hold this change from merging until #5888
-provides default-off and per-call approval for the new destructive tools.** That
-includes list item deletion and all permission mutations, including invitations.
-Invitations can send email; they use the destructive permission-change policy
-specified by #5538. Do not treat metadata alone as an approval gate.
+Each SharePoint tool declares a `kind` (`read` or `write`) and `requiresWrite`.
+
+## Sharing changes and list item deletion
+
+Deleting a list item, creating a sharing link, inviting people, and updating or
+removing a permission are not in this catalog. They change who can reach data, or
+remove it, so they must be off unless a project names the tool. A kind in this
+file is metadata, not that gate. The host that enforces the gate adds these five
+tools in the same change that lists them as destructive.
+`src/integrations/sharepoint.test.ts` fails if one is added here.
 
 Workbook tools require delegated `Files.ReadWrite` and a supported Excel workbook
 in a work or school account. Existing connections must reconnect to consent to
@@ -55,4 +57,4 @@ responses, required inputs, kinds and delegated workbook consent.
 
 Live verification remains separate: inspect `/integrations/sharepoint` after
 delivery, then exercise a connected work or school account with disposable rows,
-folders and workbooks and verify the host approval gate for permission changes.
+folders and workbooks.

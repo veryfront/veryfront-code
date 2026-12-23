@@ -115,6 +115,7 @@ const commands: Record<string, CommandLoader> = {
   "issues": async () => (await import("./commands/issues/index.ts")).handleIssuesCommand,
   "start": async () => (await import("./commands/start/handler.ts")).handleStartCommand,
   "task": async () => (await import("./commands/task/handler.ts")).handleTaskCommand,
+  "chat": async () => (await import("./commands/chat/handler.ts")).handleChatCommand,
   "eval": async () => (await import("./commands/eval/handler.ts")).handleEvalCommand,
   "workflow": async () => (await import("./commands/workflow/handler.ts")).handleWorkflowCommand,
   "worker": async () => (await import("./commands/worker/handler.ts")).handleWorkerCommand,

@@ -361,28 +361,28 @@ describe("integration endpoint specs", () => {
         "analyze_invoice",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_receipt",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_layout",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_read",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
@@ -1358,7 +1358,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 70 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 97 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1381,7 +1381,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 70);
+    assertEquals(totalEndpointTools, 97);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
@@ -1721,7 +1721,7 @@ describe("integration endpoint specs", () => {
       ["docs-google", 6],
       ["sheets", 19],
       ["onedrive", 7],
-      ["sharepoint", 35],
+      ["sharepoint", 30],
     ]);
 
     for (
@@ -1740,10 +1740,10 @@ describe("integration endpoint specs", () => {
 
   it("adds callable endpoint specs for remaining configured OAuth providers", () => {
     const expectedEndpointCounts = new Map([
-      ["asana", 12],
+      ["asana", 28],
       ["gitlab", 10],
       ["jira", 12],
-      ["confluence", 7],
+      ["confluence", 14],
       ["outlook", 67],
       ["teams", 7],
     ]);
@@ -1827,6 +1827,64 @@ describe("integration endpoint specs", () => {
     const resolveIssue = getTool("sentry", "resolve_issue");
     assertEquals(resolveIssue.endpoint?.method, "PUT");
     assertEquals(resolveIssue.endpoint?.body?.status?.default, "resolved");
+  });
+
+  it("covers the high-priority Asana gaps: search, subtasks, sections, status updates, custom fields", () => {
+    const base = "https://app.asana.com/api/1.0";
+    const expected: [string, string, string, boolean][] = [
+      ["search_tasks", "GET", "/workspaces/{workspaceGid}/tasks/search", false],
+      ["typeahead", "GET", "/workspaces/{workspaceGid}/typeahead", false],
+      ["list_subtasks", "GET", "/tasks/{taskGid}/subtasks", false],
+      ["create_subtask", "POST", "/tasks/{taskGid}/subtasks", true],
+      ["set_task_parent", "POST", "/tasks/{taskGid}/setParent", true],
+      ["list_sections", "GET", "/projects/{projectGid}/sections", false],
+      ["create_section", "POST", "/projects/{projectGid}/sections", true],
+      ["update_section", "PUT", "/sections/{sectionGid}", true],
+      ["insert_section", "POST", "/projects/{projectGid}/sections/insert", true],
+      ["list_section_tasks", "GET", "/sections/{sectionGid}/tasks", false],
+      ["add_task_to_section", "POST", "/sections/{sectionGid}/addTask", true],
+      ["list_status_updates", "GET", "/status_updates", false],
+      ["create_status_update", "POST", "/status_updates", true],
+      ["list_workspace_custom_fields", "GET", "/workspaces/{workspaceGid}/custom_fields", false],
+      [
+        "list_project_custom_field_settings",
+        "GET",
+        "/projects/{projectGid}/custom_field_settings",
+        false,
+      ],
+      ["get_custom_field", "GET", "/custom_fields/{customFieldGid}", false],
+    ];
+    for (const [id, method, path, write] of expected) {
+      const tool = getTool("asana", id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, id);
+      assertEquals(tool.requiresWrite, write, id);
+    }
+  });
+
+  it("keeps Asana pagination cursors and custom field identities in historical summaries", () => {
+    const summaries = Object.entries(historicalToolSummaries).filter(([id]) =>
+      id.startsWith("asana__")
+    );
+    const paginated = summaries.filter(([, summary]) =>
+      summary.outputFields?.some((f) => f.name === "next_page")
+    );
+    assertEquals(paginated.length > 10, true);
+    for (const [id, summary] of paginated) {
+      const nextPage = summary.outputFields?.find((f) => f.name === "next_page");
+      assertEquals(nextPage?.kind, "object", id);
+    }
+
+    const itemFields = historicalToolSummaries["asana__list_project_custom_field_settings"]
+      ?.itemFields ?? [];
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_gid")?.path,
+      ["custom_field", "gid"],
+    );
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_name")?.path,
+      ["custom_field", "name"],
+    );
   });
 
   it("keeps remaining OAuth provider endpoints executor-compatible", () => {
@@ -2172,8 +2230,88 @@ describe("integration endpoint specs", () => {
       addComment.endpoint?.url,
       "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
     );
-    assertEquals(addComment.endpoint?.body?.pageId?.required, true);
+    assertEquals(addComment.endpoint?.body?.pageId?.required, false);
+    assertEquals(addComment.endpoint?.body?.parentCommentId?.type, "string");
     assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("lists Confluence pages and the page tree through v2 with cursor paging", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+    const lists: [string, string][] = [
+      ["list_pages", `${base}/pages`],
+      ["list_space_pages", `${base}/spaces/{spaceId}/pages`],
+      ["list_space_blog_posts", `${base}/spaces/{spaceId}/blogposts`],
+      ["list_page_children", `${base}/pages/{pageId}/children`],
+    ];
+
+    for (const [toolId, url] of lists) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query", toolId);
+      assertEquals(tool.endpoint?.response?.transform, "results", toolId);
+      // The next page's cursor is the cursor query value of _links.next.
+      assertEquals(tool.endpoint?.response?.historicalSummary?.outputFields, [
+        { name: "_links", kind: "object" },
+      ], toolId);
+    }
+
+    const listPages = getTool("confluence", "list_pages").endpoint?.params;
+    assertEquals(listPages?.spaceId?.queryName, "space-id");
+    assertEquals(listPages?.bodyFormat?.queryName, "body-format");
+    assertEquals(listPages?.title?.in, "query");
+    assertEquals(listPages?.status?.in, "query");
+    assertEquals(
+      getTool("confluence", "list_space_pages").endpoint?.params?.depth?.in,
+      "query",
+    );
+  });
+
+  it("writes Confluence inline comments and comment updates through v2", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+
+    const addInline = getTool("confluence", "add_inline_comment");
+    assertEquals(addInline.requiresWrite, true);
+    assertEquals(addInline.endpoint?.method, "POST");
+    assertEquals(addInline.endpoint?.url, `${base}/inline-comments`);
+    assertEquals(addInline.endpoint?.body?.body?.required, true);
+    assertEquals(addInline.endpoint?.body?.inlineCommentProperties?.type, "object");
+    assertEquals(addInline.endpoint?.body?.parentCommentId?.type, "string");
+
+    const updates: [string, string][] = [
+      ["update_footer_comment", `${base}/footer-comments/{commentId}`],
+      ["update_inline_comment", `${base}/inline-comments/{commentId}`],
+    ];
+    for (const [toolId, url] of updates) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, true, toolId);
+      assertEquals(tool.endpoint?.method, "PUT", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.commentId?.in, "path", toolId);
+      assertEquals(tool.endpoint?.body?.version?.required, true, toolId);
+      assertEquals(tool.endpoint?.body?.body?.required, true, toolId);
+    }
+    assertEquals(
+      getTool("confluence", "update_inline_comment").endpoint?.body?.resolved?.type,
+      "boolean",
+    );
+  });
+
+  it("requests no Confluence scope beyond the ones the connection already asks for", () => {
+    // New scopes must be enabled on the Atlassian OAuth app first; a tool
+    // that needs one waits for that.
+    assertEquals(getConnector("confluence").auth.scopes, [
+      "read:confluence-content.all",
+      "write:confluence-content",
+      "read:confluence-space.summary",
+      "read:confluence-user",
+      "search:confluence",
+      "read:page:confluence",
+      "write:page:confluence",
+      "write:comment:confluence",
+      "offline_access",
+    ]);
   });
 
   it("calls only Stability AI endpoints that were not retired on 10 Dec 2026", () => {
@@ -2958,8 +3096,9 @@ describe("integration endpoint specs", () => {
     const linearSearchIssues = getTool("linear", "search_issues");
     assertStringIncludes(
       linearSearchIssues.endpoint?.query ?? "",
-      "searchIssues(term: $query, first: $first)",
+      "searchIssues(term: $query, teamId: $teamId, filter: $filter",
     );
+    assertStringIncludes(linearSearchIssues.endpoint?.query ?? "", "first: $first, after: $after");
 
     const linearCreateIssue = getTool("linear", "create_issue");
     assertStringIncludes(
@@ -3011,9 +3150,106 @@ describe("integration endpoint specs", () => {
     const linearAddComment = getTool("linear", "add_comment");
     assertStringIncludes(
       linearAddComment.endpoint?.query ?? "",
-      "commentCreate(input: { issueId: $issueId, body: $body })",
+      "commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId })",
     );
     assertEquals(linearAddComment.endpoint?.params?.body?.required, true);
+  });
+
+  it("covers Linear triage, comments, labels, relations, cycles, projects and links", () => {
+    // veryfront-issue-inbox#5547: one tool per high-priority gap; kind per #5528.
+    const expected: [string, string, boolean][] = [
+      ["list_issues", "issues(filter: $filter", false],
+      ["list_comments", "comments(first: $first, after: $after)", false],
+      ["get_comment", "comment(id: $id)", false],
+      ["get_issue_label", "issueLabel(id: $id)", false],
+      ["add_issue_label", "issueAddLabel(id: $id, labelId: $labelId)", true],
+      ["remove_issue_label", "issueRemoveLabel(id: $id, labelId: $labelId)", true],
+      ["create_issue_label", "issueLabelCreate(input:", true],
+      ["update_issue_label", "issueLabelUpdate(id: $id", true],
+      ["retire_issue_label", "issueLabelRetire(id: $id)", true],
+      ["restore_issue_label", "issueLabelRestore(id: $id)", true],
+      ["get_issue_relations", "inverseRelations", false],
+      ["create_issue_relation", "issueRelationCreate(input:", true],
+      ["update_issue_relation", "issueRelationUpdate(id: $id", true],
+      ["list_cycles", "cycles(filter: $filter", false],
+      ["get_cycle", "cycle(id: $id)", false],
+      ["update_cycle", "cycleUpdate(id: $id", true],
+      ["get_project", "project(id: $id)", false],
+      ["create_project", "projectCreate(input:", true],
+      ["update_project", "projectUpdate(id: $id", true],
+      ["list_issue_attachments", "attachments(first: $first, after: $after)", false],
+      ["get_attachment", "attachment(id: $id)", false],
+      ["find_attachments_for_url", "attachmentsForURL(url: $url", false],
+      ["create_attachment", "attachmentCreate(input:", true],
+      ["update_attachment", "attachmentUpdate(id: $id", true],
+      ["link_url", "attachmentLinkURL(issueId: $issueId", true],
+      ["link_github_pull_request", "attachmentLinkGitHubPR(issueId: $issueId", true],
+      ["link_github_issue", "attachmentLinkGitHubIssue(issueId: $issueId", true],
+    ];
+    for (const [toolId, operation, requiresWrite] of expected) {
+      const tool = getTool("linear", toolId);
+      assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
+      assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    const triageFields = [
+      "labelIds",
+      "projectId",
+      "projectMilestoneId",
+      "cycleId",
+      "parentId",
+      "dueDate",
+      "estimate",
+      "subscriberIds",
+      "delegateId",
+      "assigneeId",
+      "stateId",
+    ];
+    const createIssue = getTool("linear", "create_issue");
+    const updateIssue = getTool("linear", "update_issue");
+    for (const field of triageFields) {
+      assertStringIncludes(createIssue.endpoint?.query ?? "", `${field}: $${field}`);
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    for (const field of ["title", "description", "addedLabelIds", "removedLabelIds"]) {
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    assertStringIncludes(
+      getTool("linear", "search_issues").endpoint?.query ?? "",
+      "description } pageInfo",
+    );
+    assertEquals(getTool("linear", "list_issues").endpoint?.params?.orderBy?.default, "updatedAt");
+    assertStringIncludes(
+      getTool("linear", "get_issue_relations").endpoint?.query ?? "",
+      "inverseRelations(first: $first, after: $inverseAfter) { nodes",
+    );
+    // Moving an issue to the trash stays with delete_issue, which is marked as such.
+    assert(!(updateIssue.endpoint?.query ?? "").includes("trashed"));
+  });
+
+  it("keeps every Linear GraphQL variable backed by a tool input", () => {
+    // Linear rejects an operation that declares a variable it does not use, and
+    // an input without a variable is silently dropped.
+    for (const tool of getConnector("linear").tools) {
+      const query = tool.endpoint?.query;
+      if (!query) continue;
+      const header = query.slice(0, query.indexOf("{"));
+      const declared = [...header.matchAll(/\$(\w+)\s*:\s*[^,)]+?(!?)\s*(?=[,)])/g)];
+      const params = tool.endpoint?.params ?? {};
+      assertEquals(
+        declared.map(([, name]) => name).sort(),
+        Object.keys(params).sort(),
+        `${tool.id} variables`,
+      );
+      for (const [, name, nonNull] of declared) {
+        assertEquals(
+          params[name!]?.required === true,
+          nonNull === "!",
+          `${tool.id} $${name} required`,
+        );
+        assertStringIncludes(query.slice(header.length), `$${name}`, `${tool.id} uses $${name}`);
+      }
+    }
   });
 
   it("declares the GitHub current user identity tool", () => {

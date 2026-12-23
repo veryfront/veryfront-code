@@ -15,7 +15,13 @@ import {
   buildInputRequestLifecycleDataEvent,
   parseCanonicalInputRequest,
 } from "#veryfront/agent/input/request-lifecycle.ts";
-import type { ApproverTarget, ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
+import {
+  type ApproverTarget,
+  setToolApprovalTitle,
+  type ToolApprovalDecision,
+  type ToolApprovalGate,
+  toolApprovalTitle,
+} from "./approval.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 export interface InputRequestApprovalGateOptions {
@@ -176,6 +182,25 @@ function defaultApprovalTitle(toolName: string, mcpServerId: string | undefined)
       mcpServerId.length <= MAX_TITLE_SERVER_ID_LENGTH
     ? `Approve ${toolName} on ${mcpServerId}`
     : `Approve ${toolName}`;
+}
+
+/** The argument titles the Runs API takes: readable titles of arguments the call has; undefined when none is. */
+function wireArgumentTitles(
+  titles: unknown,
+  input: Record<string, unknown>,
+): Record<string, string> | undefined {
+  if (titles === null || typeof titles !== "object" || isArray(titles)) return undefined;
+  const wire: Record<string, string> = {};
+  let count = 0;
+  const names = objectKeys(titles);
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    const title = toolApprovalTitle((titles as Record<string, unknown>)[name]);
+    if (title === undefined || !objectHasOwn(input, name)) continue;
+    setToolApprovalTitle(wire, name, title);
+    count++;
+  }
+  return count > 0 ? wire : undefined;
 }
 
 /** Create an approval channel that asks a checker through the run's input requests. */
@@ -498,6 +523,14 @@ export function createInputRequestApprovalGate(
       );
     }
     const title = summary ?? defaultApprovalTitle(request.toolName, request.mcpServerId);
+    // The tool's own titles, which the checker's card shows for the tool and each argument.
+    // Own fields only: a title inherited from a replaced prototype is not one the tool declared.
+    const toolTitle = objectHasOwn(request, "toolTitle")
+      ? toolApprovalTitle(request.toolTitle)
+      : undefined;
+    const argumentTitles = objectHasOwn(request, "argumentTitles")
+      ? wireArgumentTitles(request.argumentTitles, request.input)
+      : undefined;
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
@@ -548,7 +581,12 @@ export function createInputRequestApprovalGate(
           tool_call_id: toolCallId,
           fields: DECISION_FIELDS,
           responder_rules: rules,
-          tool_call: { name: request.toolName, arguments: request.input },
+          tool_call: {
+            name: request.toolName,
+            arguments: request.input,
+            ...(toolTitle === undefined ? {} : { title: toolTitle }),
+            ...(argumentTitles === undefined ? {} : { argument_titles: argumentTitles }),
+          },
           // This gate reads the decision itself; the gated call never parks for a tool result.
           delivery: "none",
           ...(summary !== undefined || occurrence || request.mcpServerId !== undefined

@@ -868,6 +868,22 @@ function responseHeaderValue(response: Response, name: string): string | null {
 }
 
 /**
+ * Reads the result ID, the final path segment of an `Operation-Location` URL.
+ * The URL itself is not returned, so no provider URL is exposed or followed.
+ */
+function acceptedOperation(response: Response): { status: "accepted"; result_id: string } | null {
+  const location = responseHeaderValue(response, "operation-location");
+  if (location === null || location.length > 8192) return null;
+  const match = apply(regexpExec, /^https:\/\/[^?#\s]*\/([A-Za-z0-9._~-]{1,128})(?:[?#]\S*)?$/, [
+    location,
+  ]) as RegExpExecArray | null;
+  const resultId = match?.[1];
+  // A dot segment could never be sent back as the poll call's path parameter.
+  if (!resultId || resultId === "." || resultId === "..") return null;
+  return freeze({ status: "accepted", result_id: resultId });
+}
+
+/**
  * Reads a declared content length that does not exceed `limit`.
  *
  * Returns `null` when no length is declared and `false` when the declaration is
@@ -978,7 +994,9 @@ async function readResponseJson(
     return result.value;
   }
   // Accepted actions, such as Microsoft Graph sendMail, return 202 with no body.
-  if (status === 202 && text === "") return null;
+  // A long-running operation (Azure Document Intelligence analyze) names its
+  // result only in Operation-Location, so its ID is returned for the poll call.
+  if (status === 202 && text === "") return acceptedOperation(response);
   let parsed: unknown;
   try {
     parsed = jsonParse(text);

@@ -30,7 +30,7 @@ async function request(
     transport: (request) => {
       sent = { url: new URL(request.url), init: request.init };
       return Promise.resolve(
-        status === 204 || status === 202
+        status === 202
           ? new Response(null, { status })
           : Response.json({ value: [] }),
       );
@@ -79,6 +79,10 @@ describe("SharePoint high-priority coverage", () => {
       assertEquals(tool(name).kind, "write");
       assertEquals(tool(name).requiresWrite, true);
     }
+  });
+  it("leaves sharing changes and list item deletion to a host that gates them", () => {
+    // The package kind is read or write only. A host must list these as destructive
+    // (off unless the project names the tool) in the change that adds them.
     for (
       const name of [
         "delete_list_item",
@@ -88,8 +92,7 @@ describe("SharePoint high-priority coverage", () => {
         "delete_permission",
       ]
     ) {
-      assertEquals(tool(name).kind, "destructive");
-      assertEquals(tool(name).requiresWrite, true);
+      assertEquals(connector.tools.some((t) => t.id === `sharepoint__${name}`), false);
     }
   });
   it("reads selected list fields with a filter and preserves the Graph response envelope", async () => {
@@ -162,13 +165,7 @@ describe("SharePoint high-priority coverage", () => {
       });
     }
   });
-  it("accepts a no-content delete and asynchronous copy without JSON parsing", async () => {
-    await request(
-      "delete_list_item",
-      { siteId: "site", listId: "list", itemId: "item" },
-      (_url, init) => assertEquals(init.method, "DELETE"),
-      204,
-    );
+  it("accepts an asynchronous copy without JSON parsing", async () => {
     await request("copy_item", {
       driveId: "drive",
       itemId: "item",
@@ -199,30 +196,6 @@ describe("SharePoint high-priority coverage", () => {
       );
       assertEquals(JSON.parse(init.body as string), { values: [[1, 2], [3, 4]] });
     });
-  });
-  it("sends permission mutations to the chosen drive without changing their risk kind", async () => {
-    await request("invite", {
-      driveId: "library",
-      itemId: "document",
-      recipients: [{ email: "person@example.com" }],
-      roles: ["read"],
-    }, (url, init) => {
-      assertEquals(url.pathname, "/v1.0/drives/library/items/document/invite");
-      assertEquals(JSON.parse(init.body as string), {
-        recipients: [{ email: "person@example.com" }],
-        roles: ["read"],
-        requireSignIn: true,
-        sendInvitation: true,
-      });
-    });
-    await request("delete_permission", {
-      driveId: "library",
-      itemId: "document",
-      permissionId: "permission",
-    }, (url, init) => {
-      assertEquals(url.pathname, "/v1.0/drives/library/items/document/permissions/permission");
-      assertEquals(init.method, "DELETE");
-    }, 204);
   });
   it("creates a folder with the Graph folder facet", async () => {
     await request(

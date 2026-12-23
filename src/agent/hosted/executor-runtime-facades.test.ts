@@ -96,6 +96,7 @@ function channels(
           type: "tool",
           definition: {
             name: "read",
+            title: "Read value",
             description: "Read a synthetic value",
             annotations: { readOnlyHint: true },
             discovery: { version: 1, type: "platform", domain: "files", resource: "Files" },
@@ -159,9 +160,11 @@ it("constructs model and host/remote tool facades only for the installed IDs", a
     assertEquals(read.inputSchemaJson, { type: "object", properties: {} });
     assertEquals<unknown>(read.outputSchemaJson, syntheticOutputSchema);
     const materialized = createToolsFromHostDefinitions(facades.hostTools.get("host")!).read!;
-    // A destructive approval rule reads these hints, here as when the tool runs locally.
+    // A destructive approval rule reads these hints, and an approval shows this title, here as when the tool runs
+    // locally.
     assertEquals(read.mcp, { annotations: { readOnlyHint: true } });
     assertEquals(materialized.mcp?.annotations, { readOnlyHint: true });
+    assertEquals(materialized.mcp?.title, "Read value");
     assertEquals<unknown>(
       toolToProviderDefinition(materialized).outputSchema,
       syntheticOutputSchema,

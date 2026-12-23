@@ -250,6 +250,64 @@
           }
         }
       }
+    },
+    {
+      "id": "circleci__rerun_workflow",
+      "name": "Rerun Workflow",
+      "description": "Rerun workflow",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/rerun",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true
+          }
+        },
+        "body": {
+          "from_failed": {
+            "type": "boolean",
+            "description": "Set true to rerun only the failed jobs and the jobs that depend on them (mutually exclusive with jobs). Omit both from_failed and jobs to rerun the whole workflow"
+          },
+          "jobs": {
+            "type": "array",
+            "description": "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "circleci__approve_job",
+      "name": "Approve Job",
+      "description": "Approve job",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/approve/{approvalRequestId}",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true
+          },
+          "approvalRequestId": {
+            "type": "string",
+            "in": "path",
+            "description": "Approval request UUID of the on-hold approval job: the approval_request_id field of that job in List Workflow Jobs",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

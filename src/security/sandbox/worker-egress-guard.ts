@@ -2055,6 +2055,11 @@ export function startWorkerEgressBroker(
   options: WorkerEgressGuardOptions = {},
   runtimeOverride?: Partial<PinnedEgressRuntime>,
   transport: WorkerEgressBrokerTransport = "tcp",
+  /**
+   * An existing private directory for the socket files of a "unix" broker. The
+   * caller owns it and removes it; without one the broker makes its own.
+   */
+  socketDirectoryOverride?: string,
 ): WorkerEgressBroker {
   const runtime = getPinnedEgressRuntime(runtimeOverride);
   const deno = getDenoRuntime();
@@ -2065,10 +2070,21 @@ export function startWorkerEgressBroker(
   // Socket files live in a directory only this process's user can enter. It
   // is removed once both listeners have stopped.
   const socketDirectory = transport === "unix"
-    ? deno.makeTempDirSync({ prefix: "vf-egress-" })
+    ? socketDirectoryOverride ?? deno.makeTempDirSync({ prefix: "vf-egress-" })
     : undefined;
   const removeSocketDirectory = () => {
     if (socketDirectory === undefined) return;
+    if (socketDirectoryOverride !== undefined) {
+      // The owner of the directory removes it; only the sockets are ours.
+      for (const name of ["http.sock", "socks.sock"]) {
+        try {
+          deno.removeSync(`${socketDirectory}/${name}`);
+        } catch {
+          // Already gone.
+        }
+      }
+      return;
+    }
     try {
       deno.removeSync(socketDirectory, { recursive: true });
     } catch {

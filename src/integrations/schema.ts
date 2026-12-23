@@ -241,17 +241,7 @@ export const getIntegrationToolSchema = defineSchema((v) =>
     name: v.string(),
     description: v.string(),
     requiresWrite: v.boolean().optional(),
-    // Catalog classification. Enforcement belongs to the host approval policy.
-    kind: v.enum([
-      "read",
-      "write",
-      "payment",
-      "destructive",
-      "sends-outside",
-      "runs-anything",
-      "returns-secrets",
-      "costs-money",
-    ]).optional(),
+    kind: v.enum(["read", "write"]).optional(),
     file: v.string().optional(),
     endpoint: getIntegrationEndpointSchema().optional(),
   })
