@@ -56365,6 +56365,73 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "tavily__create_research",
+      "name": "Create Research",
+      "description": "Start research task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.tavily.com/research",
+        "body": {
+          "input": {
+            "type": "string",
+            "description": "The research question or task to investigate",
+            "required": true,
+          },
+          "model": {
+            "type": "string",
+            "description":
+              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto",
+            "default": "auto",
+          },
+          "output_schema": {
+            "type": "object",
+            "description":
+              "JSON Schema with a 'properties' object (and optional 'required') that shapes the report as structured data",
+          },
+          "citation_format": {
+            "type": "string",
+            "description": "Citation style: numbered, mla, apa, or chicago",
+            "default": "numbered",
+          },
+          "output_length": {
+            "type": "string",
+            "description": "Report length target: short, standard, or long",
+            "default": "standard",
+          },
+          "include_domains": {
+            "type": "array",
+            "description": "Domains to prefer as sources (max 20); other domains can still appear",
+          },
+          "exclude_domains": {
+            "type": "array",
+            "description": "Domains never to cite, including their subdomains (max 20)",
+          },
+        },
+      },
+    }, {
+      "id": "tavily__get_research",
+      "name": "Get Research",
+      "description": "Get research task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.tavily.com/research/{request_id}",
+        "params": {
+          "request_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Research task ID returned by Create Research",
+            "required": true,
+          },
+          "include_usage": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include the credits the task used",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "web_search",
@@ -56405,6 +56472,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "All endpoints consume API credits per request; advanced search/extract depth costs more than basic",
         "Crawl runs synchronously and can take a while on large sites — keep max_depth and limit small",
+        "Create Research is asynchronous and bills research credits: poll Get Research with the returned request_id until status is completed or failed",
       ],
       "documentation": "https://docs.tavily.com",
     },
