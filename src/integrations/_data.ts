@@ -17994,6 +17994,47 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "firecrawl__cancel_crawl",
+      "name": "Cancel Crawl",
+      "description": "Cancel crawl",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Crawl job ID to stop; pages already scraped stay readable with Get Crawl Status",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_crawl_errors",
+      "name": "Get Crawl Errors",
+      "description": "Get crawl errors",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}/errors",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Crawl job ID returned by Start Crawl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__list_active_crawls",
+      "name": "List Active Crawls",
+      "description": "List active crawls",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18035,6 +18076,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
         "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is 'completed'",
+        "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
