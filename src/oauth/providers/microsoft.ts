@@ -46,8 +46,10 @@ export const teamsConfig: OAuthServiceConfig = {
     "Chat.Read",
     "Chat.ReadWrite",
     "ChannelMessage.Send",
+    "ChannelMessage.Read.All",
     "Channel.ReadBasic.All",
     "Team.ReadBasic.All",
+    "User.ReadBasic.All",
     "offline_access",
   ],
 };
