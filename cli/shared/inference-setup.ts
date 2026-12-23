@@ -61,8 +61,8 @@ export function inferenceSetupOptionLines(): string[] {
   const [defaultKey, ...otherKeys] = PROVIDER_KEY_ENV_NAMES;
   const otherKeyNames = `${otherKeys.slice(0, -1).join(", ")}, or ${otherKeys.at(-1)}`;
   return [
-    '- Veryfront Cloud AI Gateway: run veryfront login, then run veryfront dev and answer Yes to "Use Veryfront Cloud?". This links a Cloud project, and veryfront dev syncs your source to its Cloud preview.',
-    "  To use your own OpenAI or Anthropic key through the gateway, store it in Studio under Account settings > Provider keys.",
+    '- Veryfront Cloud AI Gateway: run veryfront login, then run veryfront dev and select Veryfront Cloud at "How should your agent get a model?". This links a Cloud project, and veryfront dev syncs your source to its Cloud preview.',
+    "  Cloud uses Veryfront credits or your stored OpenAI or Anthropic key. Store a key in Studio under Account settings > Provider keys.",
     `- Your own key, on this machine: set ${defaultKey} in .env, which works with the default model.`,
     // The default agent model is openai/gpt-5.4-mini; another provider's key
     // alone fails with default-model-credential-mismatch.

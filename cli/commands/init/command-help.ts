@@ -61,7 +61,7 @@ export const initHelp: CommandHelp = {
   notes: [
     "Run without arguments for interactive wizard",
     "Interactive mode prompts for: location, template, runtime, and git initialization",
-    "After scaffolding, optionally create or choose a Cloud project without publishing source",
+    "After scaffolding, choose Veryfront Cloud, My own key (saved in .env), or Later",
     "Project identity is saved in veryfront.json; remove any credentials before committing it",
     "Use --deploy to create, push, and deploy in one step",
     "Config file supports: name, template, runtime, integrations, skipInstall, skipEnvPrompt, env",
