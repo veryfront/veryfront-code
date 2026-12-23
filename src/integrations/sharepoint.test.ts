@@ -30,9 +30,7 @@ async function request(
     transport: (request) => {
       sent = { url: new URL(request.url), init: request.init };
       return Promise.resolve(
-        status === 202
-          ? new Response(null, { status })
-          : Response.json({ value: [] }),
+        status === 202 ? new Response(null, { status }) : Response.json({ value: [] }),
       );
     },
   });
