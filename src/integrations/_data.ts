@@ -26816,7 +26816,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "harvest__submit_timesheet_for_approval",
       "name": "Submit Timesheet for Approval",
-      "description": "Submit timesheet for approval",
+      "description": "Submit time and expenses for approval",
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
