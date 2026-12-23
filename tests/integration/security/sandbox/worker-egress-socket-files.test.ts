@@ -1,6 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import {
   guardedEgressFetch,
@@ -52,6 +58,35 @@ describe("worker egress broker on socket files", () => {
         await broker.closed;
       }
       await assertRejects(() => Deno.stat(socketPaths[0]!), Deno.errors.NotFound);
+    });
+  });
+
+  it("serves its socket files in a directory it was given and leaves that directory", async () => {
+    await withTarget(async (port) => {
+      const directory = await makeTempDirWithOptions({ prefix: "vf-runner-test-" });
+      const broker = startWorkerEgressBroker(
+        { allowInternalEgress: true },
+        undefined,
+        "unix",
+        directory,
+      );
+      const { httpBroker, socketPaths } = broker.config;
+      try {
+        assertEquals(socketPaths, [`${directory}/http.sock`, `${directory}/socks.sock`]);
+        const response = await guardedEgressFetch(
+          `http://127.0.0.1:${port}/`,
+          undefined,
+          { options: { httpBroker } },
+        );
+        assertEquals(await response.text(), "GET 0");
+      } finally {
+        broker.close();
+        await broker.closed;
+      }
+      // The directory belongs to the runner, which removes it; the sockets go.
+      assert((await Deno.stat(directory)).isDirectory);
+      await assertRejects(() => Deno.stat(socketPaths[0]!), Deno.errors.NotFound);
+      await Deno.remove(directory, { recursive: true });
     });
   });
 

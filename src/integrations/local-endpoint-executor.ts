@@ -92,6 +92,7 @@ const textEncoderEncode = TextEncoder.prototype.encode;
 const URLConstructor = URL;
 const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
+const urlPathname = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
 const urlSearchParamsToString = URLSearchParams.prototype.toString;
@@ -111,6 +112,7 @@ if (
   typeof responseStatus !== "function" ||
   typeof typedArrayByteLength !== "function" ||
   typeof urlOrigin !== "function" ||
+  typeof urlPathname !== "function" ||
   typeof urlSearchParams !== "function"
 ) {
   throw INITIALIZATION_ERROR.create({
@@ -862,6 +864,22 @@ function responseHeaderValue(response: Response, name: string): string | null {
 }
 
 /**
+ * Reads the result ID, the final path segment of an `Operation-Location` URL.
+ * The URL itself is not returned, so no provider URL is exposed or followed.
+ */
+function acceptedOperation(response: Response): { status: "accepted"; result_id: string } | null {
+  const location = responseHeaderValue(response, "operation-location");
+  if (location === null || location.length > 8192) return null;
+  const match = apply(regexpExec, /^https:\/\/[^?#\s]*\/([A-Za-z0-9._~-]{1,128})(?:[?#]\S*)?$/, [
+    location,
+  ]) as RegExpExecArray | null;
+  const resultId = match?.[1];
+  // A dot segment could never be sent back as the poll call's path parameter.
+  if (!resultId || resultId === "." || resultId === "..") return null;
+  return freeze({ status: "accepted", result_id: resultId });
+}
+
+/**
  * Reads a declared content length that does not exceed `limit`.
  *
  * Returns `null` when no length is declared and `false` when the declaration is
@@ -972,7 +990,9 @@ async function readResponseJson(
     return result.value;
   }
   // Accepted actions, such as Microsoft Graph sendMail, return 202 with no body.
-  if (status === 202 && text === "") return null;
+  // A long-running operation (Azure Document Intelligence analyze) names its
+  // result only in Operation-Location, so its ID is returned for the poll call.
+  if (status === 202 && text === "") return acceptedOperation(response);
   let parsed: unknown;
   try {
     parsed = jsonParse(text);
@@ -1184,27 +1204,58 @@ function transformResponse(
   return freeze(result);
 }
 
+/**
+ * Parse the `; name=value` parameters after a Link target. Returns undefined
+ * for malformed or repeated parameters so an ambiguous header is ignored.
+ */
+function linkParameters(rest: string): Record<string, string> | undefined {
+  const parameters = objectCreate(null) as Record<string, string>;
+  let remaining = rest;
+  while (remaining !== "") {
+    const match = apply(
+      regexpExec,
+      /^\s*;\s*([a-z]+)\s*=\s*(?:"([^"]*)"|([^;\s",]+))\s*/i,
+      [remaining],
+    ) as RegExpExecArray | null;
+    if (!match) return undefined;
+    const key = apply(stringToLowerCase, match[1], []) as string;
+    if (ownValue(parameters, key).present) return undefined;
+    parameters[key] = match[2] ?? match[3]!;
+    remaining = slice(remaining, match[0].length);
+  }
+  return parameters;
+}
+
 /** Extract a continuation token without exposing or following a provider URL. */
 function preserveLinkCursor(
   value: unknown,
   endpoint: IntegrationEndpoint,
+  requestUrl: URL,
   link?: string | null,
 ): unknown {
   const name = endpoint.response?.linkCursor;
-  if (!name || name === "data" || !arrayIsArray(value) || !link || link.length > 8192) return value;
+  if (!name || !link || link.length > 8192) return value;
+  // Arrays become { data, cursor }; objects (Sentry event search returns
+  // { data, meta }) keep their fields and gain the cursor unless it is taken.
+  const isArray = arrayIsArray(value);
+  if (isArray ? name === "data" : !isPlainResponseObject(value, name)) return value;
   const parts = apply(stringSplit, link, [/,\s*(?=<)/]) as string[];
   let target: string | undefined;
   for (let index = 0; index < parts.length; index++) {
     const part = apply(stringTrim, parts[index], []) as string;
-    const match = apply(regexpExec, /^<([^<>\s]+)>\s*;\s*rel\s*=\s*(?:"next"|next)$/i, [part]) as
-      | RegExpExecArray
-      | null;
+    const match = apply(regexpExec, /^<([^<>\s]+)>(.*)$/, [part]) as RegExpExecArray | null;
     if (!match) continue;
+    const parameters = linkParameters(match[2]!);
+    if (!parameters || apply(stringToLowerCase, parameters.rel ?? "", []) !== "next") continue;
     if (target !== undefined) return value;
+    // Sentry always sends a next link and marks the last page with results="false".
+    if (parameters.results === "false") return value;
     target = match[1];
   }
+  // Compare against the resolved request path, so templated endpoint URLs match.
+  const base = urlValue(urlOrigin, requestUrl) + urlValue(urlPathname, requestUrl) + "?";
   if (
-    !target || slice(target, 0, endpoint.url.length + 1) !== endpoint.url + "?" ||
+    !target || slice(target, 0, base.length) !== base ||
     callStringBoolean(stringIncludes, target, "#")
   ) return value;
   let url: URL;
@@ -1217,9 +1268,22 @@ function preserveLinkCursor(
   const cursors = apply(urlSearchParamsGetAll, params, [name]) as string[];
   if (cursors.length !== 1 || !cursors[0]) return value;
   const result = objectCreate(null) as Record<string, unknown>;
-  objectDefineProperty(result, "data", { enumerable: true, value });
+  if (isArray) objectDefineProperty(result, "data", { enumerable: true, value });
+  else {
+    const keys = objectKeys(value as object);
+    for (let index = 0; index < keys.length; index++) {
+      const descriptor = getOwnPropertyDescriptor(value as object, keys[index]!);
+      if (!descriptor || !("value" in descriptor)) return value;
+      objectDefineProperty(result, keys[index]!, { enumerable: true, value: descriptor.value });
+    }
+  }
   objectDefineProperty(result, name, { enumerable: true, value: cursors[0] });
   return freeze(result);
+}
+
+function isPlainResponseObject(value: unknown, name: string): boolean {
+  return value !== null && typeof value === "object" &&
+    getOwnPropertyDescriptor(value as object, name) === undefined;
 }
 
 /** Execute one admitted catalog REST endpoint through a bounded guarded transport. */
@@ -1269,6 +1333,7 @@ export async function executeLocalIntegrationEndpoint(
         return preserveLinkCursor(
           transformResponse(result.value, options.endpoint.response, options, result.status),
           options.endpoint,
+          request.url,
           result.link,
         );
       } catch (cause) {
