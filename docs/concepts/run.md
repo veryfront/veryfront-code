@@ -58,9 +58,9 @@ helpers also reject secret forms before creation; use an API-dispatched hosted r
 for password input. These limits do not change public secret redaction.
 
 An agent served from your own app through `createAgUiHandler()` is not given
-`veryfront__form_input` by the framework. Public visitors cannot answer hosted
-input requests through that handler. See
-[Forms are hosted-only](../guides/tools.md#forms-are-hosted-only).
+`veryfront__form_input` by the framework. A server with a durable run can
+explicitly enable visitor answers for a project tool. See
+[Forms in hosted chat and public apps](../guides/tools.md#forms-in-hosted-chat-and-public-apps).
 
 ## Explicit agent outcomes
 

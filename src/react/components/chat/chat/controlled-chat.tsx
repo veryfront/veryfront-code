@@ -1,3 +1,4 @@
+import { VisitorForms } from "./components/visitor-forms.tsx";
 import * as React from "react";
 import type { UseChatResult } from "#veryfront/agent/react";
 import { defaultChatTheme, mergeThemes } from "../theme.ts";
@@ -28,6 +29,7 @@ interface ControlledChatProps extends Omit<ChatProps, "chat"> {
 export function ControlledChat(
   {
     chat,
+    api,
     submit,
     placeholder = "Type a message...",
     maxHeight = "100%",
@@ -90,11 +92,6 @@ export function ControlledChat(
     attachments !== undefined ||
     onRemoveAttachment !== undefined ||
     onSelectAttachment !== undefined;
-  // When the caller wires no attachment props, `<Chat>` self-manages pending
-  // files through `useUpload` — the SAME hook app-mode uses — so drag/`+`
-  // uploads get an instant thumbnail (`preview`) and a resolved `url` (base64
-  // `data:` by default, or a durable POST when `uploadApi` is set). The old
-  // path only recorded name/size, so pills had no preview and never sent.
   const upload = useUpload({ url: uploadApi });
   const manageAttachments = !isAttachControlled;
 
@@ -210,6 +207,7 @@ export function ControlledChat(
       {/* With no transcript to end, the notice sits above the composer instead. */}
       {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
+      <VisitorForms api={api} chat={chat} />
       <ChatInput
         input={input}
         onChange={onChange}

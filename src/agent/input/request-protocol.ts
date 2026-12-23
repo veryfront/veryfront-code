@@ -166,6 +166,7 @@ function toCanonicalInputRequestField(source: Record<string, unknown>) {
 export async function createInputRequest(input: {
   authToken: string;
   apiUrl: string;
+  send?: typeof fetch;
   conversationId: string;
   runId: string;
   canonicalRunId?: string;
@@ -189,7 +190,7 @@ export async function createInputRequest(input: {
       expires_at: input.expiresAt,
       ...(input.form.submitLabel ? { metadata: { submitLabel: input.form.submitLabel } } : {}),
     });
-  const response = await fetch(
+  const response = await (input.send ?? fetch)(
     `${input.apiUrl}/runs/${canonicalRunId}/input-requests`,
     {
       method: "POST",
@@ -224,10 +225,11 @@ export async function createInputRequest(input: {
 export async function getInputRequest(input: {
   authToken: string;
   apiUrl: string;
+  send?: typeof fetch;
   conversationId: string;
   inputRequestId: string;
 }): Promise<InputRequestOutput> {
-  const response = await fetch(
+  const response = await (input.send ?? fetch)(
     `${input.apiUrl}/input-requests/${input.inputRequestId}`,
     {
       method: "GET",

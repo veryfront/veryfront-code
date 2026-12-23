@@ -395,7 +395,7 @@ framework initially sends only the `veryfront__load_skill` bootstrap schema when
 authorized, plus `veryfront__tool_search`, then loads matching schemas for the next model
 step. `veryfront__form_input` is authorized but deferred until it is needed, and
 only in the hosted runtime; see
-[Forms are hosted-only](#forms-are-hosted-only). Omit `tools`
+[Forms in hosted chat and public apps](#forms-in-hosted-chat-and-public-apps). Omit `tools`
 to expose no project tools. Search results contain names and descriptions, not
 input or output schemas.
 
@@ -497,21 +497,82 @@ When a user asks "What's the weather in Tokyo?", an agent with `tools: true`:
 5. The tool returns `{ temperature: 22, conditions: "sunny" }`.
 6. The model formats a natural language response.
 
-### Forms are hosted-only
+### Forms in hosted chat and public apps
 
-`veryfront__form_input` is available in the hosted runtime.
+The hosted runtime provides `veryfront__form_input`.
 An agent served from your own app through `createAgUiHandler()` never receives it
-from the framework, even with `tools: true`. That handler registers the
-framework's skill and search tools and your project's tools, but no form tool.
+from the framework, even with `tools: true`.
 
-A visitor on a deployed public app has no Veryfront identity. The answer route,
-`POST /input-requests/{input_request_id}/responses`, requires authenticated
-credentials that match the requested responder role. A run's execution credential
-cannot answer a form intended for a human. Keep app credentials on the server.
+A visitor on a deployed public app has no Veryfront identity. If you have no
+durable run, define your own tool that returns the question and handle the
+answer in your app.
 
-To collect structured input in your own app, define your own tool that returns the question
-and render a form with an application-owned answer path. The framework does not
-provide a visitor answer client for hosted input requests.
+If your server already manages durable runs, you can let a visitor answer a form
+from `<Chat>` without signing in to Veryfront.
+
+1. On the server, bind a fresh `createHostedFormInputTool` to the visitor's
+   conversation and run. Use the run's credential and the canonical run ID.
+   Resolve these on the server. Never trust IDs from the page or share a tool
+   instance between visitors.
+2. Pass `{ visitorAnswers: true }` as the third argument. Register the tool
+   under a project tool name on the agent you serve through `createAgUiHandler`.
+   Use the live stream. Control plane replay does not issue visitor tokens.
+3. Point `<Chat api="/api/ag-ui" />` at that same-origin route. If you use
+   `authorize`, allow the same visitor to submit the answer on that route.
+   The answer POST carries the `x-agent-form-answer` header.
+
+In your app, implement `resolveVisitorRun` in `lib/visitor-runs.ts`. Verify
+the signed visitor session on every POST. Look up its active run in your
+server store and return `null` for an unknown session or run. Use the same
+run for the chat and answer requests. Set `apiUrl` to the same trusted API
+origin that the host configures for the handler.
+
+```ts title="app/api/ag-ui/route.ts"
+import {
+  createAgUiHandler,
+  createEphemeralAgent,
+  createHostedFormInputTool,
+} from "veryfront/agent";
+import { resolveVisitorRun } from "../../../lib/visitor-runs.ts";
+
+export async function POST(request: Request) {
+  const run = await resolveVisitorRun(request);
+  if (!run) return new Response(null, { status: 403 });
+
+  const form = createHostedFormInputTool(
+    {
+      authToken: run.authToken,
+      conversationId: run.conversationId,
+      parentRunId: run.publicRunId,
+      canonicalRunId: run.canonicalRunId,
+    },
+    run.apiUrl,
+    { visitorAnswers: true },
+  );
+  const assistant = createEphemeralAgent({
+    id: "booking",
+    system: "Use askVisitor once to collect the destination and dates.",
+    tools: { askVisitor: form },
+    skills: false,
+  });
+  return createAgUiHandler({ agent: assistant })(request);
+}
+```
+
+The ephemeral agent stays out of the project agent registry. The visitor
+tool stays out of the shared tool registry and accepts one call. Group
+related questions into one form. Use a fresh tool for the next turn.
+
+The API issues a single-use answer token for the open form. The live
+`InputRequestCreated` event carries the token. Treat the stream as private.
+Keep it out of caches and logs. The chat sends the answer through your route,
+which forwards it to the API. The API checks the request, conversation, run and
+deployment. The token expires with the form. It cannot create a form, submit
+secrets or approve a tool call.
+
+`InputRequestUpdated` closes the form when the visitor answers, the request is
+cancelled or the deadline passes. Reopening a saved conversation does not restore
+the ability to answer. Use the authenticated response route for hosted forms.
 
 ## Tool surfaces in agent config
 
