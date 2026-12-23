@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { ReactPackageIdentityError } from "#veryfront/platform/compat/react-paths.ts";
 import { hashString } from "#veryfront/cache/hash.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "../../release-assets/constants.ts";
 import {
@@ -1403,6 +1404,20 @@ describe("package-registry dependency lockfile pins", () => {
       veryfront: { declared: "^1.0.0", version: "1.2.3" },
     },
   };
+
+  for (const name of ["react", "react-dom"]) {
+    for (const declared of ["npm:other-react@18.2.0", "file:./local-react"]) {
+      it(`rejects ${name} from ${declared} even with a matching pin`, async () => {
+        const { source } = lockedSource(
+          "unsupported-peer",
+          { dependencies: { [name]: declared } },
+          { version: 1, pins: { [name]: { declared, version: "18.2.0" } } },
+        );
+        await assertRejects(() => getDependencyPinningSnapshot(source), ReactPackageIdentityError);
+        assertEquals(getProjectDependenciesSync(source), undefined);
+      });
+    }
+  }
 
   it("keeps authored metadata separate from pins at unchanged manifest mtime", async () => {
     const { source } = lockedSource("authored", reactManifest, reactLock);

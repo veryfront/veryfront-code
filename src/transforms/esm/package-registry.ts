@@ -1005,13 +1005,16 @@ async function readProjectDependencyVersionsUncoalesced(
       return readCachedDependencyVersions(manifest.cached, selectReact);
     }
 
+    const authored = manifest?.declarations ?? copyDependencyMap();
+    // A registry pin must never hide an alias or alternate peer source.
+    if (pinningOn) assertReactPackageDeclaration(authored.react);
+    assertReactPackageDeclaration(authored["react-dom"]);
     const pins = pinningOn && source.dependencyLockfilePath
       ? await readDependencyLockfilePins({
         path: source.dependencyLockfilePath,
         readFile: source.fs?.readOptionalTextFile?.bind(source.fs) ?? readPath,
       })
       : undefined;
-    const authored = manifest?.declarations ?? copyDependencyMap();
     const deps = pins ? overlayDependencyLockfilePins(authored, pins) : authored;
     // Projects can import packages before they have a manifest. Only pins
     // resolved for undeclared imports can survive an absent package.json.
@@ -1019,7 +1022,6 @@ async function readProjectDependencyVersionsUncoalesced(
       invalidateDependencyVersions(source);
       return { dependencyState: "absent" };
     }
-    assertReactPackageDeclaration(authored["react-dom"]);
     const react = selectReact && deps.react ? selectReactDeclarationVersion(deps.react) : undefined;
     const veryfront = deps.veryfront ? stripSemverRange(deps.veryfront) : undefined;
 
