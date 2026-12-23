@@ -2883,13 +2883,13 @@ jobs:
         # Third-party packages only: this RC's own packages install from
         # release-asset URLs that are new for every version. npm still
         # revalidates metadata (--prefer-online) and checks every tarball.
+        # No prefix fallback: a saved cache holds one RC's own packages, so
+        # restoring an older key would carry them into every later save.
         id: registry-npm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/registry-npm-cache
           key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            registry-npm-v1-${{ runner.os }}-
       - name: Validate exact registry release
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -3066,14 +3066,14 @@ jobs:
         # Third-party packages only: this RC's own packages install from
         # release-asset URLs that are new for every version. npm still
         # revalidates metadata (--prefer-online) and checks every tarball.
+        # No prefix fallback: a saved cache holds one RC's own packages, so
+        # restoring an older key would carry them into every later save.
         id: registry-npm-cache
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/registry-npm-cache
           key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
-          restore-keys: |
-            registry-npm-v1-${{ runner.os }}-
       - name: Validate exact registry release
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:

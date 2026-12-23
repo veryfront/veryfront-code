@@ -81,7 +81,8 @@ Runtime access is limited to a read-only source checkout, excluding `.git` and
 `node_modules`, an anonymous `/registry` volume, a bounded `/tmp` tmpfs, npm
 access through isolated bridge egress, and the exact release metadata
 environment. RC validation also binds a third-party npm cache at
-`/registry/npm-cache`, keyed on `deno.lock` and saved only from `main` pushes;
+`/registry/npm-cache`, keyed exactly on `deno.lock` (no fallback, so older
+RC packages never carry forward) and saved only from `main` pushes;
 npm still revalidates metadata and checks every tarball's integrity, and this
 RC's own packages always install from its new release-asset URLs. Docker's default private PID namespace remains in effect. The
 host does not execute repository scripts or local actions, and the container

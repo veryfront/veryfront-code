@@ -3374,8 +3374,10 @@ describe("RC validation third-party npm cache", () => {
       assertEquals(asRecord(restore.with, `${name} restore inputs`), {
         path: CACHE_PATH,
         key: `${CACHE_PREFIX}\${{ hashFiles('deno.lock') }}`,
-        "restore-keys": `${CACHE_PREFIX}\n`,
       });
+      // A cache also holds the RC's own packages; a prefix fallback would carry
+      // every older RC into each new save.
+      assertEquals("restore-keys" in asRecord(restore.with, `${name} restore inputs`), false);
 
       // The cache is bound where npm already looks; the install itself is unchanged.
       assertEquals(asRecord(validate.env, `${name} validation env`).REGISTRY_NPM_CACHE, CACHE_PATH);
