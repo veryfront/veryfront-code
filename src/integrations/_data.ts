@@ -27676,7 +27676,7 @@ export const connectors: IntegrationConfig[] = [
       "provider": "harvest",
       "authorizationUrl": "https://id.getharvest.com/oauth2/authorize",
       "tokenUrl": "https://id.getharvest.com/api/v2/oauth2/token",
-      "scopes": [],
+      "scopes": ["harvest:all"],
       "requiredApis": [{
         "name": "Harvest OAuth2 Application",
         "enableUrl": "https://id.getharvest.com/developers",
@@ -30609,7 +30609,8 @@ export const connectors: IntegrationConfig[] = [
           "Run List Accounts (read-only). It returns the Harvest accounts the connected user can reach, with the account ID the other tools take, without changing anything.",
       }],
       "notes": [
-        "Harvest has no per-endpoint scopes: during consent the user chooses which Harvest accounts the connection can reach.",
+        "Harvest has no per-endpoint scopes. Its scopes pick products and accounts, so the connection requests harvest:all: every Harvest account the connected user can reach, and no Forecast account, because this connector ships no Forecast tools. What a call may do still follows the user's Harvest role.",
+        "Connections made before harvest:all was requested keep working: Harvest scopes are only sent on the consent request, and a stored grant is not revalidated against them.",
         "The time-entry and user tools take the account_id from List Accounts, which Harvest requires on every request.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
