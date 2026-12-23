@@ -869,7 +869,7 @@ function getToolStepProps(
   tool: ChatToolPart | ChatDynamicToolPart,
 ): { label: string; phase: ToolStepPhase } {
   const phase = getToolStepPhase(tool);
-  return { label: getToolStepLabel(tool.toolName, phase), phase };
+  return { label: getToolStepLabel(tool.toolName, phase, tool.display), phase };
 }
 
 /**

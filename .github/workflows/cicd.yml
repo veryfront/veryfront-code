@@ -2417,9 +2417,19 @@ jobs:
             echo "::error::No release assets to verify" >&2
             exit 1
           fi
+          # Concurrent verifies on a cold runner race to initialise the
+          # Sigstore TUF cache and fail with "no valid Sigstore verifiers could
+          # be initialized". Fetch the trusted root once and hand it to each.
+          export TRUSTED_ROOT="${RUNNER_TEMP}/attestation-trusted-root.jsonl"
+          gh attestation trusted-root > "$TRUSTED_ROOT"
+          if [ ! -s "$TRUSTED_ROOT" ]; then
+            echo "::error::Empty Sigstore trusted root" >&2
+            exit 1
+          fi
           verify_status=0
           printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 8 bash -c '
             if ! log="$(gh attestation verify "$1" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
               --source-digest "$SOURCE_DIGEST" \

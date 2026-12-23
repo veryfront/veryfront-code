@@ -184,3 +184,5 @@ export { toolRegistry } from "./registry.ts";
 export { executeTool, isToolVisibleTo } from "./executor.ts";
 
 export type { JsonSchema } from "./schema/index.ts";
+
+export type { ToolDisplay } from "./display.ts";

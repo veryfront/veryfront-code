@@ -63,6 +63,7 @@ export type HostToolDefinition = {
   actsForPerson?: ToolConfig["actsForPerson"];
   title?: string;
   description?: string;
+  display?: ToolConfig["display"];
   inputSchema?: unknown;
   inputSchemaJson?: JsonSchema;
   /** Declared result contract; disclosure metadata only, without result validation. */
@@ -155,6 +156,7 @@ function snapshotHostToolDefinition(value: unknown): Record<string, unknown> | u
     "inputSchemaJson",
     "outputSchemaJson",
     "discovery",
+    "display",
     "mcp",
   ];
   for (let index = 0; index < prototypeFields.length; index++) {
@@ -329,6 +331,7 @@ export function createToolsFromHostDefinitions(
           __proto__: null,
           id: toolName,
           description: definition.description,
+          display: definition.display,
           inputSchema: definition.inputSchema,
           inputSchemaJson: definition.inputSchemaJson,
           ...(definition.outputSchemaJson === undefined
@@ -345,6 +348,7 @@ export function createToolsFromHostDefinitions(
           __proto__: null,
           id: toolName,
           description: definition.description,
+          display: definition.display,
           inputSchema: definition.inputSchema,
           execute,
           mcp: definition.mcp,

@@ -450,6 +450,38 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(worker, host);
   });
 
+  for (const explicitId of [true, false]) {
+    for (const credential of [undefined, "Bearer invalid", "Bearer valid"]) {
+      it(`authorizes ${explicitId ? "by-id" : "implicit"} routes with ${credential ?? "missing"} credentials in the worker`, async () => {
+        const fake = createFakeAgent("assistant", "authorized reply");
+        registerIn("project-a", fake.agent);
+        const authorize = (request: Request) =>
+          request.headers.get("authorization") === "Bearer valid";
+        const options = { authorize };
+        const { host, worker } = await answerOnBothPaths({
+          projectId: "project-a",
+          projectDir: PROJECT_DIR,
+          routeFile: "app/api/ag-ui/route.ts",
+          workerSource: appRouteSource(
+            `createAgUiHandler(${
+              explicitId ? '"assistant", ' : ""
+            }{ authorize: (request) => request.headers.get("authorization") === "Bearer valid" })`,
+          ),
+          hostModule: {
+            POST: explicitId ? createAgUiHandler("assistant", options) : createAgUiHandler(options),
+          },
+        }, () => {
+          const request = agUiRequest();
+          if (credential) request.headers.set("authorization", credential);
+          return request;
+        });
+        assertEquals(host.status, credential === "Bearer valid" ? 200 : 401);
+        assertEquals(worker, host);
+        assertEquals(fake.contexts.length, credential === "Bearer valid" ? 2 : 0);
+      });
+    }
+  }
+
   it("passes a context function's result, resolved in the worker, to the host agent", async () => {
     const fake = createFakeAgent("assistant", "with context");
     registerIn("project-a", fake.agent);

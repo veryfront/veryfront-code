@@ -451,6 +451,15 @@ describe("hosted HTTP resolver", () => {
     assertEquals(fake.calls, []);
   });
 
+  it("applies the installed source credential rule: no whitespace or non-ASCII", async () => {
+    const fake = fakeApi();
+    const resolve = createHostedHttpResolver(options({ api: fake.api }));
+    for (const sourceToken of [`${authority.sourceToken} `, `${authority.sourceToken}\né`]) {
+      await assertRejects(() => resolve({ ...authority, sourceToken }, signal()));
+    }
+    assertEquals(fake.calls, []);
+  });
+
   it("refuses credentials that are not bound to the requested project before any read", async () => {
     for (
       const [name, sourceToken] of [

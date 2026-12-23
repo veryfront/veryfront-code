@@ -1,3 +1,4 @@
+import { normalizeToolDisplay } from "./display.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { sealToolPlatformDependencies } from "./factory.ts";
 import type { Tool, ToolDefinition } from "./types.ts";
@@ -132,6 +133,7 @@ function snapshotProviderMcpMetadata(
 
 export function toolToProviderDefinition(tool: Tool): ToolDefinition {
   const discovery = readToolDiscoveryMetadata(tool);
+  const display = normalizeToolDisplay(tool.display);
   const hasPreConvertedSchema = tool.inputSchemaJson != null;
   const jsonSchema = snapshotProviderSchema(
     tool.inputSchemaJson ?? zodToJsonSchema(tool.inputSchema),
@@ -152,6 +154,7 @@ export function toolToProviderDefinition(tool: Tool): ToolDefinition {
       ? { outputSchema: snapshotProviderSchema(tool.outputSchemaJson, tool.id) }
       : {}),
     ...(discovery ? { discovery } : {}),
+    ...(display ? { display } : {}),
     ...snapshotProviderMcpMetadata(tool.mcp, tool.id),
   };
 }

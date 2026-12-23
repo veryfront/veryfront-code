@@ -136,8 +136,11 @@ agent disables the composer.
 
 ## Add request preprocessing
 
-Use `beforeStream` when the route needs to add context, enforce authorization,
-or stop a request before the agent runs:
+Use [`authorize`](./api-routes.md#require-authorization-for-an-agent) for credential
+or session checks. It also works in isolated routes that reference an agent by id.
+
+Use `beforeStream` when the route needs to add context or stop a request before
+the agent runs:
 
 ```ts
 // app/api/ag-ui/route.ts
