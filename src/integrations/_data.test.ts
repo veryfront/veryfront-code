@@ -1358,7 +1358,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 70 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 97 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1381,7 +1381,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 70);
+    assertEquals(totalEndpointTools, 97);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
@@ -2947,8 +2947,9 @@ describe("integration endpoint specs", () => {
     const linearSearchIssues = getTool("linear", "search_issues");
     assertStringIncludes(
       linearSearchIssues.endpoint?.query ?? "",
-      "searchIssues(term: $query, first: $first)",
+      "searchIssues(term: $query, teamId: $teamId, filter: $filter",
     );
+    assertStringIncludes(linearSearchIssues.endpoint?.query ?? "", "first: $first, after: $after");
 
     const linearCreateIssue = getTool("linear", "create_issue");
     assertStringIncludes(
@@ -3003,6 +3004,90 @@ describe("integration endpoint specs", () => {
       "commentCreate(input: { issueId: $issueId, body: $body })",
     );
     assertEquals(linearAddComment.endpoint?.params?.body?.required, true);
+  });
+
+  it("covers Linear triage, comments, labels, relations, cycles, projects and links", () => {
+    // veryfront-issue-inbox#5547: one tool per high-priority gap; kind per #5528.
+    const expected: [string, string, boolean][] = [
+      ["list_issues", "issues(filter: $filter", false],
+      ["list_comments", "comments(first: $first, after: $after)", false],
+      ["get_comment", "comment(id: $id)", false],
+      ["get_issue_label", "issueLabel(id: $id)", false],
+      ["add_issue_label", "issueAddLabel(id: $id, labelId: $labelId)", true],
+      ["remove_issue_label", "issueRemoveLabel(id: $id, labelId: $labelId)", true],
+      ["create_issue_label", "issueLabelCreate(input:", true],
+      ["update_issue_label", "issueLabelUpdate(id: $id", true],
+      ["retire_issue_label", "issueLabelRetire(id: $id)", true],
+      ["restore_issue_label", "issueLabelRestore(id: $id)", true],
+      ["get_issue_relations", "inverseRelations", false],
+      ["create_issue_relation", "issueRelationCreate(input:", true],
+      ["update_issue_relation", "issueRelationUpdate(id: $id", true],
+      ["list_cycles", "cycles(filter: $filter", false],
+      ["get_cycle", "cycle(id: $id)", false],
+      ["update_cycle", "cycleUpdate(id: $id", true],
+      ["get_project", "project(id: $id)", false],
+      ["create_project", "projectCreate(input:", true],
+      ["update_project", "projectUpdate(id: $id", true],
+      ["list_issue_attachments", "attachments(first: $first, after: $after)", false],
+      ["get_attachment", "attachment(id: $id)", false],
+      ["find_attachments_for_url", "attachmentsForURL(url: $url", false],
+      ["create_attachment", "attachmentCreate(input:", true],
+      ["update_attachment", "attachmentUpdate(id: $id", true],
+      ["link_url", "attachmentLinkURL(issueId: $issueId", true],
+      ["link_github_pull_request", "attachmentLinkGitHubPR(issueId: $issueId", true],
+      ["link_github_issue", "attachmentLinkGitHubIssue(issueId: $issueId", true],
+    ];
+    for (const [toolId, operation, requiresWrite] of expected) {
+      const tool = getTool("linear", toolId);
+      assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
+      assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    const triageFields = [
+      "labelIds",
+      "projectId",
+      "projectMilestoneId",
+      "cycleId",
+      "parentId",
+      "dueDate",
+      "estimate",
+      "subscriberIds",
+      "delegateId",
+      "assigneeId",
+      "stateId",
+    ];
+    const createIssue = getTool("linear", "create_issue");
+    const updateIssue = getTool("linear", "update_issue");
+    for (const field of triageFields) {
+      assertStringIncludes(createIssue.endpoint?.query ?? "", `${field}: $${field}`);
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    for (const field of ["title", "description", "addedLabelIds", "removedLabelIds"]) {
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    // Moving an issue to the trash stays with delete_issue, which is marked as such.
+    assert(!(updateIssue.endpoint?.query ?? "").includes("trashed"));
+  });
+
+  it("keeps every Linear GraphQL variable backed by a tool input", () => {
+    // Linear rejects an operation that declares a variable it does not use, and
+    // an input without a variable is silently dropped.
+    for (const tool of getConnector("linear").tools) {
+      const query = tool.endpoint?.query;
+      if (!query) continue;
+      const header = query.slice(0, query.indexOf("{"));
+      const declared = [...header.matchAll(/\$(\w+)\s*:\s*[^,)]+?(!?)\s*(?=[,)])/g)];
+      const params = tool.endpoint?.params ?? {};
+      assertEquals(
+        declared.map(([, name]) => name).sort(),
+        Object.keys(params).sort(),
+        `${tool.id} variables`,
+      );
+      for (const [, name, nonNull] of declared) {
+        assertEquals(params[name!]?.required === true, nonNull === "!", `${tool.id} $${name} required`);
+        assertStringIncludes(query.slice(header.length), `$${name}`, `${tool.id} uses $${name}`);
+      }
+    }
   });
 
   it("declares the GitHub current user identity tool", () => {
