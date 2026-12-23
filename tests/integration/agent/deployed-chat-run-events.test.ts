@@ -390,3 +390,103 @@ it("answers a deployed agent's live form through the same app route", async () =
     assert(stream.includes("event: RunFinished"));
   });
 });
+
+describe("form answers through the app route", () => {
+  const id = "11111111-1111-4111-a111-111111111111";
+  const answer = {
+    conversation_id: "22222222-2222-4222-a222-222222222222",
+    run_id: "33333333-3333-4333-a333-333333333333",
+    answer_token: "fixture",
+    values: { seats: 2 },
+  };
+  function createAnswerAgent() {
+    return createEphemeralAgent({
+      id: "visitor-answer",
+      model: "admitted-alias",
+      system: "Ask for the city.",
+      skills: [],
+      resolveModelTransport: () => {
+        throw new Error("Form submissions must not start a model call");
+      },
+    });
+  }
+
+  function request(input_request_id = id) {
+    return new Request("https://app.example.test/api/ag-ui", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-agent-form-answer": "1",
+        authorization: "Bearer fixture-app",
+        cookie: "session=fixture",
+      },
+      body: JSON.stringify({ input_request_id, ...answer }),
+    });
+  }
+
+  it("authorizes first and forwards only the bound response without starting another run", async () => {
+    const agent = createAnswerAgent();
+    let calls = 0;
+    await withMockFetch(async (input, init) => {
+      calls++;
+      const outgoing = new Request(input, init);
+      assertEquals(new URL(outgoing.url).pathname, "/input-requests/" + id + "/public-responses");
+      assertEquals(outgoing.method, "POST");
+      assert(!outgoing.headers.has("authorization"));
+      assert(!outgoing.headers.has("cookie"));
+      assertEquals(await outgoing.json(), answer);
+      return Response.json({ accepted: true });
+    }, async () => {
+      const deny = createAgUiHandler({ agent, authorize: () => false });
+      assertEquals((await deny(request())).status, 401);
+      const handle = createAgUiHandler({ agent });
+      assertEquals((await handle(request("../other"))).status, 400);
+      assertEquals(calls, 0);
+      const result = await handle(request());
+      assertEquals(result.status, 200);
+      assertEquals(await result.json(), { accepted: true });
+      assertEquals(result.headers.get("cache-control"), "no-store");
+      assertEquals(calls, 1);
+    });
+  });
+
+  it("does not echo an upstream error or report a stale form as accepted", async () => {
+    await withMockFetch(
+      () => Promise.resolve(new Response("private response", { status: 409 })),
+      async () => {
+        const result = await createAgUiHandler({ agent: createAnswerAgent() })(request());
+        assertEquals(result.status, 409);
+        assert(!(await result.text()).includes("private response"));
+      },
+    );
+  });
+
+  it("rejects malformed or mixed answer and agent requests before contacting the API", async () => {
+    let called = false;
+    await withMockFetch(() => {
+      called = true;
+      return Promise.resolve(Response.json({ accepted: true }));
+    }, async () => {
+      const handle = createAgUiHandler({ agent: createAnswerAgent() });
+      const valid = { input_request_id: id, ...answer };
+      for (
+        const body of [
+          "{",
+          JSON.stringify({ ...valid, answer_token: "" }),
+          JSON.stringify({ ...valid, messages: [] }),
+          JSON.stringify({ ...valid, values: { city: { nested: true } } }),
+        ]
+      ) {
+        const result = await handle(
+          new Request("https://app.example.test/chat", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-agent-form-answer": "1" },
+            body,
+          }),
+        );
+        assertEquals(result.status, 400);
+      }
+      assert(!called);
+    });
+  });
+});

@@ -1,5 +1,5 @@
 /** Keep the live capability outside chat history, persistence callbacks and subsequent turns. */
-const tokens = new WeakMap<object, string>();
+const tokens = new WeakMap<Record<string, unknown>, string>();
 export const formLifecyclePart = "data-veryfront.input_request.lifecycle";
 export const formAnswerHeader = "x-agent-form-answer";
 
@@ -17,6 +17,6 @@ export function captureFormAnswer(data: unknown): unknown {
   return { ...data, inputRequest: clean };
 }
 
-export function liveAnswerToken(request: object) {
+export function liveAnswerToken(request: Record<string, unknown>) {
   return tokens.get(request);
 }
