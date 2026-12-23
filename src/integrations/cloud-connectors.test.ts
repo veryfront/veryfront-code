@@ -12,7 +12,8 @@ function tool(connector: string, id: string) {
   assertExists(found);
   assertEquals(found.requiresWrite, false);
   assertExists(found.endpoint);
-  return found;
+  assertExists(found.id);
+  return { ...found, id: found.id };
 }
 
 describe("cloud connector read requests", () => {
@@ -31,7 +32,7 @@ describe("cloud connector read requests", () => {
         resourceName: "vm",
         metricnames: "Percentage CPU",
       },
-      query: ["metricnames", "Percentage CPU"],
+      query: ["metricnames", "Percentage CPU"] as const,
       body: undefined,
     },
     {
@@ -40,7 +41,7 @@ describe("cloud connector read requests", () => {
       method: "GET",
       path: "/subscriptions/sub/providers/Microsoft.Insights/eventtypes/management/values",
       args: { subscriptionId: "sub", "$filter": "eventTimestamp ge '2026-12-01T00:00:00Z'" },
-      query: ["$filter", "eventTimestamp ge '2026-12-01T00:00:00Z'"],
+      query: ["$filter", "eventTimestamp ge '2026-12-01T00:00:00Z'"] as const,
       body: undefined,
     },
     {
@@ -53,7 +54,7 @@ describe("cloud connector read requests", () => {
         subscriptions: ["sub"],
         options: { "$skipToken": "next" },
       },
-      query: ["api-version", "2024-04-01"],
+      query: ["api-version", "2024-04-01"] as const,
       body: {
         query: "Resources | project id",
         subscriptions: ["sub"],
@@ -71,7 +72,7 @@ describe("cloud connector read requests", () => {
         timeframe: "MonthToDate",
         dataset: { granularity: "Daily" },
       },
-      query: ["api-version", "2025-03-01"],
+      query: ["api-version", "2025-03-01"] as const,
       body: { type: "ActualCost", timeframe: "MonthToDate", dataset: { granularity: "Daily" } },
     },
     {
@@ -176,10 +177,12 @@ describe("cloud connector read requests", () => {
     const properties =
       (definition.parameters as { properties: Record<string, unknown> }).properties;
     for (const name of ["subscriptions", "managementGroups"]) {
+      const field = spec.endpoint!.body![name];
+      assertExists(field);
       assertEquals(properties[name], {
         type: "array",
         items: { type: "string" },
-        description: spec.endpoint!.body![name].description,
+        description: field.description,
       });
     }
   });
