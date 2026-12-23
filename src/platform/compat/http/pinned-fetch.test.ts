@@ -1392,7 +1392,13 @@ describe("pinned fetch behind a replaced global Request", () => {
       assertEquals(seenBody.includes("value"), true);
     } finally {
       await new Promise<void>((resolve, reject) => {
-        server.close((error) => error ? reject(error) : resolve());
+        server.close((error) => {
+          if (!error) {
+            resolve();
+            return;
+          }
+          reject(new Error(`Node test server did not close: ${error.message}`, { cause: error }));
+        });
       });
     }
   });
