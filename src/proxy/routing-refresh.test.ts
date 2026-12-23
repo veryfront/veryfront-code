@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
+import { withSignedControlPlaneRequest } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
@@ -168,12 +168,6 @@ describe("idle proxy routing refresh", () => {
 
   async function idleAfterSignedLookup(withServiceCredentials: boolean) {
     using time = new FakeTime();
-    const requestPath = "/api/control-plane/runs/run-1/execute";
-    const { jws, publicKeyPem } = await createControlPlaneSignature("", {
-      audience: "my-project",
-      projectId: "proj-123",
-      requestPath,
-    });
     const { calls, fakeFetch } = createMetadataFetch({ issueTokens: true });
     const handler = createProxyHandler({
       metadataFetch: fakeFetch,
@@ -187,15 +181,12 @@ describe("idle proxy routing refresh", () => {
         apiToken: "static-token",
       },
     });
-    const key = "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY";
-    const previousKey = Deno.env.get(key);
     try {
-      Deno.env.set(key, publicKeyPem);
-      const request = new Request(`https://example.com${requestPath}`, {
-        method: "POST",
-        headers: { "x-token": "internal-token", "x-veryfront-control-plane-jws": jws },
-      });
-      const result = await handler.processRequest(request);
+      const result = await withSignedControlPlaneRequest(
+        new URL("https://example.com/api/control-plane/runs/run-1/execute"),
+        { audience: "my-project", projectId: "proj-123" },
+        (request) => handler.processRequest(request),
+      );
       assertEquals(result.error, undefined);
       assertEquals(result.runId, "run-1");
       assertEquals(calls.token, 0);
@@ -206,8 +197,6 @@ describe("idle proxy routing refresh", () => {
       await time.runMicrotasks();
       return calls;
     } finally {
-      if (previousKey === undefined) Deno.env.delete(key);
-      else Deno.env.set(key, previousKey);
       await handler.close();
     }
   }
@@ -217,7 +206,7 @@ describe("idle proxy routing refresh", () => {
     assertEquals(calls.token, 0);
     assertEquals(calls.routing, 1);
     assertEquals(calls.access, 1);
-    assertEquals(calls.authorizations.length, 2);
+    assertEquals(calls.authorizations, ["Bearer internal-token", "Bearer internal-token"]);
   });
 
   it("refreshes a signed-internal lookup with the service token", async () => {
@@ -226,8 +215,8 @@ describe("idle proxy routing refresh", () => {
     assertEquals(calls.routing >= 2, true, "routing must refresh while idle");
     assertEquals(calls.access >= 2, true, "refresh must warm access");
     assertEquals(
-      calls.authorizations.slice(2).every((value) => value === `Bearer ${serviceToken(1)}`),
-      true,
+      calls.authorizations.slice(2),
+      Array(calls.routing + calls.access - 2).fill(`Bearer ${serviceToken(1)}`),
     );
   });
 
