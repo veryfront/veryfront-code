@@ -17,6 +17,7 @@ import {
   type WorkflowBackend,
 } from "../backends/types.ts";
 import type { WorkflowExecutor } from "../executor/workflow-executor.ts";
+import { CONTROL_PLANE_DECISION } from "../dsl/validation.ts";
 import { ApprovalDecisionSchema } from "../schemas/workflow.schema.ts";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import {
@@ -1063,6 +1064,24 @@ export class ApprovalManager {
     approvalId: string,
     decision: ApprovalDecision,
   ): Promise<void> {
+    return this.applyDecision(runId, approvalId, decision);
+  }
+
+  [CONTROL_PLANE_DECISION](
+    runId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    targets: readonly string[],
+  ): Promise<void> {
+    return this.applyDecision(runId, approvalId, decision, targets);
+  }
+
+  private async applyDecision(
+    runId: string,
+    approvalId: string,
+    decision: ApprovalDecision,
+    targets?: readonly string[],
+  ): Promise<void> {
     decision = ApprovalDecisionSchema.parse(decision);
     logger.debug("Processing decision", {
       approvalId,
@@ -1078,7 +1097,7 @@ export class ApprovalManager {
     if (!approval) {
       throw RESOURCE_NOT_FOUND.create({ detail: `Approval not found: ${approvalId}` });
     }
-    this.assertDecisionCanApply(approval, decision);
+    this.assertDecisionCanApply(approval, decision, targets);
 
     await this.validateDecisionData(runId, approval, decision);
 
@@ -1129,6 +1148,7 @@ export class ApprovalManager {
   private assertDecisionCanApply(
     approval: PersistedPendingApproval,
     decision: ApprovalDecision,
+    targets?: readonly string[],
   ): void {
     if (approval.status !== "pending") {
       throw INVALID_ARGUMENT.create({ detail: `Approval already processed: ${approval.status}` });
@@ -1137,7 +1157,14 @@ export class ApprovalManager {
       throw INVALID_ARGUMENT.create({ detail: "Approval has expired" });
     }
     const approvers = approval.approvers;
-    if (approvers?.length && !approvers.includes(decision.approver)) {
+    // A signed account resolution applies only to the exact selectors on this durable wait.
+    // Ordinary SDK decisions retain their literal identity check.
+    const allowed = targets
+      ? decision.approver.startsWith("user:") && targets.length > 0 &&
+        targets.length === approvers?.length &&
+        targets.every((key, index) => key === approvers[index])
+      : !approvers?.length || approvers.includes(decision.approver);
+    if (!allowed) {
       throw PERMISSION_DENIED.create({ detail: "Not authorized to approve this request" });
     }
   }

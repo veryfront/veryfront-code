@@ -360,9 +360,11 @@ export const fetchUnlessCached = unless("is-cached", (ctx) => ctx.cache === true
 
 ## Human-in-the-loop
 
-Pause a workflow until a human approves or rejects:
+For a hosted workflow, name the people, account roles or approver groups who can
+decide the step. This example asks members of the finance group and account admins.
 
 ```ts
+import { list, role } from "veryfront/tool";
 import { step, waitForApproval, workflow } from "veryfront/workflow";
 
 export default workflow({
@@ -370,6 +372,7 @@ export default workflow({
   steps: [
     step("draft", { agent: "writer" }),
     waitForApproval("editor-review", {
+      approvers: [list("finance"), role("admin")],
       message: "Please review the draft before publishing.",
       timeout: "24h",
     }),
@@ -380,9 +383,15 @@ export default workflow({
 
 The workflow pauses at `waitForApproval` and resumes when an approver responds. If the timeout expires, the workflow fails.
 
+The Inbox uses account membership when the request opens. The person who started
+the run cannot decide it. Each group and role must have an eligible member, and a
+hosted step needs at least one approver. To name a person, import `user` from
+`veryfront/tool` and pass their user ID to `user()`. Existing `user:<id>` strings
+also work.
+
 ### Structured approval responses
 
-Set `responseSchema` when the decision must carry structured data, such as a
+In a standalone workflow client, set `responseSchema` for structured data such as a
 selected option or an edited value:
 
 ```ts

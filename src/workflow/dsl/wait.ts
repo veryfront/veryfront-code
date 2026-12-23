@@ -1,3 +1,8 @@
+import {
+  type ApproverTarget,
+  approverTargetKey,
+  snapshotApproverTarget,
+} from "#veryfront/tool/approval.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BaseNodeConfig, RetryConfig, WorkflowContext, WorkflowNode } from "../types.ts";
 import { isCanonicalNonEmptyString, validateNodeId } from "./validation.ts";
@@ -15,7 +20,8 @@ export interface WaitForApprovalOptions extends Omit<BaseNodeConfig, "checkpoint
   /** Literal payload or a function that derives it from workflow context. */
   payload?: unknown;
   timeout?: string | number;
-  approvers?: string[];
+  /** Name hosted approvers with user(), role() and list() from veryfront/tool. Legacy user:<id> strings also work. */
+  approvers?: readonly (string | ApproverTarget)[];
   retry?: RetryConfig;
   skip?: (context: WorkflowContext) => boolean | Promise<boolean>;
   /**
@@ -37,7 +43,10 @@ export function waitForApproval(id: string, options: WaitForApprovalOptions = {}
       waitType: "approval",
       message: options.message ?? "Approval required",
       payload: options.payload,
-      approvers: options.approvers,
+      // Normalize before definition capture so snapshots and durable waits keep their string format.
+      approvers: options.approvers?.map((target) =>
+        typeof target === "string" ? target : approverTargetKey(snapshotApproverTarget(target))
+      ),
       ...(options.responseSchema ? { responseSchema: options.responseSchema } : {}),
       timeout: options.timeout,
       checkpoint: true,

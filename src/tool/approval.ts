@@ -305,7 +305,7 @@ export function list(name: string): ApproverTarget {
 }
 
 /** One target re-checked from whatever the project passed, so a hand-built object is held to the same rules. */
-function snapshotApproverTarget(value: unknown): ApproverTarget {
+export function snapshotApproverTarget(value: unknown): ApproverTarget {
   if (value === null || typeof value !== "object" || isArray(value)) {
     throw INVALID_ARGUMENT.create({
       detail: "an approver must come from user(), role() or list()",
