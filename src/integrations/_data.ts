@@ -49870,6 +49870,98 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "replicate__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "What the model should do, e.g. upscale an image or transcribe audio",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum models to return (1-50, default 20)",
+          },
+        },
+      },
+    }, {
+      "id": "replicate__list_model_versions",
+      "name": "List Model Versions",
+      "description": "List model versions",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/versions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of the model, e.g. stability-ai",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description": "Name of the model, e.g. sdxl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "replicate__create_model_prediction",
+      "name": "Create Model Prediction",
+      "description": "Run official model",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/predictions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of an official model, e.g. black-forest-labs",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Name of the official model, e.g. flux-schnell; runs its latest version without a version ID",
+            "required": true,
+          },
+          "wait": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "wait=N holds the request open up to N seconds (1-25) for the prediction to finish; longer waits would outlast the tool's 30-second timeout and lose the prediction ID",
+            "default": "wait=25",
+            "pattern": "^wait=([1-9]|1[0-9]|2[0-5])$",
+            "headerName": "Prefer",
+          },
+          "cancelAfter": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Most time the prediction may run before Replicate cancels it, e.g. 5m or 300s; caps its compute cost",
+            "headerName": "Cancel-After",
+          },
+        },
+        "body": {
+          "input": {
+            "type": "object",
+            "description": 'Model-specific input object, e.g. {"prompt":"a photo of an astronaut"}',
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_model",
@@ -49912,7 +50004,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Predictions are billed per second of compute — costs vary widely by model and hardware",
         "Create Prediction sends Prefer: wait=25 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
-        "Use the version ID from Get Model's latest_version.id field when creating predictions",
+        "Official models run by name with Create Model Prediction; other models need the version ID from Get Model's latest_version.id or List Model Versions for Create Prediction. Search Models finds a model by task",
       ],
       "documentation": "https://replicate.com/docs/reference/http",
     },
