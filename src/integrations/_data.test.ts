@@ -1743,7 +1743,7 @@ describe("integration endpoint specs", () => {
       ["asana", 28],
       ["gitlab", 10],
       ["jira", 12],
-      ["confluence", 7],
+      ["confluence", 14],
       ["outlook", 67],
       ["teams", 7],
     ]);
@@ -2230,8 +2230,88 @@ describe("integration endpoint specs", () => {
       addComment.endpoint?.url,
       "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
     );
-    assertEquals(addComment.endpoint?.body?.pageId?.required, true);
+    assertEquals(addComment.endpoint?.body?.pageId?.required, false);
+    assertEquals(addComment.endpoint?.body?.parentCommentId?.type, "string");
     assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("lists Confluence pages and the page tree through v2 with cursor paging", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+    const lists: [string, string][] = [
+      ["list_pages", `${base}/pages`],
+      ["list_space_pages", `${base}/spaces/{spaceId}/pages`],
+      ["list_space_blog_posts", `${base}/spaces/{spaceId}/blogposts`],
+      ["list_page_children", `${base}/pages/{pageId}/children`],
+    ];
+
+    for (const [toolId, url] of lists) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query", toolId);
+      assertEquals(tool.endpoint?.response?.transform, "results", toolId);
+      // The next page's cursor is the cursor query value of _links.next.
+      assertEquals(tool.endpoint?.response?.historicalSummary?.outputFields, [
+        { name: "_links", kind: "object" },
+      ], toolId);
+    }
+
+    const listPages = getTool("confluence", "list_pages").endpoint?.params;
+    assertEquals(listPages?.spaceId?.queryName, "space-id");
+    assertEquals(listPages?.bodyFormat?.queryName, "body-format");
+    assertEquals(listPages?.title?.in, "query");
+    assertEquals(listPages?.status?.in, "query");
+    assertEquals(
+      getTool("confluence", "list_space_pages").endpoint?.params?.depth?.in,
+      "query",
+    );
+  });
+
+  it("writes Confluence inline comments and comment updates through v2", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+
+    const addInline = getTool("confluence", "add_inline_comment");
+    assertEquals(addInline.requiresWrite, true);
+    assertEquals(addInline.endpoint?.method, "POST");
+    assertEquals(addInline.endpoint?.url, `${base}/inline-comments`);
+    assertEquals(addInline.endpoint?.body?.body?.required, true);
+    assertEquals(addInline.endpoint?.body?.inlineCommentProperties?.type, "object");
+    assertEquals(addInline.endpoint?.body?.parentCommentId?.type, "string");
+
+    const updates: [string, string][] = [
+      ["update_footer_comment", `${base}/footer-comments/{commentId}`],
+      ["update_inline_comment", `${base}/inline-comments/{commentId}`],
+    ];
+    for (const [toolId, url] of updates) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, true, toolId);
+      assertEquals(tool.endpoint?.method, "PUT", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.commentId?.in, "path", toolId);
+      assertEquals(tool.endpoint?.body?.version?.required, true, toolId);
+      assertEquals(tool.endpoint?.body?.body?.required, true, toolId);
+    }
+    assertEquals(
+      getTool("confluence", "update_inline_comment").endpoint?.body?.resolved?.type,
+      "boolean",
+    );
+  });
+
+  it("requests no Confluence scope beyond the ones the connection already asks for", () => {
+    // New scopes must be enabled on the Atlassian OAuth app first; a tool
+    // that needs one waits for that.
+    assertEquals(getConnector("confluence").auth.scopes, [
+      "read:confluence-content.all",
+      "write:confluence-content",
+      "read:confluence-space.summary",
+      "read:confluence-user",
+      "search:confluence",
+      "read:page:confluence",
+      "write:page:confluence",
+      "write:comment:confluence",
+      "offline_access",
+    ]);
   });
 
   it("calls only Stability AI endpoints that were not retired on 10 Dec 2026", () => {
