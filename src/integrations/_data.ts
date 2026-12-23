@@ -35795,7 +35795,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($query: String!, $teamId: String, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) { searchIssues(term: $query, teamId: $teamId, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels { nodes { id name } } createdAt updatedAt description } pageInfo { hasNextPage endCursor } } }",
+          "query($query: String!, $teamId: String, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) { searchIssues(term: $query, teamId: $teamId, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt description } pageInfo { hasNextPage endCursor } } }",
         "params": {
           "query": {
             "type": "string",
@@ -36012,7 +36012,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string[]",
             "in": "body",
             "description":
-              "Label IDs; replaces every current label. Use addedLabelIds or removedLabelIds to change some",
+              "Label IDs; replaces every current label. Do not combine with addedLabelIds or removedLabelIds; use those to change some",
           },
           "projectId": {
             "type": "string",
@@ -36048,12 +36048,13 @@ export const connectors: IntegrationConfig[] = [
           "addedLabelIds": {
             "type": "string[]",
             "in": "body",
-            "description": "Label IDs to add, keeping the current labels",
+            "description":
+              "Label IDs to add, keeping the current labels. Do not combine with labelIds",
           },
           "removedLabelIds": {
             "type": "string[]",
             "in": "body",
-            "description": "Label IDs to remove, keeping the others",
+            "description": "Label IDs to remove, keeping the others. Do not combine with labelIds",
           },
         },
         "response": { "transform": "issueUpdate" },
@@ -36303,7 +36304,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "body",
             "description":
-              "Comment ID to reply to, so the reply joins that thread (from linear__list_comments)",
+              "Root comment ID of the thread to reply in (from linear__list_comments). If that comment has a parent, use parent.id",
           },
         },
         "response": { "transform": "commentCreate" },
@@ -36345,7 +36346,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($filter: IssueFilter, $first: Int, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy) { issues(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived, orderBy: $orderBy) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
+          "query($filter: IssueFilter, $first: Int, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy) { issues(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived, orderBy: $orderBy) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
         "params": {
           "filter": {
             "type": "object",
@@ -36796,7 +36797,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($id: String!, $first: Int, $after: String) { cycle(id: $id) { id number name description startsAt endsAt completedAt progress team { id key name } issues(first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }",
+          "query($id: String!, $first: Int, $after: String) { cycle(id: $id) { id number name description startsAt endsAt completedAt progress team { id key name } issues(first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }",
         "params": {
           "id": { "type": "string", "in": "body", "description": "Cycle ID", "required": true },
           "first": {
@@ -37298,7 +37299,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Teams (read-only). It returns the teams of the connected Linear workspace without changing anything.",
       }],
       "notes": [
-        "The connection requests read and write. write is only needed by the tools that create or update issues and comments.",
+        "The connection requests read and write. write is needed by every tool that creates, updates or links issues, comments, labels, relations, cycles, projects and attachments.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://linear.app/developers/oauth-2-0-authentication",
