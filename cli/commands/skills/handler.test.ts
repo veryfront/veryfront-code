@@ -95,10 +95,7 @@ describe("Skills Command", () => {
       assertEquals(envelope.data.name, "veryfront");
       assertEquals(envelope.data.content.includes("veryfront integration connect"), true);
       assertEquals(Object.keys(envelope.data.references), [
-        "references/AI-TOOLS.md",
-        "references/COMPONENTS.md",
         "references/INTEGRATIONS.md",
-        "references/ROUTES.md",
       ]);
     });
   });

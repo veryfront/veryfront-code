@@ -52,7 +52,9 @@ const getDurableHumanInputFieldSchema = defineSchema((v) => {
       ...base,
       type: v.literal("select"),
       options: v.array(getHumanInputOptionSchema()).min(1),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
     }),
     v.object({
       ...base,
@@ -63,9 +65,17 @@ const getDurableHumanInputFieldSchema = defineSchema((v) => {
       ...base,
       type: v.literal("radio"),
       options: v.array(getHumanInputOptionSchema()).min(1),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
     }),
-    v.object({ ...base, type: v.literal("confirm") }),
+    v.object({
+      ...base,
+      type: v.literal("confirm"),
+      details: v.array(
+        v.object({ label: v.string().min(1).max(1000), value: v.string().max(20000) }),
+      ).max(100).optional(),
+    }),
   ]).transform((field) => {
     // Existing renderers consume these defaults; they are not advertised to the model.
     if (field.type === "textarea") return { ...field, rows: 3 };
@@ -145,6 +155,9 @@ function toCanonicalInputRequestField(source: Record<string, unknown>) {
       type,
       ...(type !== "password" ? { default: defaultValue } : {}),
       ...(source.options ? { options: source.options } : {}),
+      ...(source.multiple !== undefined ? { multiple: source.multiple } : {}),
+      ...(source.allowOther !== undefined ? { allowOther: source.allowOther } : {}),
+      ...(source.details !== undefined ? { details: source.details } : {}),
     }).filter(([, value]) => value !== undefined),
   );
 }

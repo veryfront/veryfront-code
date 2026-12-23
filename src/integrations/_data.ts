@@ -2080,6 +2080,84 @@ export const connectors: IntegrationConfig[] = [
         "bodyMode": "passthrough",
       },
     }, {
+      "id": "apify__start_actor_run",
+      "name": "Start Actor Run",
+      "description": "Start actor run (consumes credits)",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/actors/{actorId}/runs",
+        "params": {
+          "actorId": {
+            "type": "string",
+            "in": "path",
+            "description": "Actor ID or username~actorname, e.g. apify~web-scraper",
+            "required": true,
+          },
+          "timeout": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Run timeout in seconds (overrides the actor default). If this request itself times out, Apify may already have started the run: check List Runs before retrying",
+          },
+          "memory": {
+            "type": "number",
+            "in": "query",
+            "description": "Memory limit in megabytes (power of 2, at least 128)",
+          },
+          "maxItems": {
+            "type": "number",
+            "in": "query",
+            "description": "Most dataset items charged for a pay-per-result actor",
+          },
+          "maxTotalChargeUsd": {
+            "type": "number",
+            "in": "query",
+            "description": "Most the run may charge in USD across all pricing models",
+          },
+          "build": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Build tag or number to run (default: the actor's configured build, usually latest)",
+          },
+        },
+        "body": {
+          "input": {
+            "type": "object",
+            "description":
+              'Actor input JSON sent as the request body; see the actor\'s input schema, e.g. {"startUrls":[{"url":"https://example.com"}]}',
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "apify__abort_run",
+      "name": "Abort Run",
+      "description": "Abort run",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/actor-runs/{runId}/abort",
+        "params": {
+          "runId": {
+            "type": "string",
+            "in": "path",
+            "description": "Actor run ID to stop",
+            "required": true,
+          },
+          "gracefully": {
+            "type": "boolean",
+            "in": "query",
+            "description":
+              "Let the actor save its state first; it is force-stopped after 30 seconds",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
       "id": "apify__get_run",
       "name": "Get Run",
       "description": "Get run",
@@ -2209,7 +2287,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "Actor runs consume platform credits based on compute, memory, and storage — check the actor's pricing on the Apify Store",
-        "Run Actor (Sync) waits up to 300 seconds; for longer scrapes start the run asynchronously in the Apify Console and fetch results with Get Dataset Items",
+        "Run Actor (Sync) suits runs that finish within about 30 seconds, the tool timeout; for anything longer use Start Actor Run, poll Get Run until it finishes, then read its defaultDatasetId with Get Dataset Items. Abort Run stops a run that is no longer needed",
         "Responses are wrapped in a 'data' property; dataset item responses are plain arrays",
       ],
       "documentation": "https://docs.apify.com/api/v2",
@@ -7758,6 +7836,66 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "brave-search__get_llm_context",
+      "name": "Get LLM Context",
+      "description": "Get page text for query",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.search.brave.com/res/v1/llm/context",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Search query (max 600 characters, 75 words)",
+            "required": true,
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Search results considered when picking content (1-50, default 20)",
+          },
+          "maximum_number_of_urls": {
+            "type": "number",
+            "in": "query",
+            "description": "Most distinct URLs in the context (1-50, default 20)",
+          },
+          "maximum_number_of_tokens": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Approximate token budget for the whole context (1024-32768, default 8192)",
+          },
+          "maximum_number_of_tokens_per_url": {
+            "type": "number",
+            "in": "query",
+            "description": "Token budget per URL (512-8192, default 4096)",
+          },
+          "context_threshold_mode": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How closely content must match the query: strict, balanced, lenient (default), or disabled",
+          },
+          "country": {
+            "type": "string",
+            "in": "query",
+            "description": "2-letter country code for result localization, e.g. US, DE",
+          },
+          "search_lang": {
+            "type": "string",
+            "in": "query",
+            "description": "Language code for results, e.g. en",
+          },
+          "freshness": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter by page age: pd (24h), pw (7d), pm (31d), py (365d), or a YYYY-MM-DDtoYYYY-MM-DD range",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "web_lookup",
@@ -7815,6 +7953,7 @@ export const connectors: IntegrationConfig[] = [
         "The API key goes in the X-Subscription-Token header; Authorization: Bearer will be rejected",
         "Some endpoints (e.g. Local/POI details) are only available on higher-tier (Pro) plans",
         "Web Search pagination is limited: count max 20 per request, offset max 9",
+        "Get LLM Context returns extracted page text sized for a prompt; it needs the llm_context plan option, and a 400 OPTION_NOT_IN_PLAN means the plan lacks it",
       ],
       "documentation": "https://api-dashboard.search.brave.com/app/documentation",
     },
@@ -8199,6 +8338,82 @@ export const connectors: IntegrationConfig[] = [
       "description": "List projects",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.browserbase.com/v1/projects" },
+    }, {
+      "id": "browserbase__fetch_page",
+      "name": "Fetch Page",
+      "description": "Fetch page without browser session",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/fetch",
+        "body": {
+          "url": { "type": "string", "description": "URL to fetch", "required": true },
+          "format": {
+            "type": "string",
+            "description":
+              "Content format: markdown, raw (the body unchanged), or json (needs schema)",
+            "default": "markdown",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema for the data to return when format is json",
+          },
+          "allowRedirects": {
+            "type": "boolean",
+            "description": "Follow HTTP redirects (default false)",
+          },
+          "proxies": {
+            "type": "boolean",
+            "description": "Route the request through Browserbase proxies (default false)",
+          },
+          "allowedDomains": {
+            "type": "array",
+            "description":
+              "Hosts the fetch and its redirects may reach, including subdomains (max 1000); empty allows any host",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "allowInsecureSsl": {
+            "type": "boolean",
+            "description": "TLS certificate checks stay on",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "browserbase__search_web",
+      "name": "Search Web",
+      "description": "Search web",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Search query (max 200 characters)",
+            "required": true,
+          },
+          "numResults": { "type": "number", "description": "Results to return (1-25, default 10)" },
+          "includeDomains": {
+            "type": "array",
+            "description":
+              "Only return results from these domains, e.g. example.com, example.com/docs or *.example.com",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "excludeDomains": {
+            "type": "array",
+            "description":
+              "Never return results from these domains (same formats as includeDomains)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "startPublishedDate": {
+            "type": "string",
+            "description":
+              "Only results published after this RFC 3339 date-time, e.g. 2026-01-01T00:00:00Z",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "active_sessions",
@@ -8242,6 +8457,7 @@ export const connectors: IntegrationConfig[] = [
         "Sessions are billed by browser minutes — release sessions you are done with via the Release Session tool",
         "Driving the browser (navigation, clicks) happens over the session's CDP connectUrl with Playwright/Puppeteer/Stagehand, not through this REST API",
         "keepAlive sessions are only available on paid plans",
+        "Fetch Page and Search Web need no session: use them to read a page or find sources before paying for browser minutes",
       ],
       "documentation": "https://docs.browserbase.com/reference/api/create-a-session",
     },
@@ -18196,6 +18412,47 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "firecrawl__cancel_crawl",
+      "name": "Cancel Crawl",
+      "description": "Cancel crawl",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Crawl job ID to stop. Active crawls can belong to anyone on the team, so confirm the crawl is yours first; pages already scraped stay readable with Get Crawl Status",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_crawl_errors",
+      "name": "Get Crawl Errors",
+      "description": "Get crawl errors",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}/errors",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Crawl job ID returned by Start Crawl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__list_active_crawls",
+      "name": "List Active Crawls",
+      "description": "List active crawls",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18236,7 +18493,8 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
-        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is 'completed'",
+        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
+        "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
@@ -26945,6 +27203,111 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_approvals",
+      "name": "List Approvals",
+      "description": "List timesheet approvals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/approvals",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "period_start": {
+            "type": "string",
+            "in": "query",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "in": "query",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Bucket to report: submitted (default) or approved",
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return approvals for this user",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "approvals",
+          "historicalSummary": {
+            "collectionKeys": ["approvals", "data"],
+            "collectionName": "approvals",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "has_running_timer" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "expense totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__submit_timesheet_for_approval",
+      "name": "Submit Timesheet for Approval",
+      "description": "Submit time and expenses for approval",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/approvals/submit",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "period_start": {
+            "type": "string",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "description": "User to submit for (defaults to the authenticated user)",
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_projects",
       "name": "List Projects",
       "description": "List projects",
@@ -27027,6 +27390,178 @@ export const connectors: IntegrationConfig[] = [
             "description": "Harvest project ID",
             "required": true,
           },
+        },
+      },
+    }, {
+      "id": "harvest__create_project",
+      "name": "Create Project",
+      "description": "Create project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "client_id": {
+            "type": "number",
+            "description": "Client ID the project belongs to",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Project name", "required": true },
+          "code": { "type": "string", "description": "Project code" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the project is active; false archives it",
+          },
+          "is_billable": {
+            "type": "boolean",
+            "description": "Whether the project is billable",
+            "required": true,
+          },
+          "is_fixed_fee": { "type": "boolean", "description": "Whether the project is fixed-fee" },
+          "bill_by": {
+            "type": "string",
+            "description": "Invoice by: Project, Tasks, People or none",
+            "required": true,
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description": "Rate when billing by project hourly rate",
+          },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
+          },
+          "budget_by": {
+            "type": "string",
+            "description": "Budget by: project, project_cost, task, task_fees, person or none",
+            "required": true,
+          },
+          "budget_is_monthly": {
+            "type": "boolean",
+            "description": "Whether the budget resets every month",
+          },
+          "notify_when_over_budget": {
+            "type": "boolean",
+            "description": "Email project managers when over budget",
+          },
+          "over_budget_notification_percentage": {
+            "type": "number",
+            "description": "Budget percentage that triggers the notice",
+          },
+          "show_budget_to_all": {
+            "type": "boolean",
+            "description": "Show the budget to all employees",
+          },
+          "cost_budget": {
+            "type": "number",
+            "description": "Monetary budget when budgeting by money (project_cost)",
+          },
+          "cost_budget_include_expenses": {
+            "type": "boolean",
+            "description": "Include expenses in the cost budget",
+          },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
+          "notes": { "type": "string", "description": "Project notes" },
+          "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
+          "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
+        },
+      },
+    }, {
+      "id": "harvest__update_project",
+      "name": "Update Project",
+      "description": "Update or archive project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "client_id": { "type": "number", "description": "Client ID to move the project to" },
+          "name": { "type": "string", "description": "Project name" },
+          "code": { "type": "string", "description": "Project code" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the project is active; false archives it",
+          },
+          "is_billable": { "type": "boolean", "description": "Whether the project is billable" },
+          "is_fixed_fee": { "type": "boolean", "description": "Whether the project is fixed-fee" },
+          "bill_by": {
+            "type": "string",
+            "description": "Invoice by: Project, Tasks, People or none",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description": "Rate when billing by project hourly rate",
+          },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
+          },
+          "budget_by": {
+            "type": "string",
+            "description": "Budget by: project, project_cost, task, task_fees, person or none",
+          },
+          "budget_is_monthly": {
+            "type": "boolean",
+            "description": "Whether the budget resets every month",
+          },
+          "notify_when_over_budget": {
+            "type": "boolean",
+            "description": "Email project managers when over budget",
+          },
+          "over_budget_notification_percentage": {
+            "type": "number",
+            "description": "Budget percentage that triggers the notice",
+          },
+          "show_budget_to_all": {
+            "type": "boolean",
+            "description": "Show the budget to all employees",
+          },
+          "cost_budget": {
+            "type": "number",
+            "description": "Monetary budget when budgeting by money (project_cost)",
+          },
+          "cost_budget_include_expenses": {
+            "type": "boolean",
+            "description": "Include expenses in the cost budget",
+          },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
+          "notes": { "type": "string", "description": "Project notes" },
+          "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
+          "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
         },
       },
     }, {
@@ -27150,6 +27685,394 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_task_assignments",
+      "name": "List Task Assignments",
+      "description": "List task assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/task_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return task assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "task_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["task_assignments", "data"],
+            "collectionName": "taskAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "billable" },
+              { "name": "updated_at" },
+              { "name": "task", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "task assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_project_task_assignment",
+      "name": "Create Project Task Assignment",
+      "description": "Assign task to project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "task_id": {
+            "type": "number",
+            "description": "Harvest task ID (from harvest__list_tasks)",
+            "required": true,
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the task assignment is active",
+          },
+          "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
+          "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_project_task_assignment",
+      "name": "Update Project Task Assignment",
+      "description": "Update project task assignment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "taskAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest task assignment ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the task assignment is active",
+          },
+          "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
+          "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__list_user_assignments",
+      "name": "List User Assignments",
+      "description": "List user assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return assignments of this user",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return user assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "user_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["user_assignments", "data"],
+            "collectionName": "userAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "is_project_manager" },
+              { "name": "updated_at" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "user assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__list_project_user_assignments",
+      "name": "List Project User Assignments",
+      "description": "List project user assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return assignments of this user",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return user assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "user_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["user_assignments", "data"],
+            "collectionName": "userAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "is_project_manager" },
+              { "name": "updated_at" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "user assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_project_user_assignment",
+      "name": "Create Project User Assignment",
+      "description": "Assign user to project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "user_id": {
+            "type": "number",
+            "description": "Harvest user ID (from harvest__list_users)",
+            "required": true,
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the user assignment is active",
+          },
+          "is_project_manager": {
+            "type": "boolean",
+            "description": "Whether the user manages this project",
+          },
+          "use_default_rates": {
+            "type": "boolean",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
+          },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by person",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_project_user_assignment",
+      "name": "Update Project User Assignment",
+      "description": "Update project user assignment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments/{userAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "userAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest user assignment ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the user assignment is active",
+          },
+          "is_project_manager": {
+            "type": "boolean",
+            "description": "Whether the user manages this project",
+          },
+          "use_default_rates": {
+            "type": "boolean",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
+          },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by person",
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_clients",
       "name": "List Clients",
       "description": "List clients",
@@ -27225,6 +28148,72 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Harvest client ID",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_client",
+      "name": "Create Client",
+      "description": "Create client",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/clients",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Client name", "required": true },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the client is active; false archives it",
+          },
+          "address": { "type": "string", "description": "Client address, one line per row" },
+          "currency": {
+            "type": "string",
+            "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_client",
+      "name": "Update Client",
+      "description": "Update or archive client",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/clients/{clientId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "clientId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest client ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Client name" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the client is active; false archives it",
+          },
+          "address": { "type": "string", "description": "Client address, one line per row" },
+          "currency": {
+            "type": "string",
+            "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
           },
         },
       },
@@ -27500,6 +28489,251 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_expenses",
+      "name": "List Expenses",
+      "description": "List expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expenses",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only billed (true) or unbilled (false) expenses",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expenses updated after this ISO 8601 datetime",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Only expenses spent on or after this date (YYYY-MM-DD)",
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Only expenses spent on or before this date (YYYY-MM-DD)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "expenses",
+          "historicalSummary": {
+            "collectionKeys": ["expenses", "data"],
+            "collectionName": "expenses",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "notes" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+              { "name": "client", "kind": "object" },
+              { "name": "expense_category", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "receipt details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__get_expense",
+      "name": "Get Expense",
+      "description": "Get expense",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest expense ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_expense",
+      "name": "Create Expense",
+      "description": "Create expense without receipt",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/expenses",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "user_id": {
+            "type": "number",
+            "description": "User ID the expense is for (defaults to authenticated user)",
+          },
+          "project_id": { "type": "number", "description": "Harvest project ID", "required": true },
+          "expense_category_id": {
+            "type": "number",
+            "description": "Expense category ID (from harvest__list_expense_categories)",
+            "required": true,
+          },
+          "spent_date": {
+            "type": "string",
+            "description": "Date of the expense (YYYY-MM-DD)",
+            "required": true,
+          },
+          "units": {
+            "type": "number",
+            "description":
+              "Units for a unit-priced category such as mileage; give units or total_cost",
+          },
+          "total_cost": {
+            "type": "number",
+            "description":
+              "Total amount for a category without a unit price; give units or total_cost",
+          },
+          "notes": { "type": "string", "description": "Expense notes" },
+          "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__update_expense",
+      "name": "Update Expense",
+      "description": "Update expense",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest expense ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "project_id": { "type": "number", "description": "Harvest project ID" },
+          "expense_category_id": {
+            "type": "number",
+            "description": "Expense category ID (from harvest__list_expense_categories)",
+          },
+          "spent_date": { "type": "string", "description": "Date of the expense (YYYY-MM-DD)" },
+          "units": {
+            "type": "number",
+            "description": "Units for a unit-priced category such as mileage",
+          },
+          "total_cost": {
+            "type": "number",
+            "description": "Total amount for a category without a unit price",
+          },
+          "notes": { "type": "string", "description": "Expense notes" },
+          "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__list_expense_categories",
+      "name": "List Expense Categories",
+      "description": "List expense categories",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expense_categories",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expense categories updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "expense_categories",
+          "historicalSummary": {
+            "collectionKeys": ["expense_categories", "data"],
+            "collectionName": "expenseCategories",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "unit_name" }, {
+              "name": "unit_price",
+            }, { "name": "is_active" }],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "provider-specific payload fields",
+          },
+        },
+      },
+    }, {
       "id": "harvest__time_report_by_project",
       "name": "Time Report by Project",
       "description": "Get time report by project",
@@ -27763,6 +28997,639 @@ export const connectors: IntegrationConfig[] = [
               { "name": "page" },
             ],
             "omitted": "task report details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__uninvoiced_report",
+      "name": "Uninvoiced Report",
+      "description": "Get uninvoiced time and expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/uninvoiced",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include fixed-fee projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "uninvoicedReports",
+            "itemFields": [
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "total_hours" },
+              { "name": "uninvoiced_hours" },
+              { "name": "uninvoiced_expenses" },
+              { "name": "uninvoiced_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__project_budget_report",
+      "name": "Project Budget Report",
+      "description": "Get project budget report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/project_budget",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "projectBudgetReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "budget_by" },
+              { "name": "budget" },
+              { "name": "budget_spent" },
+              { "name": "budget_remaining" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__detailed_time_report",
+      "name": "Detailed Time Report",
+      "description": "Get detailed time report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/time/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "task_id": { "type": "number", "in": "query", "description": "Filter by task ID" },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) entries",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved",
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, tasks or users",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "detailedTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "hours" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "approval_status" },
+              { "name": "client_name" },
+              { "name": "project_name" },
+              { "name": "task_name" },
+              { "name": "user_name" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__detailed_expense_report",
+      "name": "Detailed Expense Report",
+      "description": "Get detailed expense report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "expense_category_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by expense category ID",
+          },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) expenses",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved",
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, categories or users",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "detailedExpenseReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "currency" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "approval_status" },
+              { "name": "client_name" },
+              { "name": "project_name" },
+              { "name": "expense_category_name" },
+              { "name": "user_name" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__profitability_report",
+      "name": "Profitability Report",
+      "description": "Get profitability report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/profitability",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Group by project, client, team or task (default depends on the filters)",
+          },
+          "client_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this client and its projects",
+          },
+          "project_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this project",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "profitabilityReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "task_id" },
+              { "name": "task_name" },
+              { "name": "currency" },
+              { "name": "total_revenue" },
+              { "name": "total_cost" },
+              { "name": "total_profit" },
+              { "name": "return_on_cost" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_client",
+      "name": "Expense Report by Client",
+      "description": "Get expense report by client",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/clients",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "clientExpenseReports",
+            "itemFields": [
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_project",
+      "name": "Expense Report by Project",
+      "description": "Get expense report by project",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/projects",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "projectExpenseReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_category",
+      "name": "Expense Report by Category",
+      "description": "Get expense report by category",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/categories",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "categoryExpenseReports",
+            "itemFields": [
+              { "name": "expense_category_id" },
+              { "name": "expense_category_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_team",
+      "name": "Expense Report by Team",
+      "description": "Get expense report by team",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/team",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "teamExpenseReports",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
           },
         },
       },
@@ -48119,8 +49986,9 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "header",
             "description":
-              "Set to wait=60 to hold the request open up to 60 seconds for the prediction to finish",
-            "default": "wait=60",
+              "wait=N holds the request open up to N seconds (1-25) for the prediction to finish; longer waits would outlast the tool's 30-second timeout and lose the prediction ID",
+            "default": "wait=25",
+            "pattern": "^wait=([1-9]|1[0-9]|2[0-5])$",
             "headerName": "Prefer",
           },
         },
@@ -48212,7 +50080,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "Predictions are billed per second of compute — costs vary widely by model and hardware",
-        "Create Prediction sends Prefer: wait=60 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
+        "Create Prediction sends Prefer: wait=25 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
         "Use the version ID from Get Model's latest_version.id field when creating predictions",
       ],
       "documentation": "https://replicate.com/docs/reference/http",
@@ -50264,6 +52132,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Organizations",
       "description": "List organizations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/",
@@ -50287,6 +52156,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Projects",
       "description": "List projects",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/projects/",
@@ -50305,6 +52175,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Issues",
       "description": "List issues",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/projects/{organizationSlug}/{projectSlug}/issues/",
@@ -50344,6 +52215,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Issue",
       "description": "Get issue",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
@@ -50372,6 +52244,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Resolve Issue",
       "description": "Resolve issue",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
@@ -50399,6 +52272,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Latest Event",
       "description": "Get latest event",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -50417,6 +52291,418 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+      },
+    }, {
+      "id": "sentry__update_issue",
+      "name": "Update Issue",
+      "description": "Update Issue in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "assignedTo": {
+            "type": "string",
+            "description": "Assignee as user:<id>, team:<id> or email",
+          },
+          "priority": {
+            "type": "string",
+            "description": "Issue priority",
+            "inputSchema": { "type": "string", "enum": ["low", "medium", "high"] },
+          },
+          "status": {
+            "type": "string",
+            "description": "Issue status",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["resolved", "unresolved", "ignored", "resolvedInNextRelease", "muted"],
+            },
+          },
+          "substatus": {
+            "type": "string",
+            "description": "Archive or escalation substatus",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "archived_until_escalating",
+                "archived_until_condition_met",
+                "archived_forever",
+                "escalating",
+                "ongoing",
+                "regressed",
+                "new",
+              ],
+            },
+          },
+          "statusDetails": {
+            "type": "object",
+            "description": "Resolution or ignore conditions, such as ignoreDuration in minutes",
+          },
+          "snoozeDuration": { "type": "number", "description": "Snooze duration in minutes" },
+          "hasSeen": { "type": "boolean", "description": "Mark as seen or unseen" },
+          "isBookmarked": { "type": "boolean", "description": "Bookmark or remove bookmark" },
+          "isSubscribed": { "type": "boolean", "description": "Subscribe or unsubscribe" },
+        },
+      },
+    }, {
+      "id": "sentry__add_comment",
+      "name": "Add Comment",
+      "description": "Add Comment in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "text": { "type": "string", "description": "Comment text in Markdown", "required": true },
+          "mentions": {
+            "type": "array",
+            "description": "Users or teams to mention, as user:<id> or team:<id>",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_comments",
+      "name": "List Comments",
+      "description": "List Comments in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__list_activity",
+      "name": "List Activity",
+      "description": "List Activity in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/activities/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_events",
+      "name": "List Events",
+      "description": "List Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Sentry search query" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+          "full": { "type": "boolean", "in": "query", "description": "Include full event details" },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__get_event",
+      "name": "Get Event",
+      "description": "Get Event in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/{eventId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Event ID, latest, oldest or recommended",
+            "required": true,
+          },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+        },
+      },
+    }, {
+      "id": "sentry__list_suspect_commits",
+      "name": "List Suspect Commits",
+      "description": "List Suspect Commits in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/projects/{organizationSlug}/{projectSlug}/events/{eventId}/committers/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "projectSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry project slug",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_tag_values",
+      "name": "List Tag Values",
+      "description": "List Tag Values in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/tags/{key}/values/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "key": {
+            "type": "string",
+            "in": "path",
+            "description": "Tag key, for example browser, release, user or environment",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__list_releases",
+      "name": "List Releases",
+      "description": "List Releases in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Release search query" },
+          "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__get_release",
+      "name": "Get Release",
+      "description": "Get Release in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/{version}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "version": {
+            "type": "string",
+            "in": "path",
+            "description": "Release version",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__search_events",
+      "name": "Search Events",
+      "description": "Search Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "dataset": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sentry dataset to query: errors (default), logs, profile_functions, spans, tracemetrics or uptime_results",
+            "default": "errors",
+            "exposeDefault": true,
+            "pattern": "^(errors|logs|profile_functions|spans|tracemetrics|uptime_results)$",
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Sentry search query" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+          "field": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Columns or aggregates, for example title and count()",
+            "required": true,
+          },
+          "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
+          "sort": { "type": "string[]", "in": "query", "description": "Columns to sort by" },
+        },
+        "response": { "linkCursor": "cursor" },
       },
     }],
     "prompts": [{
@@ -50471,6 +52757,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests org:read, project:read, event:read and event:write. event:write is only needed by the tools that update issues.",
         "Set SENTRY_ORG to default the organization slug the tools use.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "Incident response tools read events, comments, activity, tag values, suspect commits and releases. Update Issue and Add Comment use event:write. Release creation and deletion are not included.",
       ],
       "documentation": "https://docs.sentry.io/api/auth/",
     },
@@ -56640,6 +58927,73 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "tavily__create_research",
+      "name": "Create Research",
+      "description": "Start research task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.tavily.com/research",
+        "body": {
+          "input": {
+            "type": "string",
+            "description": "The research question or task to investigate",
+            "required": true,
+          },
+          "model": {
+            "type": "string",
+            "description":
+              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto",
+            "default": "auto",
+          },
+          "output_schema": {
+            "type": "object",
+            "description":
+              "JSON Schema with a 'properties' object (and optional 'required') that shapes the report as structured data",
+          },
+          "citation_format": {
+            "type": "string",
+            "description": "Citation style: numbered, mla, apa, or chicago",
+            "default": "numbered",
+          },
+          "output_length": {
+            "type": "string",
+            "description": "Report length target: short, standard, or long",
+            "default": "standard",
+          },
+          "include_domains": {
+            "type": "array",
+            "description": "Domains to prefer as sources (max 20); other domains can still appear",
+          },
+          "exclude_domains": {
+            "type": "array",
+            "description": "Domains never to cite, including their subdomains (max 20)",
+          },
+        },
+      },
+    }, {
+      "id": "tavily__get_research",
+      "name": "Get Research",
+      "description": "Get research task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.tavily.com/research/{request_id}",
+        "params": {
+          "request_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Research task ID returned by Create Research",
+            "required": true,
+          },
+          "include_usage": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include the credits the task used",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "web_search",
@@ -56680,6 +59034,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "All endpoints consume API credits per request; advanced search/extract depth costs more than basic",
         "Crawl runs synchronously and can take a while on large sites — keep max_depth and limit small",
+        "Create Research is asynchronous and bills research credits: poll Get Research with the returned request_id until status is completed or failed",
       ],
       "documentation": "https://docs.tavily.com",
     },

@@ -86,7 +86,7 @@ export const vfGetSkills: MCPTool<GetSkillsInput, GetSkillsResult> = {
 const getSkillReferenceInput = lazySchema(defineSchema((v) =>
   v.object({
     skill: v.string().describe("Skill name"),
-    reference: v.string().describe("Reference file path (e.g., 'references/ROUTES.md')"),
+    reference: v.string().describe("Reference file path (e.g., 'references/INTEGRATIONS.md')"),
   })
 ));
 

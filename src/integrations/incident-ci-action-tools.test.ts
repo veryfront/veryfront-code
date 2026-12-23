@@ -330,6 +330,7 @@ describe("CircleCI workflow action requests", () => {
       VeryfrontError,
     );
 
+    assert(error instanceof VeryfrontError);
     assertEquals(error.slug, "local-integration-request-invalid");
     assertEquals(providerCalls, 0);
   });
@@ -355,7 +356,8 @@ describe("CircleCI workflow action requests", () => {
 
 Deno.test("CircleCI rerun job IDs expose string items to the model", () => {
   const tool = getTool("circleci", "rerun_workflow");
-  const definition = toolDefinition(tool, tool.endpoint!, []);
+  assert(tool.id);
+  const definition = toolDefinition({ ...tool, id: tool.id }, tool.endpoint!, []);
   const properties = (definition.parameters as { properties: Record<string, unknown> }).properties;
   assertEquals(properties.jobs, {
     type: "array",

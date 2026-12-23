@@ -8,7 +8,7 @@ import type {
   ValidationIssue,
 } from "#veryfront/extensions/schema/index.ts";
 import { getAgUiRuntimeRunIdSchema } from "../runtime/ag-ui-contract.ts";
-import { RunResumeSessionManager } from "../runtime/index.ts";
+import { RunCancelledError, RunResumeSessionManager } from "../runtime/index.ts";
 
 const TOOL_CALL_ID_SCHEMA = (v: SchemaValidator) => v.string().min(1).max(128);
 
@@ -61,7 +61,9 @@ export const getHumanInputFieldSchema = defineSchema((v) =>
       ...baseHumanInputFieldFields(v),
       type: v.literal("select"),
       options: v.array(getHumanInputOptionSchema()).min(1),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
       placeholder: v.string().max(512).optional(),
     }),
     v.object({
@@ -73,11 +75,16 @@ export const getHumanInputFieldSchema = defineSchema((v) =>
       ...baseHumanInputFieldFields(v),
       type: v.literal("radio"),
       options: v.array(getHumanInputOptionSchema()).min(1),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
     }),
     v.object({
       ...baseHumanInputFieldFields(v),
       type: v.literal("confirm"),
+      details: v.array(
+        v.object({ label: v.string().min(1).max(1000), value: v.string().max(20000) }),
+      ).max(100).optional(),
       confirmLabel: v.string().max(64).optional().default("Yes"),
       denyLabel: v.string().max(64).optional().default("No"),
     }),
@@ -105,7 +112,7 @@ export const getHumanInputRequestSchema = defineSchema((v) =>
 export const getHumanInputResponseValuesSchema = defineSchema((v) =>
   v.record(
     v.string(),
-    v.union([v.string(), v.boolean(), v.number(), v.null()]),
+    v.union([v.string(), v.boolean(), v.number(), v.null(), v.array(v.string())]),
   )
 );
 
@@ -183,6 +190,7 @@ export interface ExecuteDurableHumanInputFlowOptions<
 
 /** Options accepted by wait for durable human input resolution. */
 export interface WaitForDurableHumanInputResolutionOptions<TSnapshot> {
+  abortSignal?: AbortSignal;
   deadline: number;
   pollIntervalMs: number;
   getSnapshot: () => TSnapshot | Promise<TSnapshot>;
@@ -191,6 +199,7 @@ export interface WaitForDurableHumanInputResolutionOptions<TSnapshot> {
 
 /** Options accepted by wait for human input. */
 export interface WaitForHumanInputOptions {
+  abortSignal?: AbortSignal;
   sessionManager: RunResumeSessionManager<HumanInputResumeValue>;
   runId: string;
   toolCallId: string;
@@ -225,7 +234,7 @@ export async function executeDurableHumanInputFlow<
 ): Promise<DurableHumanInputFlowResult<TCreatedRequest>> {
   const sessionManager = options.sessionManager ??
     new RunResumeSessionManager<HumanInputResumeValue>();
-  sessionManager.startRun({
+  const abortSignal = sessionManager.startRun({
     runId: options.runId,
     threadId: options.threadId,
   });
@@ -237,6 +246,7 @@ export async function executeDurableHumanInputFlow<
 
   try {
     const result = await waitForHumanInput({
+      abortSignal,
       sessionManager,
       runId: options.runId,
       toolCallId: options.toolCallId,
@@ -252,6 +262,7 @@ export async function executeDurableHumanInputFlow<
         await options.onCreatedRequest?.(currentRequest);
 
         void bridgeDurableHumanInputRequest({
+          abortSignal,
           sessionManager,
           runId: options.runId,
           toolCallId: options.toolCallId,
@@ -266,13 +277,13 @@ export async function executeDurableHumanInputFlow<
 
     const createdRequest = await createdRequestPromise;
 
-    sessionManager.completeRun(options.runId);
+    sessionManager.completeRun(options.runId, abortSignal);
     return {
       result,
       createdRequest,
     };
   } catch (error) {
-    sessionManager.failRun(options.runId);
+    sessionManager.failRun(options.runId, abortSignal);
     throw error;
   }
 }
@@ -290,6 +301,7 @@ export async function waitForHumanInput(
 
   await options.onRequest?.(pendingRequest);
 
+  if (options.abortSignal?.aborted) throw new RunCancelledError();
   const resumed = await options.sessionManager.waitForSignal(options.runId, options.toolCallId);
   if (resumed.isError) {
     throw new HumanInputResumeError(resumed.result);
@@ -308,14 +320,16 @@ export async function waitForDurableHumanInputResolution<TSnapshot>(
   options: WaitForDurableHumanInputResolutionOptions<TSnapshot>,
 ): Promise<HumanInputResult> {
   while (Date.now() < options.deadline) {
+    options.abortSignal?.throwIfAborted();
     const snapshot = await options.getSnapshot();
+    options.abortSignal?.throwIfAborted();
     const result = options.resolveSnapshot(snapshot);
 
     if (result) {
       return result;
     }
 
-    await sleep(options.pollIntervalMs);
+    await sleep(options.pollIntervalMs, options.abortSignal);
   }
 
   throw AGENT_TIMEOUT.create({
@@ -327,6 +341,7 @@ async function bridgeDurableHumanInputRequest<
   TCreatedRequest,
   TSnapshot,
 >(input: {
+  abortSignal: AbortSignal;
   sessionManager: RunResumeSessionManager<HumanInputResumeValue>;
   runId: string;
   toolCallId: string;
@@ -338,17 +353,26 @@ async function bridgeDurableHumanInputRequest<
 }): Promise<void> {
   try {
     const resolved = await waitForDurableHumanInputResolution({
+      abortSignal: input.abortSignal,
       deadline: Date.now() + input.timeoutMs,
       pollIntervalMs: input.pollIntervalMs,
       getSnapshot: () => input.getSnapshot(input.createdRequest),
       resolveSnapshot: input.resolveSnapshot,
     });
 
+    if (
+      input.abortSignal.aborted ||
+      input.sessionManager.isSupersededRun(input.runId, input.abortSignal)
+    ) return;
     submitHumanInputResumeValue(input.sessionManager, input.runId, input.toolCallId, {
       result: resolved,
       isError: false,
     });
   } catch (error) {
+    if (
+      input.abortSignal.aborted ||
+      input.sessionManager.isSupersededRun(input.runId, input.abortSignal)
+    ) return;
     submitHumanInputResumeValue(input.sessionManager, input.runId, input.toolCallId, {
       result: error instanceof Error ? error.message : String(error),
       isError: true,

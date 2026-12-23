@@ -160,10 +160,15 @@ function getRequiredOrg(): string {
   );
 }
 
-async function sentryFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+async function sentryResponse(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<Response> {
   const authToken = getApiKey();
   if (!authToken) {
-    throw new Error("Not authenticated with Sentry. Please set SENTRY_AUTH_TOKEN.");
+    throw new Error(
+      "Not authenticated with Sentry. Please set SENTRY_AUTH_TOKEN.",
+    );
   }
 
   const response = await fetch(`${SENTRY_API_BASE_URL}${endpoint}`, {
@@ -178,11 +183,32 @@ async function sentryFetch<T>(endpoint: string, options: RequestInit = {}): Prom
   if (!response.ok) {
     const error: { detail?: string } = await response.json().catch(() => ({}));
     throw new Error(
-      error.detail ?? `Sentry API error: ${response.status} ${response.statusText}`,
+      error.detail ??
+        `Sentry API error: ${response.status} ${response.statusText}`,
     );
   }
 
-  return response.json();
+  return response;
+}
+
+async function sentryFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<T> {
+  return (await sentryResponse(endpoint, options)).json();
+}
+
+/**
+ * Read the next-page cursor from a Sentry Link header. Sentry always sends a
+ * next link and marks the last page with results="false".
+ */
+export function nextPageCursor(link: string | null): string | undefined {
+  for (const part of (link ?? "").split(/,\s*(?=<)/)) {
+    if (!/;\s*rel="next"/.test(part)) continue;
+    if (/;\s*results="false"/.test(part)) return undefined;
+    return /;\s*cursor="([^"]+)"/.exec(part)?.[1];
+  }
+  return undefined;
 }
 
 export function listOrganizations(): Promise<Organization[]> {
@@ -216,7 +242,9 @@ export function listIssues(
   if (options.sort) params.append("sort", options.sort);
   if (options.limit) params.append("limit", options.limit.toString());
 
-  return sentryFetch<Issue[]>(`/organizations/${org}/issues/?${params.toString()}`);
+  return sentryFetch<Issue[]>(
+    `/organizations/${org}/issues/?${params.toString()}`,
+  );
 }
 
 export function getIssue(issueId: string): Promise<Issue> {
@@ -230,7 +258,55 @@ export function resolveIssue(issueId: string): Promise<Issue> {
   });
 }
 
-export function listEvents(issueId: string, limit: number = 10): Promise<Event[]> {
+export function listEvents(
+  issueId: string,
+  limit: number = 10,
+): Promise<Event[]> {
   const params = new URLSearchParams({ limit: limit.toString() });
-  return sentryFetch<Event[]>(`/issues/${issueId}/events/?${params.toString()}`);
+  return sentryFetch<Event[]>(
+    `/issues/${issueId}/events/?${params.toString()}`,
+  );
+}
+
+/**
+ * Execute an incident response request within the configured organization.
+ * A list with more pages returns `{ data, cursor }`, and an object response
+ * (event search) gains a `cursor` field; pass `cursor` back to read the next page.
+ */
+export async function incidentRequest<T>(
+  path: string[],
+  query: Record<string, string | number | boolean | string[] | undefined> = {},
+  method: "GET" | "PUT" | "POST" = "GET",
+  body?: Record<string, unknown>,
+): Promise<T | { data: T; cursor: string } | (T & { cursor: string })> {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      params.append(key, String(item));
+    }
+  }
+  const segments = path.map(encodeURIComponent);
+  // "." and ".." survive encoding and would let URL normalization move the request.
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new Error("Sentry path arguments must name a single path segment");
+  }
+  const endpoint = "/" + segments.join("/") + "/";
+  const response = await sentryResponse(endpoint + (params.size ? `?${params}` : ""), {
+    method,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const data: T = await response.json();
+  const cursor = nextPageCursor(response.headers.get("Link"));
+  if (!cursor) return data;
+  if (Array.isArray(data)) return { data, cursor };
+  // Event search returns { data, meta }: keep its fields and add the cursor.
+  if (data && typeof data === "object" && !("cursor" in (data as object))) {
+    return { ...data, cursor };
+  }
+  return data;
+}
+
+export function defaultOrganization(): string {
+  return getRequiredOrg();
 }

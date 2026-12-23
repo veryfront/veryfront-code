@@ -4639,6 +4639,22 @@ describe("stable version endpoint metadata", () => {
             await Deno.readTextFile(count),
             requestCounts[scenario] ?? "1\n",
           );
+          // The release log must say whether the version document or only its
+          // gitHead is missing.
+          const waitLines = decoder.decode(output.stdout)
+            .split("\n").filter((line) => line.startsWith("Waiting for npm"));
+          const expectedState: Record<string, string> = {
+            "404": "version-missing",
+            "missing hash": "git-head-missing",
+          };
+          if (expectedState[scenario]) {
+            assertEquals(waitLines.length > 0, true, "no wait line logged");
+            for (const line of waitLines) {
+              assertStringIncludes(line, `, ${expectedState[scenario]})`);
+            }
+          } else {
+            assertEquals(waitLines, []);
+          }
         });
       });
     }
