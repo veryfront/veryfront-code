@@ -172,7 +172,7 @@ function getCandidateId<T, Candidate, Prepared>(
   useExportNameFallback: boolean,
 ): string {
   const derivedId = handler.getId(candidate.item, file, dir);
-  if (!useExportNameFallback) return derivedId;
+  if (!useExportNameFallback || handler.hasDeclaredId?.(candidate.item)) return derivedId;
 
   const fileId = filenameToId(file);
   if (derivedId !== fileId) return derivedId;

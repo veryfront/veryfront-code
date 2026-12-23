@@ -17,6 +17,7 @@ import { join, resolve } from "#veryfront/compat/path";
 import { cwd } from "#veryfront/compat/process.ts";
 import { clearTranspileCache } from "#veryfront/discovery/transpiler.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { withTempDir } from "#veryfront/testing/index.ts";
 import { discoverAll as discoverAllRaw } from "./index.ts";
 import type { DiscoveryConfig } from "./types.ts";
 
@@ -157,6 +158,60 @@ describe(
       });
 
       assertEquals(result.prompts.size >= 1, true);
+    });
+
+    it("keeps a declared id in a multi-export file for tools, agents and evals", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/tools`, { recursive: true });
+        await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
+        await Deno.mkdir(`${tempDir}/evals`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/tools/support.ts`,
+          [
+            'import { tool } from "veryfront/tool";',
+            'import { defineSchema } from "veryfront/schemas";',
+            "",
+            "export const triage = tool({",
+            '  id: "support",',
+            '  description: "Support",',
+            "  inputSchema: defineSchema((v) => v.object({}))(),",
+            '  execute: async () => "support",',
+            "});",
+            "",
+            "export const other = tool({",
+            '  description: "Other",',
+            "  inputSchema: defineSchema((v) => v.object({}))(),",
+            '  execute: async () => "other",',
+            "});",
+          ].join("\n"),
+        );
+        await Deno.writeTextFile(
+          `${tempDir}/agents/support.ts`,
+          [
+            'import { agent } from "veryfront/agent";',
+            "",
+            'export const triage = agent({ id: "support", system: "Support.", tools: false, knowledge: false });',
+            'export const other = agent({ system: "Other.", tools: false, knowledge: false });',
+          ].join("\n"),
+        );
+        await Deno.writeTextFile(
+          `${tempDir}/evals/support.ts`,
+          [
+            'import { datasets, evalAgent } from "veryfront/eval";',
+            "",
+            "const dataset = datasets.inline([{ id: 'q1', input: 'hi' }]);",
+            'export const triage = evalAgent({ id: "support", target: "agent:support", dataset });',
+            'export const other = evalAgent({ target: "agent:other", dataset });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.tools.keys()).sort(), ["other", "support"]);
+        assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
+        assertEquals(Array.from(result.evals.keys()).sort(), ["eval:support", "support"]);
+      }, { prefix: "vf-discovery-declared-id-" });
     });
 
     it("should register discovered tools in registry", async () => {

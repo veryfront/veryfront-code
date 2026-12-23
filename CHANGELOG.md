@@ -6,6 +6,12 @@ versions are listed at
 
 ## Unreleased
 
+### Fixed: a declared id wins in a file with several exports
+
+In a file that exports several tools, agents or evals, discovery registered an
+item under its export name even when it declared an `id` equal to the file's
+derived id. Each now registers under its declared id.
+
 ### Changed: an app can resolve its agent instead of naming an id
 
 `createAgUiHandler()` without an agent id now resolves the agent the project
