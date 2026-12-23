@@ -279,7 +279,8 @@ function createValidatedVeryfrontApiTransport<T>(
               const fetchArguments = nativeFetchArguments(url, requestInit);
               res = await trustedHostFetch(fetchArguments[0], fetchArguments[1]);
             }
-            attemptStatus = res.status;
+            // A redirected 429 answers a later hop: the original request may have run.
+            attemptStatus = res.redirected ? undefined : res.status;
             afterFetch?.(res.status, performance.now() - start);
             try {
               return await (responseInit.onResponse ?? onResponse)(

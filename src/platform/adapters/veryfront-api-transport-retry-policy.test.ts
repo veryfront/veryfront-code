@@ -141,6 +141,15 @@ describe("Veryfront API transport default retry policy", () => {
     assertEquals(await countRequests(brokenLimit, { method: "POST" }), 2);
   });
 
+  it("sends an unprotected mutation once when the 429 came after a redirect", async () => {
+    const redirectedLimit = () => {
+      const response = new Response(null, { status: 429, statusText: "Too Many Requests" });
+      Object.defineProperty(response, "redirected", { value: true });
+      return response;
+    };
+    assertEquals(await countRequests(redirectedLimit, { method: "POST" }), 1);
+  });
+
   it("never retries a protected mutation on a 4xx other than 429", async () => {
     const conflict = () => new Response(null, { status: 409, statusText: "Conflict" });
     const headers = { "Idempotency-Key": "k" };
