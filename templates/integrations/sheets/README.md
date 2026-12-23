@@ -12,7 +12,7 @@ Provides AI tools for reading, writing, and managing Google Sheets spreadsheets.
 - **Sheet Management** - Add, delete, rename, copy sheets, batch update, charts,
   and validation
 - **Type-Safe Client** - Fully typed TypeScript API client
-- **AI Tools** - Sixteen AI tools for spreadsheet automation
+- **AI Tools** - Nineteen AI tools for spreadsheet automation
 
 ## Directory Structure
 
@@ -34,8 +34,10 @@ sheets/
         ├── read-range.ts                   # Read cell data from range
         ├── batch-get-values.ts             # Read several ranges in one call
         ├── write-range.ts                  # Write data to range
+        ├── batch-update-values.ts          # Write several ranges in one call
         ├── append-rows.ts                  # Append rows to a range
         ├── clear-range.ts                  # Clear values from a range
+        ├── batch-clear-values.ts           # Clear several ranges in one call
         ├── batch-update.ts                 # Advanced Sheets batchUpdate
         ├── add-sheet.ts                    # Add a sheet/tab
         ├── delete-sheet.ts                 # Delete a sheet/tab
@@ -210,7 +212,23 @@ Write data to a spreadsheet range.
 }
 ```
 
-### 6. create-spreadsheet
+### 6. batch-update-values
+
+Write several ranges in one call, such as one range per tab. Each entry carries
+its own range and values.
+
+```typescript
+{
+  spreadsheetId: "abc123...",
+  data: [
+    { range: "Sales!A1:B1", values: [["Region", "Total"]] },
+    { range: "Costs!A1:A2", values: [["Rent"], ["Travel"]] }
+  ],
+  valueInputOption: "USER_ENTERED" // or "RAW"
+}
+```
+
+### 7. create-spreadsheet
 
 Create a new spreadsheet with optional initial data.
 
@@ -226,7 +244,7 @@ Create a new spreadsheet with optional initial data.
 }
 ```
 
-### 7. append-rows
+### 8. append-rows
 
 Append rows to an existing table/range.
 
@@ -240,7 +258,7 @@ Append rows to an existing table/range.
 }
 ```
 
-### 8. clear-range
+### 9. clear-range
 
 Clear values while preserving formatting.
 
@@ -248,7 +266,19 @@ Clear values while preserving formatting.
 { spreadsheetId: "abc123...", range: "Sheet1!A2:D100" }
 ```
 
-### 9. batch-update
+### 10. batch-clear-values
+
+Clear several ranges in one call. Clears cell values only and preserves
+formatting.
+
+```typescript
+{
+  spreadsheetId: "abc123...",
+  ranges: ["Sales!A2:D100", "Costs!A2:B100"]
+}
+```
+
+### 11. batch-update
 
 Run raw Google Sheets `batchUpdate` requests for formatting and structural
 changes.
@@ -260,7 +290,7 @@ changes.
 }
 ```
 
-### 10-17. Standard spreadsheet management
+### 12-19. Standard spreadsheet management
 
 Additional tools cover common spreadsheet automation:
 
@@ -316,6 +346,21 @@ await client.appendRange("spreadsheet-id", "Sheet1!A1", [
 
 // Clear a range
 await client.clearRange("spreadsheet-id", "Sheet1!A1:Z100");
+
+// Write multiple ranges at once
+await client.writeRanges({
+  spreadsheetId: "spreadsheet-id",
+  data: [
+    { range: "Sheet1!A1:B1", values: [["Region", "Total"]] },
+    { range: "Sheet2!A1:A2", values: [["Rent"], ["Travel"]] },
+  ],
+});
+
+// Clear multiple ranges at once
+await client.clearRanges("spreadsheet-id", [
+  "Sheet1!A2:D100",
+  "Sheet2!A2:B100",
+]);
 ```
 
 ### Sheet Management
