@@ -336,6 +336,7 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
     server?: AgentServiceMcpServerConfig,
   ) => RemoteToolSource;
   traceLocalTools?: TraceHostToolsOptions<TTraceAttributes>;
+  traceRemoteTools?: TraceHostToolsOptions["trace"];
   getProjectId?: () => string | null | undefined;
   getActiveBranchId?: () => string | null | undefined;
   prepareRemoteToolInput?: HostedProjectRemoteToolSourcePrepareToolInput;
@@ -1184,6 +1185,9 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     : createHostedProjectRemoteToolSources({
       authToken: input.taskContext.authToken,
       apiMcpUrl: input.apiMcpUrl,
+      traceRemoteTools: objectHasOwn(input, "traceRemoteTools")
+        ? input.traceRemoteTools
+        : undefined,
       studioMcpUrl: input.studioMcpUrl,
       studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
       ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),

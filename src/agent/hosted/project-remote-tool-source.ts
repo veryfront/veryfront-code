@@ -1,3 +1,4 @@
+import type { HostToolTraceRunner } from "#veryfront/tool/tracing.ts";
 import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
@@ -14,7 +15,7 @@ import {
   markTrustedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
 import {
-  createProjectScopedRemoteToolCatalog,
+  createScopedCatalogWithVisibility,
   isProjectNavigationRemoteTool,
   type ProjectScopedRemoteToolCatalogOptions,
   type ProjectScopedRemoteToolDefaultProjectId,
@@ -55,7 +56,7 @@ import {
   type ProjectSteeringPaths,
 } from "../project/steering-mutation.ts";
 import {
-  createCachedVeryfrontApiToolAccessFilter,
+  createCachedVeryfrontApiToolVisibility,
   resolveVeryfrontApiToolAccessProfileToolName,
 } from "./veryfront-api-tool-access.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -165,7 +166,8 @@ type RunCachedRemoteToolSource = {
  */
 function createRunCachedRemoteToolSource(
   source: RemoteToolSource,
-  options: RunCachedRemoteToolSourceOptions = {},
+  options: RunCachedRemoteToolSourceOptions,
+  trace?: HostToolTraceRunner,
 ): RunCachedRemoteToolSource {
   let cached: CachedRemoteToolCatalog | undefined;
   let inFlight: InFlightRemoteToolCatalog | undefined;
@@ -183,7 +185,10 @@ function createRunCachedRemoteToolSource(
     inFlight = entry;
     entry.promise = (async () => {
       try {
-        const definitions = [...await source.listTools(context)];
+        const fetchCatalog = () => source.listTools(context);
+        const definitions = [
+          ...await (trace ? trace("chat.fetchRemoteCatalog", fetchCatalog) : fetchCatalog()),
+        ];
         // A newer fetch or an invalidation superseded this one: return its
         // answer to its own callers without caching it.
         if (inFlight === entry) cached = { scope, definitions, stale: false, reused: false };
@@ -418,6 +423,8 @@ export function createHostedProjectRemoteToolSource(
 function createRunCachedHostedProjectRemoteToolSource(
   input: CreateHostedProjectRemoteToolSourceInput,
   cacheOptions: Pick<RunCachedRemoteToolSourceOptions, "getSourceProjectId"> = {},
+  trace?: HostToolTraceRunner,
+  resolveVisibility?: Parameters<typeof createScopedCatalogWithVisibility>[1],
 ): RemoteToolSource {
   // `activatedRemoteToolNames` is the gate whenever the property is present,
   // including when it is `null`, which disables name filtering entirely. Only
@@ -428,7 +435,7 @@ function createRunCachedHostedProjectRemoteToolSource(
   const cachedCatalog = createRunCachedRemoteToolSource(input.source, {
     ...(input.getActiveBranchId ? { getActiveBranchId: input.getActiveBranchId } : {}),
     ...cacheOptions,
-  });
+  }, trace);
   const catalogSource = cachedCatalog.source;
   const catalogOptions: ProjectScopedRemoteToolCatalogOptions = {
     source: catalogSource,
@@ -439,7 +446,7 @@ function createRunCachedHostedProjectRemoteToolSource(
     refreshToolDefinitions: () => cachedCatalog.invalidate({ onlyIfReused: true }),
   };
   objectSetPrototypeOf(catalogOptions, null);
-  const toolCatalog = createProjectScopedRemoteToolCatalog(catalogOptions);
+  const toolCatalog = createScopedCatalogWithVisibility(catalogOptions, resolveVisibility, trace);
   const configuredRetryToolName = input.retryToolName ?? "update_file";
   const retryToolName =
     hasTrustedPlatformSource(input.source) && !configuredRetryToolName.includes("__")
@@ -510,7 +517,10 @@ function createRunCachedHostedProjectRemoteToolSource(
   return inheritTrustedPlatformSource(input.source, {
     id: input.source.id,
     ...forwardDispose(catalogSource),
-    listTools: (context) => toolCatalog.listTools(context),
+    listTools: (context) =>
+      trace
+        ? trace("chat.listRemoteTools", () => toolCatalog.listTools(context))
+        : toolCatalog.listTools(context),
     async executeTool(toolName, args, context) {
       if (currentPlatformToolName(toolName) !== toolName) {
         // A call under the previous name of a renamed platform tool.
@@ -531,26 +541,30 @@ function createRunCachedHostedProjectRemoteToolSource(
         : undefined) ?? toChildRunToolInputRecord(args);
       const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
       const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
+      const prepare = () =>
+        toolCatalog.prepareExecution({
+          toolName,
+          toolInput: trustedToolInput,
+          context,
+        });
       const {
         activeProjectId,
         toolInput: hydratedToolInput,
         executeContext,
-      } = await toolCatalog.prepareExecution({
-        toolName,
-        toolInput: trustedToolInput,
-        context,
-      });
+      } = await (trace ? trace("chat.prepareRemoteTool", prepare) : prepare());
       const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
       let result: unknown;
       try {
-        result = await executeWithRetry({
-          toolName,
-          toolInput: hydratedToolInput,
-          executeContext,
-          activeProjectId,
-          activeBranchId,
-          context,
-        });
+        const execute = () =>
+          executeWithRetry({
+            toolName,
+            toolInput: hydratedToolInput,
+            executeContext,
+            activeProjectId,
+            activeBranchId,
+            context,
+          });
+        result = await (trace ? trace("chat.executeRemoteTool", execute) : execute());
       } catch (error) {
         if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
         throw error;
@@ -639,6 +653,8 @@ export type CreateHostedProjectRemoteToolSourcesInput =
   & {
     authToken: string;
     apiMcpUrl: string;
+    /** Time remote discovery and execution without recording arguments or credentials. */
+    traceRemoteTools?: HostToolTraceRunner;
     studioMcpUrl?: string | null;
     mcpServers?: readonly AgentServiceMcpServerConfig[];
     clientProfile?: RuntimeClientProfile | null;
@@ -732,43 +748,46 @@ function createHostedProjectRemoteToolSourceFromConfig(
       : {}),
     ...(onProjectSwitch !== undefined ? { onProjectSwitch } : {}),
   });
-  const filterWithAccessProfile = server.kind === "veryfront-api"
-    ? createCachedVeryfrontApiToolAccessFilter()
+  const traceRemoteTools = Object.hasOwn(input, "traceRemoteTools")
+    ? input.traceRemoteTools
     : undefined;
-  const hostedSource = createRunCachedHostedProjectRemoteToolSource({
-    source: policySource,
-    ...(input.defaultProjectId !== undefined ? { defaultProjectId: input.defaultProjectId } : {}),
-    ...(input.getActiveBranchId !== undefined
-      ? { getActiveBranchId: input.getActiveBranchId }
-      : {}),
-    ...(!isPlatform && input.allowedToolNames !== undefined
-      ? { allowedToolNames: input.allowedToolNames }
-      : {}),
-    ...(!isPlatform && input.activatedRemoteToolNames !== undefined
-      ? { activatedRemoteToolNames: input.activatedRemoteToolNames }
-      : {}),
-    ...(input.projectScopedRemoteToolOptions !== undefined
-      ? { projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions }
-      : {}),
-    ...(filterWithAccessProfile
-      ? {
-        filterToolDefinitions: async ({ toolDefinitions, activeProjectId, context }) => {
-          const visible = await filterWithAccessProfile({
-            source,
-            toolDefinitions,
-            projectId: activeProjectId,
-            context,
-            profileToolName: accessProfileToolName,
-          });
-          return visible.filter(({ name }) =>
-            isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||
-            isAllowedName(`veryfront__${name}`)
-          );
-        },
-      }
-      : {}),
-    ...runtimeHookOptions(),
-  }, { getSourceProjectId: input.getProjectId });
+  const resolveVisibility = server.kind === "veryfront-api"
+    ? createCachedVeryfrontApiToolVisibility(traceRemoteTools)
+    : undefined;
+  const hostedSource = createRunCachedHostedProjectRemoteToolSource(
+    {
+      source: policySource,
+      ...(input.defaultProjectId !== undefined ? { defaultProjectId: input.defaultProjectId } : {}),
+      ...(input.getActiveBranchId !== undefined
+        ? { getActiveBranchId: input.getActiveBranchId }
+        : {}),
+      ...(!isPlatform && input.allowedToolNames !== undefined
+        ? { allowedToolNames: input.allowedToolNames }
+        : {}),
+      ...(!isPlatform && input.activatedRemoteToolNames !== undefined
+        ? { activatedRemoteToolNames: input.activatedRemoteToolNames }
+        : {}),
+      ...(input.projectScopedRemoteToolOptions !== undefined
+        ? { projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions }
+        : {}),
+      ...runtimeHookOptions(),
+    },
+    { getSourceProjectId: input.getProjectId },
+    traceRemoteTools,
+    resolveVisibility && (async (projectId, context) => {
+      const visible = await resolveVisibility({
+        source,
+        projectId,
+        context,
+        profileToolName: accessProfileToolName,
+      });
+      return (name: string) =>
+        visible(name) && (
+          isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||
+          isAllowedName(`veryfront__${name}`)
+        );
+    }),
+  );
   if (!isPlatform) return hostedSource;
   const platformSource = createLivePlatformMcpSource(hostedSource);
   return inheritTrustedPlatformSource(platformSource, {

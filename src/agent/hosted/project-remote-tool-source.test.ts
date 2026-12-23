@@ -1411,6 +1411,40 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
   );
 });
 
+it("keeps hosted schemas detached and checks custom filter output", async () => {
+  const definition = simpleTool("get_file");
+  const source = createRemoteSource({ tools: [definition] });
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () => source,
+  });
+  const [first] = await hosted!.listTools();
+  first!.parameters.required = ["injected"];
+  const [second] = await hosted!.listTools();
+  assertEquals(second!.parameters, { type: "object", properties: {} });
+  assertEquals(definition.parameters, second!.parameters);
+
+  let reads = 0;
+  const custom = createHostedProjectRemoteToolSource({
+    source,
+    filterToolDefinitions: ({ toolDefinitions }) => {
+      Object.defineProperty(toolDefinitions[0]!, "outputSchema", {
+        get() {
+          reads++;
+          return {};
+        },
+      });
+      return [...toolDefinitions];
+    },
+  });
+  await assertRejects(() => custom.listTools(), TypeError, "accessor output schema");
+  assertEquals(reads, 0);
+});
+
 Deno.test("hosted platform aliases preserve exact ceilings, live activation, and access filtering", async () => {
   const activated = new Set(["veryfront__get_file"]);
   const executions: string[] = [];
