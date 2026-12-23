@@ -1448,7 +1448,7 @@ describe("integration endpoint specs", () => {
     const expectedEndpointCounts = new Map([
       ["airtable", 11],
       ["figma", 6],
-      ["notion", 10],
+      ["notion", 21],
     ]);
 
     for (
