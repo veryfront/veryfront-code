@@ -561,7 +561,6 @@ const TOOL_SEARCH_STEM_SUFFIXES = [
   "ings",
   "ion",
   "ing",
-  "ies",
   "ed",
   "s",
 ] as const;
@@ -578,37 +577,47 @@ function isAsciiVowel(code: number): boolean {
 /**
  * Reduce an inflected query term to the prefix its other forms share:
  * `invited`, `invites` and `invitations` all become `invit`, `deployments`
- * becomes `deploy`. Returns `null` when the term is already its own stem or the
- * stem would be too short to mean anything.
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
  */
 function stemSearchTerm(term: string): string | null {
   for (let index = 0; index < term.length; index++) {
     if (!isAsciiLetterOrDigit(privateTextCharCodeAt(term, index))) return null;
   }
   let stem = term;
-  for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
-    const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
-    const end = stem.length - suffix.length;
-    if (end < TOOL_SEARCH_STEM_MINIMUM) continue;
-    if (privateTextSlice(stem, end) !== suffix) continue;
-    stem = privateTextSlice(stem, 0, end);
-    break;
-  }
-  // `running` leaves `runn`, `planned` leaves `plann`.
-  const last = privateTextCharCodeAt(stem, stem.length - 1);
-  if (
-    stem.length > TOOL_SEARCH_STEM_MINIMUM && stem !== term &&
-    last === privateTextCharCodeAt(stem, stem.length - 2) && !isAsciiVowel(last)
-  ) {
-    stem = privateTextSlice(stem, 0, stem.length - 1);
+  const yEnd = term.length - 3;
+  const yTail = yEnd > 0 ? privateTextSlice(term, yEnd) : "";
+  if (yEnd >= TOOL_SEARCH_STEM_MINIMUM - 1 && (yTail === "ied" || yTail === "ies")) {
+    // `replied` and `copies` are forms of a -y word: `reply`, `copy`.
+    stem = `${privateTextSlice(term, 0, yEnd)}y`;
+  } else {
+    for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
+      const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
+      const end = stem.length - suffix.length;
+      if (end < TOOL_SEARCH_STEM_MINIMUM) continue;
+      if (privateTextSlice(stem, end) !== suffix) continue;
+      stem = privateTextSlice(stem, 0, end);
+      break;
+    }
+    // `planned` leaves `plann`, which undoubles to `plan`. `running` leaves
+    // `runn`, and `run` would be too short a stem to undouble into.
+    const last = privateTextCharCodeAt(stem, stem.length - 1);
+    if (
+      stem.length > TOOL_SEARCH_STEM_MINIMUM && stem !== term &&
+      last === privateTextCharCodeAt(stem, stem.length - 2) && !isAsciiVowel(last)
+    ) {
+      stem = privateTextSlice(stem, 0, stem.length - 1);
+    }
   }
   // A final silent `e` or consonant `y` is where `invite`/`invitation` and
-  // `policy`/`policies` part ways.
+  // `policy`/`policies` part ways. A short -y word keeps its `y`: `repl` would
+  // also start `replace`, where `reply` does not.
   const final = privateTextCharCodeAt(stem, stem.length - 1);
   if (
-    stem.length > TOOL_SEARCH_STEM_MINIMUM &&
-    (final === 101 ||
-      (final === 121 && !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2))))
+    (final === 101 && stem.length > TOOL_SEARCH_STEM_MINIMUM) ||
+    (final === 121 && stem.length > TOOL_SEARCH_STEM_MINIMUM + 1 &&
+      !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2)))
   ) {
     stem = privateTextSlice(stem, 0, stem.length - 1);
   }

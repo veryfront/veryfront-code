@@ -169,8 +169,10 @@ Models ask in sentences, so the term pass reads the query as content words:
   evidence and has to clear the floor; and function words never count towards
   coverage, or a tool matching `the` would read "the weather" as answered in full.
 - A term that matches no candidate literally falls back to its stem: a light
-  suffix strip (`-ations`, `-ments`, `-ing`, `-ed`, `-s`, …, then a final silent
-  `e` or consonant `y`) that keeps at least four characters. The stem matches only
+  suffix strip (`-ations`, `-ments`, `-ing`, `-ed`, `-s`, …, with `-ied` and `-ies`
+  read as a `-y` word, then a final silent `e` or consonant `y`) that keeps at
+  least four characters. A short `-y` word keeps its `y`, so "replies" finds
+  `reply` and not `replace`. The stem matches only
   at the start of a word, so "invited" finds `invite_account_member` and
   "navigating" finds `studio_navigate`, while "ported" does not match `export`.
   The stem is a fallback only: a term that matches literally keeps its literal

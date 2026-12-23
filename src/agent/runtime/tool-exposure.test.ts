@@ -705,6 +705,27 @@ it("an inflected word finds the tool named by its stem", () => {
   assertEquals(connectedSearch("updating spreadsheet values")[0], "sheets__update_values");
 });
 
+it("an -ied or -ies word finds its -y verb, and a short -y stem keeps its y", () => {
+  const verbCatalog = [
+    definition("send_reply", "Send a reply to a message"),
+    definition("replace_text", "Replace text in a file"),
+    definition("copy_file", "Copy a file"),
+    definition("apply_patch", "Apply a patch"),
+    definition("notify_user", "Notify a user"),
+    definition("get_policy", "Read one access policy"),
+  ];
+  // Stripping only `ed` left `repli`, `copi` and `appli`, which prefix nothing.
+  assertEquals(searchCatalog(verbCatalog, "replied"), ["send_reply"]);
+  assertEquals(searchCatalog(verbCatalog, "copies"), ["copy_file"]);
+  assertEquals(searchCatalog(verbCatalog, "applied"), ["apply_patch"]);
+  assertEquals(searchCatalog(verbCatalog, "notified"), ["notify_user"]);
+  // `repl` would also start `replace`; `reply` keeps its y and does not.
+  assertEquals(searchCatalog(verbCatalog, "replies"), ["send_reply"]);
+  assertEquals(searchCatalog(verbCatalog, "replying"), ["send_reply"]);
+  // A long -y stem drops it, so `policies` still reaches `policy`.
+  assertEquals(searchCatalog(verbCatalog, "policies"), ["get_policy"]);
+});
+
 it("a stem matches the start of a word, never its middle or a short stem", () => {
   const reportCatalog = [
     definition("export_report", "Export a report"),
