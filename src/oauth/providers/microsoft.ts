@@ -64,6 +64,7 @@ export const sharePointConfig: OAuthServiceConfig = {
   defaultScopes: [
     "Sites.Read.All",
     "Sites.ReadWrite.All",
+    "Files.ReadWrite",
     "Files.Read.All",
     "Files.ReadWrite.All",
     "offline_access",

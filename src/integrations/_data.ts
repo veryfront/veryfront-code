@@ -62854,7 +62854,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "sharepoint",
     "displayName": "SharePoint",
     "icon": "sharepoint.svg",
-    "description": "Access and manage SharePoint sites, document libraries, and files",
+    "description": "Access SharePoint sites, lists, document libraries, files and Excel workbooks",
     "auth": {
       "type": "oauth2",
       "provider": "microsoft",
@@ -62863,6 +62863,7 @@ export const connectors: IntegrationConfig[] = [
       "scopes": [
         "Sites.Read.All",
         "Sites.ReadWrite.All",
+        "Files.ReadWrite",
         "Files.Read.All",
         "Files.ReadWrite.All",
         "offline_access",
@@ -62894,6 +62895,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List SharePoint Sites",
       "description": "List SharePoint sites",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites",
@@ -62918,6 +62920,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Site Details",
       "description": "Get site details",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites/{siteId}",
@@ -62935,6 +62938,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Files",
       "description": "List files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/drive/root/children",
@@ -62958,6 +62962,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get File",
       "description": "Get file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/drive/items/{itemId}",
@@ -62981,6 +62986,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Upload File",
       "description": "Upload file",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url":
@@ -63019,6 +63025,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Files",
       "description": "Search files",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/drive/root/search(q='{query}')",
@@ -63049,6 +63056,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Download File",
       "description": "Download file",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/drive/items/{itemId}/content",
@@ -63063,6 +63071,804 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description": "Drive item ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_lists",
+      "name": "List lists",
+      "description": "List lists",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__get_list",
+      "name": "Get list",
+      "description": "Get list",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Expand columns,contentTypes to read the schema.",
+            "default": "columns,contentTypes",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_columns",
+      "name": "List columns",
+      "description": "List columns",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}/columns",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_list_items",
+      "name": "List list items",
+      "description": "List list items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}/items",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Expand fields, optionally fields($select=Title,Status).",
+            "default": "fields",
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "OData filter, for example fields/Status eq 'Open'. Filter on indexed columns.",
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated listItem properties to return.",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__get_list_item",
+      "name": "Get list item",
+      "description": "Get list item",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}/items/{itemId}",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Expand fields to read column values.",
+            "default": "fields",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__create_list_item",
+      "name": "Create list item",
+      "description": "Create list item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}/items",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "fields": {
+            "type": "object",
+            "description": "Column names and values for the new row.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__update_list_item",
+      "name": "Update list item",
+      "description": "Update list item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/sites/{siteId}/lists/{listId}/items/{itemId}/fields",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "listId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "fields": {
+            "type": "object",
+            "description": "Only the column names and values to update.",
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+      },
+    }, {
+      "id": "sharepoint__list_drives",
+      "name": "List drives",
+      "description": "List drives",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/sites/{siteId}/drives",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "siteId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_folder_children",
+      "name": "List folder children",
+      "description": "List folder children",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/children",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort expression, for example name asc.",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_library_root",
+      "name": "List library root",
+      "description": "List library root",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/root/children",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__create_folder",
+      "name": "Create folder",
+      "description": "Create folder",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/children",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "New folder name.", "required": true },
+          "folder": {
+            "type": "object",
+            "description": "Empty object to create a folder.",
+            "default": {},
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__move_item",
+      "name": "Move item",
+      "description": "Move item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description": "Destination folder reference {id: folderId} within this drive.",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Optional new name." },
+        },
+      },
+    }, {
+      "id": "sharepoint__rename_item",
+      "name": "Rename item",
+      "description": "Rename item",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "New file or folder name.", "required": true },
+        },
+      },
+    }, {
+      "id": "sharepoint__copy_item",
+      "name": "Copy item",
+      "description": "Copy a library item asynchronously",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/copy",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "parentReference": {
+            "type": "object",
+            "description": "Destination {driveId, id} folder reference.",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Optional name of the copy." },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_permissions",
+      "name": "List permissions",
+      "description": "List permissions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/permissions",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Page size. Follow @odata.nextLink using the returned skip token.",
+            "default": 100,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque skip token from @odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_worksheets",
+      "name": "List worksheets",
+      "description": "List worksheets",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/worksheets",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__get_range",
+      "name": "Get range",
+      "description": "Get range",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "worksheetId from SharePoint",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "address from SharePoint",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__update_range",
+      "name": "Update range",
+      "description": "Update range",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/worksheets/{worksheetId}/range(address='{address}')",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "worksheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "worksheetId from SharePoint",
+            "required": true,
+          },
+          "address": {
+            "type": "string",
+            "in": "path",
+            "description": "address from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of cell values.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_tables",
+      "name": "List tables",
+      "description": "List tables",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/tables",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__create_table",
+      "name": "Create table",
+      "description": "Create table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/tables/add",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "address": {
+            "type": "string",
+            "description": "Range address, for example Sheet1!A1:C10.",
+            "required": true,
+          },
+          "hasHeaders": {
+            "type": "boolean",
+            "description": "Whether the range has column headers.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sharepoint__list_table_rows",
+      "name": "List table rows",
+      "description": "List table rows",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/tables/{tableId}/rows",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "tableId from SharePoint",
+            "required": true,
+          },
+          "$top": { "type": "number", "in": "query", "description": "Page size.", "default": 100 },
+          "$skip": { "type": "number", "in": "query", "description": "Number of rows to skip." },
+        },
+      },
+    }, {
+      "id": "sharepoint__add_table_rows",
+      "name": "Add table rows",
+      "description": "Add table rows",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/tables/{tableId}/rows/add",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "tableId from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix of row values.",
+            "required": true,
+          },
+          "index": { "type": "number", "description": "Zero-based insert index; omit to append." },
+        },
+      },
+    }, {
+      "id": "sharepoint__update_table_row",
+      "name": "Update table row",
+      "description": "Update table row",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://graph.microsoft.com/v1.0/drives/{driveId}/items/{itemId}/workbook/tables/{tableId}/rows/{rowIndex}",
+        "params": {
+          "driveId": {
+            "type": "string",
+            "in": "path",
+            "description": "driveId from SharePoint",
+            "required": true,
+          },
+          "itemId": {
+            "type": "string",
+            "in": "path",
+            "description": "itemId from SharePoint",
+            "required": true,
+          },
+          "tableId": {
+            "type": "string",
+            "in": "path",
+            "description": "tableId from SharePoint",
+            "required": true,
+          },
+          "rowIndex": {
+            "type": "string",
+            "in": "path",
+            "description": "rowIndex from SharePoint",
+            "required": true,
+          },
+        },
+        "body": {
+          "values": {
+            "type": "array",
+            "description": "Two-dimensional matrix containing the replacement row.",
             "required": true,
           },
         },
@@ -63113,7 +63919,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 4,
         "title": "Add Microsoft Graph permissions",
         "description":
-          "Under API permissions, add these delegated Microsoft Graph permissions: Sites.Read.All, Sites.ReadWrite.All, Files.Read.All, Files.ReadWrite.All, offline_access. If your tenant does not let users consent to apps, an administrator must grant consent for the organization.",
+          "Under API permissions, add these delegated Microsoft Graph permissions: Sites.Read.All, Sites.ReadWrite.All, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All, offline_access. If your tenant does not let users consent to apps, an administrator must grant consent for the organization.",
         "docsUrl": "https://learn.microsoft.com/en-us/graph/permissions-reference",
       }, {
         "step": 5,
@@ -63127,8 +63933,9 @@ export const connectors: IntegrationConfig[] = [
           "Run List SharePoint Sites (read-only). It returns sites the connected user can open without changing them.",
       }],
       "notes": [
-        "The connection requests Sites.Read.All, Sites.ReadWrite.All, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token.",
+        "The connection requests Sites.Read.All, Sites.ReadWrite.All, Files.ReadWrite, Files.Read.All, Files.ReadWrite.All and offline_access. offline_access lets the connection refresh its access token.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "Workbook tools require delegated Files.ReadWrite. Reconnect existing connections to consent to this scope. Workbooks must be supported Excel files in a work or school account.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",
     },
