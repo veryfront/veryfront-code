@@ -258,6 +258,51 @@ describe("createCallbackApprovalGate", () => {
     assertEquals(closed, ["apr-late:withdrawn"]);
   });
 
+  it("expires when resolving approvers never settles", async () => {
+    using time = new FakeTime();
+    const backing = store(() => Promise.resolve({ approved: true, responder: BOB }));
+    const gate = createCallbackApprovalGate({
+      requester: ALICE,
+      resolveApprovers: () => new Promise<never>(() => {}),
+      ...backing,
+    });
+
+    const pending = gate(call({ approvers: [role("admin")], expiresInSeconds: 30 }));
+    await time.tickAsync(30_000);
+
+    assertEquals((await pending).outcome, "expired");
+    assertEquals(backing.tickets.length, 0);
+  });
+
+  it("returns without waiting for a store that never closes", async () => {
+    const gate = createCallbackApprovalGate({
+      requester: ALICE,
+      open: () => "apr-1",
+      wait: () => new Promise<never>(() => {}),
+      close: () => new Promise<never>(() => {}),
+    });
+    const controller = new AbortController();
+
+    const pending = gate(call({ approvers: [user(BOB)] }), controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+
+    assertEquals((await pending).outcome, "withdrawn");
+  });
+
+  it("treats an id that spells an outcome as an id", async () => {
+    const gate = createCallbackApprovalGate({
+      requester: ALICE,
+      open: () => "expired",
+      wait: () => Promise.resolve({ approved: true, responder: BOB }),
+    });
+
+    const decision = await gate(call({ approvers: [user(BOB)] }));
+
+    assertEquals(decision.approved, true);
+    assertEquals(decision.approvalId, "expired");
+  });
+
   it("requires a recent sign-in when the policy sets stepUpSeconds", async () => {
     const stale = store(() =>
       Promise.resolve({

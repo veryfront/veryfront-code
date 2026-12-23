@@ -143,6 +143,11 @@ describe("createWorkflowApprovalGate", () => {
     controller.abort();
 
     assertEquals((await decision).outcome, "withdrawn");
+    // The store is closed in the background, so the gate never waits on it.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await backend.getRun(pending.runId))?.status === "cancelled") break;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
     assertEquals((await backend.getRun(pending.runId))?.status, "cancelled");
     assertEquals(await approvals.pending(), []);
     await assertRejects(() =>
@@ -164,6 +169,30 @@ describe("createWorkflowApprovalGate", () => {
 
     assertEquals(decision.approved, false);
     assert(decision.reason?.includes("failed"));
+  });
+
+  it("refuses a policy that needs a recent sign-in, without opening anything", async () => {
+    const backend = new MemoryBackend();
+    const approvals = createWorkflowApprovalGate({ backend, pollIntervalMs: 1 });
+
+    const decision = await approvals.forRun({ requester: ALICE })(
+      call({ approvers: [user(BOB)], stepUpSeconds: 300 }),
+    );
+
+    assertEquals(decision.approved, false);
+    assertEquals(await backend.listRuns({}), []);
+  });
+
+  it("ends the run when the approval cannot be recorded", async () => {
+    const backend = new MemoryBackend();
+    backend.savePendingApprovalIfAbsent = () => Promise.reject(new Error("store down"));
+    const approvals = createWorkflowApprovalGate({ backend, pollIntervalMs: 1 });
+
+    const decision = await approvals.forRun({ requester: ALICE })(call({ approvers: [user(BOB)] }));
+
+    assertEquals(decision.approved, false);
+    const [run] = await backend.listRuns({});
+    assertEquals(run?.status, "failed");
   });
 
   it("refuses to decide a run that is not a tool approval", async () => {

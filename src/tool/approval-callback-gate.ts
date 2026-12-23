@@ -127,6 +127,13 @@ const DEFAULT_EXPIRES_IN_SECONDS = 30 * 60;
 /** Never wait past what the platform allows (7 days). */
 const MAX_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60;
 
+const EXPIRED: unique symbol = Symbol("expired");
+const WITHDRAWN: unique symbol = Symbol("withdrawn");
+
+function outcomeOf(sentinel: typeof EXPIRED | typeof WITHDRAWN): "expired" | "withdrawn" {
+  return sentinel === EXPIRED ? "expired" : "withdrawn";
+}
+
 function refuse(reason: string): ToolApprovalDecision {
   return { approved: false, outcome: "denied", reason };
 }
@@ -184,40 +191,58 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
     }
     const { publishDataEvent: _publish, ...call } = request;
 
-    let resolved: readonly unknown[];
-    try {
-      resolved = resolveApprovers
-        ? await resolveApprovers(policy.approvers, call)
-        : userApprovers(policy.approvers);
-    } catch (error) {
-      logGateFailure("resolve approvers", request, error);
-      return refuse("the approvers the tool names could not be resolved.");
-    }
-    const approvers = Array.isArray(resolved) ? eligibleApprovers(resolved, requester, makers) : [];
-    if (approvers.length === 0) {
-      return refuse("nobody the tool names may approve it.");
-    }
-
+    // The wait starts now: every callback below, including resolving approvers, races expiry and
+    // cancellation, so an adapter that never settles cannot hold the run.
     const seconds = Math.min(
       policy.expiresInSeconds ?? DEFAULT_EXPIRES_IN_SECONDS,
       MAX_EXPIRES_IN_SECONDS,
     );
     const expiresAt = new Date(Date.now() + seconds * 1000);
+    if (signal?.aborted) return { approved: false, outcome: "withdrawn" };
     const lifetime = new AbortController();
     const onAbort = () => lifetime.abort();
-    if (signal?.aborted) return { approved: false, outcome: "withdrawn" };
     signal?.addEventListener("abort", onAbort, { once: true });
 
     let id: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const deadline = new Promise<"expired">((resolve) => {
-        timer = setTimeout(() => resolve("expired"), seconds * 1000);
+      // Sentinels the store cannot return by accident, unlike a string id.
+      const deadline = new Promise<typeof EXPIRED>((resolve) => {
+        timer = setTimeout(() => resolve(EXPIRED), seconds * 1000);
       });
-      const withdrawn = new Promise<"withdrawn">((resolve) => {
-        if (lifetime.signal.aborted) resolve("withdrawn");
-        lifetime.signal.addEventListener("abort", () => resolve("withdrawn"), { once: true });
+      const withdrawn = new Promise<typeof WITHDRAWN>((resolve) => {
+        if (lifetime.signal.aborted) resolve(WITHDRAWN);
+        lifetime.signal.addEventListener("abort", () => resolve(WITHDRAWN), { once: true });
       });
+      const bounded = <T>(run: () => T | Promise<T>) => {
+        const settled = Promise.resolve().then(run);
+        // A losing branch must never surface as an unhandled rejection.
+        settled.catch(() => undefined);
+        return { settled, race: Promise.race([settled, deadline, withdrawn]) };
+      };
+
+      let resolved: unknown;
+      try {
+        const resolving = bounded(() =>
+          resolveApprovers
+            ? resolveApprovers(policy.approvers!, call)
+            : userApprovers(policy.approvers!)
+        );
+        resolved = await resolving.race;
+      } catch (error) {
+        logGateFailure("resolve approvers", request, error);
+        return refuse("the approvers the tool names could not be resolved.");
+      }
+      if (resolved === EXPIRED || resolved === WITHDRAWN) {
+        return { approved: false, outcome: outcomeOf(resolved) };
+      }
+      const approvers = Array.isArray(resolved)
+        ? eligibleApprovers(resolved, requester, makers)
+        : [];
+      if (approvers.length === 0) {
+        return refuse("nobody the tool names may approve it.");
+      }
+
       const ticket: CallbackApprovalTicket = {
         request: call,
         approvers,
@@ -225,34 +250,32 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
         makers,
         expiresAt,
       };
-      const opening = Promise.resolve().then(() => open(ticket, lifetime.signal));
-      // A losing branch must never surface as an unhandled rejection.
-      opening.catch(() => undefined);
-      const opened = await Promise.race([opening, deadline, withdrawn]);
-      if (opened === "expired" || opened === "withdrawn") {
+      const opening = bounded(() => open(ticket, lifetime.signal));
+      const opened = await opening.race;
+      if (opened === EXPIRED || opened === WITHDRAWN) {
+        const outcome = outcomeOf(opened);
         // The store may still record the call after the gate stopped waiting: close it then.
-        void opening.then((late) => {
+        void opening.settled.then((late) => {
           if (typeof late === "string" && late.length > 0) {
-            return closeQuietly(close, late, opened, request);
+            closeQuietly(close, late, outcome, request);
           }
         }, () => undefined);
-        return { approved: false, outcome: opened };
+        return { approved: false, outcome };
       }
       if (typeof opened !== "string" || opened.length === 0) {
         return refuse("the approval channel did not record the call.");
       }
       id = opened;
-      const waiting = Promise.resolve().then(() => wait(id!, lifetime.signal));
-      waiting.catch(() => undefined);
-      const answer = await Promise.race([waiting, deadline, withdrawn]);
-      if (answer === "expired" || answer === "withdrawn") {
-        await closeQuietly(close, id, answer, request);
-        return { approved: false, outcome: answer, approvalId: id };
+      const answer = await bounded(() => wait(opened, lifetime.signal)).race;
+      if (answer === EXPIRED || answer === WITHDRAWN) {
+        const outcome = outcomeOf(answer);
+        closeQuietly(close, id, outcome, request);
+        return { approved: false, outcome, approvalId: id };
       }
       return judgeAnswer(answer, { requester, makers, approvers, policy, id });
     } catch (error) {
       logGateFailure("ask for approval", request, error);
-      if (id !== undefined) await closeQuietly(close, id, "withdrawn", request);
+      if (id !== undefined) closeQuietly(close, id, "withdrawn", request);
       return refuse("the approval channel failed.");
     } finally {
       clearTimeout(timer);
@@ -309,18 +332,17 @@ function judgeAnswer(
   };
 }
 
-async function closeQuietly(
+/** Tell the store a call stopped waiting. Never awaited: a store that hangs cannot hold the run. */
+function closeQuietly(
   close: CallbackApprovalGateOptions["close"],
   id: string,
   outcome: "expired" | "withdrawn",
   request: ToolApprovalRequest,
-): Promise<void> {
+): void {
   if (!close) return;
-  try {
-    await close(id, outcome);
-  } catch (error) {
-    logGateFailure("close the approval", request, error);
-  }
+  void Promise.resolve()
+    .then(() => close(id, outcome))
+    .catch((error) => logGateFailure("close the approval", request, error));
 }
 
 function logGateFailure(step: string, request: ToolApprovalRequest, error: unknown): void {

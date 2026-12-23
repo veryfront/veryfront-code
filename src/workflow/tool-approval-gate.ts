@@ -151,21 +151,32 @@ export function createWorkflowApprovalGate(
           sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
         };
         await backend.createRun(run);
-        const approval = await manager.createApproval(
-          run,
-          APPROVAL_NODE_ID,
-          {
-            type: "wait",
-            waitType: "approval",
-            message: fillToolApprovalSummary(ticket.request.policy.summary, call.input) ??
-              `Approve ${call.toolTitle ?? call.toolName}`,
-            payload: call,
-            approvers: [...ticket.approvers],
-            timeout: Math.max(1, ticket.expiresAt.getTime() - now.getTime()),
-          },
-          run.context,
-          { requestedBy: ticket.requester, makers: ticket.makers, notify: false },
-        );
+        let approval: Awaited<ReturnType<ApprovalManager["createApproval"]>>;
+        try {
+          approval = await manager.createApproval(
+            run,
+            APPROVAL_NODE_ID,
+            {
+              type: "wait",
+              waitType: "approval",
+              message: fillToolApprovalSummary(ticket.request.policy.summary, call.input) ??
+                `Approve ${call.toolTitle ?? call.toolName}`,
+              payload: call,
+              approvers: [...ticket.approvers],
+              timeout: Math.max(1, ticket.expiresAt.getTime() - now.getTime()),
+            },
+            run.context,
+            { requestedBy: ticket.requester, makers: ticket.makers, notify: false },
+          );
+        } catch (error) {
+          // No approval id reaches the gate, so end the run here rather than leave it waiting.
+          await updateRunIfStatus(backend, runId, ACTIVE_STATUSES, {
+            status: "failed",
+            error: { message: "Tool approval could not be recorded" },
+            completedAt: new Date(),
+          }).catch(() => undefined);
+          throw error;
+        }
         runs.set(approval.approvalId, runId);
         return approval.approvalId;
       },
@@ -204,7 +215,18 @@ export function createWorkflowApprovalGate(
         });
       },
     });
-    return inner;
+    return (request, signal) => {
+      // Decisions on the store carry no sign-in time, so a policy that needs a recent sign-in
+      // cannot be met here: refuse it before anyone is asked.
+      if (request.policy.stepUpSeconds !== undefined) {
+        return Promise.resolve({
+          approved: false,
+          outcome: "denied",
+          reason: "this approval channel cannot check how recently the approver signed in.",
+        });
+      }
+      return inner(request, signal);
+    };
   };
 
   return {
