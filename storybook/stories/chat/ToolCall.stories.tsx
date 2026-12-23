@@ -46,6 +46,13 @@ function ToolCallDocsPage() {
       </DocsSection>
 
       <DocsSection
+        title="Customer labels"
+        description="Pass the tool definition's display metadata with the message part to use your own state labels. Missing states keep the readable fallback."
+      >
+        <DocsExampleAuto of={CustomerDisplay} />
+      </DocsSection>
+
+      <DocsSection
         title="Running"
         description={'With `variant="card"`, a running tool shows a \'Running\' status and its parameters.'}
       >
@@ -375,3 +382,26 @@ export const SkillLoaded: Story = {
 // the id from the export name, and `name:` only sets the displayed label. The local
 // binding is `ErrorState` so it does not shadow the `Error` global (S2137).
 export { ErrorState as Error };
+
+/** Compare the existing inferred label with a builder's declared label. */
+export const CustomerDisplay: Story = {
+  tags: ["!dev"],
+  render: () => (
+    <StoryFrame maxWidth="720px">
+      <div className="flex flex-col gap-3">
+        <ToolCall tool={{ ...searchKnowledgePart, toolName: "search_book" }} />
+        <ToolCall
+          tool={{
+            ...searchKnowledgePart,
+            toolName: "search_book",
+            display: {
+              running: "Searching the book",
+              done: "Searched the book",
+              failed: "Could not search the book",
+            },
+          }}
+        />
+      </div>
+    </StoryFrame>
+  ),
+};

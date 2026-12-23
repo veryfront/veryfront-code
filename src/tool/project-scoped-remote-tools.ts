@@ -1,3 +1,4 @@
+import { normalizeToolDisplay } from "./display.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
@@ -374,6 +375,10 @@ function normalizeToolDefinitions(
       }
       normalized.outputSchema = output.value;
     }
+    const display = normalizeToolDisplay(
+      Object.getOwnPropertyDescriptor(definition, "display")?.value,
+    );
+    if (display) normalized.display = display;
     copyToolDiscoveryMetadata(definition, normalized);
     if (definition.title !== undefined) {
       if (typeof definition.title !== "string" || definition.title.length === 0) {

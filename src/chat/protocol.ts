@@ -5,6 +5,8 @@
  * by AG-UI-aligned chat clients, hooks, and adapters.
  */
 
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
+
 export type ChatPartState = "streaming" | "done";
 
 /** Chat message part that carries text. */
@@ -74,6 +76,8 @@ export interface ChatToolPart<NAME extends string = string, INPUT = unknown, OUT
   type: `tool-${NAME}`;
   toolCallId: string;
   toolName: NAME;
+  /** Public state labels supplied by the builder. */
+  display?: Readonly<ToolDisplay>;
   state: ChatToolState;
   input?: INPUT;
   output?: OUTPUT;
@@ -96,6 +100,8 @@ export interface ChatDynamicToolPart {
   type: "dynamic-tool";
   toolCallId: string;
   toolName: string;
+  /** Public state labels supplied by the builder. */
+  display?: Readonly<ToolDisplay>;
   state: ChatToolState;
   input?: unknown;
   output?: unknown;
