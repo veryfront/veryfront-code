@@ -26743,6 +26743,111 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_approvals",
+      "name": "List Approvals",
+      "description": "List timesheet approvals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/approvals",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "period_start": {
+            "type": "string",
+            "in": "query",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "in": "query",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Bucket to report: submitted (default) or approved",
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return approvals for this user",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "approvals",
+          "historicalSummary": {
+            "collectionKeys": ["approvals", "data"],
+            "collectionName": "approvals",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "has_running_timer" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "expense totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__submit_timesheet_for_approval",
+      "name": "Submit Timesheet for Approval",
+      "description": "Submit time and expenses for approval",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/approvals/submit",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "period_start": {
+            "type": "string",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "description": "User to submit for (defaults to the authenticated user)",
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_projects",
       "name": "List Projects",
       "description": "List projects",
@@ -26825,6 +26930,178 @@ export const connectors: IntegrationConfig[] = [
             "description": "Harvest project ID",
             "required": true,
           },
+        },
+      },
+    }, {
+      "id": "harvest__create_project",
+      "name": "Create Project",
+      "description": "Create project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "client_id": {
+            "type": "number",
+            "description": "Client ID the project belongs to",
+            "required": true,
+          },
+          "name": { "type": "string", "description": "Project name", "required": true },
+          "code": { "type": "string", "description": "Project code" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the project is active; false archives it",
+          },
+          "is_billable": {
+            "type": "boolean",
+            "description": "Whether the project is billable",
+            "required": true,
+          },
+          "is_fixed_fee": { "type": "boolean", "description": "Whether the project is fixed-fee" },
+          "bill_by": {
+            "type": "string",
+            "description": "Invoice by: Project, Tasks, People or none",
+            "required": true,
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description": "Rate when billing by project hourly rate",
+          },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
+          },
+          "budget_by": {
+            "type": "string",
+            "description": "Budget by: project, project_cost, task, task_fees, person or none",
+            "required": true,
+          },
+          "budget_is_monthly": {
+            "type": "boolean",
+            "description": "Whether the budget resets every month",
+          },
+          "notify_when_over_budget": {
+            "type": "boolean",
+            "description": "Email project managers when over budget",
+          },
+          "over_budget_notification_percentage": {
+            "type": "number",
+            "description": "Budget percentage that triggers the notice",
+          },
+          "show_budget_to_all": {
+            "type": "boolean",
+            "description": "Show the budget to all employees",
+          },
+          "cost_budget": {
+            "type": "number",
+            "description": "Monetary budget when budgeting by money (project_cost)",
+          },
+          "cost_budget_include_expenses": {
+            "type": "boolean",
+            "description": "Include expenses in the cost budget",
+          },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
+          "notes": { "type": "string", "description": "Project notes" },
+          "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
+          "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
+        },
+      },
+    }, {
+      "id": "harvest__update_project",
+      "name": "Update Project",
+      "description": "Update or archive project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "client_id": { "type": "number", "description": "Client ID to move the project to" },
+          "name": { "type": "string", "description": "Project name" },
+          "code": { "type": "string", "description": "Project code" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the project is active; false archives it",
+          },
+          "is_billable": { "type": "boolean", "description": "Whether the project is billable" },
+          "is_fixed_fee": { "type": "boolean", "description": "Whether the project is fixed-fee" },
+          "bill_by": {
+            "type": "string",
+            "description": "Invoice by: Project, Tasks, People or none",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description": "Rate when billing by project hourly rate",
+          },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
+          },
+          "budget_by": {
+            "type": "string",
+            "description": "Budget by: project, project_cost, task, task_fees, person or none",
+          },
+          "budget_is_monthly": {
+            "type": "boolean",
+            "description": "Whether the budget resets every month",
+          },
+          "notify_when_over_budget": {
+            "type": "boolean",
+            "description": "Email project managers when over budget",
+          },
+          "over_budget_notification_percentage": {
+            "type": "number",
+            "description": "Budget percentage that triggers the notice",
+          },
+          "show_budget_to_all": {
+            "type": "boolean",
+            "description": "Show the budget to all employees",
+          },
+          "cost_budget": {
+            "type": "number",
+            "description": "Monetary budget when budgeting by money (project_cost)",
+          },
+          "cost_budget_include_expenses": {
+            "type": "boolean",
+            "description": "Include expenses in the cost budget",
+          },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
+          "notes": { "type": "string", "description": "Project notes" },
+          "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
+          "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
         },
       },
     }, {
@@ -26948,6 +27225,394 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_task_assignments",
+      "name": "List Task Assignments",
+      "description": "List task assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/task_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return task assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "task_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["task_assignments", "data"],
+            "collectionName": "taskAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "billable" },
+              { "name": "updated_at" },
+              { "name": "task", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "task assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_project_task_assignment",
+      "name": "Create Project Task Assignment",
+      "description": "Assign task to project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "task_id": {
+            "type": "number",
+            "description": "Harvest task ID (from harvest__list_tasks)",
+            "required": true,
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the task assignment is active",
+          },
+          "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
+          "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_project_task_assignment",
+      "name": "Update Project Task Assignment",
+      "description": "Update project task assignment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "taskAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest task assignment ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the task assignment is active",
+          },
+          "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
+          "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__list_user_assignments",
+      "name": "List User Assignments",
+      "description": "List user assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return assignments of this user",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return user assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "user_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["user_assignments", "data"],
+            "collectionName": "userAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "is_project_manager" },
+              { "name": "updated_at" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "user assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__list_project_user_assignments",
+      "name": "List Project User Assignments",
+      "description": "List project user assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return assignments of this user",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return user assignments updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "user_assignments",
+          "historicalSummary": {
+            "collectionKeys": ["user_assignments", "data"],
+            "collectionName": "userAssignments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "is_active" },
+              { "name": "is_project_manager" },
+              { "name": "updated_at" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "user assignment rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_project_user_assignment",
+      "name": "Create Project User Assignment",
+      "description": "Assign user to project",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "user_id": {
+            "type": "number",
+            "description": "Harvest user ID (from harvest__list_users)",
+            "required": true,
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the user assignment is active",
+          },
+          "is_project_manager": {
+            "type": "boolean",
+            "description": "Whether the user manages this project",
+          },
+          "use_default_rates": {
+            "type": "boolean",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
+          },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by person",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_project_user_assignment",
+      "name": "Update Project User Assignment",
+      "description": "Update project user assignment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments/{userAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "userAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest user assignment ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the user assignment is active",
+          },
+          "is_project_manager": {
+            "type": "boolean",
+            "description": "Whether the user manages this project",
+          },
+          "use_default_rates": {
+            "type": "boolean",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
+          },
+          "hourly_rate": {
+            "type": "number",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
+          },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by person",
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_clients",
       "name": "List Clients",
       "description": "List clients",
@@ -27023,6 +27688,72 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Harvest client ID",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_client",
+      "name": "Create Client",
+      "description": "Create client",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/clients",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Client name", "required": true },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the client is active; false archives it",
+          },
+          "address": { "type": "string", "description": "Client address, one line per row" },
+          "currency": {
+            "type": "string",
+            "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__update_client",
+      "name": "Update Client",
+      "description": "Update or archive client",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/clients/{clientId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "clientId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest client ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Client name" },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether the client is active; false archives it",
+          },
+          "address": { "type": "string", "description": "Client address, one line per row" },
+          "currency": {
+            "type": "string",
+            "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
           },
         },
       },
@@ -27298,6 +28029,251 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_expenses",
+      "name": "List Expenses",
+      "description": "List expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expenses",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only billed (true) or unbilled (false) expenses",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expenses updated after this ISO 8601 datetime",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Only expenses spent on or after this date (YYYY-MM-DD)",
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Only expenses spent on or before this date (YYYY-MM-DD)",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "expenses",
+          "historicalSummary": {
+            "collectionKeys": ["expenses", "data"],
+            "collectionName": "expenses",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "notes" },
+              { "name": "user", "kind": "object" },
+              { "name": "project", "kind": "object" },
+              { "name": "client", "kind": "object" },
+              { "name": "expense_category", "kind": "object" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "receipt details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__get_expense",
+      "name": "Get Expense",
+      "description": "Get expense",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest expense ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "harvest__create_expense",
+      "name": "Create Expense",
+      "description": "Create expense without receipt",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/expenses",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "user_id": {
+            "type": "number",
+            "description": "User ID the expense is for (defaults to authenticated user)",
+          },
+          "project_id": { "type": "number", "description": "Harvest project ID", "required": true },
+          "expense_category_id": {
+            "type": "number",
+            "description": "Expense category ID (from harvest__list_expense_categories)",
+            "required": true,
+          },
+          "spent_date": {
+            "type": "string",
+            "description": "Date of the expense (YYYY-MM-DD)",
+            "required": true,
+          },
+          "units": {
+            "type": "number",
+            "description":
+              "Units for a unit-priced category such as mileage; give units or total_cost",
+          },
+          "total_cost": {
+            "type": "number",
+            "description":
+              "Total amount for a category without a unit price; give units or total_cost",
+          },
+          "notes": { "type": "string", "description": "Expense notes" },
+          "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__update_expense",
+      "name": "Update Expense",
+      "description": "Update expense",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest expense ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "project_id": { "type": "number", "description": "Harvest project ID" },
+          "expense_category_id": {
+            "type": "number",
+            "description": "Expense category ID (from harvest__list_expense_categories)",
+          },
+          "spent_date": { "type": "string", "description": "Date of the expense (YYYY-MM-DD)" },
+          "units": {
+            "type": "number",
+            "description": "Units for a unit-priced category such as mileage",
+          },
+          "total_cost": {
+            "type": "number",
+            "description": "Total amount for a category without a unit price",
+          },
+          "notes": { "type": "string", "description": "Expense notes" },
+          "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__list_expense_categories",
+      "name": "List Expense Categories",
+      "description": "List expense categories",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/expense_categories",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active status",
+          },
+          "updated_since": {
+            "type": "string",
+            "in": "query",
+            "description": "Only return expense categories updated after this ISO 8601 datetime",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "expense_categories",
+          "historicalSummary": {
+            "collectionKeys": ["expense_categories", "data"],
+            "collectionName": "expenseCategories",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "unit_name" }, {
+              "name": "unit_price",
+            }, { "name": "is_active" }],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "provider-specific payload fields",
+          },
+        },
+      },
+    }, {
       "id": "harvest__time_report_by_project",
       "name": "Time Report by Project",
       "description": "Get time report by project",
@@ -27561,6 +28537,639 @@ export const connectors: IntegrationConfig[] = [
               { "name": "page" },
             ],
             "omitted": "task report details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__uninvoiced_report",
+      "name": "Uninvoiced Report",
+      "description": "Get uninvoiced time and expenses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/uninvoiced",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "include_fixed_fee": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include fixed-fee projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "uninvoicedReports",
+            "itemFields": [
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "total_hours" },
+              { "name": "uninvoiced_hours" },
+              { "name": "uninvoiced_expenses" },
+              { "name": "uninvoiced_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__project_budget_report",
+      "name": "Project Budget Report",
+      "description": "Get project budget report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/project_budget",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "is_active": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Filter by active projects",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "projectBudgetReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "budget_by" },
+              { "name": "budget" },
+              { "name": "budget_spent" },
+              { "name": "budget_remaining" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__detailed_time_report",
+      "name": "Detailed Time Report",
+      "description": "Get detailed time report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/time/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "task_id": { "type": "number", "in": "query", "description": "Filter by task ID" },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) entries",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved",
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, tasks or users",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "detailedTimeReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "hours" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "approval_status" },
+              { "name": "client_name" },
+              { "name": "project_name" },
+              { "name": "task_name" },
+              { "name": "user_name" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__detailed_expense_report",
+      "name": "Detailed Expense Report",
+      "description": "Get detailed expense report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "client_id": { "type": "number", "in": "query", "description": "Filter by client ID" },
+          "project_id": { "type": "number", "in": "query", "description": "Filter by project ID" },
+          "expense_category_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by expense category ID",
+          },
+          "user_id": { "type": "number", "in": "query", "description": "Filter by user ID" },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) expenses",
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved",
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, categories or users",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "detailedExpenseReports",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "spent_date" },
+              { "name": "total_cost" },
+              { "name": "currency" },
+              { "name": "billable" },
+              { "name": "is_billed" },
+              { "name": "approval_status" },
+              { "name": "client_name" },
+              { "name": "project_name" },
+              { "name": "expense_category_name" },
+              { "name": "user_name" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__profitability_report",
+      "name": "Profitability Report",
+      "description": "Get profitability report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/profitability",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Group by project, client, team or task (default depends on the filters)",
+          },
+          "client_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this client and its projects",
+          },
+          "project_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this project",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "profitabilityReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "task_id" },
+              { "name": "task_name" },
+              { "name": "currency" },
+              { "name": "total_revenue" },
+              { "name": "total_cost" },
+              { "name": "total_profit" },
+              { "name": "return_on_cost" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_client",
+      "name": "Expense Report by Client",
+      "description": "Get expense report by client",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/clients",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "clientExpenseReports",
+            "itemFields": [
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_project",
+      "name": "Expense Report by Project",
+      "description": "Get expense report by project",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/projects",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "projectExpenseReports",
+            "itemFields": [
+              { "name": "project_id" },
+              { "name": "project_name" },
+              { "name": "client_id" },
+              { "name": "client_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_category",
+      "name": "Expense Report by Category",
+      "description": "Get expense report by category",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/categories",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "categoryExpenseReports",
+            "itemFields": [
+              { "name": "expense_category_id" },
+              { "name": "expense_category_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__expense_report_by_team",
+      "name": "Expense Report by Team",
+      "description": "Get expense report by team",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/team",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "data"],
+            "collectionName": "teamExpenseReports",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_amount" },
+              { "name": "billable_amount" },
+              { "name": "currency" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
           },
         },
       },
