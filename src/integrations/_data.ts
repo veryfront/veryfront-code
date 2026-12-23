@@ -12434,14 +12434,436 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "pageId": {
             "type": "string",
-            "description": "ID of the page to comment on",
-            "required": true,
+            "description":
+              "ID of the page to comment on. Required unless blogPostId or parentCommentId is given.",
+            "required": false,
+          },
+          "blogPostId": {
+            "type": "string",
+            "description": "ID of the blog post to comment on, instead of pageId",
+          },
+          "parentCommentId": {
+            "type": "string",
+            "description": "ID of the footer comment to reply to, instead of pageId or blogPostId",
           },
           "body": {
             "type": "object",
             "description":
               "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_pages",
+      "name": "List Pages",
+      "description": "List pages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/pages",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Numeric space ID to list pages from (use list_spaces to get the id field)",
+            "queryName": "space-id",
+          },
+          "title": { "type": "string", "in": "query", "description": "Exact page title to find" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Page status: current, archived, deleted or trashed. Defaults to current and archived.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "pages", "data"],
+            "collectionName": "pages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "parentId" },
+              { "name": "parentType" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_space_pages",
+      "name": "List Space Pages",
+      "description": "List pages in a space",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/spaces/{spaceId}/pages",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Numeric space ID (use list_spaces to get the id field)",
+            "required": true,
+          },
+          "depth": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "all for every page in the space, root for only the top-level pages. Defaults to all.",
+          },
+          "title": { "type": "string", "in": "query", "description": "Exact page title to find" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Page status: current, archived, deleted or trashed. Defaults to current and archived.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "pages", "data"],
+            "collectionName": "pages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "parentId" },
+              { "name": "parentType" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_space_blog_posts",
+      "name": "List Space Blog Posts",
+      "description": "List blog posts in a space",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/spaces/{spaceId}/blogposts",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Numeric space ID (use list_spaces to get the id field)",
+            "required": true,
+          },
+          "title": {
+            "type": "string",
+            "in": "query",
+            "description": "Exact blog post title to find",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Blog post status: current, deleted or trashed. Defaults to current.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum blog posts to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "blogPosts", "data"],
+            "collectionName": "blogPosts",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "blog post bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_page_children",
+      "name": "List Page Children",
+      "description": "List child pages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/pages/{pageId}/children",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "pageId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the parent page",
+            "required": true,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or child-position; prefix with - for descending",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum child pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "children", "data"],
+            "collectionName": "children",
+            "itemFields": [{ "name": "id" }, { "name": "status" }, { "name": "title" }, {
+              "name": "spaceId",
+            }, { "name": "childPosition" }],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__add_inline_comment",
+      "name": "Add Inline Comment",
+      "description": "Add inline comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/inline-comments",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+        },
+        "body": {
+          "pageId": {
+            "type": "string",
+            "description":
+              "ID of the page to comment on. Required unless blogPostId or parentCommentId is given.",
+          },
+          "blogPostId": {
+            "type": "string",
+            "description": "ID of the blog post to comment on, instead of pageId",
+          },
+          "parentCommentId": {
+            "type": "string",
+            "description": "ID of the inline comment to reply to, instead of pageId or blogPostId",
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
+            "required": true,
+          },
+          "inlineCommentProperties": {
+            "type": "object",
+            "description":
+              "Text the comment is anchored to, e.g. {textSelection: 'exact text', textSelectionMatchCount: 1, textSelectionMatchIndex: 0}. Required unless parentCommentId is given.",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__update_footer_comment",
+      "name": "Update Footer Comment",
+      "description": "Update footer comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments/{commentId}",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the footer comment to update",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "object",
+            "description": "Version object, e.g. {number: 2}; number must be current version + 1",
+            "required": true,
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "New comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "confluence__update_inline_comment",
+      "name": "Update Inline Comment",
+      "description": "Update or resolve inline comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/inline-comments/{commentId}",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the inline comment to update",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "object",
+            "description": "Version object, e.g. {number: 2}; number must be current version + 1",
+            "required": true,
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}. Send the current body to change only resolved.",
+            "required": true,
+          },
+          "resolved": {
+            "type": "boolean",
+            "description": "true resolves the comment, false reopens it",
           },
         },
       },
