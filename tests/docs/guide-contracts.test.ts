@@ -139,6 +139,8 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/agents.md": {
     references: ["../api-reference/veryfront/agent.md"],
     snippets: [
+      'eagerTools: ["veryfront__get_project"]',
+      'optionalEagerTools: ["veryfront__create_file"]',
       "createAgUiHandler",
       "veryfront__load_skill_reference",
       "RunFinished",
@@ -490,6 +492,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/evals.md": {
     references: ["../api-reference/veryfront/eval.md"],
     snippets: [
+      "missing USD values as `-`",
       "evalAgent",
       "datasets.inline",
       "metrics.answer.contains",
@@ -1143,7 +1146,14 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/tools.md": {
     references: ["../api-reference/veryfront/tool.md"],
-    snippets: ["tool", "inputSchema", "toolRegistry"],
+    snippets: [
+      "tool",
+      "inputSchema",
+      "toolRegistry",
+      'approvers: [role("admin")], summary: "Transfer {amount} EUR"',
+      'tools: ["transfer_*", "payments__*"], approvers: [role("admin")]',
+      'destructive: true, approvers: [role("admin"), role("owner")]',
+    ],
   },
   "guides/workflows.md": {
     references: ["../api-reference/veryfront/workflow.md"],
@@ -1175,7 +1185,15 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/eval-comparison.md": {
     references: ["/code/guides/evals"],
-    snippets: ["baselineModel", "candidateModels", "comparison.json"],
+    snippets: [
+      "missing USD values as `-`",
+      "baselineModel",
+      "candidateModels",
+      "comparison.json",
+      "Use `costCredits` for credits-only gateway runs",
+      "costUsd was not measured",
+      "set thresholds in credits",
+    ],
     verificationHeading: "## Verify the comparison",
   },
   "guides/eval-reporting.md": {

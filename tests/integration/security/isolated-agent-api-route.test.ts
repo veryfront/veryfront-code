@@ -234,12 +234,21 @@ async function answerOf(response: Response | null): Promise<{
   body: string | undefined;
 }> {
   const body = await response?.text();
+  for (const block of body?.split("\n\n") ?? []) {
+    if (!/^event: (RunFinished|RunError)\n/.test(block)) continue;
+    const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+    assert(dataLine, "terminal frame must contain data");
+    const payload = JSON.parse(dataLine.slice("data: ".length));
+    assert(Number.isInteger(payload.timestamp) && payload.timestamp >= 0);
+    assertEquals(payload.timestamp, payload.emittedAt);
+    assert(payload.timestamp <= Date.now(), "terminal stamp must precede receipt");
+  }
   return {
     status: response?.status,
     contentType: response?.headers.get("content-type"),
     // Event timing differs between any two runs.
     // Clocks and the step's minted id differ on every run.
-    body: body?.replace(/"(emittedAt|elapsedMs)":\d+/g, '"$1":0')
+    body: body?.replace(/"(emittedAt|elapsedMs|timestamp)":\d+/g, '"$1":0')
       .replace(/"stepId":"[0-9a-f-]{36}"/g, '"stepId":"<step>"'),
   };
 }

@@ -28,7 +28,7 @@ export interface AgentToolApprovalRule {
    */
   destructive?: true;
   /**
-   * Who may approve a matching call: `[list("finance")]`. Required: there is no default approver, so a rule that
+   * Who may approve a matching call: `[role("admin")]`. Required: there is no default approver, so a rule that
    * names nobody fails when the agent is defined. Admins approve only when named, as `role("admin")`.
    */
   approvers?: readonly ApproverTarget[];

@@ -975,6 +975,7 @@ describe("integration endpoint specs", () => {
       "salesflare",
       "salesforce",
       "sap",
+      "sap-sandbox",
       "segment",
       "sendcloud",
       "sendgrid",
@@ -1545,6 +1546,20 @@ describe("integration endpoint specs", () => {
 
     assert(inspectedTemplates > 0, "expected at least one connector template to be inspected");
     assert(checkedToolIds > 0, "expected at least one template tool id to be checked");
+  });
+
+  it("limits the SAP sandbox to read-only supplier invoice tools on SAP's sandbox host", () => {
+    const sandbox = getConnector("sap-sandbox");
+    assertEquals(isDeclaredIntegration(sandbox.name), true);
+    assertEquals(getLocalToolIds(sandbox.name, sandbox.tools), [
+      "list_supplier_invoices",
+      "get_supplier_invoice",
+    ]);
+    for (const tool of sandbox.tools) {
+      assertEquals(tool.requiresWrite, false);
+      assertEquals(tool.endpoint?.method, "GET");
+      assertEquals(new URL(tool.endpoint!.url).origin, "https://sandbox.api.sap.com");
+    }
   });
 
   it("uses the documented SAP supplier invoice release function import", () => {

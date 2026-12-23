@@ -27,6 +27,36 @@ describe("connector setup and side-effect metadata", () => {
     assertEquals(undeclared, []);
   });
 
+  it("publishes the declared payment effects without losing them in generation", () => {
+    const expected: Record<string, string[]> = {
+      adyen: ["create_payment_session", "create_payment_link", "capture_payment", "create_refund"],
+      deel: ["review_timesheet"],
+      gocardless: ["create_payment", "create_subscription", "retry_payment"],
+      klarna: ["capture_order", "refund_order", "cancel_order", "release_remaining_authorization"],
+      mollie: ["create_payment", "create_payment_link", "create_refund"],
+      unzer: [
+        "create_charge",
+        "refund_charge",
+        "authorize_payment",
+        "charge_authorization",
+        "cancel_authorization",
+      ],
+      paddle: ["create_price"],
+      sendcloud: ["create_shipment"],
+    };
+    for (const [name, ids] of Object.entries(expected)) {
+      for (const id of ids) {
+        const tool = getConnector(name).tools.find((item) => item.id === `${name}__${id}`);
+        assertExists(tool, `${name}__${id}`);
+        assertEquals(tool.requiresWrite, true);
+        assertEquals(
+          tool.kind,
+          ["paddle", "sendcloud"].includes(name) ? "payment_adjacent" : "payment",
+        );
+      }
+    }
+  });
+
   it("requires only environment variables that auth or an endpoint reads", () => {
     // Descriptions may mention a variable without the executor reading it.
     const withoutProse = (value: unknown) =>
