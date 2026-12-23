@@ -168,6 +168,17 @@ Models ask in sentences, so the term pass reads the query as content words:
   is a capability the catalog does not carry, so matching the rest stays partial
   evidence and has to clear the floor; and function words never count towards
   coverage, or a tool matching `the` would read "the weather" as answered in full.
+- A term that matches no candidate literally falls back to its stem: a light
+  suffix strip (`-ations`, `-ments`, `-ing`, `-ed`, `-s`, …, with `-ied` and `-ies`
+  read as a `-y` word, then a final silent `e` or consonant `y`) that keeps at
+  least four characters. A short `-y` word keeps its `y`, so "replies" finds
+  `reply` and not `replace`. The stem matches only
+  at the start of a word, so "invited" finds `invite_account_member` and
+  "navigating" finds `studio_navigate`, while "ported" does not match `export`.
+  The stem is a fallback only: a term that matches literally keeps its literal
+  selectivity, because `projects` names one tool and its stem `project` names every
+  tool that works in one. A single-word query reaches the term pass the same way.
+  The phrase pass stays literal.
 
 ### Bounded reference results
 
