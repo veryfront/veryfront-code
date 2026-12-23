@@ -110,6 +110,7 @@ const EXISTING_GUIDE_EXAMPLE_SUITE = [
 ] as const;
 
 const THIS_GUIDE_EXAMPLE_SUITE = [
+  "approvals-self-hosted.md",
   "api-sdk.md",
   "csrf-requests.md",
   "eval-comparison.md",
@@ -2145,5 +2146,46 @@ describe("Guide: api-sdk.md", () => {
         },
       );
     }
+  });
+});
+
+describe("Guide: approvals-self-hosted.md", () => {
+  it("runs the guide's channel and refuses the requester while another approver decides", async () => {
+    const guide = await readGuide("approvals-self-hosted.md");
+    const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
+    assertEquals(fences.length, 4);
+    const source = fences[0]![1]!
+      .replaceAll(
+        '"veryfront/schemas"',
+        JSON.stringify(new URL("../../src/schemas/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/tool"',
+        JSON.stringify(new URL("../../src/tool/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/workflow"',
+        JSON.stringify(new URL("../../src/workflow/index.ts", import.meta.url).href),
+      );
+    const { approvals, transferFunds } = await import(
+      `data:application/typescript;base64,${btoa(source)}`
+    );
+
+    const call = transferFunds.execute({ amount: 120 }, {
+      toolCallId: "call-1",
+      requestToolApproval: approvals.forRun({ requester: "alice@example.com" }),
+    });
+    let pending;
+    for (let attempt = 0; attempt < 2000 && !pending; attempt++) {
+      [pending] = await approvals.pending();
+      if (!pending) await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    assertExists(pending);
+    assertEquals(pending.message, "Transfer 120 EUR");
+    await assertRejects(() =>
+      approvals.decide({ ...pending, responder: "alice@example.com", approved: true })
+    );
+    await approvals.decide({ ...pending, responder: "bob@example.com", approved: true });
+    assertEquals(await call, { sent: 120 });
   });
 });
