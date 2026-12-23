@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { list, type ToolApprovalRequest, user } from "#veryfront/tool/approval.ts";
@@ -216,6 +216,16 @@ describe("createWorkflowApprovalGate", () => {
     assertEquals(decision.approved, false);
     const [run] = await backend.listRuns({});
     assertEquals(run?.status, "failed");
+  });
+
+  it("refuses a backend that cannot update a run atomically", () => {
+    const backend = new MemoryBackend();
+    Object.defineProperty(backend, "updateRunIfStatus", { value: undefined });
+    assertThrows(
+      () => createWorkflowApprovalGate({ backend }),
+      VeryfrontError,
+      "updateRunIfStatus",
+    );
   });
 
   it("refuses to decide a run that is not a tool approval", async () => {

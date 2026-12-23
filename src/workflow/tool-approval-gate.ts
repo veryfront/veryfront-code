@@ -60,7 +60,10 @@ export interface WorkflowToolApprovalDecision {
 
 /** Options for {@link createWorkflowApprovalGate}. */
 export interface WorkflowApprovalGateOptions {
-  /** The store the approvals live on. It must support `getPendingApproval` and `savePendingApprovalIfAbsent`. */
+  /**
+   * The store the approvals live on. It must support `getPendingApproval`, `savePendingApprovalIfAbsent`
+   * and `updateRunIfStatus`, as `MemoryBackend` and `RedisBackend` do.
+   */
   backend: WorkflowBackend;
   /**
    * The identities a policy's approvers stand for. Defaults to the ids of its `user()` entries;
@@ -95,6 +98,13 @@ export function createWorkflowApprovalGate(
   if (!backend || typeof backend.getPendingApproval !== "function") {
     throw NOT_SUPPORTED.create({
       detail: "A workflow approval gate needs a backend that supports getPendingApproval",
+    });
+  }
+  // Granting a call moves its run from waiting to completed in one step; a backend that can only
+  // read and then write could overwrite a cancellation and run a withdrawn call.
+  if (typeof backend.updateRunIfStatus !== "function") {
+    throw NOT_SUPPORTED.create({
+      detail: "A workflow approval gate needs a backend that supports updateRunIfStatus",
     });
   }
   if (typeof backend.savePendingApprovalIfAbsent !== "function") {
