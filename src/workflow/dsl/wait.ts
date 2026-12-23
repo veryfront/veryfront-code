@@ -1,6 +1,7 @@
 import {
   type ApproverTarget,
   approverTargetKey,
+  MAX_TOOL_APPROVERS,
   snapshotApproverTarget,
 } from "#veryfront/tool/approval.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
@@ -34,6 +35,12 @@ export interface WaitForApprovalOptions extends Omit<BaseNodeConfig, "checkpoint
 /** Create a wait-for-approval node. Pauses until human approves/rejects. */
 export function waitForApproval(id: string, options: WaitForApprovalOptions = {}): WorkflowNode {
   validateNodeId(id);
+  // The control plane resolves at most this many; a longer list could pause but never resume.
+  if ((options.approvers?.length ?? 0) > MAX_TOOL_APPROVERS) {
+    throw INVALID_ARGUMENT.create({
+      detail: `waitForApproval "${id}" approvers must list at most ${MAX_TOOL_APPROVERS} approvers`,
+    });
+  }
 
   return {
     id,

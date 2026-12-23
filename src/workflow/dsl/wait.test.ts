@@ -56,6 +56,12 @@ describe("waitForApproval()", () => {
     assertEquals(config.approvers, ["list:finance", "role:admin", `user:${id}`, "user:legacy"]);
   });
 
+  it("refuses more approvers than the control plane can resolve", () => {
+    const approvers = Array.from({ length: 21 }, (_, index) => `user:person-${index}`);
+    assertThrows(() => waitForApproval("too-many", { approvers }), VeryfrontError, "at most 20");
+    expectWaitConfig(waitForApproval("enough", { approvers: approvers.slice(0, 20) }));
+  });
+
   it("should support approvers list", () => {
     const node = waitForApproval("restricted-review", {
       approvers: ["admin@example.com", "lead@example.com"],

@@ -217,6 +217,7 @@ import { computeHash, computeHash as computeObservationHash } from "#veryfront/u
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
+import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import {
   CONTROL_PLANE_DECISION,
   CONTROL_PLANE_OWNED_START,
@@ -1111,7 +1112,7 @@ function parseResumeWaitId(value: unknown): { wait_id?: string } {
 }
 
 function parseResolvedApprovers(value: unknown): string[] {
-  if (!Array.isArray(value) || !value.length || value.length > 20) {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_TOOL_APPROVERS) {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid resume.resolved_approvers" });
   }
   return value.map((key) => parseResumeId(key, "resume.resolved_approvers"));
