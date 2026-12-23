@@ -17,6 +17,12 @@ const REGISTRY_TARBALL =
 const FIRST_PARTY = /^https:\/\/registry\.npmjs\.org\/(?:@veryfront\/|veryfront\/)/i;
 const SHA512 = /^sha512-([A-Za-z0-9+/]{86}==)$/;
 
+function isThirdPartyTarball(key: string): boolean {
+  if (!key.startsWith(KEY_PREFIX)) return false;
+  const url = key.slice(KEY_PREFIX.length);
+  return REGISTRY_TARBALL.test(url) && !FIRST_PARTY.test(url);
+}
+
 /** A tarball entry to keep, or undefined when the entry must go. */
 export function keptEntry(line: string): { key: string; content: string } | undefined {
   const tab = line.indexOf("\t");
@@ -33,9 +39,8 @@ export function keptEntry(line: string): { key: string; content: string } | unde
     integrity?: unknown;
     metadata?: { url?: unknown } | null;
   };
-  if (typeof key !== "string" || !key.startsWith(KEY_PREFIX)) return undefined;
+  if (typeof key !== "string" || !isThirdPartyTarball(key)) return undefined;
   const url = key.slice(KEY_PREFIX.length);
-  if (!REGISTRY_TARBALL.test(url) || FIRST_PARTY.test(url)) return undefined;
   if (metadata?.url !== undefined && metadata.url !== url) return undefined;
   const digest = typeof integrity === "string" ? SHA512.exec(integrity) : null;
   if (!digest) return undefined;
@@ -81,60 +86,7 @@ export interface PruneResult {
   keptContent: number;
 }
 
-export async function pruneNpmCache(cacheDir: string): Promise<PruneResult> {
-  const cacache = `${cacheDir}/_cacache`;
-  for await (const entry of Deno.readDir(cacheDir)) {
-    if (entry.name !== "_cacache") await Deno.remove(`${cacheDir}/${entry.name}`, { recursive: true });
-  }
-  const result: PruneResult = { keptEntries: 0, keptContent: 0 };
-  try {
-    if (!(await Deno.lstat(cacache)).isDirectory) {
-      await Deno.remove(cacache, { recursive: true });
-      return result;
-    }
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return result;
-    throw error;
-  }
-  for await (const entry of Deno.readDir(cacache)) {
-    if (entry.name !== "index-v5" && entry.name !== "content-v2") {
-      await Deno.remove(`${cacache}/${entry.name}`, { recursive: true });
-    }
-  }
-  // Links and special files are never npm's own output; drop them first so
-  // nothing below follows one.
-  for await (const { path, info } of walk(cacache)) {
-    if (!info.isFile && !info.isDirectory) await Deno.remove(path);
-  }
-
-  const keep = new Set<string>();
-  const index = `${cacache}/index-v5`;
-  for await (const { path, info } of (await exists(index)) ? walk(index) : empty()) {
-    if (!info.isFile) continue;
-    const bucket = path.slice(cacache.length + 1);
-    const lines: string[] = [];
-    for (const line of (await Deno.readTextFile(path)).split("\n")) {
-      const entry = keptEntry(line);
-      if (!entry || await bucketPath(entry.key) !== bucket) continue;
-      keep.add(entry.content);
-      lines.push(line);
-    }
-    result.keptEntries += lines.length;
-    if (lines.length === 0) await Deno.remove(path);
-    else await Deno.writeTextFile(path, `\n${lines.join("\n")}`);
-  }
-
-  const content = `${cacache}/content-v2`;
-  for await (const { path, info } of (await exists(content)) ? walk(content) : empty()) {
-    if (!info.isFile) continue;
-    if (keep.has(path.slice(cacache.length + 1))) result.keptContent++;
-    else await Deno.remove(path);
-  }
-  await removeEmptyDirs(cacache);
-  return result;
-}
-
-async function exists(path: string): Promise<boolean> {
+async function isDirectory(path: string): Promise<boolean> {
   try {
     return (await Deno.lstat(path)).isDirectory;
   } catch (error) {
@@ -143,7 +95,71 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-async function* empty(): AsyncGenerator<never> {}
+async function removeAllExcept(dir: string, keep: readonly string[]): Promise<void> {
+  for await (const entry of Deno.readDir(dir)) {
+    if (!keep.includes(entry.name)) await Deno.remove(`${dir}/${entry.name}`, { recursive: true });
+  }
+}
+
+/** Links and special files are never npm's own output; nothing below follows one. */
+async function removeSpecialFiles(dir: string): Promise<void> {
+  for await (const { path, info } of walk(dir)) {
+    if (!info.isFile && !info.isDirectory) await Deno.remove(path);
+  }
+}
+
+/** Keeps the lines of one bucket that are tarball entries filed under their own key. */
+async function pruneBucket(cacache: string, path: string, keep: Set<string>): Promise<number> {
+  const bucket = path.slice(cacache.length + 1);
+  const lines: string[] = [];
+  for (const line of (await Deno.readTextFile(path)).split("\n")) {
+    const entry = keptEntry(line);
+    if (!entry || await bucketPath(entry.key) !== bucket) continue;
+    keep.add(entry.content);
+    lines.push(line);
+  }
+  if (lines.length === 0) await Deno.remove(path);
+  else await Deno.writeTextFile(path, "\n" + lines.join("\n"));
+  return lines.length;
+}
+
+async function pruneIndex(cacache: string, keep: Set<string>): Promise<number> {
+  const index = `${cacache}/index-v5`;
+  if (!(await isDirectory(index))) return 0;
+  let kept = 0;
+  for await (const { path, info } of walk(index)) {
+    if (info.isFile) kept += await pruneBucket(cacache, path, keep);
+  }
+  return kept;
+}
+
+async function pruneContent(cacache: string, keep: Set<string>): Promise<number> {
+  const content = `${cacache}/content-v2`;
+  if (!(await isDirectory(content))) return 0;
+  let kept = 0;
+  for await (const { path, info } of walk(content)) {
+    if (!info.isFile) continue;
+    if (keep.has(path.slice(cacache.length + 1))) kept++;
+    else await Deno.remove(path);
+  }
+  return kept;
+}
+
+export async function pruneNpmCache(cacheDir: string): Promise<PruneResult> {
+  const cacache = `${cacheDir}/_cacache`;
+  await removeAllExcept(cacheDir, ["_cacache"]);
+  if (!(await isDirectory(cacache))) {
+    await Deno.remove(cacache, { recursive: true }).catch(() => {});
+    return { keptEntries: 0, keptContent: 0 };
+  }
+  await removeAllExcept(cacache, ["index-v5", "content-v2"]);
+  await removeSpecialFiles(cacache);
+  const keep = new Set<string>();
+  const keptEntries = await pruneIndex(cacache, keep);
+  const keptContent = await pruneContent(cacache, keep);
+  await removeEmptyDirs(cacache);
+  return { keptEntries, keptContent };
+}
 
 if (import.meta.main) {
   const [cacheDir] = Deno.args;

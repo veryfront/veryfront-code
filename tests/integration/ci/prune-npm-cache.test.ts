@@ -28,7 +28,8 @@ async function addEntry(
   const content = `${cache}/_cacache/content-v2/sha512/${hex.slice(0, 2)}/${hex.slice(2, 4)}`;
   await Deno.mkdir(content, { recursive: true });
   await Deno.writeTextFile(`${content}/${hex.slice(4)}`, body);
-  const bucket = `${cache}/_cacache/${await bucketPath(options.bucketKey ?? `${PREFIX}${url}`)}`;
+  const bucketKey = options.bucketKey ?? PREFIX + url;
+  const bucket = `${cache}/_cacache/${await bucketPath(bucketKey)}`;
   await Deno.mkdir(bucket.slice(0, bucket.lastIndexOf("/")), { recursive: true });
   const line = JSON.stringify({
     key: `${PREFIX}${url}`,
@@ -113,7 +114,7 @@ describe("prune-npm-cache", () => {
       assertEquals(await exists(`${cache}/_cacache/index-v5/link`), false);
       assertEquals(await exists(`${cache}/_cacache/${await bucketPath(packument)}`), false);
       const bucket = await Deno.readTextFile(
-        `${cache}/_cacache/${await bucketPath(`${PREFIX}${IS_NUMBER}`)}`,
+        `${cache}/_cacache/${await bucketPath(PREFIX + IS_NUMBER)}`,
       );
       assertEquals(bucket.split("\n").filter(Boolean).length, 1);
     });
