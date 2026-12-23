@@ -66688,8 +66688,10 @@ export const connectors: IntegrationConfig[] = [
         "Chat.Read",
         "Chat.ReadWrite",
         "ChannelMessage.Send",
+        "ChannelMessage.Read.All",
         "Channel.ReadBasic.All",
         "Team.ReadBasic.All",
+        "User.ReadBasic.All",
         "offline_access",
       ],
       "tokenAuthMethod": "body",
@@ -66849,6 +66851,164 @@ export const connectors: IntegrationConfig[] = [
         "response": { "transform": "value" },
       },
     }, {
+      "id": "teams__get_channel_messages",
+      "name": "Get Channel Messages",
+      "description": "Get channel messages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams team ID",
+            "required": true,
+          },
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams channel ID",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Maximum root messages to return; Microsoft Graph allows at most 50 per page",
+            "default": 20,
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Set to replies to include up to 200 replies per root message. Continue each thread with get_channel_message_replies using replies@odata.nextLink.",
+            "pattern": "^replies$",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "teams__get_channel_message",
+      "name": "Get Channel Message",
+      "description": "Get channel message",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages/{messageId}",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams team ID",
+            "required": true,
+          },
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams channel ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Channel message ID (from get_channel_messages); pass a root message ID, not a reply ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "teams__get_channel_message_replies",
+      "name": "Get Channel Message Replies",
+      "description": "Get channel message replies",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages/{messageId}/replies",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams team ID",
+            "required": true,
+          },
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams channel ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Root channel message ID whose thread to read (from get_channel_messages)",
+            "required": true,
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum replies to return",
+            "default": 50,
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it. For an expanded thread, use the token from the root message's replies@odata.nextLink.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
+        },
+      },
+    }, {
+      "id": "teams__reply_to_channel_message",
+      "name": "Reply To Channel Message",
+      "description": "Reply to channel message",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://graph.microsoft.com/v1.0/teams/{teamId}/channels/{channelId}/messages/{messageId}/replies",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams team ID",
+            "required": true,
+          },
+          "channelId": {
+            "type": "string",
+            "in": "path",
+            "description": "Microsoft Teams channel ID",
+            "required": true,
+          },
+          "messageId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Root channel message ID to answer under, so the reply joins that thread instead of opening a new post",
+            "required": true,
+          },
+        },
+        "body": {
+          "body": {
+            "type": "object",
+            "description":
+              "Message body object with contentType ('text' or 'html') and content fields",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "teams__create_chat",
       "name": "Create Chat",
       "description": "Create chat",
@@ -66869,6 +67029,56 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "topic": { "type": "string", "description": "Chat title (group chats only)" },
+        },
+      },
+    }, {
+      "id": "teams__find_users",
+      "name": "Find Users",
+      "description": "Find users",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://graph.microsoft.com/v1.0/users?$count=true",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Exactly one Graph directory search clause, written property:value, such as displayName:jane smith or mail:jane@contoso.com. The runtime wraps the clause in the quotes Graph wants, so a bare name is refused, and so is a second clause joined by AND or OR, since Graph needs each clause quoted on its own: search one property per call. Use the id or userPrincipalName of a result in create_chat.",
+            "required": true,
+            "pattern": '^[A-Za-z]+:[^":]+$',
+            "queryName": "$search",
+            "queryValueFormat": "microsoft-graph-search",
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum users to return",
+            "default": 25,
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated user fields to return; User.ReadBasic.All only covers the basic profile, so asking for a field outside it (jobTitle, department) fails the whole call",
+            "default": "id,displayName,userPrincipalName,mail",
+          },
+          "consistencyLevel": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Graph requires ConsistencyLevel eventual for $search on directory objects; the connector sends it on every call",
+            "default": "eventual",
+            "pattern": "^eventual$",
+            "headerName": "ConsistencyLevel",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it.",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+          },
         },
       },
     }],
@@ -66917,7 +67127,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 4,
         "title": "Add Microsoft Graph permissions",
         "description":
-          "Under API permissions, add these delegated Microsoft Graph permissions: Chat.Read, Chat.ReadWrite, ChannelMessage.Send, Channel.ReadBasic.All, Team.ReadBasic.All, offline_access. If your tenant does not let users consent to apps, an administrator must grant consent for the organization.",
+          "Under API permissions, add these delegated Microsoft Graph permissions: Chat.Read, Chat.ReadWrite, ChannelMessage.Send, ChannelMessage.Read.All, Channel.ReadBasic.All, Team.ReadBasic.All, User.ReadBasic.All, offline_access. ChannelMessage.Read.All needs an administrator to grant consent for the organization, so use Grant admin consent on this page; the same grant also covers the other permissions in tenants that do not let users consent to apps.",
         "docsUrl": "https://learn.microsoft.com/en-us/graph/permissions-reference",
       }, {
         "step": 5,
@@ -66931,7 +67141,8 @@ export const connectors: IntegrationConfig[] = [
           "Run List Teams (read-only). It returns the teams the connected user belongs to without changing them.",
       }],
       "notes": [
-        "The connection requests Chat.Read, Chat.ReadWrite, ChannelMessage.Send, Channel.ReadBasic.All, Team.ReadBasic.All and offline_access. offline_access lets the connection refresh its access token.",
+        "The connection requests Chat.Read, Chat.ReadWrite, ChannelMessage.Send, ChannelMessage.Read.All, Channel.ReadBasic.All, Team.ReadBasic.All, User.ReadBasic.All and offline_access. offline_access lets the connection refresh its access token.",
+        "ChannelMessage.Read.All reads the messages of the channels the connected user belongs to, which is what Get Channel Messages, Get Channel Message and Get Channel Message Replies need; User.ReadBasic.All lets Find Users turn a name into the user ID or principal name Create Chat takes. Both are delegated, so every call still sees only what the connected user may see.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/graph/auth-register-app-v2",

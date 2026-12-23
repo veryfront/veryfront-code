@@ -10,6 +10,17 @@ This integration enables AI agents to interact with Microsoft Teams, allowing th
 - **List Teams**: Get all teams the user is a member of
 - **List Channels**: List channels within a specific team
 
+## Read channel threads and find users
+
+Use `get_channel_messages` to list root posts and `get_channel_message` to read one post.
+Use `get_channel_message_replies` to read a thread and `reply_to_channel_message` to send a reply.
+Use `find_users` with a query such as `displayName:jane` to look up a chat member.
+
+The three list tools return results in `value`. If you see `@odata.nextLink`, repeat the same
+arguments and pass the encoded `$skiptoken` value from the link as `$skiptoken`.
+When you expand replies on a root post, pass the token from its `replies@odata.nextLink`
+to `get_channel_message_replies` with that post's ID.
+
 ## Setup
 
 ### 1. Register an Azure Application
@@ -31,10 +42,13 @@ After registering your app:
 5. Add the following permissions:
    - `Chat.Read` - Read user chats
    - `Chat.ReadWrite` - Read and write user chats
-   - `ChannelMessage.Send` - Send channel messages
+   - `ChannelMessage.Send` - Send channel messages and thread replies
+   - `ChannelMessage.Read.All` - Read channel messages and their replies
+   - `Channel.ReadBasic.All` - Read channel information
    - `Team.ReadBasic.All` - Read team information
+   - `User.ReadBasic.All` - Look up people by name to start a chat with them
    - `offline_access` - Maintain access to data
-6. Click "Grant admin consent" if required by your organization
+6. Click "Grant admin consent". `ChannelMessage.Read.All` needs it in every tenant, and the other permissions need it in tenants that do not let users consent to apps
 
 ### 3. Create a Client Secret
 
