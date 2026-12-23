@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: a prompt registers under its declared id
+
+A prompt in `prompts/` that declares an `id` now registers under that id.
+Before, discovery ignored it and used the file name in camelCase, so
+`prompts/triage-ticket.ts` with `id: "triage-ticket"` registered as
+`triageTicket`. Agent starters (`{ type: "prompt", id }`) and MCP
+`prompts/list` and `prompts/get` now use the declared id. Update references
+that use the old file-name id, or remove the declared `id` to keep the old
+name. Prompts scaffolded before this release declare a `snake_case` id
+(`triage_ticket`) and now register under it; newly scaffolded prompts declare
+the camelCase id their file name derives.
+
 ### Changed: an app can resolve its agent instead of naming an id
 
 `createAgUiHandler()` without an agent id now resolves the agent the project

@@ -32,7 +32,7 @@ import {
 import { ErrorPages } from "../../../utils/error-html.ts";
 import { isSSRBuildFailure } from "#veryfront/rendering/ssr-outcome.ts";
 import { buildSSRResponse } from "./ssr-response-builder.ts";
-import { readServedSourceSnapshot } from "./served-source-snapshot.ts";
+import { readServedSourceSnapshot, recordServedPreviewSnapshot } from "./served-source-snapshot.ts";
 import { SOURCE_SNAPSHOT_HEADER } from "#veryfront/platform/adapters/fs/veryfront/source-snapshot-header.ts";
 import {
   type DependencyPinningSnapshot,
@@ -759,6 +759,7 @@ export class SSRHandler extends BaseHandler {
     );
     const response = await buildSSRResponse(req, ctx, result, builder);
     if (servedSourceSnapshot) response.headers.set(SOURCE_SNAPSHOT_HEADER, servedSourceSnapshot);
+    recordServedPreviewSnapshot(ctx, servedSourceSnapshot);
     return this.respond(response);
   }
 

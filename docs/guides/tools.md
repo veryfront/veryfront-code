@@ -338,6 +338,55 @@ curl "http://localhost:3000/api/weather?city=Tokyo"
 
 Use this pattern to verify the tool contract before giving the tool to an agent.
 
+## Ask with choices and show approval details
+
+The hosted `form_input` tool asks each question as a separate field. Prefer `radio`
+with short options for known choices. Set `multiple: true` when several options
+can apply, and `allowOther: true` when the user may need a custom answer. Mark a
+suggested option with `recommended: true`. Multiple-choice answers are string
+arrays; a single choice is a string. Choice fields also accept string arrays as
+`defaultValue` when `multiple` is true.
+
+For example, the agent can call `form_input` with:
+
+```json
+{
+  "title": "Plan your support agent",
+  "fields": [{
+    "type": "radio",
+    "name": "channels",
+    "label": "Which channels should it support?",
+    "multiple": true,
+    "allowOther": true,
+    "options": [
+      { "value": "email", "label": "Email", "recommended": true },
+      { "value": "chat", "label": "Chat" }
+    ]
+  }]
+}
+```
+
+Use `text` or `textarea` for open answers such as names, URLs and descriptions.
+For API keys, passwords or tokens, use a `password` field.
+For a yes/no approval, use a `confirm` field with `details` containing the exact
+content to approve, for example:
+
+```json
+{
+  "title": "Approve email",
+  "fields": [{
+    "type": "confirm",
+    "name": "send",
+    "label": "Send this email?",
+    "details": [
+      { "label": "To", "value": "client@example.com" },
+      { "label": "Subject", "value": "Support update" },
+      { "label": "Body", "value": "Your request is resolved." }
+    ]
+  }]
+}
+```
+
 ## How agents use tools
 
 An explicit tool map authorizes only the selected tools and sends those schemas
