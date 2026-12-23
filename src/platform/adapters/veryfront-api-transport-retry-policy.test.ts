@@ -1,0 +1,95 @@
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  createCanonicalVeryfrontApiTransport,
+  createVeryfrontApiTransport,
+  type VeryfrontApiTransportConfig,
+} from "./veryfront-api-transport.ts";
+
+const BASE_URL = "https://api.example.com";
+const ONE_RETRY = { maxRetries: 1, initialDelay: 0, maxDelay: 0 };
+
+/** Count the requests one call sends when the first answer is `first`, then 200. */
+async function countRequests(
+  first: () => Response | Promise<Response>,
+  init: { method: string; headers?: HeadersInit },
+  shouldRetry?: VeryfrontApiTransportConfig<unknown>["shouldRetry"],
+): Promise<number> {
+  let requests = 0;
+  const transport = createVeryfrontApiTransport<unknown>({
+    baseUrl: BASE_URL,
+    getToken: () => "token",
+    retry: ONE_RETRY,
+    shouldRetry,
+  });
+  await withMockFetch(
+    () => {
+      requests += 1;
+      return requests === 1 ? Promise.resolve().then(first) : Promise.resolve(Response.json({}));
+    },
+    () => transport.request("/runs/run-1", init).catch(() => undefined),
+  );
+  return requests;
+}
+
+const unavailable = () => new Response(null, { status: 503, statusText: "Unavailable" });
+const connectionReset = (): Response => {
+  throw new TypeError("connection reset");
+};
+
+describe("Veryfront API transport default retry policy", () => {
+  it("sends an unprotected mutation once after a 503 or a network failure", async () => {
+    for (const method of ["POST", "PATCH", "patch"]) {
+      assertEquals(await countRequests(unavailable, { method }), 1, `${method} 503`);
+      assertEquals(await countRequests(connectionReset, { method }), 1, `${method} network`);
+    }
+  });
+
+  it("retries an unprotected mutation the server rejected with 429", async () => {
+    const limited = () => new Response(null, { status: 429, statusText: "Too Many Requests" });
+    assertEquals(await countRequests(limited, { method: "POST" }), 2);
+  });
+
+  it("keeps bounded retries for idempotent methods", async () => {
+    for (const method of ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]) {
+      assertEquals(await countRequests(unavailable, { method }), 2, `${method} 503`);
+      assertEquals(await countRequests(connectionReset, { method }), 2, `${method} network`);
+    }
+  });
+
+  it("keeps bounded retries for a mutation that carries an Idempotency-Key", async () => {
+    const headers = { "idempotency-key": "run-1:patch" };
+    assertEquals(await countRequests(unavailable, { method: "PATCH", headers }), 2);
+    assertEquals(await countRequests(connectionReset, { method: "POST", headers }), 2);
+  });
+
+  it("never retries a protected mutation on a 4xx other than 429", async () => {
+    const conflict = () => new Response(null, { status: 409, statusText: "Conflict" });
+    const headers = { "Idempotency-Key": "k" };
+    assertEquals(await countRequests(conflict, { method: "POST", headers }), 1);
+  });
+
+  it("lets an explicit host shouldRetry decide for every method", async () => {
+    const always = () => true;
+    const never = () => false;
+    assertEquals(await countRequests(unavailable, { method: "POST" }, always), 2);
+    assertEquals(await countRequests(unavailable, { method: "GET" }, never), 1);
+  });
+
+  it("applies the policy to the canonical transport", async () => {
+    let requests = 0;
+    const transport = createCanonicalVeryfrontApiTransport(BASE_URL, () => "token", ONE_RETRY);
+    await withMockFetch(
+      () => {
+        requests += 1;
+        return Promise.resolve(unavailable());
+      },
+      () =>
+        assertRejects(() =>
+          transport.request("/runs/run-1", { method: "PATCH", body: JSON.stringify({}) })
+        ),
+    );
+    assertEquals(requests, 1);
+  });
+});

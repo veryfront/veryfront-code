@@ -107,6 +107,15 @@ export interface VeryfrontApiTransportConfig<T> {
     signal?: AbortSignal,
   ) => Promise<T>;
   afterFetch?: (status: number, durationMs: number) => void;
+  /**
+   * Host retry decision. It replaces the default policy outright, including its
+   * method check: the host then owns whether a mutation may be sent again.
+   *
+   * The default retries an idempotent request (GET, HEAD, OPTIONS, PUT, DELETE)
+   * or one that carries an `Idempotency-Key` on network failures, timeouts, 5xx
+   * and 429. Any other request (POST, PATCH without a key) is retried only on
+   * 429, because a 5xx or a lost connection may come after the server applied it.
+   */
   shouldRetry?: (error: unknown, attempt: number) => boolean;
   onRetry?: (info: {
     error: Error;
@@ -161,7 +170,6 @@ function createValidatedVeryfrontApiTransport<T>(
   const { maxRetries, initialDelay, maxDelay } = retry;
   const onResponse = config.onResponse ??
     (readVeryfrontApiResponse as (r: Response, i: TransportRequestInit, u: string) => Promise<T>);
-  const shouldRetry = config.shouldRetry ?? defaultShouldRetry;
   const customWrapFinalError = config.wrapFinalError;
   const wrapFinalError = customWrapFinalError ??
     ((err: Error) =>
@@ -191,6 +199,10 @@ function createValidatedVeryfrontApiTransport<T>(
       const requestHeaders = new NativeHeaders(init.headers);
       const body = init.body;
       const redirect = requireRedirectPolicy(init.redirect);
+      const replaySafe = IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
+        hasHeader(requestHeaders, "Idempotency-Key");
+      const shouldRetry = config.shouldRetry ??
+        ((error: unknown) => defaultShouldRetry(error, replaySafe));
       const responseInit: TransportRequestInit = Object.freeze({
         onResponse: init.onResponse,
         method,
@@ -609,7 +621,20 @@ function cancelResponseReaderIfPresent(response: Response, reason: unknown): voi
   }
 }
 
-function defaultShouldRetry(error: unknown): boolean {
+// RFC 9110 section 9.2.2: sending these again has the same effect as sending once.
+const IDEMPOTENT_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
+/**
+ * `replaySafe` is false for a mutation with no idempotency guarantee. Such a
+ * request is retried only on 429, which the server sends before it does the work.
+ */
+function defaultShouldRetry(error: unknown, replaySafe: boolean): boolean {
   if (
     typeof error === "object" &&
     error !== null &&
@@ -617,7 +642,8 @@ function defaultShouldRetry(error: unknown): boolean {
   ) {
     return false;
   }
-  if (!(error instanceof VeryfrontError) || error.slug !== "api-client-error") return true;
+  if (!(error instanceof VeryfrontError) || error.slug !== "api-client-error") return replaySafe;
   const { status } = error as VeryfrontError;
-  return !status || status < 400 || status >= 500 || status === 429;
+  if (status === 429) return true;
+  return replaySafe && (!status || status < 400 || status >= 500);
 }

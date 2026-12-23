@@ -18,6 +18,17 @@ name. Prompts scaffolded before this release declare a `snake_case` id
 (`triage_ticket`) and now register under it; newly scaffolded prompts declare
 the camelCase id their file name derives.
 
+### Changed: the API transport no longer resends an unprotected mutation
+
+The default retry policy of the Veryfront API transport, used by the Runs and
+conversations SDKs, now checks the request method. A `POST` or `PATCH` without
+an `Idempotency-Key` header is sent once after a 5xx, a timeout or a network
+failure, because the server may already have applied it. It is still retried
+after a 429. `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` and any request with an
+`Idempotency-Key` keep their configured retries. To retry a mutation, send an
+`Idempotency-Key`. A host `shouldRetry` replaces the default policy and decides
+for every method.
+
 ### Changed: an app can resolve its agent instead of naming an id
 
 `createAgUiHandler()` without an agent id now resolves the agent the project
