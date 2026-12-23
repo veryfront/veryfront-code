@@ -459,6 +459,7 @@ export async function createAgentRuntime(
                 ? () => hostedPlatformDependencyCredential(terminalRequest)
                 : undefined,
             ),
+            traceRemoteTools: context.trace,
             traceLocalTools: {
               trace: (spanName, operation) =>
                 context.infrastructure.tracer.trace(spanName, operation),
