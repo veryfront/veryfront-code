@@ -597,9 +597,10 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
         return toModelOutput ? toModelOutput(result) : result;
       }
       // The checker approves one JSON snapshot of the arguments, and that snapshot is what runs.
+      const snapshotInput = input === undefined ? {} : input;
       const args = handed
         ? input as Record<string, unknown>
-        : snapshotToolApprovalArguments(id, input === undefined ? {} : input);
+        : snapshotToolApprovalArguments(id, snapshotInput);
       const validated = handed ? handed.parsed : parseDynamicInput(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
       const refusal = await approveDynamicCall(this, toolName, args, handed, context);
