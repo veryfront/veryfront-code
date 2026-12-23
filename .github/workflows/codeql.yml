@@ -90,6 +90,7 @@ jobs:
         with:
           languages: javascript-typescript
           queries: security-and-quality
+          config-file: ./.github/codeql/config.yml
 
       # A merge-queue batch can dissolve while this job is still running. GitHub
       # then deletes the ephemeral gh-readonly-queue ref, and the SARIF upload —
