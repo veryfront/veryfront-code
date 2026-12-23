@@ -518,6 +518,11 @@ query-string credentials, GraphQL, response enrichment, multipart bodies, raw
 bodies, dynamic endpoint origins, and tools outside the exact grant. Use managed
 execution for per-user OAuth and other unsupported connector features.
 
+For local passthrough uploads, a declared `Content-Type` input takes precedence
+over the endpoint default. For example, `text/csv` sends the supplied string
+with its quotes and line breaks intact. `application/json` and media types
+ending in `+json` encode the value as JSON.
+
 For unattended Outlook mail access, use `createOutlookServiceAccountToolSource`.
 It reads one configured mailbox with Microsoft Entra app-only credentials. See
 [Run Outlook integration tools locally](./self-hosting.md#run-outlook-integration-tools-locally).
