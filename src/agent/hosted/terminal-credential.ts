@@ -45,6 +45,7 @@ import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
+import { runWithWorkerHelper } from "../runtime/worker-helper-credential.ts";
 import { runWithProjectRunInferenceCredential } from "../runtime/project-run-inference-credential.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
@@ -114,6 +115,7 @@ const credentials = createPrivateWeakStore<
     runId: string;
     agentId?: string;
     authToken?: string;
+    helperToken?: string;
     apiUrl?: string;
     fetch?: typeof globalThis.fetch;
     eventWriters?: HostedRunEventWriterCapability[];
@@ -707,6 +709,7 @@ export async function acceptInheritedRunAdmission(
   const row = await response.json();
   const token = response.headers.get(RUN_TERMINAL_TOKEN_HEADER);
   const authToken = response.headers.get("X-Veryfront-Run-Invocation-Token");
+  const helperToken = readInheritedHelperToken(response);
   const inferenceToken = response.headers.get("X-Veryfront-Inference-Token");
   const renewalToken = response.headers.get("X-Veryfront-Run-Renewal-Token");
   const eventToken = response.headers.get("X-Veryfront-Run-Event-Token");
@@ -753,6 +756,7 @@ export async function acceptInheritedRunAdmission(
       : {}),
     ...(taskInput ? { taskInput } : {}),
     authToken,
+    helperToken,
     renewalToken,
     eventToken,
     ...(inferenceToken ? { inferenceToken } : {}),
@@ -836,6 +840,7 @@ export function hostedInheritedInferenceModelResolver(
 
 type RenewedInheritedAuthority = Readonly<{
   invocation: string;
+  helper: string | undefined;
   inference: string;
   terminal: string;
   renewal: string;
@@ -844,7 +849,15 @@ type RenewedInheritedAuthority = Readonly<{
 
 const RUN_CREDENTIAL_ROTATION_HEADER = "X-Veryfront-Run-Credential-Rotation";
 const RUN_CREDENTIAL_ROTATION_VERSION = "v2";
+const RUN_HELPER_TOKEN_HEADER = "X-Veryfront-Run-Helper-Token";
+function readInheritedHelperToken(response: Response): string | undefined {
+  const token = response.headers.get(RUN_HELPER_TOKEN_HEADER);
+  if (token === null) return undefined;
+  if (!token || token.length > 16384) throw new Error("Inherited child helper token is invalid");
+  return token;
+}
 const RENEWED_INHERITED_AUTHORITY_HEADERS = [
+  RUN_HELPER_TOKEN_HEADER,
   "X-Veryfront-Run-Invocation-Token",
   "X-Veryfront-Inference-Token",
   RUN_TERMINAL_TOKEN_HEADER,
@@ -878,6 +891,7 @@ function readRenewedInheritedAuthority(
   }
   const authority = {
     invocation: response.headers.get("X-Veryfront-Run-Invocation-Token"),
+    helper: readInheritedHelperToken(response),
     inference: response.headers.get("X-Veryfront-Inference-Token"),
     terminal: response.headers.get(RUN_TERMINAL_TOKEN_HEADER),
     renewal: response.headers.get("X-Veryfront-Run-Renewal-Token"),
@@ -916,6 +930,7 @@ function rotateInheritedChildAuthority(
     });
   });
   authority.authToken = renewed.invocation;
+  authority.helperToken = renewed.helper;
   authority.inferenceToken = renewed.inference;
   authority.token = renewed.terminal;
   authority.renewalToken = renewed.renewal;
@@ -1032,7 +1047,18 @@ export async function withHostedInheritedLease<T>(
     const result = await Promise.race([
       Promise.resolve().then(() => {
         signal.throwIfAborted();
-        return operation(signal);
+        return runWithWorkerHelper(() => {
+          if (
+            signal.aborted || !authority.helperToken || !authority.authToken || !authority.apiUrl
+          ) {
+            return undefined;
+          }
+          return {
+            baseUrl: authority.apiUrl,
+            runToken: authority.authToken,
+            token: authority.helperToken,
+          };
+        }, () => operation(signal));
       }),
       renewal,
       expired,

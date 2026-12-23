@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { assert, assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
@@ -465,6 +467,9 @@ for (
           }, {
             headers: {
               ...renewedAuthorityHeaders(String(heartbeatCount)),
+              ...(eventPadding
+                ? { "X-Veryfront-Run-Helper-Token": `helper-${heartbeatCount}` }
+                : {}),
               "X-Veryfront-Run-Event-Token": `child-event-${heartbeatCount}${eventPadding}`,
             },
           }));
@@ -492,6 +497,7 @@ for (
             "Cache-Control": "no-store",
             "X-Veryfront-Inference-Token": "child-inference",
             "X-Veryfront-Run-Invocation-Token": "child-invocation",
+            "X-Veryfront-Run-Helper-Token": "child-helper",
             "X-Veryfront-Run-Terminal-Token": token("child", childId),
             "X-Veryfront-Run-Event-Token": "child-event",
             "X-Veryfront-Run-Renewal-Token": "child-renewal",
@@ -519,17 +525,30 @@ for (
     })!;
     const getInvocation = hostedInheritedInvocationCredentialReader(run)!;
     assertEquals(getInvocation(), "child-invocation");
+    const helpers: Array<string | null> = [];
+    const discover = () =>
+      withMockFetch((input, init) => {
+        helpers.push(new Request(input, init).headers.get("authorization"));
+        return Promise.resolve(Response.json({ tools: [] }));
+      }, () =>
+        getRemoteIntegrationToolDiscovery({ authToken: getInvocation(), projectSlug: "sample" }));
     const result = withHostedInheritedLease(run, async () => {
+      await discover();
       await twiceRenewed.promise;
       await mirror.appendEvents([{ type: "TEXT_MESSAGE_CONTENT", delta: "late" }]);
       await mirror.flush();
       await hostedBoundRunStatus(run, run.runId)!();
+      await discover();
       return "completed";
     });
 
     await time.tickAsync(40);
     await time.tickAsync(60);
     assertEquals(await result, "completed");
+    assertEquals(helpers, [
+      "Bearer child-helper",
+      eventPadding ? "Bearer helper-2" : "Bearer child-invocation-2",
+    ]);
     assertEquals(getInvocation(), "child-invocation-2");
     assertEquals(heartbeatAuthorization, ["Bearer child-renewal", "Bearer child-renewal-1"]);
     assertEquals(eventAuthorization, [
@@ -611,6 +630,7 @@ for (
   const invalidRotation of [
     "partial-v2",
     "partial-without-ack",
+    "helper-without-ack",
     "unknown-version",
     "oversized-events",
     "oversized-invocation",
@@ -648,6 +668,8 @@ for (
                   "X-Veryfront-Run-Credential-Rotation": "v2",
                   "X-Veryfront-Run-Invocation-Token": "partial",
                 }
+                : invalidRotation === "helper-without-ack"
+                ? { "X-Veryfront-Run-Helper-Token": "partial" }
                 : invalidRotation === "partial-without-ack"
                 ? { "X-Veryfront-Run-Invocation-Token": "partial" }
                 : { "X-Veryfront-Run-Credential-Rotation": "v3" },

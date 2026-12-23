@@ -554,6 +554,27 @@ describe("external agent worker client", () => {
     );
   });
 
+  it("rotates the private helper with the claim and clears it on omission", async () => {
+    const response = (helper_token?: string) =>
+      jsonResponse({ ...claim(), credentials: { ...credentials, helper_token } });
+    const { fetchImpl } = fetchSequence(response("first"), response("renewed"), response());
+    const client = createExternalAgentWorkerClient({
+      apiUrl: API_URL,
+      authToken: API_TOKEN,
+      fetch: fetchImpl,
+    });
+    const lease = { workerId: WORKER_ID, runId: RUN_ID, leaseDurationSeconds: 30 };
+    const run = await client.claimRun(lease);
+    assertEquals(JSON.stringify(run).includes("first"), false);
+    const helper = () => readExternalAgentWorkerRunAuthority(client, RUN_ID).helper_token;
+    assertEquals(helper(), "first");
+    const renewed = await client.renewRunLease(lease);
+    assertEquals(JSON.stringify(renewed).includes("renewed"), false);
+    assertEquals(helper(), "renewed");
+    await client.renewRunLease(lease);
+    assertEquals(helper(), undefined);
+  });
+
   it("keeps inference credentials private and refreshes them with the lease", async () => {
     const first = {
       ...claim(),

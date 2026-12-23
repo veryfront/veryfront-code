@@ -48,7 +48,11 @@ import {
   isFrameworkKnowledgeOptions,
   type SourceReleaseKnowledgeFile,
 } from "./hosted-source-scope.ts";
-import { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
+import { claimWorkerHelperReader } from "#veryfront/agent/runtime/worker-helper-credential.ts";
+import {
+  setPrivateVeryfrontApiClientRequestToken,
+  VeryfrontApiClient,
+} from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { compileGlobMatcher } from "#veryfront/utils/glob-matcher.ts";
 import type { JsonSchema } from "#veryfront/tool/schema/index.ts";
@@ -1280,11 +1284,18 @@ async function getProjectKnowledgeManifest(
   return manifest;
 }
 
-function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowledgeContext | null {
+const resolveWorkerHelper = claimWorkerHelperReader("knowledge");
+
+function getHostedKnowledgeContext(
+  context: ToolExecutionContext | undefined,
+  frameworkOwned: boolean,
+): HostedKnowledgeContext | null {
   const requestContext = getRuntimeRequestContext();
-  const authToken = typeof context?.authToken === "string" && context.authToken
+  const runToken = typeof context?.authToken === "string" && context.authToken
     ? context.authToken
     : requestContext?.token;
+  const helper = frameworkOwned ? resolveWorkerHelper(runToken) : undefined;
+  const authToken = helper?.token ?? runToken;
   const projectSlug = typeof context?.projectSlug === "string" && context.projectSlug
     ? context.projectSlug
     : requestContext?.projectSlug;
@@ -1318,7 +1329,7 @@ function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowle
     projectSlug,
     projectId,
     authToken,
-    apiUrl,
+    apiUrl: helper?.baseUrl ?? apiUrl,
     productionMode,
     releaseId,
     branch,
@@ -1334,7 +1345,7 @@ function createHostedKnowledgeClient(hostedContext: HostedKnowledgeContext): Ver
     projectSlug: hostedContext.projectRef,
   });
 
-  client.setRequestToken(hostedContext.authToken);
+  setPrivateVeryfrontApiClientRequestToken(client, hostedContext.authToken);
   client.setProjectSlug(hostedContext.projectRef);
 
   if (hostedContext.productionMode && hostedContext.releaseId) {
@@ -1581,7 +1592,7 @@ async function searchScopedProjectKnowledge(
     ? undefined
     : normalizeProjectKnowledgeScopeSelector(selector);
   if (scope && !normalizedProjectKnowledgeScopeGrantsAnyPath(scope)) return deniedLookup(input);
-  const hosted = projectDir ? null : getHostedKnowledgeContext(context);
+  const hosted = projectDir ? null : getHostedKnowledgeContext(context, owner !== undefined);
   const target = hosted
     ? [
       "hosted",
