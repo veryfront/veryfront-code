@@ -90,7 +90,7 @@ describe("dependency lockfile", () => {
       );
       assertEquals(Object.getPrototypeOf(pins), null);
       assertEquals(pins.clsx, clsxPin);
-      assertEquals(pins["__proto__"], clsxPin);
+      assertEquals(Object.getOwnPropertyDescriptor(pins, "__proto__")?.value, clsxPin);
       assertEquals(({} as Record<string, unknown>).polluted, undefined);
     });
   });
