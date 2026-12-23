@@ -56382,8 +56382,7 @@ export const connectors: IntegrationConfig[] = [
           "model": {
             "type": "string",
             "description":
-              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto",
-            "default": "auto",
+              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto (Tavily's default)",
           },
           "output_schema": {
             "type": "object",
@@ -56392,28 +56391,28 @@ export const connectors: IntegrationConfig[] = [
           },
           "citation_format": {
             "type": "string",
-            "description": "Citation style: numbered, mla, apa, or chicago",
-            "default": "numbered",
+            "description": "Citation style: numbered (Tavily's default), mla, apa, or chicago",
           },
           "output_length": {
             "type": "string",
-            "description": "Report length target: short, standard, or long",
-            "default": "standard",
+            "description": "Report length target: short, standard (Tavily's default), or long",
           },
           "include_domains": {
             "type": "array",
             "description": "Domains to prefer as sources (max 20); other domains can still appear",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
           "exclude_domains": {
             "type": "array",
             "description": "Domains never to cite, including their subdomains (max 20)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
         },
       },
     }, {
       "id": "tavily__get_research",
       "name": "Get Research",
-      "description": "Get research task",
+      "description": "Poll research task status and report",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -56422,7 +56421,8 @@ export const connectors: IntegrationConfig[] = [
           "request_id": {
             "type": "string",
             "in": "path",
-            "description": "Research task ID returned by Create Research",
+            "description":
+              "Research task ID returned by Create Research; call again until status is completed or failed",
             "required": true,
           },
           "include_usage": {
