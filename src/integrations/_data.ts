@@ -3504,6 +3504,26 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "assemblyai__upload_file",
+      "name": "Upload File",
+      "description": "Upload audio file",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/upload",
+        "body": {
+          "content": {
+            "type": "string",
+            "description":
+              "Base64-encoded audio or video file; the decoded bytes are sent as the request body. Returns an upload_url to pass as audio_url to Submit Transcript",
+            "required": true,
+            "encoding": "base64",
+          },
+        },
+        "bodyMode": "raw",
+        "contentType": "application/octet-stream",
+      },
     }],
     "prompts": [{
       "id": "transcribe_audio",
@@ -3546,6 +3566,7 @@ export const connectors: IntegrationConfig[] = [
         "Authentication sends the raw API key in the Authorization header — no Bearer prefix",
         "Transcription is asynchronous: Submit Transcript returns an id with status 'queued'; poll Get Transcript until status is 'completed'",
         "Transcription is billed per hour of audio once free credits are exhausted; EU data residency uses api.eu.assemblyai.com instead",
+        "For a file that is not on a public URL, Upload File first and pass its upload_url as audio_url; the transcript must use a key from the same project as the upload",
       ],
       "documentation": "https://www.assemblyai.com/docs/api-reference/overview",
     },
