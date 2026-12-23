@@ -2880,12 +2880,10 @@ jobs:
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Restore third-party npm cache
-        # Speeds up third-party downloads; this RC's own packages have a new
-        # version, so they are never served from it. Main saves the copy
-        # the smoke takes right after its root install (--ignore-scripts),
-        # before any package code runs. Both RC validators share the key;
-        # the first to save wins. No prefix fallback, so a saved cache holds
-        # at most one RC's own packages.
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
         id: registry-npm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2895,7 +2893,6 @@ jobs:
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
-          REGISTRY_NPM_CACHE_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' && format('{0}/registry-npm-cache-snapshot', runner.temp) || '' }}
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2914,15 +2911,6 @@ jobs:
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
             npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
-            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
-              # The smoke copies the cache here before any package code runs.
-              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              npm_cache_args+=(
-                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
-                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
-              )
-            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \
@@ -2955,11 +2943,32 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
       - name: Save third-party npm cache
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/registry-npm-cache-snapshot
+          path: ${{ runner.temp }}/registry-npm-cache
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   npm-registry-validation-rc:
@@ -3074,12 +3083,10 @@ jobs:
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Restore third-party npm cache
-        # Speeds up third-party downloads; this RC's own packages have a new
-        # version, so they are never served from it. Main saves the copy
-        # the smoke takes right after its root install (--ignore-scripts),
-        # before any package code runs. Both RC validators share the key;
-        # the first to save wins. No prefix fallback, so a saved cache holds
-        # at most one RC's own packages.
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
         id: registry-npm-cache
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3091,7 +3098,6 @@ jobs:
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
-          REGISTRY_NPM_CACHE_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' && format('{0}/registry-npm-cache-snapshot', runner.temp) || '' }}
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -3111,15 +3117,6 @@ jobs:
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
             npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
-            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
-              # The smoke copies the cache here before any package code runs.
-              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              npm_cache_args+=(
-                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
-                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
-              )
-            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \
@@ -3152,11 +3149,32 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
       - name: Save third-party npm cache
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/registry-npm-cache-snapshot
+          path: ${{ runner.temp }}/registry-npm-cache
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   quality-gate-registry:
@@ -3294,15 +3312,6 @@ jobs:
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
             npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
-            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
-              # The smoke copies the cache here before any package code runs.
-              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
-              npm_cache_args+=(
-                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
-                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
-              )
-            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \

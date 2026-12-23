@@ -87,14 +87,13 @@ release token. Validation is independent of whether the release published a
 reused merge-queue artifact or a full-pipeline artifact: it reads only the
 public registry and the checked-out source.
 
-RC validation also binds a restored npm cache at `/registry/npm-cache`. npm
-trusts a cached packument it revalidates with a 304, so the cache is trusted
-input, and only `main` pushes write it: they save a copy the smoke takes right
-after its root install, which runs with `--ignore-scripts`, before any package
-code runs. The key is exactly the OS and `deno.lock`, with no prefix fallback,
-so a saved cache holds at most one earlier RC's own packages; this RC's
-packages have a new version and are always downloaded. Stable validation does
-not use the cache.
+RC validation also binds a restored npm cache at `/registry/npm-cache`. Before
+`main` saves it, a network-less container prunes it to third-party registry
+tarballs (see [the prune](../scripts/ci/prune-npm-cache.ts)). Packuments,
+first-party packages and everything else are dropped, so npm always fetches
+packuments fresh and checks every cached tarball against them; a corrupted
+tarball is downloaded again. The key is exactly the OS and `deno.lock`. Stable
+validation does not use the cache.
 
 Evidence: [registry verification](../scripts/ci/registry-release-integrity.ts),
 [registry smoke](../scripts/ci/registry-release-smoke.sh), and
