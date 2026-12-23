@@ -2044,6 +2044,33 @@ describe("Guide: tasks.md", () => {
   });
 });
 
+describe("Eval report export examples", () => {
+  for (const filename of ["evals.md", "eval-reporting.md"]) {
+    it(`${filename} rejects failed exports without exposing the response body`, async () => {
+      const guide = await readGuide(filename);
+      const example = guide.match(
+        /registry\.register\((\{\s*id: "custom-eval-platform"[\s\S]*?\n\})\);/,
+      );
+      assertExists(example);
+      const source = `export default ${example[1]};`;
+      const { default: exporter } = await import(
+        `data:application/typescript,${encodeURIComponent(source)}`
+      );
+      const send = () => exporter.export({}, {});
+      await withMockFetch(() => Promise.resolve(new Response(null, { status: 204 })), send);
+      for (const status of [401, 429, 500]) {
+        await withMockFetch(
+          () => Promise.resolve(new Response("private details", { status })),
+          async () => {
+            const error = await assertRejects(send, Error, `HTTP ${status}`);
+            assertEquals(error.message.includes("private details"), false);
+          },
+        );
+      }
+    });
+  }
+});
+
 describe("Guide: evals.md", () => {
   it("defines and runs a portable eval without a provider call", async () => {
     const deepResearchEval = evalAgent({
