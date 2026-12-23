@@ -176,7 +176,7 @@
           "id": {
             "type": "string",
             "in": "path",
-            "description": "Crawl job ID to stop; pages already scraped stay readable with Get Crawl Status",
+            "description": "Crawl job ID to stop. Active crawls can belong to anyone on the team, so confirm the crawl is yours first; pages already scraped stay readable with Get Crawl Status",
             "required": true
           }
         }
@@ -254,7 +254,7 @@
     ],
     "notes": [
       "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
-      "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is 'completed'",
+      "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
       "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked"
     ],
     "documentation": "https://docs.firecrawl.dev/api-reference/introduction"
