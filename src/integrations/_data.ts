@@ -6066,7 +6066,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "betterstack",
     "displayName": "Better Stack",
     "icon": "betterstack.svg",
-    "description": "Read Better Stack Uptime monitors, incidents, and heartbeats",
+    "description":
+      "Read Better Stack Uptime monitors, incidents, and heartbeats, and acknowledge or resolve incidents",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -6192,6 +6193,53 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Incidents per page (max 250)",
             "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "betterstack__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/acknowledge",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true,
+          },
+        },
+        "body": {
+          "acknowledged_by": {
+            "type": "string",
+            "description":
+              "Email address or name of the person or system acknowledging the incident",
+          },
+        },
+      },
+    }, {
+      "id": "betterstack__resolve_incident",
+      "name": "Resolve Incident",
+      "description": "Resolve incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/resolve",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true,
+          },
+        },
+        "body": {
+          "resolved_by": {
+            "type": "string",
+            "description": "Email address or name of the person or system resolving the incident",
           },
         },
       },
@@ -10771,6 +10819,60 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "circleci__rerun_workflow",
+      "name": "Rerun Workflow",
+      "description": "Rerun workflow",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/rerun",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "from_failed": {
+            "type": "boolean",
+            "description":
+              "Set true to rerun only the failed jobs and the jobs that depend on them (mutually exclusive with jobs). Omit both from_failed and jobs to rerun the whole workflow",
+          },
+          "jobs": {
+            "type": "array",
+            "description":
+              "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "circleci__approve_job",
+      "name": "Approve Job",
+      "description": "Approve job",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/approve/{approvalRequestId}",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true,
+          },
+          "approvalRequestId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Approval request UUID of the on-hold approval job: the approval_request_id field of that job in List Workflow Jobs",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "build_status",
@@ -13608,7 +13710,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "datadog",
     "displayName": "Datadog",
     "icon": "datadog.svg",
-    "description": "Query Datadog monitors, dashboards, metrics, and logs",
+    "description":
+      "Query Datadog monitors, dashboards, metrics, and logs, and read or create incidents",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -13732,6 +13835,105 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "datadog__list_incidents",
+      "name": "List Incidents",
+      "description": "List incidents",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Incidents per page (max 100)",
+            "default": 10,
+            "queryName": "page[size]",
+          },
+          "page_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Offset of the first incident to return, from meta.pagination.next_offset of the previous page",
+            "queryName": "page[offset]",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "incidents",
+            "itemFields": [{ "name": "id" }, { "name": "type" }, {
+              "name": "attributes",
+              "kind": "object",
+            }],
+            "outputFields": [{
+              "name": "pagination",
+              "kind": "object",
+              "path": ["meta", "pagination"],
+            }],
+            "omitted":
+              "incident relationships, timeline cells, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "datadog__get_incident",
+      "name": "Get Incident",
+      "description": "Get incident",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Incident UUID (the id field from List Incidents, not the numeric public_id)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "datadog__create_incident",
+      "name": "Create Incident",
+      "description": "Create incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              'Incident payload, e.g. { "type": "incidents", "attributes": { "title": "Checkout latency above SLO", "customer_impacted": false, "fields": { "severity": { "type": "dropdown", "value": "SEV-2" } } } } Include attributes.customer_impact_scope when customer_impacted is true.',
+            "inputSchema": {
+              "type": "object",
+              "required": ["type", "attributes"],
+              "properties": {
+                "type": { "type": "string", "enum": ["incidents"] },
+                "attributes": {
+                  "type": "object",
+                  "required": ["title", "customer_impacted"],
+                  "properties": {
+                    "title": { "type": "string", "minLength": 1 },
+                    "customer_impacted": { "type": "boolean" },
+                    "fields": { "type": "object" },
+                    "customer_impact_scope": {
+                      "type": "string",
+                      "description":
+                        "Summary of customer impact, required when customer_impacted is true",
+                    },
+                  },
+                },
+                "relationships": { "type": "object" },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "datadog__list_dashboards",
       "name": "List Dashboards",
       "description": "List dashboards",
@@ -13831,7 +14033,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Create an application key",
         "description":
-          "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required.",
+          "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required. The incident tools also need the incident_read permission, and Create Incident needs incident_write.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -18563,6 +18765,58 @@ export const connectors: IntegrationConfig[] = [
       "description": "List active crawls",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
+    }, {
+      "id": "firecrawl__start_extract",
+      "name": "Start Extract",
+      "description": "Start structured extraction",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.firecrawl.dev/v2/extract",
+        "body": {
+          "urls": {
+            "type": "array",
+            "description":
+              "Pages to extract from; a trailing /* covers a whole domain, e.g. https://example.com/*",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+            "required": true,
+          },
+          "prompt": {
+            "type": "string",
+            "description": "What to extract, in plain words; set this, schema, or both",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema of the data to return; set this, prompt, or both",
+          },
+          "enableWebSearch": {
+            "type": "boolean",
+            "description": "Also search the web for data beyond the given URLs (default false)",
+          },
+          "showSources": {
+            "type": "boolean",
+            "description": "Include the sources used for each value (default false)",
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_extract_status",
+      "name": "Get Extract Status",
+      "description": "Get extract status",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/extract/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Extract job ID returned by Start Extract; call again while status is processing",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18605,6 +18859,7 @@ export const connectors: IntegrationConfig[] = [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
         "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
         "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
+        "Start Extract is asynchronous and bills tokens: poll Get Extract Status until status is completed, failed or cancelled; the data field holds the result",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
@@ -44029,6 +44284,79 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "pagerduty__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the one who acknowledged the incident",
+            "required": true,
+            "headerName": "From",
+          },
+        },
+        "body": {
+          "incident": {
+            "type": "object",
+            "description":
+              "Incident update, pinned to the acknowledged status so this tool cannot resolve, reassign, or reprioritize the incident.",
+            "default": { "type": "incident_reference", "status": "acknowledged" },
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "pagerduty__add_incident_note",
+      "name": "Add Incident Note",
+      "description": "Add incident note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}/notes",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the note's author",
+            "required": true,
+            "headerName": "From",
+          },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description":
+              'Note payload, e.g. { "content": "Restarted the worker pool, error rate is back to normal" }',
+            "inputSchema": {
+              "type": "object",
+              "required": ["content"],
+              "additionalProperties": false,
+              "properties": { "content": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "pagerduty__list_services",
       "name": "List Services",
       "description": "List services",
@@ -44140,7 +44468,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "OAuth endpoints live on identity.pagerduty.com; the REST API lives on api.pagerduty.com",
-        "Creating or updating incidents requires a From header containing the email of a valid PagerDuty user — the tools expose it as a required parameter",
+        "Creating, acknowledging, or updating incidents and adding notes requires a From header containing the email of a valid PagerDuty user. The tools expose it as a required parameter",
         "Scoped OAuth tokens expire and are renewed with the refresh token",
       ],
       "documentation": "https://developer.pagerduty.com/api-reference/",
