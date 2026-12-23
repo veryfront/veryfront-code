@@ -28838,6 +28838,31 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__delete_project",
+      "name": "Delete Project",
+      "description": "Delete project, time entries and expenses",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest project ID; deleting it also deletes the time entries and expenses tracked to it, so archive it with harvest__update_project is_active false to keep them",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_tasks",
       "name": "List Tasks",
       "description": "List tasks",
@@ -28889,6 +28914,31 @@ export const connectors: IntegrationConfig[] = [
               { "name": "page" },
             ],
             "omitted": "task rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_task",
+      "name": "Delete Task",
+      "description": "Delete task without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/tasks/{taskId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest task ID (from harvest__list_tasks); Harvest refuses to delete a task that has time entries",
+            "required": true,
           },
         },
       },
@@ -29098,6 +29148,38 @@ export const connectors: IntegrationConfig[] = [
           "budget": {
             "type": "number",
             "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_project_task_assignment",
+      "name": "Delete Project Task Assignment",
+      "description": "Delete task assignment without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "taskAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest task assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_task_assignment is_active false instead",
+            "required": true,
           },
         },
       },
@@ -29346,6 +29428,38 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__delete_project_user_assignment",
+      "name": "Delete Project User Assignment",
+      "description": "Remove person from project team",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments/{userAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "userAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest user assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_user_assignment is_active false instead",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_clients",
       "name": "List Clients",
       "description": "List clients",
@@ -29487,6 +29601,31 @@ export const connectors: IntegrationConfig[] = [
           "currency": {
             "type": "string",
             "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_client",
+      "name": "Delete Client",
+      "description": "Delete client without associated records",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/clients/{clientId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "clientId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest client ID; Harvest refuses to delete a client that still has projects, invoices or estimates, so archive it with harvest__update_client is_active false instead",
+            "required": true,
           },
         },
       },
@@ -29949,6 +30088,31 @@ export const connectors: IntegrationConfig[] = [
           },
           "notes": { "type": "string", "description": "Expense notes" },
           "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__delete_expense",
+      "name": "Delete Expense",
+      "description": "Permanently delete expense",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest expense ID (get it from harvest__list_expenses); deletion is permanent",
+            "required": true,
+          },
         },
       },
     }, {

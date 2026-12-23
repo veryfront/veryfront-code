@@ -1685,6 +1685,68 @@ describe("integration endpoint specs", () => {
     }
   });
 
+  it("deletes Harvest records through write tools that name the reversible alternative", () => {
+    const base = "https://api.harvestapp.com/v2";
+    // veryfront-issue-inbox#6022: each is the destructive kind of #5528, so veryfront-api names it
+    // in DESTRUCTIVE_TOOLS and a project allows it by name before an agent may call it.
+    const cases: Array<[string, string]> = [
+      ["delete_project", "/projects/{projectId}"],
+      ["delete_task", "/tasks/{taskId}"],
+      [
+        "delete_project_task_assignment",
+        "/projects/{projectId}/task_assignments/{taskAssignmentId}",
+      ],
+      [
+        "delete_project_user_assignment",
+        "/projects/{projectId}/user_assignments/{userAssignmentId}",
+      ],
+      ["delete_client", "/clients/{clientId}"],
+      ["delete_expense", "/expenses/{expenseId}"],
+    ];
+
+    for (const [toolId, path] of cases) {
+      const tool = getTool("harvest", toolId);
+      const params = tool.endpoint?.params ?? {};
+
+      assertEquals(tool.requiresWrite, true, toolId);
+      assertEquals(tool.endpoint?.method, "DELETE", toolId);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, toolId);
+      assertEquals(tool.endpoint?.body, undefined, toolId);
+      assertEquals(params.account_id?.in, "header", toolId);
+      assertEquals(params.account_id?.headerName, "Harvest-Account-Id", toolId);
+      assertEquals(params.account_id?.required, true, toolId);
+      for (const placeholder of path.matchAll(/\{(\w+)\}/g)) {
+        assertEquals(params[placeholder[1]!]?.in, "path", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.type, "number", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.required, true, `${toolId} ${placeholder[1]}`);
+      }
+    }
+
+    // Harvest keeps the records when the row is archived or deactivated instead, and refuses the
+    // delete outright while time entries hang off it, so each id says which update tool does that.
+    const alternatives: Array<[string, string, string]> = [
+      ["delete_project", "projectId", "harvest__update_project is_active false"],
+      ["delete_client", "clientId", "harvest__update_client is_active false"],
+      [
+        "delete_project_task_assignment",
+        "taskAssignmentId",
+        "harvest__update_project_task_assignment is_active false",
+      ],
+      [
+        "delete_project_user_assignment",
+        "userAssignmentId",
+        "harvest__update_project_user_assignment is_active false",
+      ],
+    ];
+    for (const [toolId, param, alternative] of alternatives) {
+      assertStringIncludes(
+        getTool("harvest", toolId).endpoint?.params?.[param]?.description ?? "",
+        alternative,
+        toolId,
+      );
+    }
+  });
+
   it("replies in a Figma comment thread through the post_comment write tool", () => {
     const tool = getTool("figma", "post_comment");
     const body = tool.endpoint?.body as Record<string, { type: string; required?: boolean }>;
