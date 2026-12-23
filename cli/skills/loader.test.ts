@@ -72,6 +72,27 @@ describe("Core Skills Embedded Data", () => {
     const unique = new Set(names);
     assertEquals(names.length, unique.size, "Duplicate skill names found");
   });
+
+  // The veryfront skill is published at github.com/veryfront/skills and vendored here.
+  // Edit it there, then copy the file over; a local edit forks the one published copy again.
+  it("the veryfront skill is the published docs router, not the retired v1.0 copy", () => {
+    const veryfront = CORE_SKILLS.find((skill) => skill.metadata.name === "veryfront");
+    const body = veryfront?.skillMd ?? "";
+
+    assertEquals(veryfront?.metadata.metadata?.homepage, "https://veryfront.com");
+    assertEquals(body.includes("The docs are the source of truth"), true);
+    assertEquals(body.includes("https://veryfront.com/docs/code/llms.txt"), true);
+    assertEquals(body.includes("VERYFRONT_API_KEY"), true);
+
+    // Retired v1.0 content: the framework repo's own dev command, the scaffolding
+    // walkthrough that docs/guides/coding-agents.md owns, and its tool template.
+    assertEquals(body.includes("deno task dev"), false);
+    assertEquals(body.includes("vf_scaffold"), false);
+    assertEquals(body.includes("defineSchema"), false);
+
+    // It carries no docs of its own; only the integration procedure stays bundled.
+    assertEquals(Object.keys(veryfront?.references ?? {}), ["references/INTEGRATIONS.md"]);
+  });
 });
 
 describe("Skill Loader", () => {
@@ -196,8 +217,13 @@ describe("Skill Loader", () => {
       true,
     );
     assertEquals(
-      (await readCoreSkillDocument("veryfront", "references/ROUTES.md", missingDir))?.length! > 0,
+      (await readCoreSkillDocument("veryfront", "references/INTEGRATIONS.md", missingDir))
+        ?.includes("## Recovery"),
       true,
+    );
+    assertEquals(
+      await readCoreSkillDocument("veryfront", "references/ROUTES.md", missingDir),
+      undefined,
     );
     assertEquals(await readCoreSkillDocument("veryfront", "../../x.md", missingDir), undefined);
     assertEquals(await readCoreSkillDocument("unknown", "SKILL.md", missingDir), undefined);

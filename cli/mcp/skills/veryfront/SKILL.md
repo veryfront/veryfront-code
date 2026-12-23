@@ -1,221 +1,62 @@
 ---
 name: veryfront
-description: Build Veryfront apps. Use for real-time errors, route preview, HMR control, and scaffolding pages/APIs/components/AI tools.
+description: >-
+  Use for any work with Veryfront: building, running, deploying or debugging apps and agents with
+  Veryfront Code, Studio, Cloud, the Veryfront Agent, the AI Gateway, sandboxes or the Veryfront MCP
+  server. Triggers: a veryfront.json, veryfront.config.ts or Veryfront AGENTS.md in the project;
+  `npm create veryfront`; `npx veryfront`; the `veryfront` package; api.veryfront.com; veryfront.com.
 license: Apache-2.0
-compatibility: Veryfront dev server (deno task dev)
 metadata:
   author: veryfront
-  version: "1.0"
+  version: "0.5.4"
+  homepage: https://veryfront.com
+  docs: https://veryfront.com/docs
 ---
 
 # Veryfront
 
-React meta-framework with App Router and AI-native capabilities.
+The docs are the source of truth. Read the page for the task before you act: the CLI, the models
+and the docs change every week, so do not work from memory.
 
-## Read the installed documentation
+## Find the page
 
-Before writing framework code, read the relevant public guide from the installed
-`veryfront` package. In a typical npm project, start at
-`node_modules/veryfront/docs/README.md`. These docs match the installed version.
-In a workspace or linked installation, resolve `veryfront/package.json` with
-`import.meta.resolve` or `require.resolve` from the consuming project, then read
-the `docs/` directory beside that package file.
+1. Start at the index you need, not the whole site. Framework files (agents, tools, skills, memory,
+   workflows, evals in code): https://veryfront.com/docs/code/llms.txt. CLI commands, MCP tools,
+   REST and the SDK: https://veryfront.com/docs/reference/llms.txt. Anything else, such as Studio
+   and Cloud: https://veryfront.com/docs/llms.txt, which lists the guides and links every index.
+2. Read the page as Markdown: add `.md` to its URL. Do its "Before you start" steps first.
+3. In a Veryfront project, read `AGENTS.md` at the project root first.
+4. If the guides do not answer it, open the Code or API Reference index before you answer. If the
+   docs still do not cover it, say so. Do not fill the gap from memory.
 
-When working on the framework itself, read this checkout's `docs/getting-started/`,
-`docs/guides/`, `docs/concepts/`, and generated `docs/api-reference/`.
-Public API descriptions and examples belong in those docs and source JSDoc.
-Use this skill for the development procedure below.
+## Choose how to act
 
-If the installed package predates bundled docs, use
-https://veryfront.com/docs/code and check examples against the installed exports
-and types. Website documentation may describe a newer release.
+- **You have a terminal:** use the CLI, `npx veryfront <command>`. `npx veryfront doctor` and
+  `npx veryfront whoami` show where you stand.
+- **No terminal:** use the Veryfront MCP server, https://api.veryfront.com/mcp. An app's tools
+  (Gmail, Notion…) are only on the project's server, `https://api.veryfront.com/projects/<project ID or slug>/mcp`.
+- **Code the user ships** calls Veryfront through the `veryfront` packages or the AI Gateway, as the
+  page shows.
+- **Live state** (projects, agents, runs, connections, models) comes from the CLI or MCP, never from
+  the docs or memory.
 
-## What MCP Adds
+## Rules
 
-You already have Read/Write/Edit/Bash. The MCP tools give you:
-
-### Project Discovery
-
-| Tool                     | What it does                          |
-| ------------------------ | ------------------------------------- |
-| `vf_list_local_projects` | Find Veryfront projects on filesystem |
-| `vf_list_templates`      | Browse project templates              |
-| `vf_list_integrations`   | Browse service integrations           |
-
-### Project Creation
-
-| Tool                | What it does                          |
-| ------------------- | ------------------------------------- |
-| `vf_create_project` | Create a new project from a template  |
-| `vf_scaffold`       | Generate files in an existing project |
-
-### Development
-
-| Tool                     | What it does                                     |
-| ------------------------ | ------------------------------------------------ |
-| `vf_get_errors`          | Real-time compile/runtime errors from dev server |
-| `vf_preview_route`       | HTTP response without opening browser            |
-| `vf_trigger_hmr`         | Force browser refresh after edits                |
-| `vf_list_routes`         | Structured route manifest                        |
-| `vf_scaffold`            | Generate correct boilerplate                     |
-| `vf_get_project_context` | Project structure at a glance                    |
-| `vf_run_tests`           | Run the project's test suite                     |
-| `vf_run_lint`            | Run the linter                                   |
-
-## Workflow
-
-### New Project
-
-```
-1. vf_list_templates()
-2. vf_create_project({ name: "research-agent", template: "ai-agent" })
-3. cd research-agent && deno task dev
-```
-
-### Example: add an agent
-
-```
-1. vf_bootstrap()
-2. vf_get_conventions({ topic: "ai" })
-3. vf_scaffold({ type: "agent", name: "research-agent" })
-4. vf_scaffold({ type: "tool", name: "search-docs" })
-5. vf_scaffold({ type: "skill", name: "research" })
-6. vf_get_errors()
-7. vf_run_lint()
-```
-
-The research-agent names are examples. Use names that match the app domain.
-
-### Development Loop
-
-```
-1. Edit file (use your Edit tool)
-2. vf_get_errors() → check if it compiles
-3. vf_preview_route({ route: "/path" }) → verify it works
-4. vf_trigger_hmr() → update browser if needed
-```
-
-## File Conventions
-
-```
-app/
-├── page.tsx              → /
-├── layout.tsx            → wraps all pages
-├── blog/
-│   ├── page.tsx          → /blog
-│   └── [slug]/
-│       └── page.tsx      → /blog/:slug
-├── api/
-│   └── users/
-│       └── route.ts      → GET/POST /api/users
-└── (group)/              → no URL segment
-    └── about/
-        └── page.tsx      → /about
-```
-
-## Scaffolding
-
-Generate files with correct conventions:
-
-```
-vf_scaffold({ type: "page", name: "dashboard" })
-vf_scaffold({ type: "api", name: "api/users", methods: ["GET", "POST"] })
-vf_scaffold({ type: "layout", name: "admin" })
-vf_scaffold({ type: "component", name: "UserCard" })
-vf_scaffold({ type: "tool", name: "search-docs" })
-vf_scaffold({ type: "agent", name: "research-agent" })
-vf_scaffold({ type: "skill", name: "research" })
-```
-
-## Templates
-
-### Page
-
-```tsx
-export default function PageName() {
-  return <div>Content</div>;
-}
-```
-
-### Layout
-
-```tsx
-export default function LayoutName({ children }: { children: React.ReactNode }) {
-  return <div>{children}</div>;
-}
-```
-
-### API Route
-
-```ts
-export function GET(req: Request) {
-  return Response.json({ ok: true });
-}
-
-export async function POST(req: Request) {
-  const body = await req.json();
-  return Response.json({ received: body });
-}
-```
-
-### AI Tool
-
-```ts
-import { defineSchema } from "veryfront/schemas";
-
-export const toolName = {
-  name: "tool-name",
-  description: "What it does",
-  parameters: defineSchema((v) =>
-    v.object({
-      input: v.string(),
-    })
-  )(),
-  execute: async ({ input }) => {
-    return { result: input };
-  },
-};
-```
-
-## Debugging
-
-```
-vf_get_errors()                           → all errors
-vf_get_errors({ type: "compile" })        → compile only
-vf_get_errors({ file: "app/page.tsx" })   → specific file
-vf_get_logs({ level: "error" })           → error logs
-vf_run_lint()                             → lint the project
-vf_run_tests()                            → run the test suite
-```
-
-## Integrations
-
-Provider tools such as `gmail__list_emails` run through a connected account.
-`veryfront login` signs you in to Veryfront; `veryfront integration connect`
-authorizes a provider account and needs a person in a browser. Always pass the
-project. Check `credential_requirement.mode` with
-`veryfront integration get "<NAME>" --project "<PROJECT_SLUG>" --json` first. For
-`oauth_connection`, select the connection from inventory. `<TOOL>` is a
-canonical name from `integration tools`, and `<ARGS_JSON>` follows its input
-schema:
-
-```
-veryfront integration tools "<NAME>" --project "<PROJECT_SLUG>" --json
-veryfront integration connections "<NAME>" --project "<PROJECT_SLUG>" --json
-veryfront integration call "<TOOL>" --project "<PROJECT_SLUG>" --connection "<CONNECTION_ID>" --expected-generation "<CONNECTION_GENERATION_ID>" --args '<ARGS_JSON>' --json
-```
-
-For `project_credentials` connectors (API key, Basic, client credentials), call
-with `--project` only; they have no connection inventory.
-
-Call once. Never repeat a write whose outcome is unknown, never switch accounts,
-and never handle provider secrets in chat. See
-[references/INTEGRATIONS.md](references/INTEGRATIONS.md) for readiness, other
-surfaces, and recovery.
-
-## See Also
-
-- [references/ROUTES.md](references/ROUTES.md) - Full routing docs
-- [references/AI-TOOLS.md](references/AI-TOOLS.md) - AI tool patterns
-- [references/COMPONENTS.md](references/COMPONENTS.md) - Component patterns
-- [references/INTEGRATIONS.md](references/INTEGRATIONS.md) - Integration calls and recovery
+1. Prompts never reach you: pass every choice as a flag (`--template ai-agent`, `pull --yes`). If a
+   choice has no flag, ask the user.
+2. An app needs a model: `npx veryfront login` (the AI Gateway) or a provider key such as
+   `OPENAI_API_KEY`. Signed in, the gateway is used unless the agent names a `<provider>/<model>`
+   you hold a key for. With neither, the app starts and chat fails.
+3. Take model ids from the live catalog.
+4. Connect apps the way the user works: in a terminal, `npx veryfront integration connect <app>
+   --project <slug>`, then the user approves in the browser; in a chat, the Connect card. Never tell a
+   chat user to run a command.
+5. Only a person can sign in, approve access, connect an app, buy credits, invite people or revoke
+   access. Ask once, then wait. Never work around it.
+6. The API key goes in `VERYFRONT_API_KEY` (and the SDK's base URL in `VERYFRONT_API_URL`).
+   `VERYFRONT_API_TOKEN` is deprecated: do not set it or tell users to.
+7. Cloud commands and gateway evals need a linked project: `pull` or `push` writes
+   `.veryfront/project.json`, or set `VERYFRONT_PROJECT_SLUG`. `veryfront.json` is legacy.
+8. Verify before you report: run it and report only what you saw. There is no way yet to ask a local
+   agent a question without a browser; until there is, say what you could not check. Never
+   invent a key, id or URL.
