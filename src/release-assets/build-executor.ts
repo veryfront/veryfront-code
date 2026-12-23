@@ -120,6 +120,7 @@ import {
 } from "./manifest-schema.ts";
 import type { CompileProjectCssResult } from "./css-compile.ts";
 import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
+import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { mergeImportMaps } from "#veryfront/modules/import-map/index.ts";
 import {
@@ -1044,6 +1045,7 @@ async function collectServerModuleImports(
   knownPaths: Set<string>,
   projectImportAliases: ReadonlyMap<string, string>,
   adapter: RuntimeAdapter,
+  allowRuntimeImports = false,
 ): Promise<string[]> {
   const materializedFs = createFileSystem();
   const resolutionAdapter: RuntimeAdapter = {
@@ -1075,7 +1077,7 @@ async function collectServerModuleImports(
     tempDir,
     resolutionAdapter,
   );
-  if (parsed.nonLiteralDynamicImports > 0) {
+  if (!allowRuntimeImports && parsed.nonLiteralDynamicImports > 0) {
     throw new Error(
       `Server module has ${parsed.nonLiteralDynamicImports} non-literal dynamic import(s)`,
     );
@@ -1110,7 +1112,9 @@ async function collectServerModuleImports(
   // Cross-project imports are resolved by the runtime's project boundary, not
   // by a single release asset. They cannot be represented in this closure, so
   // fail the route closed instead of publishing an incomplete server module.
-  for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
+  if (!allowRuntimeImports) {
+    for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
+  }
   const resolveUnresolvedImport = (
     specifier: string,
     hasJsonTypeAttribute?: boolean,
@@ -1178,8 +1182,64 @@ async function collectServerModuleImports(
   for (const [specifier, hasJsonTypeAttribute] of unresolvedImports) {
     resolveUnresolvedImport(specifier, hasJsonTypeAttribute, commonJsSpecifiers.has(specifier));
   }
-  if (missingSpecifiers.length > 0) throw new Error(describeMissingImports(missingSpecifiers));
+  if (missingSpecifiers.length > 0) {
+    throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
+  }
   return [...imports];
+}
+
+/** Carries only the compiler-owned description of unresolved authored imports. */
+class MissingServerImportsError extends Error {}
+
+/** Validate discovered tools without executing them or publishing their server sources. */
+async function validateReleaseTools(
+  sourceByPath: ReadonlyMap<string, string>,
+  config: VeryfrontConfig,
+  tempDir: string,
+  projectImportAliases: ReadonlyMap<string, string>,
+  adapter: RuntimeAdapter,
+): Promise<void> {
+  const discovery = createProjectDiscoveryConfig({ projectDir: "", config });
+  const underRoot = (path: string, root: string) => {
+    const normalized = normalize(root).replaceAll("\\", "/").replace(/^\.\//, "").replace(
+      /\/$/,
+      "",
+    );
+    return normalized === "." || path.startsWith(`${normalized}/`);
+  };
+  const roots = [...sourceByPath.keys()].filter((path) =>
+    /(?<!\.d)\.tsx?$/.test(path) &&
+    (discovery.toolDirs.some((root) => underRoot(path, root)) ||
+      (discovery.agentDirs.some((root) => underRoot(path, root)) && path.includes("/tools/")))
+  );
+  const knownPaths = new Set(sourceByPath.keys());
+  const visited = new Set<string>();
+  const queue = [...roots];
+  for (let index = 0; index < queue.length; index++) {
+    const path = queue[index]!;
+    if (visited.has(path)) continue;
+    visited.add(path);
+    try {
+      queue.push(
+        ...await collectServerModuleImports(
+          sourceByPath.get(path)!,
+          path,
+          tempDir,
+          knownPaths,
+          projectImportAliases,
+          adapter,
+          true,
+        ),
+      );
+    } catch (error) {
+      // Parser/provider output can contain source excerpts and runtime details.
+      // Only the known missing-import diagnostic may leave this validation pass.
+      const reason = error instanceof MissingServerImportsError
+        ? error.message
+        : "invalid module syntax";
+      throw new Error(`Tool build failed: ${path}: ${reason}`);
+    }
+  }
 }
 
 interface ProjectImportAliasResolution {
@@ -3519,6 +3579,13 @@ async function runBuildInner(
     throw new Error("Release asset config loader returned an invalid config");
   }
   const projectImportAliases = readReleaseProjectImportAliases(sourceByPath, releaseConfig);
+  await validateReleaseTools(
+    sourceByPath,
+    releaseConfig,
+    tempDir,
+    projectImportAliases,
+    transformAdapter,
+  );
   const routeDirectories = releaseRouterDirectories(releaseConfig);
   const releaseRscEnabled = isRSCEnabled(releaseConfig);
   const dependencyPinningSource = createDependencyPinningSource({
