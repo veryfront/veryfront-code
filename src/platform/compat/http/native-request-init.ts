@@ -26,8 +26,6 @@ const IntrinsicReflectApply = Reflect.apply;
 const NativeHeaders = Headers;
 const NativeWeakMap = WeakMap;
 const NativeRequest = Request;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!
-  .get!;
 const ArrayIsArray = Array.isArray;
 const NativeArray = Array;
 const ArrayFrom = Array.from;
@@ -56,19 +54,91 @@ const ArrayConstructorDescriptor = GetOwnPropertyDescriptor(ArrayPrototype, "con
 const SymbolSpecies: symbol = Symbol.species;
 const ArraySpeciesDescriptor = GetOwnPropertyDescriptor(Array, SymbolSpecies);
 
+/**
+ * The prototypes `prototype` inherits from, itself first and `Object.prototype`
+ * excluded. The global `Request` is not always the runtime's own constructor:
+ * a polyfill or a subclass installed over it keeps the native prototype
+ * further up the chain, where both the `headers` accessor this module captures
+ * and the internals a native call reaches then live. Walking that chain
+ * instead of reading only own properties is what keeps those reachable.
+ * `Object.prototype` is left out because nothing native defines request
+ * members there, and {@link assertObjectPrototypeUnchanged} already covers it.
+ */
+function prototypeChain(prototype: object): readonly object[] {
+  const chain: object[] = [];
+  let current: object | null = prototype;
+  while (current !== null && current !== ObjectPrototype) {
+    chain[chain.length] = current;
+    current = ObjectGetPrototypeOf(current) as object | null;
+  }
+  return chain;
+}
+
+/**
+ * The getter of the first accessor named `key` in `prototype`'s chain, or
+ * `undefined` when no prototype there has one. A data property shadowing the
+ * accessor stops the walk: the value below it is not what a read would reach.
+ */
+function resolveInheritedGetter(
+  prototype: object,
+  key: PropertyKey,
+): ((this: unknown) => unknown) | undefined {
+  const chain = prototypeChain(prototype);
+  for (let index = 0; index < chain.length; index++) {
+    const descriptor = ObjectGetOwnPropertyDescriptor(chain[index]!, key);
+    if (descriptor === undefined) continue;
+    const getter = descriptorField(descriptor, "get");
+    return typeof getter === "function" ? getter as (this: unknown) => unknown : undefined;
+  }
+  return undefined;
+}
+
+// Resolved, not asserted: a runtime or polyfill without a reachable `headers`
+// accessor must not fail this module's load, because every outbound request
+// goes through it. Only the paths that need the getter refuse, in
+// `readNativeRequestHeaders`.
+const RequestHeadersGetter = resolveInheritedGetter(NativeRequest.prototype, "headers");
+
 // The captured accessors below still reach headers through these internals.
 lockNativeRequestInternals();
 
-type CheckedPrototype = typeof Request.prototype | typeof Headers.prototype;
+/**
+ * A native request's own `Headers`, read through the getter captured at load.
+ *
+ * Only the set-cookie paths need it, so an absent accessor refuses those
+ * rather than the module: a `Request` polyfill that exposes `headers` as an
+ * instance field has no getter to capture, and reading the property by name
+ * would run whatever project code put in its place, with the request, and its
+ * `Authorization` value, as `this`.
+ */
+function readNativeRequestHeaders(request: Request): Headers {
+  if (RequestHeadersGetter === undefined) {
+    throw new NativeTypeError(
+      "Refused a credential-bearing request to protect its token: the global Request has no " +
+        "headers accessor on its prototype chain, so its headers cannot be read without going " +
+        "through a member project code can replace. Do not replace the global Request with a " +
+        "polyfill that exposes headers as an instance field.",
+    );
+  }
+  return IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
+}
+
+/** Which intrinsic a snapshotted prototype belongs to, for the refusal message. */
+type CheckedOwner = "Request" | "Headers";
 
 interface PropertySnapshot {
-  readonly target: CheckedPrototype;
+  readonly target: object;
+  readonly owner: CheckedOwner;
   readonly key: PropertyKey;
   readonly descriptor: PropertyDescriptor | undefined;
 }
 
-function snapshotProperty(target: CheckedPrototype, key: PropertyKey): PropertySnapshot {
-  return { target, key, descriptor: GetOwnPropertyDescriptor(target, key) };
+function snapshotProperty(
+  target: object,
+  owner: CheckedOwner,
+  key: PropertyKey,
+): PropertySnapshot {
+  return { target, owner, key, descriptor: GetOwnPropertyDescriptor(target, key) };
 }
 
 /**
@@ -79,24 +149,35 @@ function snapshotProperty(target: CheckedPrototype, key: PropertyKey): PropertyS
  * `Accept-Language`) and `append` (a body adds its content type). The canary
  * in `tests/integration/security/native-fetch-processing.test.ts` fails if a
  * native call starts using anything else.
+ *
+ * Each member is snapshotted on every prototype in the chain that can answer
+ * for it, so a `Request` subclass or polyfill installed as the global still
+ * has the native prototype behind it checked, and a member added to the
+ * subclass to shadow a native one is caught as well.
  */
 const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
   const snapshots: PropertySnapshot[] = [];
-  const addInternals = (target: CheckedPrototype) => {
+  const addInternals = (target: object, owner: CheckedOwner) => {
     const keys = ReflectOwnKeys(target);
     for (let index = 0; index < keys.length; index++) {
       const key = keys[index]!;
       if (typeof key === "symbol" && key !== Symbol.iterator && key !== Symbol.toStringTag) {
-        snapshots[snapshots.length] = snapshotProperty(target, key);
+        snapshots[snapshots.length] = snapshotProperty(target, owner, key);
       }
     }
   };
-  addInternals(Request.prototype);
-  snapshots[snapshots.length] = snapshotProperty(Request.prototype, "headers");
-  snapshots[snapshots.length] = snapshotProperty(Request.prototype, "signal");
-  addInternals(NativeHeaders.prototype);
-  snapshots[snapshots.length] = snapshotProperty(NativeHeaders.prototype, "has");
-  snapshots[snapshots.length] = snapshotProperty(NativeHeaders.prototype, "append");
+  const addChain = (prototype: object, owner: CheckedOwner, keys: readonly string[]) => {
+    const chain = prototypeChain(prototype);
+    for (let index = 0; index < chain.length; index++) {
+      const target = chain[index]!;
+      addInternals(target, owner);
+      for (let key = 0; key < keys.length; key++) {
+        snapshots[snapshots.length] = snapshotProperty(target, owner, keys[key]!);
+      }
+    }
+  };
+  addChain(NativeRequest.prototype, "Request", ["headers", "signal"]);
+  addChain(NativeHeaders.prototype, "Headers", ["has", "append"]);
   return Object.freeze(snapshots);
 })();
 
@@ -278,11 +359,10 @@ function describeKey(key: PropertyKey): string {
 }
 
 function describeMember(snapshot: PropertySnapshot): string {
-  const owner = snapshot.target === NativeHeaders.prototype ? "Headers" : "Request";
   const key = snapshot.key;
   return typeof key === "symbol"
-    ? `${owner}.prototype[${NativeString(key)}]`
-    : `${owner}.prototype.${NativeString(key)}`;
+    ? `${snapshot.owner}.prototype[${NativeString(key)}]`
+    : `${snapshot.owner}.prototype.${NativeString(key)}`;
 }
 
 /** Every `RequestInit` field Deno, Node (undici) or Bun reads by name. */
@@ -405,7 +485,7 @@ export function nativeFetchArguments(
   if (readSeparateSetCookies(headers) === undefined) return [input, init];
   const client = readOwnInitField(init, "client" as never);
   const request = new NativeRequest(input, createNativeRequestInit(init, { client: undefined }));
-  appendSetCookies(IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers, headers);
+  appendSetCookies(readNativeRequestHeaders(request), headers);
   return [
     request,
     client === undefined ? undefined : createNativeRequestInit(undefined, { client }),
@@ -415,10 +495,13 @@ export function nativeFetchArguments(
 /** `new Request(input, init)`, with the init record's set-cookie fields kept apart. */
 export function createNativeRequest(input: RequestInfo | URL, init: RequestInit): Request {
   const request = new NativeRequest(input, init);
-  appendSetCookies(
-    IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers,
-    readOwnInitField(init, "headers"),
-  );
+  const headers = readOwnInitField(init, "headers");
+  // Read the request's headers only when there is a set-cookie field to append,
+  // so a runtime whose `Request` has no captured getter still serves every
+  // other request.
+  if (readSeparateSetCookies(headers) !== undefined) {
+    appendSetCookies(readNativeRequestHeaders(request), headers);
+  }
   return request;
 }
 

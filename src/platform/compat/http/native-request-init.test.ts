@@ -318,4 +318,99 @@ describe("platform/compat/http/native-request-init", () => {
       TypeError,
     );
   });
+
+  it("loads when the global Request subclasses the native one", async () => {
+    // A subclass owns no `headers` accessor: the native one sits further up
+    // its prototype chain, as a Request wrapper installed during SSR leaves it.
+    class SubclassedRequest extends Request {}
+    assertEquals(
+      Object.getOwnPropertyDescriptor(SubclassedRequest.prototype, "headers"),
+      undefined,
+    );
+
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./native-request-init.ts?request-subclass-without-own-headers"),
+    );
+
+    const expiring = "a=1; Expires=Wed, 01 Oct 2026 07:28:00 GMT";
+    const headers = new Headers({ authorization: BEARER });
+    headers.append("set-cookie", expiring);
+    const request = isolated.createNativeRequest(
+      "https://api.example.test/",
+      isolated.createNativeRequestInit(undefined, { headers }),
+    );
+
+    assertEquals(request instanceof SubclassedRequest, true);
+    assertEquals(request.headers.get("authorization"), BEARER);
+    assertEquals(request.headers.getSetCookie(), [expiring]);
+    // The native prototype behind the subclass is still what the guard checks.
+    isolated.assertNativeRequestProcessing();
+    const restoreSignal = replaceRequestSignalGetter();
+    try {
+      assertThrows(
+        () => isolated.assertNativeRequestProcessing(),
+        TypeError,
+        "Request.prototype.signal was replaced",
+      );
+    } finally {
+      restoreSignal();
+    }
+    isolated.assertNativeRequestProcessing();
+  });
+
+  it("refuses only the set-cookie path without a headers accessor", async () => {
+    // A polyfill that exposes `headers` as an instance field leaves no getter
+    // on any prototype to capture.
+    class FieldHeadersRequest {
+      readonly headers: Headers;
+      constructor(_input: RequestInfo | URL, init?: RequestInit) {
+        this.headers = new Headers(init?.headers);
+      }
+    }
+
+    const isolated = await withGlobalRequest(
+      FieldHeadersRequest,
+      () => import("./native-request-init.ts?request-without-headers-accessor"),
+    );
+
+    // Every request without a set-cookie field still goes out.
+    const plain = isolated.createNativeRequest(
+      "https://api.example.test/",
+      isolated.createNativeRequestInit(undefined, {
+        headers: new Headers({ authorization: BEARER }),
+      }),
+    );
+    assertEquals(plain.headers.get("authorization"), BEARER);
+
+    const headers = new Headers({ authorization: BEARER });
+    headers.append("set-cookie", "a=1; Path=/");
+    const init = isolated.createNativeRequestInit(undefined, { headers });
+    assertThrows(
+      () => isolated.createNativeRequest("https://api.example.test/", init),
+      TypeError,
+      "no headers accessor on its prototype chain",
+    );
+    assertThrows(
+      () => isolated.nativeFetchArguments("https://api.example.test/", init),
+      TypeError,
+      "no headers accessor on its prototype chain",
+    );
+  });
 });
+
+/** Run `load` with `replacement` installed as the global `Request`. */
+async function withGlobalRequest<T>(replacement: unknown, load: () => Promise<T>): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "Request")!;
+  Object.defineProperty(globalThis, "Request", {
+    configurable: true,
+    enumerable: original.enumerable === true,
+    writable: true,
+    value: replacement,
+  });
+  try {
+    return await load();
+  } finally {
+    Object.defineProperty(globalThis, "Request", original);
+  }
+}
