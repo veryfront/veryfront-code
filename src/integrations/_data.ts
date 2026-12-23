@@ -7788,6 +7788,66 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "brave-search__get_llm_context",
+      "name": "Get LLM Context",
+      "description": "Get page text for query",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.search.brave.com/res/v1/llm/context",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Search query (max 600 characters, 75 words)",
+            "required": true,
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Search results considered when picking content (1-50, default 20)",
+          },
+          "maximum_number_of_urls": {
+            "type": "number",
+            "in": "query",
+            "description": "Most distinct URLs in the context (1-50, default 20)",
+          },
+          "maximum_number_of_tokens": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Approximate token budget for the whole context (1024-32768, default 8192)",
+          },
+          "maximum_number_of_tokens_per_url": {
+            "type": "number",
+            "in": "query",
+            "description": "Token budget per URL (512-8192, default 4096)",
+          },
+          "context_threshold_mode": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How closely content must match the query: strict, balanced, lenient (default), or disabled",
+          },
+          "country": {
+            "type": "string",
+            "in": "query",
+            "description": "2-letter country code for result localization, e.g. US, DE",
+          },
+          "search_lang": {
+            "type": "string",
+            "in": "query",
+            "description": "Language code for results, e.g. en",
+          },
+          "freshness": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter by page age: pd (24h), pw (7d), pm (31d), py (365d), or a YYYY-MM-DDtoYYYY-MM-DD range",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "web_lookup",
@@ -7845,6 +7905,7 @@ export const connectors: IntegrationConfig[] = [
         "The API key goes in the X-Subscription-Token header; Authorization: Bearer will be rejected",
         "Some endpoints (e.g. Local/POI details) are only available on higher-tier (Pro) plans",
         "Web Search pagination is limited: count max 20 per request, offset max 9",
+        "Get LLM Context returns extracted page text sized for a prompt; it needs the llm_context plan option, and a 400 OPTION_NOT_IN_PLAN means the plan lacks it",
       ],
       "documentation": "https://api-dashboard.search.brave.com/app/documentation",
     },
