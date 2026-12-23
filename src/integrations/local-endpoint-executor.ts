@@ -800,7 +800,11 @@ function resolveEndpointUrl(
     if (!field || field.in !== "path") continue;
     const resolved = fieldValue(args, name, field);
     if (resolved.present) {
-      endpointUrl = replaceAll(endpointUrl, `{${name}}`, pathSegment(resolved.value));
+      // Single-quoted placeholders are OData string literals, as in range(address='{address}').
+      const value = callStringBoolean(stringIncludes, endpointUrl, `'{${name}}'`)
+        ? replaceAll(scalarString(resolved.value), "'", "''")
+        : resolved.value;
+      endpointUrl = replaceAll(endpointUrl, `{${name}}`, pathSegment(value));
     }
   }
   if (callStringBoolean(stringIncludes, endpointUrl, "{")) {

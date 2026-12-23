@@ -18,7 +18,8 @@ async function request(
   status = 200,
 ) {
   const definition = tool(name);
-  return await executeLocalIntegrationEndpoint({
+  let sent: { url: URL; init: RequestInit } | undefined;
+  const result = await executeLocalIntegrationEndpoint({
     connectorName: "sharepoint",
     toolId: definition.id!,
     endpoint: definition.endpoint!,
@@ -27,7 +28,7 @@ async function request(
     authHeaders: {},
     allowedOrigin: "https://graph.microsoft.com",
     transport: (request) => {
-      check(new URL(request.url), request.init);
+      sent = { url: new URL(request.url), init: request.init };
       return Promise.resolve(
         status === 204 || status === 202
           ? new Response(null, { status })
@@ -35,6 +36,9 @@ async function request(
       );
     },
   });
+  assertExists(sent);
+  check(sent.url, sent.init);
+  return result;
 }
 
 describe("SharePoint high-priority coverage", () => {
@@ -104,6 +108,40 @@ describe("SharePoint high-priority coverage", () => {
       }),
       { value: [] },
     );
+  });
+  it("escapes quoted worksheet addresses as OData literals in both range tools", async () => {
+    for (const name of ["get_range", "update_range"]) {
+      await request(name, {
+        driveId: "library",
+        itemId: "book",
+        worksheetId: "sheet",
+        address: "'Sales Q1'!A1:B2",
+        ...(name === "update_range" ? { values: [[1, 2]] } : {}),
+      }, (url) => {
+        assertEquals(
+          decodeURIComponent(url.pathname),
+          "/v1.0/drives/library/items/book/workbook/worksheets/sheet/range(address='''Sales Q1''!A1:B2')",
+        );
+      });
+    }
+  });
+  it("normalizes encoded continuation tokens for every paginated collection", async () => {
+    const paginated = connector.tools.filter((t) => t.endpoint?.params?.["$skiptoken"]);
+    assertEquals(paginated.length, 7);
+    for (const definition of paginated) {
+      const identifiers = Object.fromEntries(
+        Object.entries(definition.endpoint!.params!)
+          .filter(([, param]) => param.in === "path")
+          .map(([name]) => [name, "fixture"]),
+      );
+      await request(definition.id!.slice("sharepoint__".length), {
+        ...identifiers,
+        "$skiptoken": "Paged%3DTRUE%26p_ID%3D25%2Bnext",
+      }, (url) => {
+        assertEquals(url.searchParams.get("$skiptoken"), "Paged=TRUE&p_ID=25+next");
+        assertEquals(url.searchParams.has("p_ID"), false);
+      });
+    }
   });
   it("wraps creates in fields but sends updates as a flat fieldValueSet", async () => {
     for (const name of ["create_list_item", "update_list_item"]) {
