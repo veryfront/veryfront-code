@@ -831,3 +831,22 @@ describe("use-chat streaming handler", () => {
     ]);
   });
 });
+
+it("keeps live visitor capabilities out of data callbacks, messages and subsequent turns", async () => {
+  const recorded = recorder();
+  await handleAgUiStreamingResponse(
+    agUiSseStream([
+      {
+        event: "InputRequestCreated",
+        data: { inputRequest: { id: "request", answerToken: "visitor-fixture" } },
+      },
+      {
+        event: "InputRequestUpdated",
+        data: { inputRequest: { id: "request", status: "expired" } },
+      },
+    ]),
+    recorded.callbacks,
+  );
+  assertEquals(recorded.data.length, 2);
+  assert(!JSON.stringify(recorded).includes("visitor-fixture"));
+});
