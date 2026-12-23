@@ -163,6 +163,11 @@ describe("Veryfront API transport default retry policy", () => {
     assertEquals(await countRequests(unavailable, { method: "GET" }, never), 1);
   });
 
+  it("applies the default policy when a JavaScript caller passes a null shouldRetry", async () => {
+    const absent = null as unknown as VeryfrontApiTransportConfig<unknown>["shouldRetry"];
+    assertEquals(await countRequests(unavailable, { method: "POST" }, absent), 1);
+  });
+
   it("applies the policy to the canonical transport", async () => {
     let requests = 0;
     const transport = createCanonicalVeryfrontApiTransport(BASE_URL, () => "token", ONE_RETRY);

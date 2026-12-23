@@ -175,7 +175,7 @@ function createValidatedVeryfrontApiTransport<T>(
   const { maxRetries, initialDelay, maxDelay } = retry;
   const onResponse = config.onResponse ??
     (readVeryfrontApiResponse as (r: Response, i: TransportRequestInit, u: string) => Promise<T>);
-  const hostShouldRetry = config.shouldRetry;
+  const hostShouldRetry = config.shouldRetry ?? undefined;
   const shouldRetry = hostShouldRetry ?? defaultShouldRetry;
   const customWrapFinalError = config.wrapFinalError;
   const wrapFinalError = customWrapFinalError ??
