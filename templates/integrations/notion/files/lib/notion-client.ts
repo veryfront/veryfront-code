@@ -269,12 +269,12 @@ export async function listComments(userId: string, blockId: string): Promise<Not
   let cursor: string | undefined;
 
   do {
-    const params = new URLSearchParams({ block_id: blockId, page_size: "100" });
-    if (cursor) params.set("start_cursor", cursor);
-
-    const response = await notionFetch<NotionResponse<NotionComment>>(
+    const response = await notionContentRequest<NotionResponse<NotionComment>>(
       userId,
-      `/comments?${params}`,
+      ["comments"],
+      "GET",
+      undefined,
+      { block_id: blockId, page_size: 100, start_cursor: cursor },
     );
     comments.push(...(response.results ?? []));
     cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
@@ -283,15 +283,37 @@ export async function listComments(userId: string, blockId: string): Promise<Not
   return comments;
 }
 
-// Page markdown needs a newer Notion-Version than the other calls here.
-const NOTION_MARKDOWN_API_VERSION = "2026-03-11";
+// Keep the legacy database endpoints on their original version.
+export function notionContentRequest<T = unknown>(
+  userId: string,
+  path: string[],
+  method: "GET" | "POST" | "PATCH" = "GET",
+  body?: Record<string, unknown>,
+  query: Record<string, string | number | string[] | undefined> = {},
+): Promise<T> {
+  const segments = path.map((part) => {
+    if (!part || part === "." || part === "..") {
+      throw new Error("Expected a single Notion path segment");
+    }
+    return encodeURIComponent(part);
+  });
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) params.append(name, String(item));
+  }
+  const suffix = params.size ? `?${params}` : "";
+  return notionFetch<T>(userId, `/${segments.join("/")}${suffix}`, {
+    method,
+    headers: { "Notion-Version": "2026-03-11" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
 
 export function getPageMarkdown(userId: string, pageId: string): Promise<{
   markdown: string;
   truncated?: boolean;
   unknown_block_ids?: string[];
 }> {
-  return notionFetch(userId, `/pages/${pageId}/markdown`, {
-    headers: { "Notion-Version": NOTION_MARKDOWN_API_VERSION },
-  });
+  return notionContentRequest(userId, ["pages", pageId, "markdown"]);
 }

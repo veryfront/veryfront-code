@@ -7,6 +7,7 @@ export default tool({
   id: "notion-get-page-markdown",
   description:
     "Read a whole Notion page as markdown in one call. Cheaper than walking blocks; very large pages are truncated.",
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) => v.object({
     pageId: v.string().describe("The ID of the Notion page to read"),
   }))(),

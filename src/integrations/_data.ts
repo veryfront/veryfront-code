@@ -47091,7 +47091,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "notion",
     "displayName": "Notion",
     "icon": "notion.svg",
-    "description": "Search, read, and create pages in Notion workspaces",
+    "description": "Search Notion, query data sources, edit pages as markdown and manage comments",
     "auth": {
       "type": "oauth2",
       "provider": "notion",
@@ -47122,6 +47122,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Notion",
       "description": "Search Notion",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.notion.com/v1/search",
@@ -47151,6 +47152,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Read Page",
       "description": "Read page",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/blocks/{pageId}/children",
@@ -47182,6 +47184,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Page",
       "description": "Create page",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.notion.com/v1/pages",
@@ -47206,8 +47209,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "notion__query_database",
       "name": "Query Database",
-      "description": "Query database",
+      "description": "Query a legacy single-source database",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "POST",
         "url": "https://api.notion.com/v1/databases/{databaseId}/query",
@@ -47242,6 +47246,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Page Metadata",
       "description": "Get page metadata",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/pages/{pageId}",
@@ -47265,6 +47270,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Database",
       "description": "Get database",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/databases/{databaseId}",
@@ -47288,6 +47294,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Append Blocks",
       "description": "Append blocks",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api.notion.com/v1/blocks/{blockId}/children",
@@ -47322,6 +47329,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Page",
       "description": "Update page",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://api.notion.com/v1/pages/{pageId}",
@@ -47351,6 +47359,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Database",
       "description": "Create database",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://api.notion.com/v1/databases",
@@ -47390,6 +47399,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Users",
       "description": "List users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/users",
@@ -47413,8 +47423,9 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "notion__list_comments",
       "name": "List Comments",
-      "description": "List open comments on a page",
+      "description": "List page or block comments",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/comments",
@@ -47423,7 +47434,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "header",
             "description": "Notion API version",
-            "default": "2022-06-28",
+            "default": "2026-03-11",
           },
           "block_id": {
             "type": "string",
@@ -47466,6 +47477,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Page Markdown",
       "description": "Read page as markdown",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.notion.com/v1/pages/{pageId}/markdown",
@@ -47481,6 +47493,335 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Notion page ID",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "notion__list_data_sources",
+      "name": "List Data Sources",
+      "description": "List data sources in a database",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.notion.com/v1/databases/{databaseId}",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "databaseId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Database ID. Use the returned data_sources entries to find IDs for Query Data Source.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "notion__get_data_source",
+      "name": "Get Data Source",
+      "description": "Read a data source schema",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.notion.com/v1/data_sources/{dataSourceId}",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "dataSourceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Data source ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "notion__list_data_source_templates",
+      "name": "List Data Source Templates",
+      "description": "List data source templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.notion.com/v1/data_sources/{dataSourceId}/templates",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "dataSourceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Data source ID",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by part of a template name",
+          },
+          "start_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass next_cursor from the previous response when has_more is true",
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+        },
+      },
+    }, {
+      "id": "notion__query_data_source",
+      "name": "Query Data Source",
+      "description": "Query pages in a data source",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/data_sources/{dataSourceId}/query",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "dataSourceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Data source ID",
+            "required": true,
+          },
+          "filter_properties": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Property names or IDs to return. Omit for all properties.",
+          },
+        },
+        "body": {
+          "filter": { "type": "object", "description": "Notion property or compound filter" },
+          "sorts": {
+            "type": "array",
+            "description": "Ordered list of property or timestamp sorts",
+          },
+          "start_cursor": {
+            "type": "string",
+            "description": "Pass next_cursor from the previous response when has_more is true",
+          },
+          "page_size": {
+            "type": "number",
+            "description": "Maximum results per page, from 1 to 100",
+          },
+        },
+      },
+    }, {
+      "id": "notion__create_data_source",
+      "name": "Create Data Source",
+      "description": "Create a data source",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/data_sources",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+        },
+        "body": {
+          "parent": {
+            "type": "object",
+            "description": "Parent with database_id",
+            "required": true,
+          },
+          "title": {
+            "type": "array",
+            "description": "Data source title as Notion rich text objects",
+          },
+          "properties": {
+            "type": "object",
+            "description":
+              'Property schemas keyed by name. Include one title property, for example {"Name":{"title":{}}}.',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "notion__update_data_source",
+      "name": "Update Data Source",
+      "description": "Edit or move a data source",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.notion.com/v1/data_sources/{dataSourceId}",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "dataSourceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Data source ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "parent": {
+            "type": "object",
+            "description": "Set database_id to move this source to that database",
+          },
+          "title": {
+            "type": "array",
+            "description": "Data source title as Notion rich text objects",
+          },
+          "properties": {
+            "type": "object",
+            "description":
+              "Map property names or IDs to schema changes. Set name to rename, select.options to edit choices or the property value to null to remove it.",
+          },
+        },
+      },
+    }, {
+      "id": "notion__create_comment",
+      "name": "Create Comment",
+      "description": "Post a comment or reply",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.notion.com/v1/comments",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+        },
+        "body": {
+          "parent": {
+            "type": "object",
+            "description": "For a new comment, provide page_id or block_id. Omit for replies.",
+          },
+          "discussion_id": {
+            "type": "string",
+            "description":
+              "For a reply, the discussion_id from List Comments. Omit for new comments.",
+          },
+          "rich_text": {
+            "type": "array",
+            "description": "Comment content as an array of Notion rich text objects",
+            "required": true,
+          },
+          "attachments": {
+            "type": "array",
+            "description": "Up to three objects with file_upload_id for already uploaded files",
+            "inputSchema": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "object",
+                "properties": { "file_upload_id": { "type": "string" } },
+                "required": ["file_upload_id"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "notion__update_comment",
+      "name": "Update Comment",
+      "description": "Edit an integration comment",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.notion.com/v1/comments/{commentId}",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Comment ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "rich_text": {
+            "type": "array",
+            "description": "Comment content as an array of Notion rich text objects",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "notion__update_page_markdown",
+      "name": "Update Page Markdown",
+      "description": "Edit a page as markdown",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.notion.com/v1/pages/{pageId}/markdown",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11",
+          },
+          "pageId": { "type": "string", "in": "path", "description": "Page ID", "required": true },
+        },
+        "body": {
+          "type": {
+            "type": "string",
+            "description":
+              "Choose update_content, replace_content or insert_content and supply only the matching object. Check warnings for missed edits.",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["update_content", "replace_content", "insert_content"],
+            },
+            "required": true,
+          },
+          "update_content": {
+            "type": "object",
+            "description": "Set content_updates to up to 100 edits, each with old_str and new_str.",
+          },
+          "replace_content": {
+            "type": "object",
+            "description":
+              "Set new_str to the entire replacement markdown. Child pages and databases are protected by default.",
+          },
+          "insert_content": {
+            "type": "object",
+            "description":
+              'Set content to markdown. Optionally set position to {"type":"start"} or {"type":"end"}.',
           },
         },
       },
@@ -47519,7 +47860,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 2,
         "title": "Create a public integration",
         "description":
-          "In Notion's integration settings, create a public integration and choose the content capabilities the tools need (read, update and insert content, plus read comments for the comment tools).",
+          "Choose Read content to search and query, Insert content to create data sources and Update content to edit schemas and markdown. Enable read comments to list discussions and insert comments to post, reply or edit.",
         "url": "https://www.notion.so/my-integrations",
       }, {
         "step": 3,
@@ -47535,6 +47876,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Notion has no OAuth scopes: the integration's capabilities decide what it can do, and during consent the user picks the pages it can reach. The tools see only those pages.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "For a database with multiple data sources, use List Data Sources to find each ID. Query Data Source returns next_cursor for the next page of results.",
       ],
       "documentation": "https://developers.notion.com/docs/authorization",
     },

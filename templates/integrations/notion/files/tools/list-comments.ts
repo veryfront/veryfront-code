@@ -7,6 +7,7 @@ export default tool({
   id: "notion-list-comments",
   description:
     "List the open comments on a Notion page or block, with the discussion each belongs to. Needs the Read comments capability.",
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
   inputSchema: defineSchema((v) => v.object({
     blockId: v.string().describe("The ID of the page or block to read comments from"),
   }))(),
