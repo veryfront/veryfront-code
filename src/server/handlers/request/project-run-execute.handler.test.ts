@@ -6518,7 +6518,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               text,
               runId: context?.runId,
               projectId: context?.projectId,
-              hasToken: context?.authToken !== undefined,
+              hasToken: "authToken" in (context ?? {}),
               hasSignal: context?.abortSignal instanceof AbortSignal,
             });
             return Promise.resolve(
