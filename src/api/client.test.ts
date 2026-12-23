@@ -248,6 +248,14 @@ describe("contract response decoding", () => {
   });
 });
 
+describe("generated API failures", () => {
+  it("tells the transport that the caller receives every error", async () => {
+    const { config, calls } = recorder();
+    await createProjectsApi(config).getProject({ path: { project_reference: "example" } });
+    assertEquals(calls[0]?.init?.errorResponseMode, "problem");
+  });
+});
+
 describe("contract query scope and response negotiation", () => {
   it("keeps explicit-main embedding reads distinct from project-wide reads", async () => {
     const { createKnowledgeApi } = await import("./knowledge.generated.ts");

@@ -1,7 +1,9 @@
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import {
   assertEquals,
   assertInstanceOf,
   assertRejects,
+  assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -11,6 +13,7 @@ import {
   createCanonicalVeryfrontApiTransport,
   createVeryfrontApiTransport,
   MAX_VERYFRONT_API_SUCCESS_BODY_BYTES,
+  readVeryfrontApiProblem,
   type TransportRetryConfig,
 } from "./veryfront-api-transport.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
@@ -283,6 +286,190 @@ describe("Veryfront API transport retry boundaries", () => {
     } finally {
       restoreMockFetch();
     }
+  });
+});
+
+/** The problem document the API sends with an error response. */
+function problemResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      type: "https://api.veryfront.com/errors/resource-not-found",
+      title: "Resource Not Found",
+      status: 404,
+      detail: "Integration slack-mirror not found",
+      instance: "/integrations/slack-mirror",
+      slug: "resource-not-found",
+      category: "RESOURCE",
+      suggestion: "Verify the resource ID exists and you have access to it.",
+    }),
+    { status: 404, headers: { "Content-Type": "application/problem+json" } },
+  );
+}
+
+/** Collect everything the logger writes while `run` executes. */
+async function withCapturedConsole(run: () => Promise<void>): Promise<string[]> {
+  const original = {
+    debug: console.debug,
+    log: console.log,
+    warn: console.warn,
+    error: console.error,
+  };
+  const lines: string[] = [];
+  const capture = (...args: unknown[]) => {
+    lines.push(args.map((argument) => String(argument)).join(" "));
+  };
+  console.debug = capture;
+  console.log = capture;
+  console.warn = capture;
+  console.error = capture;
+  try {
+    await run();
+  } finally {
+    console.debug = original.debug;
+    console.log = original.log;
+    console.warn = original.warn;
+    console.error = original.error;
+  }
+  return lines;
+}
+
+describe("Veryfront API error problem details", () => {
+  for (const status of [429, 503]) {
+    it(`keeps the canonical retry wrapper when a ${status} response names a problem`, async () => {
+      let attempts = 0;
+      const transport = createCanonicalVeryfrontApiTransport(
+        baseConfig.baseUrl,
+        baseConfig.getToken,
+        {
+          maxRetries: 2,
+          initialDelay: 0,
+          maxDelay: 0,
+        },
+      );
+      await withMockFetch(() => {
+        attempts++;
+        return Promise.resolve(Response.json(
+          { slug: "service-busy", status, detail: "Resource name" },
+          { status, statusText: "Busy" },
+        ));
+      }, async () => {
+        const error = await assertRejects(() => transport.request("/files"));
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(attempts, 3);
+        assertEquals(error.status, 500);
+        assertEquals(
+          error.message,
+          `API request failed after 2 retries: API request failed: ${status} Busy`,
+        );
+      });
+    });
+  }
+
+  it("exposes the slug, title, detail and status the server reported", async () => {
+    await withMockFetch(() => Promise.resolve(problemResponse()), async () => {
+      const transport = createVeryfrontApiTransport({
+        ...baseConfig,
+        retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+      });
+      const error = await assertRejects(() =>
+        transport.request("/integrations/slack-mirror", { errorResponseMode: "problem" })
+      );
+      assertInstanceOf(error, VeryfrontError);
+      const problem = readVeryfrontApiProblem(error);
+      assertEquals(problem?.slug, "resource-not-found");
+      assertEquals(problem?.title, "Resource Not Found");
+      assertEquals(problem?.detail, "Integration slack-mirror not found");
+      assertEquals(problem?.status, 404);
+      assertEquals(problem?.instance, "/integrations/slack-mirror");
+      assertEquals(
+        problem?.suggestion,
+        "Verify the resource ID exists and you have access to it.",
+      );
+      // The status line alone never said which problem it was.
+      assertStringIncludes(error.message, "Integration slack-mirror not found");
+    });
+  });
+
+  it("uses the last type segment when the problem omits its slug", async () => {
+    await withMockFetch(
+      () => Promise.resolve(Response.json({ type: "/errors/resource-not-found" }, { status: 404 })),
+      async () => {
+        const transport = createVeryfrontApiTransport({
+          ...baseConfig,
+          retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+        });
+        const error = await assertRejects(() =>
+          transport.request("/files", { errorResponseMode: "problem" })
+        );
+        assertEquals(readVeryfrontApiProblem(error)?.slug, "resource-not-found");
+        assertEquals(readVeryfrontApiProblem(error)?.status, 404);
+      },
+    );
+  });
+
+  it("keeps the problem out of diagnostics when the error body is excluded", async () => {
+    await withMockFetch(() => Promise.resolve(problemResponse()), async () => {
+      const transport = createVeryfrontApiTransport({
+        ...baseConfig,
+        retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+      });
+      const error = await assertRejects(() =>
+        transport.request("/integrations/slack-mirror", {
+          errorResponseMode: "problem",
+          includeErrorBodyInDiagnostics: false,
+        })
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(readVeryfrontApiProblem(error), undefined);
+      assertEquals(
+        error.message.includes("slack-mirror not found"),
+        false,
+        "the upstream body must stay out of the message a caller excluded it from",
+      );
+    });
+  });
+
+  it("reports no problem for a body that does not name one", async () => {
+    for (const body of ["", "<html>502</html>", '["resource-not-found"]', '{"detail":"nope"}']) {
+      await withMockFetch(
+        () => Promise.resolve(new Response(body, { status: 503 })),
+        async () => {
+          const transport = createVeryfrontApiTransport({
+            ...baseConfig,
+            retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+          });
+          const error = await assertRejects(() =>
+            transport.request("/runs", { errorResponseMode: "problem" })
+          );
+          assertEquals(readVeryfrontApiProblem(error), undefined);
+        },
+      );
+    }
+  });
+
+  it("logs by default and stays silent in problem mode", async () => {
+    const request = (errorResponseMode: "default" | "problem") =>
+      withMockFetch(() => Promise.resolve(problemResponse()), async () => {
+        const transport = createVeryfrontApiTransport({
+          ...baseConfig,
+          retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+        });
+        await assertRejects(() =>
+          transport.request("/integrations/slack-mirror", { errorResponseMode })
+        );
+      });
+    const logged = await withCapturedConsole(() => request("default"));
+    assertEquals(
+      logged.some((line) => line.includes("Request failed")),
+      true,
+      "a caller that never sees the error still needs the transport to report it",
+    );
+    const silent = await withCapturedConsole(() => request("problem"));
+    assertEquals(
+      silent.some((line) => line.includes("Request failed")),
+      false,
+      "a caller that handles the error must not also get console noise",
+    );
   });
 });
 

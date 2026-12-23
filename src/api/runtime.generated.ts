@@ -95,6 +95,7 @@ export function createRuntimeApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated Legacy name, kept until its callers have moved. Use Create server (`createServer`) instead. */
     createEnvironmentServer: (
       ...args: ApiArgs<"createEnvironmentServer">
     ): Promise<ApiResult<"createEnvironmentServer", false>> =>

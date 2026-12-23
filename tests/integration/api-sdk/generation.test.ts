@@ -1,4 +1,4 @@
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { generate, type KitDocument } from "../../../scripts/generate-api-sdk.ts";
 
@@ -18,6 +18,24 @@ function kit(): KitDocument {
     },
   };
 }
+
+describe("SDK reference", () => {
+  it("lists every public API module and its client entry points", async () => {
+    const root = new URL("../../../", import.meta.url);
+    const config = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));
+    const reference = await Deno.readTextFile(
+      new URL("docs/api-reference/veryfront/api.md", root),
+    );
+    for (const path of Object.keys(config.exports)) {
+      if (path.startsWith("./api/")) {
+        assertStringIncludes(reference, `### \`veryfront${path.slice(1)}\``);
+      }
+    }
+    assertStringIncludes(reference, 'import { createAgentsApi } from "veryfront/api/agents"');
+    assertStringIncludes(reference, "| `createApiConfig`");
+    assertStringIncludes(reference, "| `readVeryfrontApiProblem`");
+  });
+});
 
 describe("SDK formatter integration", () => {
   it("emits formatter-stable types for arrays of contract enum unions", async () => {
