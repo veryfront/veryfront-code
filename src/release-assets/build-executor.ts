@@ -154,6 +154,7 @@ const SERVER_MODULE_EXTENSIONS = [
   ".mdx",
   ".md",
 ];
+const TOOL_MODULE_EXTENSIONS = [...SERVER_MODULE_EXTENSIONS, ".mts", ".cts", ".cjs"];
 /** Directories used as browser graph entry seeds. Imports may reach any project directory. */
 const BROWSER_MODULE_DIRS = ["components/", "layouts/", "lib/", "src/"];
 const PROJECT_IMPORT_ROOTS = ["app/", "pages/", ...BROWSER_MODULE_DIRS];
@@ -567,8 +568,11 @@ function isTransformableBrowserModule(path: string): boolean {
 }
 
 /** True when authored source can be traversed without publishing it to the browser. */
-function isTraversableServerModule(path: string): boolean {
-  if (!SERVER_MODULE_EXTENSIONS.some((ext) => path.endsWith(ext))) return false;
+function isTraversableServerModule(
+  path: string,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): boolean {
+  if (!extensions.some((ext) => path.endsWith(ext))) return false;
   return !/\.d\.(?:ts|mts|cts)$/.test(path);
 }
 
@@ -687,19 +691,18 @@ function resolveKnownModulePath(path: string, knownPaths: Set<string>): string |
   return resolveKnownModulePathWithExtensions(path, knownPaths, BROWSER_MODULE_EXTENSIONS);
 }
 
-function resolveKnownServerModulePath(path: string, knownPaths: Set<string>): string | null {
-  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, SERVER_MODULE_EXTENSIONS);
-  return resolved && isTraversableServerModule(resolved) ? resolved : null;
+function resolveKnownServerModulePath(
+  path: string,
+  knownPaths: Set<string>,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): string | null {
+  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, extensions);
+  return resolved && isTraversableServerModule(resolved, extensions) ? resolved : null;
 }
 
 function resolveKnownStylesheetPath(path: string, knownPaths: Set<string>): string | null {
   const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, [".css"]);
   return resolved?.endsWith(".css") ? resolved : null;
-}
-
-function resolveKnownServerDependencyPath(path: string, knownPaths: Set<string>): string | null {
-  return resolveKnownServerModulePath(path, knownPaths) ??
-    resolveKnownStylesheetPath(path, knownPaths);
 }
 
 function normalizeLogicalPath(path: string): string | null {
@@ -979,6 +982,7 @@ function collectResolvedServerModuleImports(
   knownPaths: Set<string>,
   resolveRuntimeImportAlias: (specifier: string) => ProjectImportAliasResolution,
   addResolved: (path: string | null, allowCss?: boolean) => boolean,
+  resolveModule: (path: string, knownPaths: Set<string>) => string | null,
 ): string[] {
   const missingSpecifiers: string[] = [];
   for (const { specifier, absolutePath } of parsed.imports) {
@@ -990,7 +994,7 @@ function collectResolvedServerModuleImports(
       continue;
     }
     const relativePath = relative(tempDir, absolutePath).replaceAll("\\", "/");
-    if (!addResolved(resolveKnownServerModulePath(relativePath, knownPaths))) {
+    if (!addResolved(resolveModule(relativePath, knownPaths))) {
       missingSpecifiers.push(specifier);
     }
   }
@@ -1045,8 +1049,13 @@ async function collectServerModuleImports(
   knownPaths: Set<string>,
   projectImportAliases: ReadonlyMap<string, string>,
   adapter: RuntimeAdapter,
-  allowRuntimeImports = false,
+  target: "route" | "tool" = "route",
 ): Promise<string[]> {
+  const extensions = target === "tool" ? TOOL_MODULE_EXTENSIONS : SERVER_MODULE_EXTENSIONS;
+  const resolveModule = (path: string, paths: Set<string>) =>
+    resolveKnownServerModulePath(path, paths, extensions);
+  const resolveDependency = (path: string, paths: Set<string>) =>
+    resolveModule(path, paths) ?? resolveKnownStylesheetPath(path, paths);
   const materializedFs = createFileSystem();
   const resolutionAdapter: RuntimeAdapter = {
     ...adapter,
@@ -1077,7 +1086,7 @@ async function collectServerModuleImports(
     tempDir,
     resolutionAdapter,
   );
-  if (!allowRuntimeImports && parsed.nonLiteralDynamicImports > 0) {
+  if (target === "route" && parsed.nonLiteralDynamicImports > 0) {
     throw new Error(
       `Server module has ${parsed.nonLiteralDynamicImports} non-literal dynamic import(s)`,
     );
@@ -1087,7 +1096,7 @@ async function collectServerModuleImports(
   const imports = new Set<string>();
   const addResolved = (importedPath: string | null, allowCss = true): boolean => {
     if (importedPath?.endsWith(".css")) return allowCss;
-    if (importedPath && isTraversableServerModule(importedPath)) {
+    if (importedPath && isTraversableServerModule(importedPath, extensions)) {
       imports.add(importedPath);
       return true;
     }
@@ -1099,7 +1108,7 @@ async function collectServerModuleImports(
         specifier,
         projectImportAliases,
         knownPaths,
-        resolveKnownServerDependencyPath,
+        resolveDependency,
       )
       : { matched: false };
   const missingSpecifiers = collectResolvedServerModuleImports(
@@ -1108,11 +1117,12 @@ async function collectServerModuleImports(
     knownPaths,
     resolveRuntimeImportAlias,
     addResolved,
+    resolveModule,
   );
   // Cross-project imports are resolved by the runtime's project boundary, not
   // by a single release asset. They cannot be represented in this closure, so
   // fail the route closed instead of publishing an incomplete server module.
-  if (!allowRuntimeImports) {
+  if (target === "route") {
     for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
   }
   const resolveUnresolvedImport = (
@@ -1139,7 +1149,7 @@ async function collectServerModuleImports(
     }
     const normalized = normalizeProjectSpecifier(specifier, logicalPath);
     if (normalized === null) return;
-    const importedPath = resolveKnownServerModulePath(normalized, knownPaths);
+    const importedPath = resolveModule(normalized, knownPaths);
     if (importedPath === null) {
       missingSpecifiers.push(specifier);
       return;
@@ -1183,6 +1193,15 @@ async function collectServerModuleImports(
     resolveUnresolvedImport(specifier, hasJsonTypeAttribute, commonJsSpecifiers.has(specifier));
   }
   if (missingSpecifiers.length > 0) {
+    if (target === "tool") {
+      const jsonAttributeError = 'JSON imports require with { type: "json" }';
+      const invalid = parsed.missing.find(({ reason, specifier }) =>
+        reason === jsonAttributeError && missingSpecifiers.includes(specifier)
+      );
+      if (invalid) {
+        throw new MissingServerImportsError(`'${invalid.specifier}': ${jsonAttributeError}`);
+      }
+    }
     throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
   }
   return [...imports];
@@ -1200,17 +1219,21 @@ async function validateReleaseTools(
   adapter: RuntimeAdapter,
 ): Promise<void> {
   const discovery = createProjectDiscoveryConfig({ projectDir: "", config });
-  const underRoot = (path: string, root: string) => {
-    const normalized = normalize(root).replaceAll("\\", "/").replace(/^\.\//, "").replace(
-      /\/$/,
-      "",
-    );
-    return normalized === "." || path.startsWith(`${normalized}/`);
+  // Discovery paths are project-relative, including roots written as "/tools".
+  const discoveryPrefix = (root: string) => {
+    const dir = normalize(root).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    return dir === "." || !dir ? "" : `${dir}/`;
   };
+  const toolPrefixes = discovery.toolDirs.map(discoveryPrefix);
+  const agentPrefixes = discovery.agentDirs.map(discoveryPrefix);
   const roots = [...sourceByPath.keys()].filter((path) =>
     /(?<!\.d)\.tsx?$/.test(path) &&
-    (discovery.toolDirs.some((root) => underRoot(path, root)) ||
-      (discovery.agentDirs.some((root) => underRoot(path, root)) && path.includes("/tools/")))
+    (toolPrefixes.some((prefix) => path.startsWith(prefix)) ||
+      agentPrefixes.some((prefix) => {
+        if (!path.startsWith(prefix)) return false;
+        const [agentId, folder] = path.slice(prefix.length).split("/");
+        return folder === "tools" && sourceByPath.has(`${prefix}${agentId}/AGENT.md`);
+      }))
   );
   const knownPaths = new Set(sourceByPath.keys());
   const visited = new Set<string>();
@@ -1228,7 +1251,7 @@ async function validateReleaseTools(
           knownPaths,
           projectImportAliases,
           adapter,
-          true,
+          "tool",
         ),
       );
     } catch (error) {

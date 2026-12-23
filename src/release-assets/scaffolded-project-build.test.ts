@@ -216,6 +216,12 @@ describe("release assets: scaffolded project build", () => {
     );
   });
 
+  type ToolValidationCase = readonly [
+    name: string,
+    files: readonly { path: string; content: string }[],
+    failed: boolean,
+    config?: VeryfrontConfig,
+  ];
   for (
     const [name, toolFiles, failed, config] of [
       ["missing tool import", [{
@@ -237,6 +243,90 @@ describe("release assets: scaffolded project build", () => {
           content: 'import { search } from "./missing"; export { search };',
         },
       ], true],
+      ...["mts", "cts", "cjs"].flatMap((extension): ToolValidationCase[] =>
+        [
+          [`valid ${extension} tool helper`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            {
+              path: `server/helper.${extension}`,
+              content: extension === "cjs"
+                ? 'const marker = "server-only-tool-marker";'
+                : 'const marker: string = "server-only-tool-marker";',
+            },
+          ], false],
+          [`missing transitive ${extension} helper`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            { path: `server/helper.${extension}`, content: 'require("./missing");' },
+          ], true],
+          [`invalid ${extension} helper syntax`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            { path: `server/helper.${extension}`, content: "const marker = ;" },
+          ], true],
+        ] as const
+      ),
+      ...["@/server/helper.mts", "/server/helper.mts"].map((specifier) =>
+        [
+          `valid aliased helper ${specifier}`,
+          [
+            { path: "tools/search.ts", content: `import "${specifier}"; export default {};` },
+            {
+              path: "server/helper.mts",
+              content: 'export const marker = "server-only-tool-marker";',
+            },
+          ],
+          false,
+        ] as const
+      ),
+      [
+        "absolute discovery root",
+        [{ path: "tools/search.ts", content: 'import "./missing";' }],
+        true,
+        { ai: { tools: { discovery: { paths: ["/tools/"] } } } },
+      ],
+      [
+        "absolute agent root",
+        [
+          { path: "custom/helper/AGENT.md", content: "# Helper" },
+          { path: "custom/helper/tools/search.ts", content: 'import "./missing";' },
+        ],
+        true,
+        { ai: { agents: { discovery: { paths: ["/custom"] } } } },
+      ],
+      ["JSON import without an attribute", [
+        {
+          path: "tools/search.ts",
+          content: 'import data from "./data.json"; export default data;',
+        },
+        { path: "tools/data.json", content: '{"value":42}' },
+      ], true],
+      ["JSON import with an attribute", [
+        {
+          path: "tools/search.ts",
+          content: 'import data from "./data.json" with { type: "json" }; export default data;',
+        },
+        { path: "tools/data.json", content: '{"value":42}' },
+      ], false],
+      ["tool folder without directory agent", [{
+        path: "agents/helper/tools/wip.ts",
+        content: 'import "./missing";',
+      }], false],
+      ["broken test file in tool root", [{
+        path: "tools/search.test.ts",
+        content: 'import "./missing";',
+      }], true],
+      ["nested non-tool folder", [{ path: "agents/helper/AGENT.md", content: "# Helper" }, {
+        path: "agents/helper/lib/tools/wip.ts",
+        content: 'import "./missing";',
+      }], false],
       ["valid server-only tool", [
         {
           path: "tools/search.ts",
@@ -259,7 +349,7 @@ describe("release assets: scaffolded project build", () => {
         false,
         { ai: { tools: { discovery: { enabled: false } } } },
       ],
-      ["colocated agent tool", [{
+      ["colocated agent tool", [{ path: "agents/helper/AGENT.md", content: "# Helper" }, {
         path: "agents/helper/tools/search.ts",
         content: 'import "./missing";',
       }], true],
@@ -299,6 +389,28 @@ describe("release assets: scaffolded project build", () => {
       if (failed) {
         assertEquals(result.state, "failed");
         assert(result.error?.includes("Tool build failed:"), result.error);
+        if (name === "JSON import without an attribute") {
+          assert(
+            result.error?.includes('JSON imports require with { type: "json" }'),
+            result.error,
+          );
+          assert(result.error?.includes("./data.json"), result.error);
+        }
+        if (name === "missing tool import") {
+          assert(result.error?.includes("tools/search.ts: cannot find './missing'"), result.error);
+        }
+        if (name === "tool syntax error") {
+          assert(result.error?.includes("tools/search.ts: invalid module syntax"), result.error);
+        }
+        if (name.startsWith("missing transitive") || name.startsWith("invalid ")) {
+          assert(result.error?.includes("server/helper."), result.error);
+          assert(
+            result.error?.includes(
+              name.startsWith("invalid ") ? "invalid module syntax" : "./missing",
+            ),
+            result.error,
+          );
+        }
         assertEquals(rec.manifest, null);
         assertEquals(rec.uploads.length, 0);
         assertEquals(rec.states.map(({ state }) => state), ["failed"]);

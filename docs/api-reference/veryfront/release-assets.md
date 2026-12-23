@@ -17,15 +17,6 @@ import {
 } from "veryfront/release-assets";
 ```
 
-## Tool validation
-
-Release asset builds validate discovered tool modules and their local imports before
-publishing assets. A missing local import or invalid syntax fails the export and
-names the affected project file. Validation honors configured tool discovery paths,
-including tools colocated with agents. Tool sources stay on the server and are
-never published as browser assets. Dynamic runtime imports and cross-project imports
-remain runtime checks.
-
 ## Examples
 
 ### Validate an API response before consuming its manifest body.

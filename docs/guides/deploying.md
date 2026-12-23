@@ -46,6 +46,19 @@ Before uploading source, verify that `build.outDir` contains the browser assets
 and that server-executed API routes, agents, workflows, and tasks remain in the
 project source.
 
+## Validate tools before release
+
+A Cloud release validates discovered TypeScript tools and their local helper
+imports before publishing assets. A missing import or invalid module syntax
+fails the export. The failure message names the file to fix. Tool sources
+remain private and do not enter the browser assets.
+
+This check follows your configured tool discovery paths and directory agents'
+colocated tools. Files such as `search.test.ts` inside a tool discovery directory
+are included, just as they are at runtime. Keep test files outside those roots
+unless the release must validate them. Computed dynamic imports and external
+packages still resolve at runtime.
+
 ## Keep release browser artifacts together
 
 Each production build writes a content-addressed hydration runtime beside the
