@@ -17,6 +17,7 @@ import { join, resolve } from "#veryfront/compat/path";
 import { cwd } from "#veryfront/compat/process.ts";
 import { clearTranspileCache } from "#veryfront/discovery/transpiler.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { withTempDir } from "#veryfront/testing/index.ts";
 import { discoverAll as discoverAllRaw } from "./index.ts";
 import type { DiscoveryConfig } from "./types.ts";
 
@@ -160,9 +161,7 @@ describe(
     });
 
     it("registers a prompt under its declared id, else under its file name", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-prompt-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/prompts`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/prompts/triage-ticket.ts`,
@@ -200,15 +199,11 @@ describe(
         assertExists(promptRegistry.get("triage-ticket"));
         assertExists(promptRegistry.get("summarizeThread"));
         assertEquals(promptRegistry.get("triageTicket"), undefined);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-prompt-id-" });
     });
 
     it("keeps a declared prompt id that equals the file name in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-prompt-multi-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/prompts`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/prompts/support.ts`,
@@ -235,9 +230,7 @@ describe(
         assertEquals(Array.from(result.prompts.keys()).sort(), ["support", "triage"]);
         assertEquals(result.prompts.get("support")?.description, "Support");
         assertEquals(result.prompts.get("triage")?.description, "Triage");
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-prompt-multi-id-" });
     });
 
     it("should register discovered tools in registry", async () => {
