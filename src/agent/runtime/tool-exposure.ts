@@ -547,6 +547,133 @@ function getMatchedField(
     : null;
 }
 
+/**
+ * Inflections stripped from a query term, longest first. A suffix is stripped
+ * only when at least `TOOL_SEARCH_STEM_MINIMUM` characters remain, so `used`
+ * never becomes `us` and `comments` falls through to `comment`.
+ */
+const TOOL_SEARCH_STEM_SUFFIXES = [
+  "ations",
+  "ation",
+  "ments",
+  "ment",
+  "ions",
+  "ings",
+  "ion",
+  "ing",
+  "ed",
+  "s",
+] as const;
+const TOOL_SEARCH_STEM_MINIMUM = 4;
+
+function isAsciiLetterOrDigit(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+}
+
+function isAsciiVowel(code: number): boolean {
+  return code === 97 || code === 101 || code === 105 || code === 111 || code === 117;
+}
+
+/**
+ * Reduce an inflected query term to the prefix its other forms share:
+ * `invited`, `invites` and `invitations` all become `invit`, `deployments`
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
+ */
+function isAsciiWord(term: string): boolean {
+  for (let index = 0; index < term.length; index++) {
+    if (!isAsciiLetterOrDigit(privateTextCharCodeAt(term, index))) return false;
+  }
+  return true;
+}
+
+/**
+ * Strip the longest inflection that leaves a stem of at least
+ * `TOOL_SEARCH_STEM_MINIMUM` characters. A double consonant stays: `pressing` is
+ * `press`, not `pres`, even though `planned` then misses `plan`. A miss is better
+ * than a false hit.
+ */
+function stripInflection(term: string): string {
+  const yEnd = term.length - 3;
+  const yTail = yEnd > 0 ? privateTextSlice(term, yEnd) : "";
+  if (yEnd >= TOOL_SEARCH_STEM_MINIMUM - 1 && (yTail === "ied" || yTail === "ies")) {
+    // `replied` and `copies` are forms of a -y word: `reply`, `copy`.
+    return `${privateTextSlice(term, 0, yEnd)}y`;
+  }
+  for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
+    const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
+    const end = term.length - suffix.length;
+    if (end >= TOOL_SEARCH_STEM_MINIMUM && privateTextSlice(term, end) === suffix) {
+      return privateTextSlice(term, 0, end);
+    }
+  }
+  return term;
+}
+
+/**
+ * A final silent `e` or consonant `y` is where `invite`/`invitation` and
+ * `policy`/`policies` part ways. A short -y word keeps its `y`: `repl` would
+ * also start `replace`, where `reply` does not.
+ */
+function dropSilentEnding(stem: string): string {
+  const final = privateTextCharCodeAt(stem, stem.length - 1);
+  const silentE = final === 101 && stem.length > TOOL_SEARCH_STEM_MINIMUM;
+  const consonantY = final === 121 && stem.length > TOOL_SEARCH_STEM_MINIMUM + 1 &&
+    !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2));
+  return silentE || consonantY ? privateTextSlice(stem, 0, stem.length - 1) : stem;
+}
+
+/**
+ * Reduce an inflected query term to the prefix its other forms share:
+ * `invited`, `invites` and `invitations` all become `invit`, `deployments`
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
+ */
+function stemSearchTerm(term: string): string | null {
+  if (!isAsciiWord(term)) return null;
+  const stem = dropSilentEnding(stripInflection(term));
+  return stem === term || stem.length < TOOL_SEARCH_STEM_MINIMUM ? null : stem;
+}
+
+/**
+ * Whether a word of `text` starts with `stem`: `port` is not in `export`. Only
+ * ASCII space and punctuation separate words; any non-ASCII character is a
+ * letter of the word it sits in.
+ */
+function hasWordWithPrefix(text: string, stem: string): boolean {
+  let position = privateTextIndexOf(text, stem);
+  while (position >= 0) {
+    const before = position === 0 ? 32 : privateTextCharCodeAt(text, position - 1);
+    if (before < 128 && !isAsciiLetterOrDigit(before)) return true;
+    position = privateTextIndexOf(text, stem, position + 1);
+  }
+  return false;
+}
+
+/**
+ * Match one query term: literally first, then by its stem at the start of a
+ * word, so "invited" finds `invite_account_member` and "navigating" finds
+ * `studio_navigate`. The whole-query phrase pass stays literal.
+ */
+function getTermMatchedField(
+  term: string,
+  stem: string | null,
+  tool: SearchableTool,
+): ToolSearchMatchField | null {
+  const literal = getMatchedField(term, tool);
+  if (literal !== null || stem === null) return literal;
+  if (hasWordWithPrefix(tool.normalizedName, stem)) return "name";
+  if (hasWordWithPrefix(tool.normalizedDescription, stem)) return "description";
+  return somePrivateArray(
+      tool.parameterDescriptions,
+      (description) => hasWordWithPrefix(description, stem),
+    )
+    ? "parameterDescription"
+    : null;
+}
+
 function collectSearchCandidates(input: {
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
@@ -829,15 +956,27 @@ function scoreToolExposureTerms(
   const total = candidates.length;
   if (total === 0 || terms.length === 0) return [];
 
-  const weightedTerms = mapPrivateArray(terms, (term) => {
-    let documentFrequency = 0;
+  const countMatches = (term: string, stem: string | null): number => {
+    let count = 0;
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
       if (!hasOwn(candidates, candidateIndex)) continue;
-      const candidate = candidates[candidateIndex]!;
-      if (getMatchedField(term, candidate) !== null) documentFrequency += 1;
+      if (getTermMatchedField(term, stem, candidates[candidateIndex]!) !== null) count += 1;
+    }
+    return count;
+  };
+  const weightedTerms = mapPrivateArray(terms, (term) => {
+    // The stem is a fallback for a form the catalog does not carry. A term that
+    // matches literally keeps its literal selectivity: `projects` names one tool,
+    // its stem `project` names every tool that works in one.
+    let stem: string | null = null;
+    let documentFrequency = countMatches(term, null);
+    if (documentFrequency === 0) {
+      stem = stemSearchTerm(term);
+      if (stem !== null) documentFrequency = countMatches(term, stem);
     }
     return {
       term,
+      stem,
       isContentWord: !setHas(TOOL_SEARCH_STOPWORDS, term),
       documentFrequency,
       inverseDocumentFrequency: documentFrequency === 0
@@ -886,7 +1025,7 @@ function scoreToolExposureTerms(
     let matchedCapabilityField = false;
     for (let index = 0; index < weightedTerms.length; index++) {
       const entry = weightedTerms[index]!;
-      const field = getMatchedField(entry.term, candidate);
+      const field = getTermMatchedField(entry.term, entry.stem, candidate);
       if (field === null) continue;
       score += entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
       if (contentEvidence && !entry.isContentWord) continue;
@@ -1085,8 +1224,8 @@ function rankToolExposureMatches(input: {
     if (index > start) uniqueTerms.add(privateTextSlice(query, start, index));
     start = index + 1;
   }
-  const terms = [...uniqueTerms];
-  return terms.length >= 2 ? scoreToolExposureTerms(terms, candidates) : [];
+  // A single word the phrase pass missed literally can still match by its stem.
+  return scoreToolExposureTerms([...uniqueTerms], candidates);
 }
 
 /** Keep a preview cut from splitting a UTF-16 surrogate pair. */
