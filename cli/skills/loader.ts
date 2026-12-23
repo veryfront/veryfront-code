@@ -80,7 +80,7 @@ export async function listCoreSkills(
 
 /**
  * Read a core skill's SKILL.md body or one of its references, such as
- * `references/ROUTES.md`. Works in the npm package and compiled binary too.
+ * `references/INTEGRATIONS.md`. Works in the npm package and compiled binary too.
  */
 export async function readCoreSkillDocument(
   skillName: string,
