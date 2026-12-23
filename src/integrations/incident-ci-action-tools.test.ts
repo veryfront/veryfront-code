@@ -360,7 +360,7 @@ Deno.test("CircleCI rerun job IDs expose string items to the model", () => {
   assertEquals(properties.jobs, {
     type: "array",
     items: { type: "string" },
-    description: tool.endpoint!.body!.jobs.description,
+    description: tool.endpoint!.body!.jobs!.description,
   });
 });
 
