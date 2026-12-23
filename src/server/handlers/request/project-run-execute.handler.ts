@@ -179,6 +179,7 @@ import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
 import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
 import type { TaskDefinition } from "#veryfront/task/types.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
 import {
@@ -1622,19 +1623,29 @@ function resolveToolRun(
   }
   // Omitted arguments still go through input validation, even on a run with config.
   const input = request.input ?? {};
+  // A tool() or dynamicTool() parses its own input inside execute. Validating with the same schema
+  // first and handing that result over keeps a stateful transform or default to a single run, as an
+  // agent call does; without the handover the schema would compose twice.
+  const selfParsing = readSelfParsingExecute(tool.execute);
+  const handsParse = selfParsing?.parse !== undefined && selfParsing.inputSchema !== undefined;
+  // A dynamic tool may declare only a JSON Schema, which its own parser does not check. Validate
+  // against it so such a tool still refuses mismatched input before it runs.
+  const inputSchema = tool.inputSchema ?? tool.inputSchemaJson;
   const definition: TaskDefinition = {
     name: tool.id,
     description: tool.description,
-    inputSchema: tool.inputSchema,
+    ...(inputSchema === undefined ? {} : { inputSchema }),
     ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
-    // Pass the original arguments as agents do. Tools built with tool() parse them
-    // inside execute, so passing a transformed value could apply a transform twice.
-    run: async () =>
-      await tool.execute(input, {
+    // Pass the original arguments as agents do, so a tool that parses them itself sees the call as
+    // made; the runner's parse of this exact input is handed over so it is not repeated.
+    run: async (ctx) => {
+      if (handsParse) provideParsedToolInput(tool, input, ctx.input);
+      return await tool.execute(input, {
         runId: request.runId,
         projectId: request.projectId,
         abortSignal: signal,
-      }),
+      });
+    },
   };
   return { task: { id: tool.id, name: tool.id, definition }, input, config: {} };
 }

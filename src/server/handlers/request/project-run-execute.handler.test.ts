@@ -35,7 +35,7 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import type { Agent } from "#veryfront/agent";
 import { agent } from "#veryfront/agent/factory.ts";
-import { type Tool, tool, type ToolApproval } from "#veryfront/tool";
+import { dynamicTool, type Tool, tool, type ToolApproval } from "#veryfront/tool";
 import {
   createWorkflowClient,
   step,
@@ -23615,6 +23615,55 @@ describe("project run tool target", () => {
     assertEquals(body.success, true, JSON.stringify(body));
     assertEquals(body.result, { transferred: 12 });
     assertEquals(calls, [{ amount: 12 }]);
+  });
+
+  for (const kind of ["tool", "dynamicTool"]) {
+    it(`executes ${kind} with exactly one stateful input transform`, async () => {
+      let parses = 0;
+      const config = {
+        id: "transfer",
+        description: "Apply the schema transform once",
+        inputSchema: defineSchema((v) =>
+          v.object({ amount: v.number().transform((amount) => amount + ++parses) })
+        )(),
+        execute: (input: unknown) => input,
+      };
+      const handler = toolHandler({
+        transfer: kind === "tool" ? tool(config) : dynamicTool(config),
+      });
+      const body = await executeToolRun(handler, "run_tool_transform", {
+        kind: "tool",
+        target: "tool:transfer",
+        input: { amount: 10 },
+      });
+      assertEquals(body.success, true, JSON.stringify(body));
+      assertEquals(body.result, { amount: 11 });
+      assertEquals(parses, 1);
+    });
+  }
+
+  it("checks a dynamic tool's JSON-only input schema before execution", async () => {
+    let calls = 0;
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: undefined,
+        inputSchemaJson: {
+          type: "object",
+          properties: { amount: { type: "number" } },
+          required: ["amount"],
+        },
+        execute: () => ++calls,
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_json", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: { amount: "ten" },
+    });
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(calls, 0);
   });
 
   it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {
