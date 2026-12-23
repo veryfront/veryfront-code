@@ -1013,7 +1013,11 @@ function rankToolExposureMatches(input: {
   authorized: readonly ToolDefinition[];
 }): ToolSearchMatch[] {
   if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) return [];
-  const query = normalizeSearchText(input.query);
+  // Strip question marks only from search text. Group, canonical and literal
+  // tool names below must still be classified from the original input.
+  const query = privateTextTrim(
+    replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
+  );
   if (!query) return [];
   const candidates = collectSearchCandidates(input);
   const group = toolGroupQuery(input.query);

@@ -2556,3 +2556,36 @@ it("unmatched namespace searches preserve integration catalog guidance", () => {
     ["veryfront__list_integrations"],
   );
 });
+
+it("ranks questions like their unpunctuated phrase for metadata and deferred tools", () => {
+  const authorized = [definition("email_replay_list_attachments", "Read attachment ids")];
+  for (
+    const query of [
+      "How can I list attachments?",
+      "How can I list attachments？？ ",
+      "list attachments?",
+    ]
+  ) {
+    const state = createToolExposureState();
+    const expected = ["email_replay_list_attachments"];
+    assertEquals(
+      searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+      expected,
+    );
+    assertEquals(
+      searchToolExposure({ query, authorized, state }).matches.map((m) => m.name),
+      expected,
+    );
+    assertEquals([...state.loadedToolNames], expected);
+  }
+});
+
+it("keeps question punctuation out of namespace routing and rejects empty questions", () => {
+  const authorized = [definition("jira_list_projects", "List projects")];
+  for (const query of ["jira__list_projects?", "?", "？？"]) {
+    const state = createToolExposureState();
+    assertEquals(searchToolExposureMetadata({ query, authorized }).matches, []);
+    assertEquals(searchToolExposure({ query, authorized, state }).matches, []);
+    assertEquals(state.loadedToolNames.size, 0);
+  }
+});
