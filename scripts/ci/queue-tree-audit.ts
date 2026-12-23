@@ -3,6 +3,8 @@
  * deno run --no-config --allow-run=gh scripts/ci/queue-tree-audit.ts 2026-12-23
  *
  * Read only. The report never changes queue checks or enables reuse.
+ * A clean week needs at least one match and a single observation per entry.
+ * Reruns and unfinished matches cannot prove that the original pipeline passed.
  */
 const repository = "veryfront/veryfront-code";
 const dayMs = 86_400_000;
@@ -65,16 +67,11 @@ function observation(suite: Suite): string | undefined {
     suite.observation.nodes.length !== 1 || job?.conclusion !== "SUCCESS" ||
     job.annotations.pageInfo.hasNextPage
   ) return;
-  const notices = job.annotations.nodes.filter((note) =>
-    note.title === "Queue tree dry run"
-  );
+  const notices = job.annotations.nodes.filter((note) => note.title === "Queue tree dry run");
   if (notices.length === 1) return notices[0]!.message;
 }
 
-export async function auditQueueTrees(before: Date, api = github) {
-  const date = (daysAgo: number) =>
-    new Date(before.getTime() - daysAgo * dayMs).toISOString().slice(0, 10);
-  const window = `${date(7)}..${date(1)}`;
+async function readRuns(window: string, api: typeof github) {
   const pages = await api([
     `repos/${repository}/actions/workflows/cicd.yml/runs?event=merge_group&created=${window}&per_page=100`,
     "--paginate",
@@ -91,78 +88,97 @@ export async function auditQueueTrees(before: Date, api = github) {
     throw new Error("Incomplete or duplicated workflow run list");
   }
 
-  let hits = 0;
-  let passedHits = 0;
-  let misses = 0;
-  const failedHits: { run: number; prRun: number; job?: number }[] = [];
-  const inconclusive: number[] = [];
+  return runs;
+}
+
+async function readSuites(batch: Run[], api: typeof github) {
+  const result = await api([
+    "graphql",
+    "-f",
+    `query=${query}`,
+    ...batch.flatMap((run) => ["-F", `ids[]=${run.check_suite_node_id}`]),
+  ]) as { data: { nodes: (Suite | null)[] }; errors?: unknown[] };
+  if (result.errors?.length) {
+    throw new Error("Incomplete check suite response");
+  }
+  return new Map(
+    result.data.nodes.filter((suite) => suite !== null).map((suite) => [suite.id, suite]),
+  );
+}
+
+interface Evidence {
+  hits: number;
+  passedHits: number;
+  misses: number;
+  failedHits: { run: number; prRun: number; job?: number }[];
+  inconclusive: number[];
+}
+
+function recordRun(evidence: Evidence, run: Run, suite: Suite) {
+  // A later successful attempt cannot establish what the first one measured.
+  const notice = run.run_attempt === 1 ? observation(suite) ?? "" : "";
+  const hit = /^would reuse run ([1-9]\d*) \(tree [a-f0-9]{40}\); dry run, full pipeline retained$/
+    .exec(notice);
+  if (!hit) {
+    if (notice.startsWith("would not reuse") && notice.endsWith("; full pipeline retained")) {
+      evidence.misses++;
+    } else {
+      evidence.inconclusive.push(run.id);
+    }
+    return;
+  }
+
+  evidence.hits++;
+  const failure = suite.failures.nodes[0];
+  if (
+    failure ||
+    ["failure", "timed_out", "action_required", "startup_failure"].includes(run.conclusion ?? "")
+  ) {
+    evidence.failedHits.push({
+      run: run.id,
+      prRun: Number(hit[1]),
+      ...(failure && { job: failure.databaseId }),
+    });
+  } else if (run.conclusion === "success") {
+    evidence.passedHits++;
+  } else {
+    evidence.inconclusive.push(run.id);
+  }
+}
+
+function verdict({ failedHits, inconclusive, hits }: Evidence) {
+  if (failedHits.length) return "blocked";
+  if (inconclusive.length || !hits) return "inconclusive";
+  return "clean";
+}
+
+export async function auditQueueTrees(before: Date, api = github) {
+  const date = (daysAgo: number) =>
+    new Date(before.getTime() - daysAgo * dayMs).toISOString().slice(0, 10);
+  const window = `${date(7)}..${date(1)}`;
+  const runs = await readRuns(window, api);
+  const evidence: Evidence = {
+    hits: 0,
+    passedHits: 0,
+    misses: 0,
+    failedHits: [],
+    inconclusive: [],
+  };
   for (let start = 0; start < runs.length; start += 25) {
     const batch = runs.slice(start, start + 25);
-    const result = await api([
-      "graphql",
-      "-f",
-      `query=${query}`,
-      ...batch.flatMap((run) => ["-F", `ids[]=${run.check_suite_node_id}`]),
-    ]) as { data: { nodes: Suite[] }; errors?: unknown[] };
-    if (result.errors?.length) {
-      throw new Error("Incomplete check suite response");
-    }
-    const suites = new Map(result.data.nodes.map((suite) => [suite.id, suite]));
+    const suites = await readSuites(batch, api);
     for (const run of batch) {
       const suite = suites.get(run.check_suite_node_id);
       if (!suite) throw new Error(`Missing check suite for run ${run.id}`);
-      // A later successful attempt cannot establish what the first one measured.
-      const notice = run.run_attempt === 1 ? observation(suite) ?? "" : "";
-      const hit =
-        /^would reuse run ([1-9]\d*) \(tree [a-f0-9]{40}\); dry run, full pipeline retained$/
-          .exec(notice);
-      if (!hit) {
-        if (
-          notice.startsWith("would not reuse") &&
-          notice.endsWith("; full pipeline retained")
-        ) {
-          misses++;
-        } else {
-          inconclusive.push(run.id);
-        }
-        continue;
-      }
-      hits++;
-      const failure = suite.failures.nodes[0];
-      if (
-        failure ||
-        ["failure", "timed_out", "action_required", "startup_failure"].includes(
-          run.conclusion ?? "",
-        )
-      ) {
-        failedHits.push({
-          run: run.id,
-          prRun: Number(hit[1]),
-          ...(failure && { job: failure.databaseId }),
-        });
-      } else if (run.conclusion === "success") {
-        passedHits++;
-      } else {
-        inconclusive.push(run.id);
-      }
+      recordRun(evidence, run, suite);
     }
   }
   return {
     window,
     total: runs.length,
-    hits,
-    misses,
-    hitRatePercent: runs.length
-      ? Number((100 * hits / runs.length).toFixed(2))
-      : null,
-    passedHits,
-    failedHits,
-    inconclusive,
-    verdict: failedHits.length
-      ? "blocked"
-      : inconclusive.length || !hits
-      ? "inconclusive"
-      : "clean",
+    ...evidence,
+    hitRatePercent: runs.length ? Number((100 * evidence.hits / runs.length).toFixed(2)) : null,
+    verdict: verdict(evidence),
   };
 }
 

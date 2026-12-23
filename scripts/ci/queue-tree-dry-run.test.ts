@@ -1,14 +1,7 @@
-import {
-  assertEquals,
-  assertRejects,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { auditQueueTrees } from "./queue-tree-audit.ts";
-import {
-  formatQueueTreeNotice,
-  measureQueueTree,
-} from "./queue-tree-dry-run.ts";
+import { formatQueueTreeNotice, measureQueueTree } from "./queue-tree-dry-run.ts";
 
 const TREE = "a".repeat(40);
 const HEAD = "b".repeat(40);
@@ -151,14 +144,8 @@ describe("queue tree dry run", () => {
   });
   it("does not echo an unvalidated tree into the miss line", async () => {
     const { options } = fixture();
-    const message = await measureQueueTree({
-      ...options,
-      tree: "bad\n::error::forged",
-    });
-    assertEquals(
-      message,
-      "would not reuse: unsupported queue identity; full pipeline retained",
-    );
+    const message = await measureQueueTree({ ...options, tree: "bad\n::error::forged" });
+    assertEquals(message, "would not reuse: unsupported queue identity; full pipeline retained");
   });
   it("escapes the notice so a message cannot start another workflow command", () => {
     assertEquals(
@@ -168,10 +155,8 @@ describe("queue tree dry run", () => {
   });
 });
 
-const hit =
-  `would reuse run 51054946669 (tree ${TREE}); dry run, full pipeline retained`;
-const miss =
-  `would not reuse (tree ${TREE}): tree differs; full pipeline retained`;
+const hit = `would reuse run 51054946669 (tree ${TREE}); dry run, full pipeline retained`;
+const miss = `would not reuse (tree ${TREE}): tree differs; full pipeline retained`;
 
 function run(id: number, conclusion = "success") {
   return { id, check_suite_node_id: `suite-${id}`, conclusion, run_attempt: 1 };
@@ -198,7 +183,7 @@ function suite(id: number, messages: string[], failed = false) {
 
 function weekFixture(
   runs: ReturnType<typeof run>[],
-  suites: ReturnType<typeof suite>[],
+  suites: (ReturnType<typeof suite> | null)[],
   total = runs.length,
 ) {
   return (args: string[]) => {
@@ -260,6 +245,28 @@ describe("weekly queue tree audit", () => {
     }
   });
 
+  it("identifies a missing suite even when GraphQL returns a null node", async () => {
+    await assertRejects(
+      () => auditQueueTrees(day, weekFixture([run(7)], [null])),
+      Error,
+      "Missing check suite for run 7",
+    );
+  });
+
+  it("keeps incomplete evidence separate from a passing hit", async () => {
+    const report = await auditQueueTrees(
+      day,
+      weekFixture(
+        [run(1), run(2, "cancelled"), { ...run(3), run_attempt: 2 }],
+        [suite(1, [hit]), suite(2, [hit]), suite(3, [miss])],
+      ),
+    );
+    assertEquals(report.hits, 2);
+    assertEquals(report.passedHits, 1);
+    assertEquals(report.inconclusive, [2, 3]);
+    assertEquals(report.verdict, "inconclusive");
+  });
+
   it("keeps a failed hit on a later page and in a later check suite batch", async () => {
     const runs = Array.from({ length: 101 }, (_, i) => run(i + 1));
     const report = await auditQueueTrees(day, (args) => {
@@ -271,9 +278,7 @@ describe("weekly queue tree audit", () => {
           })),
         );
       }
-      const nodes = runs.filter((r) =>
-        args.includes(`ids[]=${r.check_suite_node_id}`)
-      )
+      const nodes = runs.filter((r) => args.includes(`ids[]=${r.check_suite_node_id}`))
         .map((r) => suite(r.id, [hit], r.id === 101));
       return Promise.resolve({ data: { nodes } });
     });
@@ -283,15 +288,11 @@ describe("weekly queue tree audit", () => {
   });
 
   it("rejects partial, duplicated or mismatched results", async () => {
-    await assertRejects(() =>
-      auditQueueTrees(day, weekFixture([run(1)], [suite(1, [hit])], 2))
-    );
+    await assertRejects(() => auditQueueTrees(day, weekFixture([run(1)], [suite(1, [hit])], 2)));
     await assertRejects(() =>
       auditQueueTrees(day, weekFixture([run(1), run(1)], [suite(1, [hit])]))
     );
-    await assertRejects(() =>
-      auditQueueTrees(day, weekFixture([run(1)], [suite(2, [hit])]))
-    );
+    await assertRejects(() => auditQueueTrees(day, weekFixture([run(1)], [suite(2, [hit])])));
   });
 
   it("accepts a week with only green hits and keeps mismatches in the denominator", async () => {
