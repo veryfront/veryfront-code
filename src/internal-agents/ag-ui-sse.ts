@@ -13,6 +13,7 @@ import {
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { resolveSchemaValidator } from "#veryfront/schemas/define.ts";
+import { CREDIT_LIMIT_KINDS } from "#veryfront/chat/provider-errors.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 
 const encoder = new TextEncoder();
@@ -110,7 +111,15 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       isError: v.boolean().optional(),
     }),
     Custom: withTiming({ name: v.string().min(1), value: v.unknown() }),
-    RunError: withTiming({ code: v.string().min(1).optional(), message: v.string().min(1) }),
+    RunError: withTiming({
+      code: v.string().min(1).optional(),
+      message: v.string().min(1),
+      // `formatAgUiEvent` emits the *validated* payload, so an INSUFFICIENT_CREDITS
+      // error's credit limit kind only reaches the wire if it is declared here.
+      // Declared as the closed set rather than passed through, so nothing else on
+      // a provider-controlled `limit` can cross.
+      limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
+    }),
     RunFinished: withTiming({
       metadata: v.object({
         provider: v.string().optional(),
