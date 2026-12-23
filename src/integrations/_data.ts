@@ -60582,8 +60582,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "servicenow__get_ci_change_schedule",
       "name": "Get CI Change Schedule",
-      "description":
-        "Find change windows for a configuration item. Pass the returned worker.sysId to Get Change Worker for the available slots.",
+      "description": "Request configuration item change schedule",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -60600,7 +60599,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description":
-              "Time needed for the change in whole seconds, for example 1800 for 30 minutes.",
+              "Time needed for the change in whole seconds, for example 1800 for 30 minutes. Pass the returned worker.sysId to Get Change Worker for the available slots.",
             "required": true,
           },
         },
@@ -60609,8 +60608,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "servicenow__get_change_worker",
       "name": "Get Change Worker",
-      "description":
-        "Read change worker status and the available slots in payload.spans when scheduling completes.",
+      "description": "Get change worker results",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
@@ -60620,7 +60618,8 @@ export const connectors: IntegrationConfig[] = [
           "sysId": {
             "type": "string",
             "in": "path",
-            "description": "worker.sysId returned by Get CI Change Schedule",
+            "description":
+              "worker.sysId returned by Get CI Change Schedule. When the worker finishes, payload.spans lists the available slots.",
             "required": true,
           },
         },

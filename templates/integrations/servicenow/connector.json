@@ -1025,7 +1025,7 @@
     {
       "id": "servicenow__get_ci_change_schedule",
       "name": "Get CI Change Schedule",
-      "description": "Find change windows for a configuration item. Pass the returned worker.sysId to Get Change Worker for the available slots.",
+      "description": "Request configuration item change schedule",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -1040,7 +1040,7 @@
           "duration_in_seconds": {
             "type": "number",
             "in": "query",
-            "description": "Time needed for the change in whole seconds, for example 1800 for 30 minutes.",
+            "description": "Time needed for the change in whole seconds, for example 1800 for 30 minutes. Pass the returned worker.sysId to Get Change Worker for the available slots.",
             "required": true
           }
         },
@@ -1053,7 +1053,7 @@
     {
       "id": "servicenow__get_change_worker",
       "name": "Get Change Worker",
-      "description": "Read change worker status and the available slots in payload.spans when scheduling completes.",
+      "description": "Get change worker results",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -1062,7 +1062,7 @@
           "sysId": {
             "type": "string",
             "in": "path",
-            "description": "worker.sysId returned by Get CI Change Schedule",
+            "description": "worker.sysId returned by Get CI Change Schedule. When the worker finishes, payload.spans lists the available slots.",
             "required": true
           }
         },
