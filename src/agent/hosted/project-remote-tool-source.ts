@@ -761,12 +761,7 @@ function createHostedProjectRemoteToolSourceFromConfig(
       ...(input.getActiveBranchId !== undefined
         ? { getActiveBranchId: input.getActiveBranchId }
         : {}),
-      ...(!isPlatform && input.allowedToolNames !== undefined
-        ? { allowedToolNames: input.allowedToolNames }
-        : {}),
-      ...(!isPlatform && input.activatedRemoteToolNames !== undefined
-        ? { activatedRemoteToolNames: input.activatedRemoteToolNames }
-        : {}),
+      ...(!isPlatform && allowedNames !== undefined ? { allowedToolNames: allowedNames } : {}),
       ...(input.projectScopedRemoteToolOptions !== undefined
         ? { projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions }
         : {}),

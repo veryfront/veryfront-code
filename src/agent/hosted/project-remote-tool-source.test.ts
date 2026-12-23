@@ -1101,6 +1101,32 @@ Deno.test("createHostedProjectRemoteToolSources applies API and Studio policies 
   );
 });
 
+it("uses the active name gate without consulting the fallback for custom MCP servers", async () => {
+  const active = new Set(["read_issue"]);
+  const createSource = (activation: Set<string> | null) =>
+    createHostedProjectRemoteToolSources({
+      authToken: "test",
+      apiMcpUrl: "https://api.example/mcp",
+      mcpServers: [{ id: "issues", endpoint: "https://issues.example/mcp" }],
+      getProjectId: () => "project-1",
+      activatedRemoteToolNames: activation,
+      get allowedToolNames(): Set<string> {
+        throw new Error("The activation override takes precedence");
+      },
+      createRemoteToolSource: () =>
+        createRemoteSource({ tools: [simpleTool("read_issue"), simpleTool("write_issue")] }),
+    })[0]!;
+  const source = createSource(active);
+  assertEquals((await source.listTools()).map(({ name }) => name), ["read_issue"]);
+  await assertRejects(() => source.executeTool("write_issue", {}));
+  active.add("write_issue");
+  assertEquals(await source.executeTool("write_issue", {}), { ok: true });
+  assertEquals((await createSource(null).listTools()).map(({ name }) => name), [
+    "read_issue",
+    "write_issue",
+  ]);
+});
+
 Deno.test("createHostedProjectRemoteToolSources builds explicit MCP server lists", async () => {
   const configs: RemoteMCPToolSourceConfig[] = [];
   let activeProjectId = "project-1";
