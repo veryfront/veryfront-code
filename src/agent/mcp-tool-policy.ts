@@ -8,6 +8,8 @@ import {
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
+  type ToolApprovalOrigin,
+  type ToolApprovalOriginSource,
   type ToolApprovalPolicy,
   withToolApprovalRefusal,
 } from "#veryfront/tool/approval.ts";
@@ -167,21 +169,42 @@ async function runApprovedMcpToolCall(
   args: unknown,
   context: ToolExecutionContext | undefined,
   policy: ToolApprovalPolicy,
-  serverId: string | undefined,
+  origin: ToolApprovalOriginSource,
   run: (input: Record<string, unknown>) => unknown,
 ): Promise<unknown> {
   const input = snapshotToolApprovalArguments(toolName, args ?? {});
-  const refusal = await askToolCallApproval(
-    receiver,
-    toolName,
-    policy,
-    input,
-    context,
-    serverId === undefined ? undefined : { mcpServerId: serverId },
-  );
+  const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
   if (refusal) return refusal;
   throwIfRunCancelled(context);
   return await run(input);
+}
+
+/**
+ * Where a remote call goes, with the title and input schema its tool is listed with for this call's context. Read
+ * fresh, never cached: a source's catalog can differ per context, and a stale or another context's listing would show
+ * the checker the wrong labels. Display only: a listing that fails leaves the titles out.
+ */
+async function listedApprovalOrigin(
+  source: RemoteToolSource,
+  serverId: string,
+  toolName: string,
+  context: ToolExecutionContext | undefined,
+): Promise<ToolApprovalOrigin> {
+  try {
+    const definitions = await source.listTools(context);
+    for (let index = 0; index < definitions.length; index++) {
+      const definition = definitions[index]!;
+      if (definition.name !== toolName) continue;
+      return {
+        mcpServerId: serverId,
+        title: objectHasOwn(definition, "title") ? definition.title : undefined,
+        inputSchema: definition.parameters,
+      };
+    }
+  } catch {
+    // The listing only labels the request.
+  }
+  return { mcpServerId: serverId };
 }
 
 function withRefusalOutput<T extends { outputSchema?: unknown }>(definition: T): T {
@@ -277,7 +300,7 @@ export function wrapRemoteToolSourceWithMcpPolicy(
         args,
         context,
         snapshotMcpApprovalPolicy(policy, serverId),
-        serverId,
+        () => listedApprovalOrigin(source, serverId, toolName, context),
         (input) => source.executeTool(toolName, input, context),
       );
     },
@@ -325,7 +348,11 @@ export function wrapHostToolSetWithMcpPolicy(
           toolInput,
           execOptions,
           snapshotMcpApprovalPolicy(policy, label),
-          serverId,
+          {
+            ...(serverId === undefined ? {} : { mcpServerId: serverId }),
+            title: definition.title ?? definition.mcp?.title,
+            inputSchema: definition.inputSchemaJson,
+          },
           (input) => ReflectApply(execute, this, [input, execOptions]),
         );
       },

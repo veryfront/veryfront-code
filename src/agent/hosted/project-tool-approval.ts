@@ -15,7 +15,11 @@ import type {
   ExecutorOperation,
   ExecutorOperationContext,
 } from "#veryfront/agent/executor/channel.ts";
-import { MAX_TOOL_APPROVERS, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import {
+  MAX_TOOL_APPROVAL_TITLE_LENGTH,
+  MAX_TOOL_APPROVERS,
+  type ToolApprovalGate,
+} from "#veryfront/tool/approval.ts";
 import { MAX_TOOL_APPROVAL_SUMMARY_LENGTH } from "#veryfront/tool/approval-summary.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import {
@@ -38,6 +42,7 @@ export const PROJECT_TOOL_APPROVAL_DECISION = "project.tool-approval-decision";
 export const PROJECT_TOOL_APPROVAL_REQUEST = "project.tool-approval-request";
 const randomUUID = crypto.randomUUID.bind(crypto);
 const now = Date.now;
+const objectHasOwn = Object.hasOwn;
 const ApprovalAbortController = AbortController;
 const getRequestSchema = defineSchema((v) =>
   v.object({
@@ -70,6 +75,9 @@ const getRequestSchema = defineSchema((v) =>
       expiresInSeconds: v.number().int().positive().optional(),
       summary: v.string().min(1).max(MAX_TOOL_APPROVAL_SUMMARY_LENGTH).optional(),
     }).strict(),
+    toolTitle: v.string().min(1).max(MAX_TOOL_APPROVAL_TITLE_LENGTH).optional(),
+    argumentTitles: v.record(v.string(), v.string().min(1).max(MAX_TOOL_APPROVAL_TITLE_LENGTH))
+      .optional(),
   }).strict()
 );
 const getRequestReferenceSchema = defineSchema((v) =>
@@ -227,6 +235,12 @@ export function createProjectToolApprovalReceiver(scope: {
           toolCallId: context.toolCallId,
           input: executorToolJson(request.input, maxArgumentBytes),
           policy: request.policy,
+          ...(objectHasOwn(request, "toolTitle") && request.toolTitle !== undefined
+            ? { toolTitle: request.toolTitle }
+            : {}),
+          ...(objectHasOwn(request, "argumentTitles") && request.argumentTitles !== undefined
+            ? { argumentTitles: { ...request.argumentTitles } }
+            : {}),
         });
         const requestId = event.approvalRequestId;
         const decision = createPrivateDeferred<Decision>();
@@ -259,7 +273,13 @@ export function createProjectToolApprovalReceiver(scope: {
         try {
           // Keep the progress frame small. The authenticated broker reads the bounded
           // normalized arguments through the nonce rather than squeezing them into UI progress.
-          const { input: _arguments, policy: _policy, ...notice } = event;
+          const {
+            input: _arguments,
+            policy: _policy,
+            toolTitle: _toolTitle,
+            argumentTitles: _argumentTitles,
+            ...notice
+          } = event;
           await context.publishDataEvent(notice);
           active();
           return await observePrivatePromise(decision.promise);
@@ -332,6 +352,8 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
       toolCallId: input.toolCallId,
       input: request.input,
       policy: request.policy,
+      ...(request.toolTitle === undefined ? {} : { toolTitle: request.toolTitle }),
+      ...(request.argumentTitles === undefined ? {} : { argumentTitles: request.argumentTitles }),
       ...(input.publishDataEvent ? { publishDataEvent: input.publishDataEvent } : {}),
     }, gateSignal);
     gateSignal.throwIfAborted();

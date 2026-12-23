@@ -399,6 +399,7 @@ export function createToolsFromHostDefinitions(
         // asking: a checker never approves a call that could not run, and the call never runs on
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
+        const gatedTool = materializedTool;
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -410,7 +411,10 @@ export function createToolsFromHostDefinitions(
           const executionContext = normalizeExecutionContext(toolName, context, options);
           const args = snapshotToolApprovalArguments(name, input);
           const validated = parseInput ? parseInput(name, args) : args;
-          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext);
+          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext, {
+            title: definition.title ?? gatedTool.mcp?.title,
+            inputSchema: gatedTool.inputSchemaJson,
+          });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
           const receiver = receiverNamed(name);

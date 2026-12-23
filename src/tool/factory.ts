@@ -434,7 +434,10 @@ export function tool<TInput = unknown, TOutput = unknown>(
       if (resolved.kind === "ask") {
         // A host that already asked for this exact call (see host-tools.ts) marks the receiver, so
         // the call is not asked twice.
-        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context);
+        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context, {
+          title: mcp?.title,
+          inputSchema: inputSchemaJson,
+        });
         if (refusal) return refusal;
       }
       throwIfRunCancelled(context);
