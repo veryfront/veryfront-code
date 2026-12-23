@@ -218,7 +218,7 @@ describe("Skill Loader", () => {
     );
     assertEquals(
       (await readCoreSkillDocument("veryfront", "references/INTEGRATIONS.md", missingDir))
-        ?.length! > 0,
+        ?.includes("## Recovery"),
       true,
     );
     assertEquals(
