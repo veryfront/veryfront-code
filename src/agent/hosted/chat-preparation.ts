@@ -1,3 +1,4 @@
+import { resolveProviderNativeToolProvider } from "../runtime/provider-native-tool-inventory.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
@@ -114,6 +115,7 @@ export type NormalizedHostedChatRequest = {
 export type PrepareHostedChatRuntimeMessagesOptions =
   & Pick<
     PrepareAgentRuntimeMessagesFromUiMessagesOptions,
+    | "fileInputProvider"
     | "emptyConversationPrompt"
     | "providerOwnedToolNames"
     | "abortSignal"
@@ -868,6 +870,9 @@ export async function prepareHostedChatExecution<
       authToken: input.request.authToken,
       apiUrl: input.apiUrl,
       projectId: input.request.projectId,
+      fileInputProvider: resolveProviderNativeToolProvider({
+        model: runtimePreparation.runtimeConfig.requestedModel ?? input.agentConfig.model,
+      }),
       providerOwnedToolNames: getProviderOwnedToolNames({
         agentConfig: input.agentConfig,
         runtimeConfig: runtimePreparation.runtimeConfig,
@@ -1057,6 +1062,7 @@ export async function prepareHostedChatRuntimeMessages(
       messages,
       emptyConversationPrompt: options.emptyConversationPrompt,
       providerOwnedToolNames: options.providerOwnedToolNames,
+      fileInputProvider: options.fileInputProvider,
       preserveProviderOwnedToolSourceMessageIds: options.providerReplayCheckpointMessageIds,
       abortSignal: options.abortSignal,
       fileContentFetchTimeoutMs: options.fileContentFetchTimeoutMs,
@@ -1089,6 +1095,7 @@ export async function prepareHostedChatRuntimeMessages(
     messages,
     emptyConversationPrompt: options.emptyConversationPrompt,
     providerOwnedToolNames: options.providerOwnedToolNames,
+    fileInputProvider: options.fileInputProvider,
     preserveProviderOwnedToolSourceMessageIds: options.providerReplayCheckpointMessageIds,
     abortSignal: options.abortSignal,
     fileContentFetchTimeoutMs: options.fileContentFetchTimeoutMs,

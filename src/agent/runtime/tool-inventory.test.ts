@@ -389,3 +389,18 @@ Additional authorized tools may be deferred.`;
     );
   });
 });
+
+it("lists namespace groups beyond the first twenty deferred tools", () => {
+  const deferred = Array.from({ length: 25 }, (_, index) => ({ name: `alpha__tool_${index}` }));
+  deferred.push({ name: "outlook__list_mail" });
+  const messages = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred);
+  const content = messages[0]!.content;
+  assertStringIncludes(content, "- outlook__: 1 tool");
+  assertStringIncludes(content, 'query: "outlook__"');
+  assertEquals(content.includes("- outlook__list_mail"), false);
+  assertEquals(
+    flattenSystemInstructions(withRuntimeToolInventory(messages, ["veryfront__tool_search"], []))
+      .includes("- outlook__:"),
+    false,
+  );
+});

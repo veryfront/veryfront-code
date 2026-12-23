@@ -103,7 +103,6 @@ GOOGLE_CLIENT_SECRET=your-client-secret
 ```env
 MICROSOFT_CLIENT_ID=your-application-client-id
 MICROSOFT_CLIENT_SECRET=your-client-secret
-MICROSOFT_TENANT_ID=common
 ```
 
 ### Required Scopes by Service

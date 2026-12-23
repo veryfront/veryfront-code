@@ -59,6 +59,16 @@ console.log(accepted.run.run_id);
 console.log(accepted.run.status);
 ```
 
+The task, workflow, and eval create helpers accept an optional `name` (1 to
+255 characters) and send it as the canonical run `title`. Omit `name` to leave
+the title to the server, which derives it from the target. Full-resource
+create responses, `get()`, and `list()` retain `title`, as does the canonical
+`getRun()` resource; a compact create receipt carries only `run_id` and
+`status`, so it has no `title`.
+
+The canonical SDK `createRun()` and CLI `project runs create --body` accept
+`title` directly for agent, workflow, and task targets.
+
 ## Run input and output
 
 `input` on task, workflow and eval runs is any JSON value: an object, an
@@ -104,6 +114,7 @@ serialization.
 ```ts
 await runs.createWorkflowRun({
   projectId: "22222222-2222-4222-8222-222222222222",
+  name: "Nightly classify",
   workflowId: "content-pipeline",
   target: "workflow:content-pipeline",
   input: { topic: "AI agents" },
@@ -115,6 +126,7 @@ await runs.createWorkflowRun({
 ```ts
 await runs.createEvalRun({
   projectId: "22222222-2222-4222-8222-222222222222",
+  name: "Research smoke evaluation",
   target: "eval:deep-research",
   input: { dataset: "smoke" },
   config: { repetitions: 2 },

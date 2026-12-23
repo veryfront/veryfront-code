@@ -11,6 +11,7 @@ import { captureHostApiEnvironment, setEnv } from "#cli/process-env";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
+import { createLocalIntegrationConnect } from "./integration-connect.ts";
 import { startDevServer } from "veryfront/server";
 import { clearAllLocalCaches } from "veryfront/transforms/mdx-cache";
 import { isPersistentLocalCacheEnabled } from "veryfront/cache";
@@ -501,6 +502,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             enableHMR,
             enableFastRefresh: true,
             signal: shutdownController.signal,
+            onIntegrationConnect: createLocalIntegrationConnect({ isProxyMode }, () => runtimeAuth),
             onConfigResolved: (effectiveConfig) => {
               integrationDiagnostics = snapshotIntegrationDiagnostics(effectiveConfig, {
                 authToken: runtimeAuth.apiToken,

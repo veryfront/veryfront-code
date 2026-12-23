@@ -47,6 +47,42 @@ async function execute(args: string[], responses: Response[], token = "user-toke
 }
 
 describe("project runs CLI fixture mapping", () => {
+  for (const type of ["agent", "workflow", "task"] as const) {
+    it(`keeps a custom ${type} title through CLI create and get`, async () => {
+      const title = `Named ${type} CLI run`;
+      const resource = {
+        ...RUNS_OPERATION_FIXTURES.getRun.response.body,
+        target: { type, id: "named-definition" },
+        title,
+      };
+      const body = {
+        project_id: "00000000-0000-4000-8000-000000000001",
+        target: resource.target,
+        title,
+      };
+      const created = await execute([
+        "project",
+        "runs",
+        "create",
+        "--idempotency-key",
+        `title-${type}`,
+        "--body",
+        JSON.stringify(body),
+      ], [Response.json(resource, { status: 201 })]);
+      assertEquals(JSON.parse(await created.requests[0]!.text()), body);
+      assertEquals(created.output, [resource]);
+      const read = await execute([
+        "project",
+        "runs",
+        "get",
+        "--run-id",
+        resource.id,
+      ], [Response.json(resource)]);
+      assertEquals(new URL(read.requests[0]!.url).pathname, `/runs/${resource.id}`);
+      assertEquals(read.output, [resource]);
+    });
+  }
+
   it("accepts a detached dispatch only with the heartbeat flag", async () => {
     const { requests } = await execute(
       [...argv("createRunHeartbeat"), "--accept-dispatch"],

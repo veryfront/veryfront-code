@@ -1915,13 +1915,15 @@ function executeFrameworkToolSearch(input: {
       available,
     });
     reserveAvailable(result.matches);
+    let nextStep = result.miss
+      ? "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name."
+      : "These are metadata matches, not input contracts. Call an available tool directly, or use schema with one exact deferred name to read its input schema and load it for the next step.";
+    if (result.remaining !== undefined && result.remaining > 0) {
+      nextStep +=
+        " More group members remain. Use inventory: 'all' and its nextCursor to browse the remaining authorized names, or query this group to load successive batches.";
+    }
     return {
-      result: {
-        ...result,
-        nextStep: result.miss
-          ? "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name."
-          : "These are metadata matches, not input contracts. Call an available tool directly, or use schema with one exact deferred name to read its input schema and load it for the next step.",
-      },
+      result: { ...result, nextStep },
       checkpoint: checkpoint(),
     };
   }
@@ -2042,25 +2044,33 @@ function executeFrameworkToolSearch(input: {
     maxLoadedTools: input.plan.maxLoadedTools,
     step: input.plan,
   });
-  const alreadyVisible =
-    filterPrivateArray(result.matches, (match) => match.status === "available")[0];
+  let nextStep: string;
+  if (result.loadedCount > 0) {
+    nextStep = toolSearchLoadedNextStep(result.matches);
+  } else if (somePrivateArray(result.matches, (match) => match.status === "available")) {
+    nextStep =
+      "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it.";
+  } else if (result.notLoaded !== undefined) {
+    nextStep =
+      "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step.";
+  } else if (
+    somePrivateArray(
+      deferred,
+      (tool) => !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
+    )
+  ) {
+    nextStep =
+      "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name.";
+  } else {
+    nextStep = "Continue with the available tools or answer without a tool.";
+  }
+  if (result.remaining !== undefined && result.remaining > 0) {
+    nextStep += result.notLoaded?.length
+      ? " More group members remain, but the current tool limit prevents loading them. Browse inventory: 'all' for their names."
+      : " More group members remain. Repeat this query on the next model step to load the next batch.";
+  }
   return {
-    result: {
-      ...result,
-      nextStep: alreadyVisible
-        ? "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it."
-        : result.loadedCount > 0
-        ? toolSearchLoadedNextStep(result.matches)
-        : result.notLoaded !== undefined
-        ? "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step."
-        : somePrivateArray(
-            deferred,
-            (tool) =>
-              !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
-          )
-        ? "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name."
-        : "Continue with the available tools or answer without a tool.",
-    },
+    result: { ...result, nextStep },
     checkpoint: checkpoint(),
   };
 }

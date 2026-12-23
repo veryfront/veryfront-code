@@ -64,6 +64,7 @@ export const TOOL_SEARCH_TOOL_NAME = "veryfront__tool_search";
 const DEFAULT_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["veryfront__load_skill"]);
 const LEGACY_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["load_skill"]);
 const TOOL_SEARCH_RESULT_LIMIT = 5;
+const TOOL_GROUP_RESULT_LIMIT = 10;
 /** The platform's own namespace, which models also use as an alias for local platform tools. */
 const PLATFORM_TOOL_NAMESPACE = "veryfront";
 /** Which field a query term matched on, strongest evidence first. */
@@ -151,6 +152,8 @@ export type ToolSearchResult = {
    */
   loadedCount: number;
   miss: boolean;
+  /** Authorized group members still unavailable after this call. */
+  remaining?: number;
   /** Matching tools the current tool limit leaves out of the next step. */
   notLoaded?: string[];
 };
@@ -516,6 +519,7 @@ export type ToolMetadataSearchResult = {
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
+  remaining?: number;
 };
 
 function readToolDiscoveryField(tool: ToolDefinition): { discovery?: ToolDiscoveryMetadata } {
@@ -846,6 +850,14 @@ function rankCanonicalToolMatches(
   );
 }
 
+/** A trailing namespace separator selects a group, never a partial tool id. */
+function toolGroupQuery(query: string): string | undefined {
+  if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return undefined;
+  const canonical = parseCanonicalIntegrationQuery(query);
+  const trimmed = privateTextToLowerCase(privateTextTrim(query));
+  return canonical && trimmed === `${canonical.namespace}__` ? trimmed : undefined;
+}
+
 function rankToolExposureMatches(input: {
   query: string;
   available: readonly ToolDefinition[];
@@ -855,6 +867,27 @@ function rankToolExposureMatches(input: {
   const query = normalizeSearchText(input.query);
   if (!query) return [];
   const candidates = collectSearchCandidates(input);
+  const group = toolGroupQuery(input.query);
+  if (group !== undefined) {
+    const availableNames = createPrivateSet(mapPrivateArray(
+      filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
+      (candidate) => candidate.name,
+    ));
+    const members = sortSearchItems(
+      mapPrivateArray(
+        filterPrivateArray(
+          candidates,
+          (candidate) =>
+            (candidate.status === "available" || !setHas(availableNames, candidate.name)) &&
+            parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
+              privateTextSlice(group, 0, group.length - 2),
+        ),
+        toSearchMatch,
+      ),
+      (left, right) => compareAscii(left.name, right.name),
+    );
+    if (members.length > 0) return members;
+  }
 
   // Canonical integration ids are classified before any normalized matching.
   // Normalization maps `jira__list_projects` and the *local* id `jira_list_projects`
@@ -1126,7 +1159,7 @@ export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      'Find and load this run\'s executable tools. Provide exactly one of: schema (exact tool name) to read its input and declared output schemas and load it; search (short phrase) to find tools without loading; inventory ("all" or "platform") to browse metadata pages; names to load several exact tools; query to search and load matches. Check discovery before declaring a requested tool unavailable.',
+      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including groups such as outlook__ (up to ten). Check discovery before declaring a requested tool unavailable.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1141,7 +1174,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           type: "string",
           minLength: 1,
           description:
-            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas.`,
+            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for an exact namespace prefix such as outlook__).`,
         },
         inventory: {
           type: "string",
@@ -1185,7 +1218,7 @@ export function createToolSearchDefinition(): ToolDefinition {
         query: {
           type: "string",
           description:
-            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step.`,
+            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; a namespace prefix such as outlook__ loads up to ten group members.`,
         },
       },
     },
@@ -1354,8 +1387,10 @@ export function searchToolExposure(input: {
    */
   step?: ToolExposurePlan;
 }): ToolSearchResult {
+  const group = toolGroupQuery(input.query);
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
-  const ranked = reconcileEvictedMatches(
+  let ranked = reconcileEvictedMatches(
     rankToolExposureMatches({
       query: input.query,
       available: input.available ?? [],
@@ -1364,11 +1399,16 @@ export function searchToolExposure(input: {
     input.state,
     reservation,
   );
-  if (ranked[0]?.status === "available") {
+  // Deferred members get the bounded batch before already callable members.
+  // Repeating the group query in the next model step can then reach every member.
+  if (group !== undefined && ranked.length > resultLimit) {
+    ranked = sortSearchItems(ranked, compareToolSearchMatches);
+  }
+  if (group === undefined && ranked[0]?.status === "available") {
     const matches = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
       0,
-      TOOL_SEARCH_RESULT_LIMIT,
+      resultLimit,
     );
     reserveReportedToolNames(input.state, reservation, matches);
     return {
@@ -1382,19 +1422,36 @@ export function searchToolExposure(input: {
   // A tool an earlier call in this step reported keeps its slot, so this call
   // loads only what fits beside it.
   const kept = refreshReservedToolNames(input.state, reservation);
+  // Visible members backed by loaded slots must survive loading their siblings.
+  if (group !== undefined) {
+    for (let index = 0; index < ranked.length; index++) {
+      const match = ranked[index]!;
+      if (match.status !== "available" || !input.state.loadedToolNames.has(match.name)) continue;
+      ReflectApply(SetAdd, kept, [match.name]);
+      input.state.loadedToolNames.delete(match.name);
+      input.state.loadedToolNames.add(match.name);
+    }
+  }
   const loadLimit = input.maxLoadedTools === undefined
-    ? TOOL_SEARCH_RESULT_LIMIT
-    : Math.max(0, Math.min(TOOL_SEARCH_RESULT_LIMIT, input.maxLoadedTools - kept.size));
+    ? resultLimit
+    : Math.max(0, Math.min(resultLimit, input.maxLoadedTools - kept.size));
   const matches: ToolSearchMatch[] = [];
+  const seen = createPrivateSet<string>();
   const notLoaded: string[] = [];
   let loading = 0;
   for (let matchIndex = 0; matchIndex < ranked.length; matchIndex++) {
-    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    if (matches.length === resultLimit) break;
     const match = ranked[matchIndex]!;
+    if (setHas(seen, match.name)) continue;
+    ReflectApply(SetAdd, seen, [match.name]);
+    if (group !== undefined && match.status === "available") {
+      pushPrivateArray(matches, match);
+      continue;
+    }
     if (match.status !== "loaded") continue;
     if (!setHas(kept, match.name)) {
       if (loading === loadLimit) {
-        if (notLoaded.length < TOOL_SEARCH_RESULT_LIMIT) pushPrivateArray(notLoaded, match.name);
+        if (notLoaded.length < resultLimit) pushPrivateArray(notLoaded, match.name);
         continue;
       }
       loading += 1;
@@ -1406,7 +1463,7 @@ export function searchToolExposure(input: {
   retainNewestLoadedToolNames(input.state, input.maxLoadedTools);
   const loadedMatches = filterPrivateArray(
     matches,
-    (match) => input.state.loadedToolNames.has(match.name),
+    (match) => match.status === "available" || input.state.loadedToolNames.has(match.name),
   );
   reserveReportedToolNames(input.state, reservation, loadedMatches);
   const limited = notLoaded.length > 0 ? { notLoaded } : {};
@@ -1416,7 +1473,7 @@ export function searchToolExposure(input: {
     const available = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
       0,
-      TOOL_SEARCH_RESULT_LIMIT,
+      resultLimit,
     );
     if (available.length > 0) {
       reserveReportedToolNames(input.state, reservation, available);
@@ -1426,6 +1483,12 @@ export function searchToolExposure(input: {
         loadedCount: 0,
         miss: false,
         ...limited,
+        ...(group === undefined ? {} : {
+          remaining: createPrivateSet(mapPrivateArray(
+            filterPrivateArray(ranked, (match) => match.status !== "available"),
+            (match) => match.name,
+          )).size,
+        }),
       };
     }
   }
@@ -1433,9 +1496,18 @@ export function searchToolExposure(input: {
   return {
     matches: loadedMatches,
     resultCount: loadedMatches.length,
-    loadedCount: loadedMatches.length,
+    loadedCount: filterPrivateArray(loadedMatches, (match) => match.status === "loaded").length,
     miss: loadedMatches.length === 0,
     ...limited,
+    ...(group === undefined ? {} : {
+      remaining: createPrivateSet(mapPrivateArray(
+        filterPrivateArray(
+          ranked,
+          (match) => match.status !== "available" && !input.state.loadedToolNames.has(match.name),
+        ),
+        (match) => match.name,
+      )).size,
+    }),
   };
 }
 
@@ -1702,16 +1774,27 @@ export function searchToolExposureMetadata(input: {
     available: input.available ?? [],
     authorized: input.authorized,
   });
+  const group = toolGroupQuery(input.query);
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const seen = createPrivateSet<string>([]);
   const matches: ToolMetadataMatch[] = [];
   for (let index = 0; index < ranked.length; index++) {
-    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    if (matches.length === resultLimit) break;
     const match = ranked[index]!;
     if (setHas(seen, match.name)) continue;
     ReflectApply(SetAdd, seen, [match.name]);
     pushPrivateArray(matches, toMetadataMatch(match));
   }
-  return { matches, resultCount: matches.length, loadedCount: 0, miss: matches.length === 0 };
+  return {
+    matches,
+    resultCount: matches.length,
+    loadedCount: 0,
+    miss: matches.length === 0,
+    ...(group === undefined ? {} : {
+      remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
+        matches.length,
+    }),
+  };
 }
 
 /** Snapshot loaded names for private framework persistence. */

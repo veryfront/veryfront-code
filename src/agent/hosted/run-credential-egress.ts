@@ -63,14 +63,21 @@ export function createRunCredentialEgressOperation(options: {
         throw unavailable();
       }
       const lifetime = new AbortController();
-      const signal = AbortSignal.any([
-        owner,
-        context.signal,
-        lifetime.signal,
-        AbortSignal.timeout(Math.ceil(remaining)),
-      ]);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      const cancelRead = () => {
+        void reader?.cancel().catch(() => {});
+      };
+      let detachAbort = () => {};
       try {
+        const signal = AbortSignal.any([
+          owner,
+          context.signal,
+          lifetime.signal,
+          vault.signalFor(context),
+          AbortSignal.timeout(Math.ceil(remaining)),
+        ]);
+        signal.addEventListener("abort", cancelRead, { once: true });
+        detachAbort = () => signal.removeEventListener("abort", cancelRead);
         signal.throwIfAborted();
         const outbound = vault.withCredentials(context, (credentials) => {
           const token = credentials[route.credential];
@@ -121,6 +128,7 @@ export function createRunCredentialEgressOperation(options: {
         throw unavailable();
       } finally {
         lifetime.abort();
+        detachAbort();
         try {
           await reader?.cancel();
         } catch { /* Do not forward upstream errors or credential-bearing request objects. */ }

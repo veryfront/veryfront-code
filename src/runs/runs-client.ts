@@ -91,6 +91,7 @@ export interface RunCreateBaseInput {
 }
 
 export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
   name?: string;
   target: `task:${string}`;
   batchId?: string;
@@ -103,6 +104,8 @@ export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTarget
 }
 
 export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
+  name?: string;
   workflowId: string;
   target: `workflow:${string}`;
   /** Workflow input: any JSON value. */
@@ -112,6 +115,8 @@ export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTa
 
 /** Input payload for creating an eval run. */
 export interface CreateEvalRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
+  name?: string;
   target: `eval:${string}`;
   /** Eval run input: any JSON value. */
   input?: unknown;
@@ -223,6 +228,7 @@ function runtimeTargetBody(input: RunRuntimeTargetOptions) {
 function compatibilityRun(run: RunsOutput<"getRun">): Run {
   return RunSchema.parse({
     run_id: run.id,
+    title: run.title,
     kind: run.target.type,
     status: run.status,
     owner: {
@@ -386,6 +392,7 @@ export class VeryfrontRunsClient {
     return this.createDefinitionRun(input, {
       project_id: input.projectId,
       target: { type: "workflow", id: input.target.slice("workflow:".length) },
+      title: input.name,
       parent_run_id: input.parentRunId,
       tool_call_id: input.toolCallId,
       node_id: input.nodeId,
@@ -398,6 +405,7 @@ export class VeryfrontRunsClient {
     return this.createDefinitionRun(input, {
       project_id: input.projectId,
       target: { type: "task", id: "eval" },
+      title: input.name,
       parent_run_id: input.parentRunId,
       tool_call_id: input.toolCallId,
       node_id: input.nodeId,
