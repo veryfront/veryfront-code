@@ -168,7 +168,7 @@
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://uptime.betterstack.com/api/v3/incidents/{incidentId}/acknowledge",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/acknowledge",
         "params": {
           "incidentId": {
             "type": "string",
@@ -192,7 +192,7 @@
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://uptime.betterstack.com/api/v3/incidents/{incidentId}/resolve",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/resolve",
         "params": {
           "incidentId": {
             "type": "string",

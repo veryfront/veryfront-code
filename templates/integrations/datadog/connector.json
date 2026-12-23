@@ -202,7 +202,11 @@
             "omitted": "incident relationships, timeline cells, and provider-specific payload fields",
             "outputFields": [
               {
-                "name": "meta",
+                "name": "pagination",
+                "path": [
+                  "meta",
+                  "pagination"
+                ],
                 "kind": "object"
               }
             ]
@@ -239,7 +243,7 @@
         "body": {
           "data": {
             "type": "object",
-            "description": "Incident payload, e.g. { \"type\": \"incidents\", \"attributes\": { \"title\": \"Checkout latency above SLO\", \"customer_impacted\": false, \"fields\": { \"severity\": { \"type\": \"dropdown\", \"value\": \"SEV-2\" } } } }",
+            "description": "Incident payload, e.g. { \"type\": \"incidents\", \"attributes\": { \"title\": \"Checkout latency above SLO\", \"customer_impacted\": false, \"fields\": { \"severity\": { \"type\": \"dropdown\", \"value\": \"SEV-2\" } } } } Include attributes.customer_impact_scope when customer_impacted is true.",
             "required": true,
             "inputSchema": {
               "type": "object",
@@ -270,6 +274,10 @@
                     },
                     "fields": {
                       "type": "object"
+                    },
+                    "customer_impact_scope": {
+                      "type": "string",
+                      "description": "Summary of customer impact, required when customer_impacted is true"
                     }
                   }
                 },

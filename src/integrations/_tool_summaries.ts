@@ -834,7 +834,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       "name": "attributes",
       "kind": "object",
     }],
-    "outputFields": [{ "name": "meta", "kind": "object" }],
+    "outputFields": [{ "name": "pagination", "kind": "object", "path": ["meta", "pagination"] }],
     "omitted": "incident relationships, timeline cells, and provider-specific payload fields",
   },
   "datadog__list_monitors": {

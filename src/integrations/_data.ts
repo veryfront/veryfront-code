@@ -5898,7 +5898,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://uptime.betterstack.com/api/v3/incidents/{incidentId}/acknowledge",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/acknowledge",
         "params": {
           "incidentId": {
             "type": "string",
@@ -5922,7 +5922,7 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://uptime.betterstack.com/api/v3/incidents/{incidentId}/resolve",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/resolve",
         "params": {
           "incidentId": {
             "type": "string",
@@ -10402,6 +10402,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
         },
       },
@@ -13422,7 +13423,11 @@ export const connectors: IntegrationConfig[] = [
               "name": "attributes",
               "kind": "object",
             }],
-            "outputFields": [{ "name": "meta", "kind": "object" }],
+            "outputFields": [{
+              "name": "pagination",
+              "kind": "object",
+              "path": ["meta", "pagination"],
+            }],
             "omitted":
               "incident relationships, timeline cells, and provider-specific payload fields",
           },
@@ -13458,7 +13463,7 @@ export const connectors: IntegrationConfig[] = [
           "data": {
             "type": "object",
             "description":
-              'Incident payload, e.g. { "type": "incidents", "attributes": { "title": "Checkout latency above SLO", "customer_impacted": false, "fields": { "severity": { "type": "dropdown", "value": "SEV-2" } } } }',
+              'Incident payload, e.g. { "type": "incidents", "attributes": { "title": "Checkout latency above SLO", "customer_impacted": false, "fields": { "severity": { "type": "dropdown", "value": "SEV-2" } } } } Include attributes.customer_impact_scope when customer_impacted is true.',
             "inputSchema": {
               "type": "object",
               "required": ["type", "attributes"],
@@ -13471,6 +13476,11 @@ export const connectors: IntegrationConfig[] = [
                     "title": { "type": "string", "minLength": 1 },
                     "customer_impacted": { "type": "boolean" },
                     "fields": { "type": "object" },
+                    "customer_impact_scope": {
+                      "type": "string",
+                      "description":
+                        "Summary of customer impact, required when customer_impacted is true",
+                    },
                   },
                 },
                 "relationships": { "type": "object" },

@@ -274,7 +274,13 @@
           },
           "jobs": {
             "type": "array",
-            "description": "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)"
+            "description": "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         }
       }

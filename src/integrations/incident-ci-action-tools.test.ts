@@ -2,6 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { toolDefinition } from "./local-tool-source.ts";
+import { maskOldToolOutputs } from "../chat/message-prep.ts";
 import { connectors } from "./_data.ts";
 import {
   executeLocalIntegrationEndpoint,
@@ -158,7 +160,7 @@ describe("Better Stack incident action requests", () => {
     assertEquals(request.init.method, "POST");
     assertEquals(
       request.url.href,
-      "https://uptime.betterstack.com/api/v3/incidents/8231/acknowledge",
+      "https://uptime.betterstack.com/api/v8/incidents/8231/acknowledge",
     );
     assertEquals(body(request), { acknowledged_by: "responder@example.com" });
     assertEquals(result, acknowledged);
@@ -177,7 +179,7 @@ describe("Better Stack incident action requests", () => {
     );
 
     assertEquals(request.init.method, "POST");
-    assertEquals(request.url.href, "https://uptime.betterstack.com/api/v3/incidents/8231/resolve");
+    assertEquals(request.url.href, "https://uptime.betterstack.com/api/v8/incidents/8231/resolve");
     assertEquals(body(request), { resolved_by: "responder@example.com" });
     assertEquals(result, resolved);
   });
@@ -249,7 +251,11 @@ describe("Datadog incident requests", () => {
   it("creates an incident from the JSON:API payload Datadog expects", async () => {
     const data = {
       type: "incidents",
-      attributes: { title: "Checkout latency above SLO", customer_impacted: true },
+      attributes: {
+        title: "Checkout latency above SLO",
+        customer_impacted: true,
+        customer_impact_scope: "Checkout customers",
+      },
     };
     const { request, result } = await call(
       "datadog",
@@ -282,6 +288,30 @@ describe("CircleCI workflow action requests", () => {
     assertEquals(request.url.href, `https://circleci.com/api/v2/workflow/${workflowId}/rerun`);
     assertEquals(body(request), { from_failed: true });
     assertEquals(result, accepted);
+  });
+
+  it("reruns selected jobs", async () => {
+    const jobs = ["c65b68ef-e73b-4bf2-be9a-7a322a9df150"];
+    const { request } = await call(
+      "circleci",
+      "rerun_workflow",
+      { workflowId, jobs },
+      () => Response.json({ workflow_id: workflowId }, { status: 202 }),
+    );
+    assertEquals(body(request), { jobs });
+  });
+
+  it("rejects non-string job IDs before sending a request", async () => {
+    let calls = 0;
+    await assertRejects(
+      () =>
+        call("circleci", "rerun_workflow", { workflowId, jobs: [123] }, () => {
+          calls++;
+          return Response.json({});
+        }),
+      VeryfrontError,
+    );
+    assertEquals(calls, 0);
   });
 
   it("does not let a rerun open SSH access to the job", async () => {
@@ -321,4 +351,54 @@ describe("CircleCI workflow action requests", () => {
     assertEquals(request.init.body ?? null, null);
     assertEquals(result, { message: "Accepted." });
   });
+});
+
+Deno.test("CircleCI rerun job IDs expose string items to the model", () => {
+  const tool = getTool("circleci", "rerun_workflow");
+  const definition = toolDefinition(tool, tool.endpoint!, []);
+  const properties = (definition.parameters as { properties: Record<string, unknown> }).properties;
+  assertEquals(properties.jobs, {
+    type: "array",
+    items: { type: "string" },
+    description: tool.endpoint!.body!.jobs.description,
+  });
+});
+
+Deno.test("Datadog incident history keeps the next page offset", () => {
+  const masked = maskOldToolOutputs([
+    { role: "user", content: "list incidents" },
+    {
+      role: "assistant",
+      content: [{
+        type: "tool-call",
+        toolCallId: "incidents",
+        toolName: "datadog__list_incidents",
+        input: {},
+      }],
+    },
+    {
+      role: "tool",
+      content: [{
+        type: "tool-result",
+        toolCallId: "incidents",
+        toolName: "datadog__list_incidents",
+        output: {
+          type: "json",
+          value: {
+            data: [{
+              id: "incident-1",
+              attributes: { title: "Latency", detail: "details ".repeat(1000) },
+            }],
+            meta: { pagination: { offset: 20, next_offset: 30, size: 10 } },
+          },
+        },
+      }],
+    },
+    { role: "user", content: "next page" },
+  ]);
+  const message = masked[2];
+  assert(message?.role === "tool");
+  const output = message.content[0]?.output;
+  assert(output?.type === "text");
+  assertEquals(JSON.parse(output.value).pagination.next_offset, 30);
 });
