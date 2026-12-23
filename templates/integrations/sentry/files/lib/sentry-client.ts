@@ -160,10 +160,10 @@ function getRequiredOrg(): string {
   );
 }
 
-async function sentryFetch<T>(
+async function sentryResponse(
   endpoint: string,
   options: RequestInit = {},
-): Promise<T> {
+): Promise<Response> {
   const authToken = getApiKey();
   if (!authToken) {
     throw new Error(
@@ -188,7 +188,27 @@ async function sentryFetch<T>(
     );
   }
 
-  return response.json();
+  return response;
+}
+
+async function sentryFetch<T>(
+  endpoint: string,
+  options: RequestInit = {},
+): Promise<T> {
+  return (await sentryResponse(endpoint, options)).json();
+}
+
+/**
+ * Read the next-page cursor from a Sentry Link header. Sentry always sends a
+ * next link and marks the last page with results="false".
+ */
+export function nextPageCursor(link: string | null): string | undefined {
+  for (const part of (link ?? "").split(/,\s*(?=<)/)) {
+    if (!/;\s*rel="next"/.test(part)) continue;
+    if (/;\s*results="false"/.test(part)) return undefined;
+    return /;\s*cursor="([^"]+)"/.exec(part)?.[1];
+  }
+  return undefined;
 }
 
 export function listOrganizations(): Promise<Organization[]> {
@@ -248,13 +268,17 @@ export function listEvents(
   );
 }
 
-/** Execute an incident response request within the configured organization. */
-export function incidentRequest<T>(
+/**
+ * Execute an incident response request within the configured organization.
+ * A list with more pages returns `{ data, cursor }`; pass `cursor` back to
+ * read the next page.
+ */
+export async function incidentRequest<T>(
   path: string[],
   query: Record<string, string | number | boolean | string[] | undefined> = {},
   method: "GET" | "PUT" | "POST" = "GET",
   body?: Record<string, unknown>,
-): Promise<T> {
+): Promise<T | { data: T; cursor: string }> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue;
@@ -263,10 +287,13 @@ export function incidentRequest<T>(
     }
   }
   const endpoint = "/" + path.map(encodeURIComponent).join("/") + "/";
-  return sentryFetch<T>(endpoint + (params.size ? `?${params}` : ""), {
+  const response = await sentryResponse(endpoint + (params.size ? `?${params}` : ""), {
     method,
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
+  const data: T = await response.json();
+  const cursor = Array.isArray(data) ? nextPageCursor(response.headers.get("Link")) : undefined;
+  return cursor ? { data, cursor } : data;
 }
 
 export function defaultOrganization(): string {

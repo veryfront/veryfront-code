@@ -50271,8 +50271,14 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__list_activity",
@@ -50298,8 +50304,14 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__list_events",
@@ -50324,7 +50336,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
           "query": { "type": "string", "in": "query", "description": "Sentry search query" },
           "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
           "statsPeriod": {
@@ -50336,6 +50353,7 @@ export const connectors: IntegrationConfig[] = [
           "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
           "full": { "type": "boolean", "in": "query", "description": "Include full event details" },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__get_event",
@@ -50437,8 +50455,14 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__list_releases",
@@ -50457,11 +50481,17 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
           "query": { "type": "string", "in": "query", "description": "Release search query" },
           "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
           "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__get_release",
@@ -50504,7 +50534,12 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": { "type": "number", "in": "query", "description": "Maximum results to return" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
           "query": { "type": "string", "in": "query", "description": "Sentry search query" },
           "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
           "statsPeriod": {
@@ -50523,6 +50558,7 @@ export const connectors: IntegrationConfig[] = [
           "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
           "sort": { "type": "string[]", "in": "query", "description": "Columns to sort by" },
         },
+        "response": { "linkCursor": "cursor" },
       },
     }],
     "prompts": [{

@@ -93,4 +93,44 @@ describe("Sentry incident response coverage", () => {
       },
     });
   });
+
+  it("pages issue events with per_page and returns Sentry's next cursor", async () => {
+    const endpoint = connector.tools.find((t) => t.id === "sentry__list_events")?.endpoint;
+    assert(endpoint, "Missing issue event list");
+    const base = "https://sentry.io/api/0/organizations/example/issues/123/events/";
+    const link = (results: boolean) =>
+      `<${base}?&cursor=0:0:1>; rel="previous"; results="false"; cursor="0:0:1", ` +
+      `<${base}?&cursor=0:2:0>; rel="next"; results="${results}"; cursor="0:2:0"`;
+    const run = (results: boolean) =>
+      executeLocalIntegrationEndpoint({
+        endpoint,
+        args: { organizationSlug: "example", issueId: "123", limit: 2 },
+        authHeaders: {},
+        allowedOrigin: "https://sentry.io",
+        connectorName: "sentry",
+        toolId: "sentry__list_events",
+        transport: (request) => {
+          const url = new URL(request.url);
+          assertEquals(url.searchParams.get("per_page"), "2");
+          assertEquals(url.searchParams.has("limit"), false);
+          return Promise.resolve(
+            Response.json([{ id: "a" }, { id: "b" }], { headers: { Link: link(results) } }),
+          );
+        },
+      });
+    assertEquals(await run(true), { data: [{ id: "a" }, { id: "b" }], cursor: "0:2:0" });
+    assertEquals(await run(false), [{ id: "a" }, { id: "b" }]);
+  });
+
+  it("declares per_page and Link cursors on every paginated read", () => {
+    for (const tool of connector.tools) {
+      const params = tool.endpoint?.params ?? {};
+      if (
+        !("cursor" in params) || !tool.id?.startsWith("sentry__") ||
+        !additions.includes(tool.id.slice(8))
+      ) continue;
+      assertEquals(params.limit?.queryName, "per_page", tool.id);
+      assertEquals(tool.endpoint?.response?.linkCursor, "cursor", tool.id);
+    }
+  });
 });

@@ -13,7 +13,7 @@ export default tool({
       ),
       issueId: v.string().describe("Sentry issue ID"),
       cursor: v.string().optional().describe("Pagination cursor"),
-      limit: v.number().optional().describe("Maximum results to return"),
+      limit: v.number().optional().describe("Maximum results per page (at most 100)"),
     })
   )(),
   execute(input) {
@@ -25,7 +25,7 @@ export default tool({
         input.issueId,
         "notes",
       ],
-      { cursor: input.cursor, limit: input.limit },
+      { cursor: input.cursor, per_page: input.limit },
       "GET",
     );
   },

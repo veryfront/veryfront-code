@@ -16,7 +16,7 @@ export default tool({
         "Tag key, for example browser, release, user or environment",
       ),
       cursor: v.string().optional().describe("Pagination cursor"),
-      limit: v.number().optional().describe("Maximum results to return"),
+      limit: v.number().optional().describe("Maximum results per page (at most 100)"),
     })
   )(),
   execute(input) {
@@ -30,7 +30,7 @@ export default tool({
         input.key,
         "values",
       ],
-      { cursor: input.cursor, limit: input.limit },
+      { cursor: input.cursor, per_page: input.limit },
       "GET",
     );
   },

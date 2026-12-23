@@ -12,7 +12,7 @@ export default tool({
         "Sentry organization slug",
       ),
       cursor: v.string().optional().describe("Pagination cursor"),
-      limit: v.number().optional().describe("Maximum results to return"),
+      limit: v.number().optional().describe("Maximum results per page (at most 100)"),
       query: v.string().optional().describe("Release search query"),
       project: v.array(v.string()).optional().describe("Numeric project IDs"),
       environment: v.array(v.string()).optional().describe("Environment names"),
@@ -25,7 +25,7 @@ export default tool({
       "releases",
     ], {
       cursor: input.cursor,
-      limit: input.limit,
+      per_page: input.limit,
       query: input.query,
       project: input.project,
       environment: input.environment,

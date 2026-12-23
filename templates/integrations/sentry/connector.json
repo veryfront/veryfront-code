@@ -437,9 +437,13 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -472,9 +476,13 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -507,8 +515,9 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           },
           "query": {
             "type": "string",
@@ -540,6 +549,9 @@
             "description": "Include full event details",
             "in": "query"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -660,9 +672,13 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -689,8 +705,9 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           },
           "query": {
             "type": "string",
@@ -707,6 +724,9 @@
             "description": "Environment names",
             "in": "query"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -758,8 +778,9 @@
           },
           "limit": {
             "type": "number",
-            "description": "Maximum results to return",
-            "in": "query"
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "in": "query",
+            "queryName": "per_page"
           },
           "query": {
             "type": "string",
@@ -802,6 +823,9 @@
             "description": "Columns to sort by",
             "in": "query"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     }

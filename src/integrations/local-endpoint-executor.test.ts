@@ -134,6 +134,40 @@ describe("local integration endpoint executor", () => {
     }
   });
 
+  it("reads Link cursors with extra parameters on templated URLs and stops at results=false", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://api.example.test/orgs/{org}/items/",
+      params: {
+        org: { type: "string", in: "path", description: "Org", required: true },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const base = "https://api.example.test/orgs/acme/items/";
+    for (
+      const [link, expected] of [
+        [`<${base}?&cursor=1:0>; rel="next"; results="true"; cursor="1:0"`, "1:0"],
+        [
+          `<${base}?&cursor=0:0>; rel="previous"; results="false", <${base}?&cursor=1:0>; rel="next"; results="true"`,
+          "1:0",
+        ],
+        [`<${base}?&cursor=1:0>; rel="next"; results="false"; cursor="1:0"`, undefined],
+        [`<${base}?&cursor=1:0>; rel="next"; rel="next"`, undefined],
+        [`<https://api.example.test/orgs/other/items/?cursor=1:0>; rel="next"`, undefined],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint,
+        args: { org: "acme" },
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, expected ? { data: [{ id: 1 }], cursor: expected } : [{ id: 1 }], link);
+    }
+  });
+
   it("preserves a declared Link cursor and follows it without first-page filters", async () => {
     const endpoint = {
       method: "GET",

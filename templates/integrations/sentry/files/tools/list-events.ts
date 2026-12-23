@@ -13,7 +13,7 @@ export default tool({
       ),
       issueId: v.string().describe("Sentry issue ID"),
       cursor: v.string().optional().describe("Pagination cursor"),
-      limit: v.number().optional().describe("Maximum results to return"),
+      limit: v.number().optional().describe("Maximum results per page (at most 100)"),
       query: v.string().optional().describe("Sentry search query"),
       environment: v.array(v.string()).optional().describe("Environment names"),
       statsPeriod: v.string().optional().describe(
@@ -33,7 +33,7 @@ export default tool({
       "events",
     ], {
       cursor: input.cursor,
-      limit: input.limit,
+      per_page: input.limit,
       query: input.query,
       environment: input.environment,
       statsPeriod: input.statsPeriod,

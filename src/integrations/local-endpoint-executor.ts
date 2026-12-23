@@ -92,6 +92,7 @@ const textEncoderEncode = TextEncoder.prototype.encode;
 const URLConstructor = URL;
 const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
+const urlPathname = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
 const urlSearchParamsToString = URLSearchParams.prototype.toString;
@@ -111,6 +112,7 @@ if (
   typeof responseStatus !== "function" ||
   typeof typedArrayByteLength !== "function" ||
   typeof urlOrigin !== "function" ||
+  typeof urlPathname !== "function" ||
   typeof urlSearchParams !== "function"
 ) {
   throw INITIALIZATION_ERROR.create({
@@ -1184,10 +1186,33 @@ function transformResponse(
   return freeze(result);
 }
 
+/**
+ * Parse the `; name=value` parameters after a Link target. Returns undefined
+ * for malformed or repeated parameters so an ambiguous header is ignored.
+ */
+function linkParameters(rest: string): Record<string, string> | undefined {
+  const parameters = objectCreate(null) as Record<string, string>;
+  let remaining = rest;
+  while (remaining !== "") {
+    const match = apply(
+      regexpExec,
+      /^\s*;\s*([a-z]+)\s*=\s*(?:"([^"]*)"|([^;\s",]+))\s*/i,
+      [remaining],
+    ) as RegExpExecArray | null;
+    if (!match) return undefined;
+    const key = apply(stringToLowerCase, match[1], []) as string;
+    if (ownValue(parameters, key).present) return undefined;
+    parameters[key] = match[2] ?? match[3]!;
+    remaining = slice(remaining, match[0].length);
+  }
+  return parameters;
+}
+
 /** Extract a continuation token without exposing or following a provider URL. */
 function preserveLinkCursor(
   value: unknown,
   endpoint: IntegrationEndpoint,
+  requestUrl: URL,
   link?: string | null,
 ): unknown {
   const name = endpoint.response?.linkCursor;
@@ -1196,15 +1221,19 @@ function preserveLinkCursor(
   let target: string | undefined;
   for (let index = 0; index < parts.length; index++) {
     const part = apply(stringTrim, parts[index], []) as string;
-    const match = apply(regexpExec, /^<([^<>\s]+)>\s*;\s*rel\s*=\s*(?:"next"|next)$/i, [part]) as
-      | RegExpExecArray
-      | null;
+    const match = apply(regexpExec, /^<([^<>\s]+)>(.*)$/, [part]) as RegExpExecArray | null;
     if (!match) continue;
+    const parameters = linkParameters(match[2]!);
+    if (!parameters || apply(stringToLowerCase, parameters.rel ?? "", []) !== "next") continue;
     if (target !== undefined) return value;
+    // Sentry always sends a next link and marks the last page with results="false".
+    if (parameters.results === "false") return value;
     target = match[1];
   }
+  // Compare against the resolved request path, so templated endpoint URLs match.
+  const base = urlValue(urlOrigin, requestUrl) + urlValue(urlPathname, requestUrl) + "?";
   if (
-    !target || slice(target, 0, endpoint.url.length + 1) !== endpoint.url + "?" ||
+    !target || slice(target, 0, base.length) !== base ||
     callStringBoolean(stringIncludes, target, "#")
   ) return value;
   let url: URL;
@@ -1269,6 +1298,7 @@ export async function executeLocalIntegrationEndpoint(
         return preserveLinkCursor(
           transformResponse(result.value, options.endpoint.response, options, result.status),
           options.endpoint,
+          request.url,
           result.link,
         );
       } catch (cause) {

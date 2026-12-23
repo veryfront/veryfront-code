@@ -1,7 +1,10 @@
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { incidentRequest } from "../../../templates/integrations/sentry/files/lib/sentry-client.ts";
+import {
+  incidentRequest,
+  nextPageCursor,
+} from "../../../templates/integrations/sentry/files/lib/sentry-client.ts";
 
 describe("Sentry scaffold incident transport", () => {
   it("ships incident tools in the packaged scaffold", async () => {
@@ -78,6 +81,53 @@ describe("Sentry scaffold incident transport", () => {
     } finally {
       if (previous === undefined) Deno.env.delete("SENTRY_AUTH_TOKEN");
       else Deno.env.set("SENTRY_AUTH_TOKEN", previous);
+    }
+  });
+
+  it("returns the next cursor only while Sentry reports more results", async () => {
+    const previous = Deno.env.get("SENTRY_AUTH_TOKEN");
+    Deno.env.set("SENTRY_AUTH_TOKEN", "fixture-only-token");
+    const link = (results: boolean) =>
+      '<https://sentry.io/api/0/x/?&cursor=0:0:1>; rel="previous"; results="false"; cursor="0:0:1", ' +
+      `<https://sentry.io/api/0/x/?&cursor=0:2:0>; rel="next"; results="${results}"; cursor="0:2:0"`;
+    let results = true;
+    try {
+      await withMockFetch((url) => {
+        const request = new URL(String(url));
+        assertEquals(request.searchParams.get("per_page"), "2");
+        return Promise.resolve(Response.json([{ id: "a" }], { headers: { Link: link(results) } }));
+      }, async () => {
+        const path = ["organizations", "example", "issues", "123", "events"];
+        assertEquals(await incidentRequest(path, { per_page: 2 }), {
+          data: [{ id: "a" }],
+          cursor: "0:2:0",
+        });
+        results = false;
+        assertEquals(await incidentRequest(path, { per_page: 2 }), [{ id: "a" }]);
+      });
+    } finally {
+      if (previous === undefined) Deno.env.delete("SENTRY_AUTH_TOKEN");
+      else Deno.env.set("SENTRY_AUTH_TOKEN", previous);
+    }
+    assertEquals(nextPageCursor(null), undefined);
+  });
+
+  it("sends the page size as per_page from every paginated tool", async () => {
+    for (
+      const id of [
+        "list-activity",
+        "list-comments",
+        "list-events",
+        "list-releases",
+        "list-tag-values",
+        "search-events",
+      ]
+    ) {
+      const source = await Deno.readTextFile(
+        new URL(`../../../templates/integrations/sentry/files/tools/${id}.ts`, import.meta.url),
+      );
+      assertEquals(source.includes("per_page: input.limit"), true, id);
+      assertEquals(source.includes(" limit: input.limit"), false, id);
     }
   });
 });
