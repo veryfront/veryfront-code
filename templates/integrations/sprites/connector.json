@@ -212,6 +212,25 @@
           }
         }
       }
+    },
+    {
+      "id": "sprites__get_network_policy",
+      "name": "Get Network Policy",
+      "description": "Get sprite network policy",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sprites.dev/v1/sprites/{name}/policy/network",
+        "params": {
+          "name": {
+            "type": "string",
+            "in": "path",
+            "description": "Unique name of the sprite",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [
