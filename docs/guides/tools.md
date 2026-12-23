@@ -521,6 +521,48 @@ from `<Chat>` without signing in to Veryfront.
    `authorize`, allow the same visitor to submit the answer on that route.
    The answer POST carries the `x-agent-form-answer` header.
 
+In your app, implement `resolveVisitorRun` in `lib/visitor-runs.ts`. Verify
+the signed visitor session on every POST. Look up its active run in your
+server store and return `null` for an unknown session or run. Use the same
+run for the chat and answer requests. Set `apiUrl` to the same trusted API
+origin that the host configures for the handler.
+
+```ts title="app/api/ag-ui/route.ts"
+import {
+  createAgUiHandler,
+  createEphemeralAgent,
+  createHostedFormInputTool,
+} from "veryfront/agent";
+import { resolveVisitorRun } from "../../../lib/visitor-runs.ts";
+
+export async function POST(request: Request) {
+  const run = await resolveVisitorRun(request);
+  if (!run) return new Response(null, { status: 403 });
+
+  const form = createHostedFormInputTool(
+    {
+      authToken: run.authToken,
+      conversationId: run.conversationId,
+      parentRunId: run.publicRunId,
+      canonicalRunId: run.canonicalRunId,
+    },
+    run.apiUrl,
+    { visitorAnswers: true },
+  );
+  const assistant = createEphemeralAgent({
+    id: "booking",
+    system: "Use askVisitor once to collect the destination and dates.",
+    tools: { askVisitor: form },
+    skills: false,
+  });
+  return createAgUiHandler({ agent: assistant })(request);
+}
+```
+
+The ephemeral agent stays out of the project agent registry. The visitor
+tool stays out of the shared tool registry and accepts one call. Group
+related questions into one form. Use a fresh tool for the next turn.
+
 The API issues a single-use answer token for the open form. The live
 `InputRequestCreated` event carries the token. Treat the stream as private.
 Keep it out of caches and logs. The chat sends the answer through your route,

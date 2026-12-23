@@ -1693,6 +1693,10 @@ describe("guide content contracts", () => {
     // And a way forward, so the section is not a dead end.
     assertStringIncludes(tools, "define your own tool that returns the question");
     assertStringIncludes(tools, "{ visitorAnswers: true }");
+    assertStringIncludes(tools, "const run = await resolveVisitorRun(request)");
+    assertStringIncludes(tools, "const form = createHostedFormInputTool(");
+    assertStringIncludes(tools, "const assistant = createEphemeralAgent(");
+    assertStringIncludes(tools, "createAgUiHandler({ agent: assistant })(request)");
     assertStringIncludes(tools, "single-use answer token");
     assertStringIncludes(tools, "It cannot create a form, submit secrets or approve a tool call.");
 

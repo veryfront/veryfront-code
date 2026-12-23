@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
 import { runWithApplicationInferenceAdmission } from "#veryfront/agent/runtime/application-inference-admission.ts";
-import { createEphemeralAgent } from "#veryfront/agent/factory.ts";
+import { createEphemeralAgent, createHostedFormInputTool } from "#veryfront/agent";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
@@ -12,7 +12,7 @@ import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/
 const RUN_ID = "550e8400-e29b-41d4-a716-446655440077";
 
 /** First step calls `lookup`; the second answers. */
-function createLookupModel(): ModelRuntime<ModelRuntimeCallOptions> {
+function createLookupModel(input = '{"query":"pulpit"}'): ModelRuntime<ModelRuntimeCallOptions> {
   let calls = 0;
   return {
     provider: "test",
@@ -31,7 +31,7 @@ function createLookupModel(): ModelRuntime<ModelRuntimeCallOptions> {
                 type: "tool-call",
                 toolCallId: "lookup-call-1",
                 toolName: "lookup",
-                input: '{"query":"pulpit"}',
+                input,
               });
               controller.enqueue({ type: "finish", finishReason: "tool-calls" });
             } else {
@@ -258,5 +258,135 @@ describe("deployed chat page run events", () => {
     assert(recorded.order.includes("append"));
     assert(recorded.order.at(-1)?.startsWith("finalize:"));
     assertEquals(recorded.order.filter((step) => step.startsWith("finalize:")).length, 1);
+  });
+});
+
+it("answers a deployed agent's live form through the same app route", async () => {
+  const conversationId = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  const fields = [{ type: "text", name: "city", label: "City" }];
+  const question = { title: "Where?", fields };
+  const form = createHostedFormInputTool(
+    {
+      authToken: "fixture-run-credential",
+      parentRunId: RUN_ID,
+      canonicalRunId: RUN_ID,
+      conversationId,
+    },
+    "https://api.example.test",
+    { visitorAnswers: true },
+  );
+  const agent = createEphemeralAgent({
+    id: "visitor-chat",
+    model: "admitted-alias",
+    system: "Ask for the city.",
+    tools: { lookup: form },
+    skills: [],
+    resolveModelTransport: () =>
+      Promise.resolve({ model: createLookupModel(JSON.stringify(question)) }),
+  });
+  const post = createAgUiHandler({ agent });
+  const route = "https://app.example.test/api/ag-ui";
+  const request = {
+    ...question,
+    input_request_id: id,
+    conversation_id: conversationId,
+    run_id: RUN_ID,
+    requested_responder_type: "human",
+    created_at: new Date().toISOString(),
+    expires_at: new Date(Date.now() + 300000).toISOString(),
+    status: "open",
+  };
+  let answered = false;
+  const values = { city: "Tokyo" };
+  const path = "/input-requests/" + id;
+  await withMockFetch(async (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    switch (url.pathname) {
+      case "/runs/" + RUN_ID + "/input-requests":
+        return Response.json(request, { status: 201 });
+      case path + "/answer-token":
+        return Response.json({ answer_token: "fixture-answer" });
+      case path + "/public-responses":
+        assertEquals(await req.json(), {
+          run_id: RUN_ID,
+          conversation_id: conversationId,
+          answer_token: "fixture-answer",
+          values,
+        });
+        answered = true;
+        return Response.json({ accepted: true });
+      case path:
+        return Response.json(
+          answered
+            ? {
+              ...request,
+              status: "submitted",
+              resolved_at: new Date().toISOString(),
+              response: {
+                response_id: crypto.randomUUID(),
+                actor: { type: "system", id: "visitor" },
+                values,
+                created_at: new Date().toISOString(),
+              },
+            }
+            : request,
+        );
+      default:
+        return new Response(null, { status: 404 });
+    }
+  }, async () => {
+    const response = await runWithApplicationInferenceAdmission(
+      () =>
+        Promise.resolve({
+          runId: RUN_ID,
+          inferenceToken: "vf_inference_deployed_chat",
+          expiresAt: new Date(Date.now() + 60000).toISOString(),
+          finalize: () => {},
+        }),
+      () =>
+        post(
+          new Request(route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              threadId: conversationId,
+              messages: [
+                { id: "msg-1", role: "user", parts: [{ type: "text", text: "Book" }] },
+              ],
+            }),
+          }),
+        ),
+    );
+    assertEquals(response.status, 200);
+    let stream = "";
+    for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+      stream += chunk;
+      const created = stream.match(/event: InputRequestCreated\ndata: (.*)\n/);
+      if (answered || !created) continue;
+      const { inputRequest } = JSON.parse(created[1]!);
+      const submission = await post(
+        new Request(route, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-agent-form-answer": "1" },
+          body: JSON.stringify({
+            input_request_id: inputRequest.id,
+            run_id: inputRequest.runId,
+            conversation_id: inputRequest.conversationId,
+            answer_token: inputRequest.answerToken,
+            values,
+          }),
+        }),
+      );
+      assertEquals(submission.status, 200);
+    }
+    assert(answered);
+    assert(!stream.includes("fixture-run-credential"));
+    assertEquals(stream.split("fixture-answer").length, 2);
+    const update = stream.match(/event: InputRequestUpdated\ndata: (.*)\n/);
+    assert(update);
+    assertEquals(JSON.parse(update[1]!).inputRequest.status, "submitted");
+    assert(stream.includes("event: RunFinished"));
   });
 });

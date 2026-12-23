@@ -1,3 +1,5 @@
+import { createEphemeralAgent } from "../factory.ts";
+import { toolRegistry } from "#veryfront/tool";
 import type { ChatUiMessagePart } from "../../chat/types.ts";
 import { schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
@@ -1011,9 +1013,10 @@ it("issues a visitor answer only for the open created event and keeps the update
 
 it("refuses a mismatched visitor run before issuance", async () => {
   const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
-  let calls = 0;
-  await withMockFetch(() => {
-    calls++;
+  const paths: string[] = [];
+  await withMockFetch((input, init) => {
+    const req = new Request(input, init);
+    paths.push(req.method + " " + new URL(req.url).pathname);
     return Promise.resolve(jsonResponse(createInputRequestRecord({ run_id: "different" }), 201));
   }, async () => {
     await assertRejects(
@@ -1028,14 +1031,23 @@ it("refuses a mismatched visitor run before issuance", async () => {
       "does not belong",
     );
   });
-  assertEquals(calls, 1);
+  assertEquals(paths, [
+    "POST /runs/" + RUN_ID + "/input-requests",
+    "POST /input-requests/" + INPUT_REQUEST_ID + "/cancel",
+  ]);
 });
 
 it("does not publish an unusable form or upstream diagnostics when issuance fails", async () => {
   const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
   const events: unknown[] = [];
-  await withMockFetch((input) => {
-    const url = String(input instanceof Request ? input.url : input);
+  const cancellations: Request[] = [];
+  await withMockFetch((input, init) => {
+    const req = new Request(input, init);
+    const url = req.url;
+    if (url.endsWith("/cancel")) {
+      cancellations.push(req);
+      return Promise.reject(new Error("private cancellation failure"));
+    }
     return Promise.resolve(
       url.endsWith("/answer-token")
         ? new Response("private response", { status: 403 })
@@ -1057,4 +1069,123 @@ it("does not publish an unusable form or upstream diagnostics when issuance fail
     assert(!error.message.includes("private response"));
   });
   assertEquals(events, []);
+  assertEquals(cancellations.length, 1);
+  const cancel = cancellations[0]!;
+  assertEquals(cancel.url, API_URL + "/input-requests/" + INPUT_REQUEST_ID + "/cancel");
+  assertEquals(cancel.method, "POST");
+  assert(cancel.headers.has("authorization"));
+  assert(cancel.headers.has("idempotency-key"));
 });
+
+it("keeps visitor tools out of the shared project registry", () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  const agent = createEphemeralAgent({
+    system: "Ask for a city.",
+    tools: { askVisitorCity: form },
+  });
+  assert(!toolRegistry.getAll().has("askVisitorCity"));
+  assert(agent.config.tools && agent.config.tools !== true);
+  assert(agent.config.tools.askVisitorCity === form);
+});
+
+it("never replays a previous answer from a visitor tool", async () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  const input = createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]);
+  const options = { toolCallId: TOOL_CALL_ID, publishDataEvent: () => {} };
+  let calls = 0;
+  await withMockFetch((input, init) => {
+    const req = new Request(input, init);
+    calls++;
+    if (req.url.endsWith("/answer-token")) {
+      return Promise.resolve(Response.json({ answer_token: "visitor-fixture" }));
+    }
+    return Promise.resolve(
+      req.method === "POST" ? jsonResponse(createInputRequestRecord(), 201) : jsonResponse(
+        createInputRequestRecord({
+          status: "submitted",
+          latest_response: createLatestResponse({ confirmed: false }),
+          submitted_at: CREATED_AT,
+        }),
+        200,
+      ),
+    );
+  }, async () => {
+    const first = await form.execute(input, options);
+    assertEquals(first, {
+      submitted: true,
+      values: { confirmed: false },
+      inputRequestId: INPUT_REQUEST_ID,
+    });
+    await assertRejects(
+      () => form.execute(input, { ...options, toolCallId: "another" }),
+      Error,
+      "fresh visitor form tool",
+    );
+  });
+  assertEquals(calls, 3);
+});
+
+it("refuses a visitor snapshot outside the original request", async () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  const events: unknown[] = [];
+  await withMockFetch((input, init) => {
+    const req = new Request(input, init);
+    if (req.url.endsWith("/answer-token")) {
+      return Promise.resolve(Response.json({ answer_token: "visitor-fixture" }));
+    }
+    return Promise.resolve(
+      req.method === "POST" ? jsonResponse(createInputRequestRecord(), 201) : jsonResponse(
+        createInputRequestRecord({
+          input_request_id: crypto.randomUUID(),
+          status: "submitted",
+          latest_response: createLatestResponse({ confirmed: false }),
+          submitted_at: CREATED_AT,
+        }),
+        200,
+      ),
+    );
+  }, async () => {
+    await assertRejects(
+      () =>
+        form.execute(
+          createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+          {
+            toolCallId: TOOL_CALL_ID,
+            publishDataEvent: (event) => {
+              events.push(event);
+            },
+          },
+        ),
+      Error,
+      "does not belong",
+    );
+  });
+  assertEquals(events.length, 1);
+});
+
+for (const stage of ["create", "poll"]) {
+  it("keeps private " + stage + " errors out of visitor tool results", async () => {
+    const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+    await withMockFetch((input, init) => {
+      const req = new Request(input, init);
+      if (req.url.endsWith("/answer-token")) {
+        return Promise.resolve(Response.json({ answer_token: "visitor-fixture" }));
+      }
+      if (stage === "poll" && req.method === "POST") {
+        return Promise.resolve(jsonResponse(createInputRequestRecord(), 201));
+      }
+      return Promise.resolve(new Response("private response", { status: 403 }));
+    }, async () => {
+      const error = await assertRejects(
+        () =>
+          form.execute(createExecuteInput([{ type: "text", name: "city", label: "City" }]), {
+            toolCallId: TOOL_CALL_ID,
+            publishDataEvent: () => {},
+          }),
+        Error,
+      );
+      assert(error instanceof Error);
+      assert(!error.message.includes("private response"));
+    });
+  });
+}

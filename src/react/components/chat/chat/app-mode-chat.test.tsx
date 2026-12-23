@@ -529,7 +529,7 @@ it("answers a live form through the configured chat route and retires it on upda
     title: "Book seats",
     fields: [
       { type: "number", name: "seats", label: "Seats", required: true },
-      { type: "checkbox", name: "aisle", label: "Aisle seat" },
+      { type: "checkbox", name: "aisle", label: "Aisle seat", required: true },
       {
         type: "radio",
         name: "meals",
@@ -597,6 +597,8 @@ it("answers a live form through the configured chat route and retires it on upda
       const field = element.querySelector<HTMLInputElement>("input[type=number]");
       assert(field, "live form is actionable");
       assert(!element.innerHTML.includes("visitor-fixture"));
+      // An unchecked checkbox supplies false, a valid required boolean.
+      assert(!element.textContent?.includes("Aisle seat *"));
       field.value = "2";
       const other = element.querySelector<HTMLInputElement>('input[placeholder="Other"]');
       const confirmation = element.querySelector<HTMLSelectElement>(

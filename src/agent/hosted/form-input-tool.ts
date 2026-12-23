@@ -23,6 +23,7 @@ import {
 } from "../input/request-protocol.ts";
 import { executeDurableHumanInputFlow, type HumanInputResult } from "../input/human-input.ts";
 import { CANONICAL_FORM_INPUT_TOOL_ID, FORM_INPUT_TOOL_ID } from "../platform-tool-names.ts";
+import { markRuntimeLocalTool } from "../runtime/local-tool.ts";
 import { waitForControlPlaneReplay } from "./control-plane-replay.ts";
 
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -62,10 +63,16 @@ export function createHostedFormInputTool(
   const inheritedExecution = hostedRunIsInherited(capability, context.parentRunId ?? "");
   const canonicalRunId = context.canonicalRunId ??
     hostedRunCanonicalId(capability, context.parentRunId ?? "");
-  const boundContext = Object.assign(context, { canonicalRunId });
+  const visitorAnswers = options.visitorAnswers === true;
+  // A visitor tool belongs to a single live request. Never read or write the
+  // hosted replay cache on a context the caller may use for another visitor.
+  const boundContext = visitorAnswers
+    ? { ...context, canonicalRunId, submittedFormInputResult: undefined }
+    : Object.assign(context, { canonicalRunId });
+  let visitorToolUsed = false;
   let pendingControlPlaneForm = false;
-  return tool<FormInputToolInput, unknown>({
-    description: options.visitorAnswers
+  const form = tool<FormInputToolInput, unknown>({
+    description: visitorAnswers
       ? "Ask the visitor for non-secret information. Use a separate field for each question. Never request credentials or approvals."
       : `Ask the user one or more questions. Prefer choices: when the answer is one of a known set, use radio with 2-6 short options (multiple: true if several can apply, allowOther: true if the list may miss theirs) and mark one option recommended: true. Use text/textarea only for open answers such as names, URLs or free descriptions. For API keys, passwords or tokens, use a password field. For a yes/no approval, use one confirm field and put exactly what is being approved in details as { label, value } entries. Ask each question as its own field; Studio shows them one at a time. The request is durable and waits for submission or expiry.
 Example form_input call: {"title":"Plan your support agent","fields":[{"type":"radio","name":"channels","label":"Which channels should it support?","multiple":true,"allowOther":true,"options":[{"value":"email","label":"Email","recommended":true},{"value":"chat","label":"Chat"}]},{"type":"radio","name":"handoff","label":"When should it ask a person?","options":[{"value":"uncertain","label":"When unsure","recommended":true},{"value":"always","label":"Before every reply"}]}]}`,
@@ -76,22 +83,30 @@ Example form_input call: {"title":"Plan your support agent","fields":[{"type":"r
           detail: "Forms are not supported inside attached local child callbacks",
         });
       }
+      if (visitorAnswers) {
+        if (visitorToolUsed) {
+          throw INVALID_ARGUMENT.create({
+            detail: "Create a fresh visitor form tool for each request.",
+          });
+        }
+        if (!execOptions?.publishDataEvent || options.controlPlaneReplay) {
+          throw INVALID_ARGUMENT.create({ detail: "Visitor answers require a live form stream." });
+        }
+      }
       if (boundContext.submittedFormInputResult) {
         return executeDurableFormInputFlow(boundContext, apiUrl, input, execOptions);
       }
       if (!options.controlPlaneReplay) {
-        if (options.visitorAnswers && !execOptions?.publishDataEvent) {
-          throw INVALID_ARGUMENT.create({ detail: "Visitor answers require a live form stream." });
-        }
         if (input.fields.some((field) => field.type === "password" || field.secret)) {
           throw INVALID_ARGUMENT.create({ detail: "Secret forms require hosted durable replay" });
         }
+        if (visitorAnswers) visitorToolUsed = true;
         return executeDurableFormInputFlow(
           boundContext,
           apiUrl,
           input,
           execOptions,
-          options.visitorAnswers,
+          visitorAnswers,
         );
       }
       if (pendingControlPlaneForm) {
@@ -106,30 +121,61 @@ Example form_input call: {"title":"Plan your support agent","fields":[{"type":"r
       );
     },
   });
+  if (visitorAnswers) markRuntimeLocalTool(form);
+  return form;
+}
+
+// Keep every request carrying the run credential on the configured origin.
+// An upstream diagnostic must never become the tool result on a public stream.
+function visitorFormTransport(apiUrl: string): typeof fetch {
+  requireSecureInferenceApiBaseUrl(apiUrl);
+  const send = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+  return async (input, init) => {
+    try {
+      const response = await send(input, { ...init, redirect: "error" });
+      if (response.ok) return response;
+      await response.body?.cancel();
+    } catch {
+      // Transport errors can also contain private request details.
+    }
+    throw NETWORK_ERROR.create({ detail: "Could not reach the visitor form service." });
+  };
+}
+
+async function withdrawVisitorForm(
+  send: typeof fetch,
+  apiUrl: string,
+  authToken: string,
+  requestId: string,
+) {
+  try {
+    const response = await send(apiUrl + "/input-requests/" + requestId + "/cancel", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + authToken, "Idempotency-Key": crypto.randomUUID() },
+      signal: AbortSignal.timeout(15000),
+    });
+    await response.body?.cancel();
+  } catch {
+    // Best effort. Keep the original error and never expose cancellation diagnostics.
+  }
 }
 
 async function issueVisitorAnswer(
+  send: typeof fetch,
   apiUrl: string,
   authToken: string,
   requestId: string,
 ): Promise<string> {
   try {
-    requireSecureInferenceApiBaseUrl(apiUrl);
-    const send = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
     const response = await send(apiUrl + "/input-requests/" + requestId + "/answer-token", {
       method: "POST",
       headers: { Authorization: "Bearer " + authToken },
-      redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
-    if (response.ok) {
-      const token = (await response.json())?.answer_token;
-      if (typeof token === "string" && token.length > 0 && token.length <= 8192) return token;
-    } else {
-      await response.body?.cancel();
-    }
+    const token = (await response.json())?.answer_token;
+    if (typeof token === "string" && token.length > 0 && token.length <= 8192) return token;
   } catch {
-    // Do not surface transport details, credentials or response bodies to the model.
+    // Keep issuance and response parsing failures private.
   }
   throw NETWORK_ERROR.create({ detail: "Could not enable visitor answers for this form." });
 }
@@ -165,6 +211,20 @@ async function executeDurableFormInputFlow(
       ? execContext.toolCallId
       : `form_input-${crypto.randomUUID()}`;
 
+  const send = visitorAnswers ? visitorFormTransport(apiUrl) : undefined;
+  function checkVisitorRequest(request: InputRequestOutput, expectedId?: string) {
+    if (
+      request.conversationId !== conversationId ||
+      request.runId !== (context.canonicalRunId ?? parentRunId) ||
+      request.requestedResponderType !== "human" ||
+      (expectedId !== undefined && request.id !== expectedId)
+    ) {
+      throw INVALID_ARGUMENT.create({
+        detail: "Form does not belong to this conversation and run.",
+      });
+    }
+  }
+
   let lastSnapshot: InputRequestOutput | undefined;
   let finalSnapshot: InputRequestOutput | undefined;
   let pollFailed = false;
@@ -194,6 +254,7 @@ async function executeDurableFormInputFlow(
     pollIntervalMs: INPUT_REQUEST_POLL_INTERVAL_MS,
     onRequest: async (pendingRequest) => {
       const created = await createInputRequest({
+        send,
         authToken: context.authToken,
         apiUrl,
         conversationId,
@@ -203,23 +264,23 @@ async function executeDurableFormInputFlow(
         form: pendingRequest.request,
         expiresAt: new Date(Date.now() + INPUT_REQUEST_TIMEOUT_MS).toISOString(),
       });
-      if (visitorAnswers && created.status === "open") {
-        if (
-          created.conversationId !== conversationId ||
-          created.runId !== (context.canonicalRunId ?? parentRunId) ||
-          created.requestedResponderType !== "human"
-        ) {
-          throw INVALID_ARGUMENT.create({
-            detail: "Form does not belong to this conversation and run.",
-          });
+      if (send) {
+        if (created.status !== "open") {
+          throw INVALID_ARGUMENT.create({ detail: "Visitor form is already closed." });
         }
-        const answerToken = await issueVisitorAnswer(apiUrl, context.authToken, created.id);
-        const name = "veryfront.input_request.lifecycle";
-        const data = {
-          action: "created",
-          inputRequest: { ...created, latestResponse: null, answerToken },
-        };
-        await execContext?.publishDataEvent?.({ type: name, name, data, value: data });
+        try {
+          checkVisitorRequest(created);
+          const answerToken = await issueVisitorAnswer(send, apiUrl, context.authToken, created.id);
+          const name = "veryfront.input_request.lifecycle";
+          const data = {
+            action: "created",
+            inputRequest: { ...created, latestResponse: null, answerToken },
+          };
+          await execContext?.publishDataEvent?.({ type: name, name, data, value: data });
+        } catch (error) {
+          await withdrawVisitorForm(send, apiUrl, context.authToken, created.id);
+          throw error;
+        }
       } else {
         await execContext?.publishDataEvent?.(buildInputRequestLifecycleDataEvent({
           action: "created",
@@ -232,11 +293,13 @@ async function executeDurableFormInputFlow(
     getSnapshot: async (created) => {
       try {
         const current = await getInputRequest({
+          send,
           authToken: context.authToken,
           apiUrl,
           conversationId,
           inputRequestId: created.id,
         });
+        if (send) checkVisitorRequest(current, created.id);
         lastSnapshot = current;
         return current;
       } catch (error) {

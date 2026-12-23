@@ -222,7 +222,7 @@ function AnswerForm({ api, request }: { api: string; request: VisitorForm }) {
         {request.description && <p>{request.description}</p>}
         {request.fields.map((field, index) => (
           <div key={field.name} className="grid gap-1">
-            <span>{field.label}{field.required && " *"}</span>
+            <span>{field.label}{field.required && field.type !== "checkbox" && " *"}</span>
             {field.description && <small>{field.description}</small>}
             <Control field={field} index={index} />
           </div>
