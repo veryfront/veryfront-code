@@ -14,6 +14,7 @@ import {
 } from "#veryfront/knowledge/index.ts";
 import { runWithHostedKnowledgeSource } from "#veryfront/knowledge/hosted-source-scope.ts";
 import { prepareHostedKnowledgeLookup } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
+import { runWithWorkerHelper } from "#veryfront/agent/runtime/worker-helper-credential.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import { verifyControlPlaneRequest } from "#veryfront/internal-agents/control-plane-auth.ts";
 import {
@@ -393,6 +394,32 @@ describe("verified hosted framework knowledge", () => {
       assertEquals(result, withoutNextPage(response));
     });
     assertEquals(usedHelper, true);
+  });
+  it("keeps the signed knowledge search bounded and dispatches with child authority", async () => {
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    const helper = token({ scope: ["projects:read", "files:read"] });
+    const child = {
+      baseUrl: "https://child.example.test",
+      inheritedToken: run,
+      runToken: "child-invocation",
+      token: "child-helper",
+    };
+    const calls: Array<[string, boolean]> = [];
+    await withMockFetch((input, init) => {
+      const request = new Request(input, init);
+      calls.push([request.url, request.headers.get("authorization") === "Bearer child-helper"]);
+      return Promise.resolve(Response.json(response));
+    }, async () => {
+      const claims = await verified(run, {}, "run-1", helper);
+      await runWithVerifiedHostedKnowledge(
+        claims,
+        () => runWithWorkerHelper(() => child, () => tool().execute({ query: "returns" })),
+      );
+    });
+    assertEquals(calls, [[
+      "https://child.example.test/projects/demo-project/knowledge/search",
+      true,
+    ]]);
   });
   it("never falls back to run authority for a mismatched helper", async () => {
     let requests = 0;
@@ -1482,6 +1509,34 @@ describe("dual-authority shared framework knowledge", () => {
         assertEquals(result, withoutNextPage(response));
       });
       assertEquals(calls, 1);
+    });
+  });
+  it("never pairs a child credential with a source grant bound to the parent", async () => {
+    await withSharedHost(async () => {
+      const run = sharedExecutionToken();
+      const claims = await verifyShared(sharedBody(run));
+      const child = {
+        baseUrl: "https://child.example.test",
+        inheritedToken: run,
+        runToken: "child-invocation",
+        token: "child-helper",
+      };
+      let calls = 0;
+      await withMockFetch(() => {
+        calls++;
+        return Promise.resolve(Response.json(response));
+      }, async () => {
+        await assertRejects(
+          async () =>
+            await runWithVerifiedHostedKnowledge(
+              claims,
+              () => runWithWorkerHelper(() => child, () => tool().execute({ query: "returns" })),
+            ),
+          Error,
+          "Child knowledge requires its own source authorization",
+        );
+      });
+      assertEquals(calls, 0);
     });
   });
   it("rejects a helper for a different worker on the same canonical run", async () => {

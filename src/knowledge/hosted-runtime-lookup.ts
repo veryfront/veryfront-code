@@ -1,3 +1,4 @@
+import { claimWorkerHelperReader } from "#veryfront/agent/runtime/worker-helper-credential.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 /** Host-only bounded retrieval for authenticated native project and shared-source invocations. @internal */
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
@@ -29,6 +30,7 @@ import type {
 } from "./index.ts";
 
 ensureBuiltinSchemaValidator();
+const resolveWorkerHelper = claimWorkerHelperReader("hostedKnowledge");
 const apply = Reflect.apply;
 const encodeComponent = encodeURIComponent;
 const safeInteger = Number.isSafeInteger;
@@ -753,7 +755,17 @@ export async function prepareHostedKnowledgeLookup(
         throw new Error("Invalid bounded hosted knowledge shard");
       }
       const body = !shared && scope === true ? request : { ...request, caller_selector: scope };
-      const targetEndpoint = exactDocument ? endpoint.slice(0, -6) + "document" : endpoint;
+      // The signed selector still bounds a delegated lookup. Only its current
+      // lease can authorize the request, at the API that admitted the child.
+      const child = resolveWorkerHelper(runToken);
+      if (child && sourceToken !== undefined) {
+        throw new Error("Child knowledge requires its own source authorization");
+      }
+      const searchEndpoint = child ? `${child.baseUrl}/${route}/knowledge/search` : endpoint;
+      const targetEndpoint = exactDocument
+        ? searchEndpoint.slice(0, -6) + "document"
+        : searchEndpoint;
+      const send = child ? createVeryfrontApiOriginBoundOutboundFetch(searchEndpoint) : outbound;
       const output = exactDocument ? documentOutput : searchOutput;
       const timeout = abortTimeout(15_000);
       const abort = signal ? abortAny([signal, timeout]) : timeout;
@@ -765,12 +777,12 @@ export async function prepareHostedKnowledgeLookup(
       }
       let phase = "transport";
       try {
-        const response = await outbound(targetEndpoint, {
+        const response = await send(targetEndpoint, {
           method: "POST",
           redirect: "error",
           signal: abort,
           headers: {
-            authorization: `Bearer ${token}`,
+            authorization: `Bearer ${child?.token ?? token}`,
             ...(sourceToken === undefined
               ? {}
               : { "x-veryfront-source-authorization": `Bearer ${sourceToken}` }),

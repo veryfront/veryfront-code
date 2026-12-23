@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { assert, assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
@@ -465,6 +467,9 @@ for (
           }, {
             headers: {
               ...renewedAuthorityHeaders(String(heartbeatCount)),
+              ...(eventPadding
+                ? { "X-Veryfront-Run-Helper-Token": `helper-${heartbeatCount}` }
+                : {}),
               "X-Veryfront-Run-Event-Token": `child-event-${heartbeatCount}${eventPadding}`,
             },
           }));
@@ -492,6 +497,7 @@ for (
             "Cache-Control": "no-store",
             "X-Veryfront-Inference-Token": "child-inference",
             "X-Veryfront-Run-Invocation-Token": "child-invocation",
+            "X-Veryfront-Run-Helper-Token": "child-helper",
             "X-Veryfront-Run-Terminal-Token": token("child", childId),
             "X-Veryfront-Run-Event-Token": "child-event",
             "X-Veryfront-Run-Renewal-Token": "child-renewal",
@@ -519,17 +525,30 @@ for (
     })!;
     const getInvocation = hostedInheritedInvocationCredentialReader(run)!;
     assertEquals(getInvocation(), "child-invocation");
+    const helpers: Array<string | null> = [];
+    const discover = () =>
+      withMockHostTransport((input, init) => {
+        helpers.push(new Request(input, init).headers.get("authorization"));
+        return Promise.resolve(Response.json({ tools: [] }));
+      }, () =>
+        getRemoteIntegrationToolDiscovery({ authToken: getInvocation(), projectSlug: "sample" }));
     const result = withHostedInheritedLease(run, async () => {
+      await discover();
       await twiceRenewed.promise;
       await mirror.appendEvents([{ type: "TEXT_MESSAGE_CONTENT", delta: "late" }]);
       await mirror.flush();
       await hostedBoundRunStatus(run, run.runId)!();
+      await discover();
       return "completed";
     });
 
     await time.tickAsync(40);
     await time.tickAsync(60);
     assertEquals(await result, "completed");
+    assertEquals(helpers, [
+      "Bearer child-helper",
+      eventPadding ? "Bearer helper-2" : "Bearer child-invocation-2",
+    ]);
     assertEquals(getInvocation(), "child-invocation-2");
     assertEquals(heartbeatAuthorization, ["Bearer child-renewal", "Bearer child-renewal-1"]);
     assertEquals(eventAuthorization, [
@@ -607,15 +626,31 @@ it("keeps current authority when a legacy heartbeat does not acknowledge credent
   assertEquals(statusAuthorization, ["Bearer child-invocation"]);
 });
 
-for (
-  const invalidRotation of [
-    "partial-v2",
-    "partial-without-ack",
-    "unknown-version",
-    "oversized-events",
-    "oversized-invocation",
-  ] as const
-) {
+const bindingMismatch = "authority binding mismatch";
+const missingAck = "acknowledgement mismatch";
+const invalidRotations: Array<[string, Record<string, string>, string]> = [
+  ["partial-v2", {
+    "Cache-Control": "no-store",
+    "X-Veryfront-Run-Credential-Rotation": "v2",
+    "X-Veryfront-Run-Invocation-Token": "partial",
+  }, bindingMismatch],
+  ["partial-without-ack", { "X-Veryfront-Run-Invocation-Token": "partial" }, missingAck],
+  ["helper-without-ack", { "X-Veryfront-Run-Helper-Token": "partial" }, missingAck],
+  ["unknown-version", { "X-Veryfront-Run-Credential-Rotation": "v3" }, missingAck],
+  ["oversized-events", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Event-Token": "x".repeat(32769),
+  }, bindingMismatch],
+  ["oversized-invocation", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Invocation-Token": "x".repeat(16385),
+  }, bindingMismatch],
+  ["oversized-helper", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Helper-Token": "x".repeat(16385),
+  }, "helper token is invalid"],
+];
+for (const [invalidRotation, headers, expectedError] of invalidRotations) {
   it(`fails closed for ${invalidRotation} heartbeat credential rotation`, async () => {
     using time = new FakeTime();
     const request = {
@@ -632,25 +667,7 @@ for (
             run_id: childId,
             expires_at: new Date(Date.now() + 120).toISOString(),
           }, {
-            headers:
-              invalidRotation === "oversized-events" || invalidRotation === "oversized-invocation"
-                ? {
-                  ...renewedAuthorityHeaders("oversized"),
-                  [
-                    invalidRotation === "oversized-events"
-                      ? "X-Veryfront-Run-Event-Token"
-                      : "X-Veryfront-Run-Invocation-Token"
-                  ]: "x".repeat(invalidRotation === "oversized-events" ? 32769 : 16385),
-                }
-                : invalidRotation === "partial-v2"
-                ? {
-                  "Cache-Control": "no-store",
-                  "X-Veryfront-Run-Credential-Rotation": "v2",
-                  "X-Veryfront-Run-Invocation-Token": "partial",
-                }
-                : invalidRotation === "partial-without-ack"
-                ? { "X-Veryfront-Run-Invocation-Token": "partial" }
-                : { "X-Veryfront-Run-Credential-Rotation": "v3" },
+            headers,
           }));
         }
         return Promise.resolve(Response.json({
@@ -684,10 +701,7 @@ for (
     const rejected = assertRejects(
       () => withHostedInheritedLease(run, () => new Promise<void>(() => {})),
       Error,
-      invalidRotation === "partial-v2" || invalidRotation === "oversized-events" ||
-        invalidRotation === "oversized-invocation"
-        ? "authority binding mismatch"
-        : "acknowledgement mismatch",
+      expectedError,
     );
 
     await time.tickAsync(40);

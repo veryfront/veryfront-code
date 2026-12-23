@@ -226,6 +226,7 @@ const ExternalAgentWorkerDeletionSchema = lazySchema(
 
 type RunCredentials = {
   auth_token: string;
+  helper_token?: string;
   run_event_token: string;
   run_terminal_token: string;
   inference_token?: string;
@@ -270,6 +271,7 @@ type WorkerClaimResponse<R> = { run: R | null; credentials?: RunCredentials };
 function runCredentials(v: SchemaValidator): Schema<RunCredentials> {
   return v.object({
     auth_token: v.string().min(1),
+    helper_token: v.string().min(1).max(16384).optional(),
     run_event_token: v.string().min(1),
     run_terminal_token: v.string().min(1),
     inference_token: v.string().min(1).optional(),

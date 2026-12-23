@@ -4,6 +4,10 @@ import {
   observeAdmittedAgentToolCalls,
 } from "../composition/local-child-execution.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
+import { createAgentKnowledgeTool } from "../runtime/knowledge-tools.ts";
+import type { AgentConfig } from "../types.ts";
 import { getActiveRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
 import { FakeTime } from "#std/testing/time";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -19,6 +23,8 @@ import type { createConnectedLocalPlatformTools } from "./connected-local-platfo
 function fixture(
   options: {
     trustedClaim?: boolean;
+    helperToken?: string;
+    apiBaseUrl?: string;
     childAdmission?: () => Promise<Response>;
     childRequest?: (path: string, body: Record<string, unknown>) => Response;
     lostResponseOnce?: string;
@@ -111,12 +117,13 @@ function fixture(
   } as unknown as ExternalAgentWorkerClient;
   const trustedClient = options.trustedClaim
     ? createExternalAgentWorkerClient({
-      apiUrl: "http://localhost:4400",
+      apiUrl: options.apiBaseUrl ?? "http://localhost:4400",
       authToken: "private",
       fetch: (() =>
         Promise.resolve(Response.json({
           credentials: {
             auth_token: "claim-invocation",
+            helper_token: options.helperToken,
             run_event_token: "claim-event",
             run_terminal_token: `header.${
               btoa(JSON.stringify({
@@ -151,7 +158,7 @@ function fixture(
     Object.assign(trustedClient, methods);
   }
   const runtime = createConnectedLocalRuntime({
-    apiBaseUrl: "http://localhost:4400",
+    apiBaseUrl: options.apiBaseUrl ?? "http://localhost:4400",
     apiToken: "private",
     projectId: options.trustedClaim ? "11111111-1111-4111-8111-111111111111" : "project",
     projectSlug: "sample",
@@ -250,6 +257,60 @@ function fixture(
 }
 
 describe("connected local execution", () => {
+  it("uses the private claim helper only for framework requests of this run", async () => {
+    const f = fixture({
+      trustedClaim: true,
+      helperToken: "claim-helper",
+      apiBaseUrl: "https://worker.test",
+      platformRevoke: async () => {},
+    });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    const context = { authToken: "claim-invocation", projectSlug: "sample" };
+    const knowledge = createAgentKnowledgeTool(
+      { id: "assistant", knowledge: true } as AgentConfig,
+    )!;
+    const calls: Array<[string, string, string | null]> = [];
+    try {
+      assertEquals(JSON.stringify(run).includes("claim-helper"), false);
+      await withMockHostTransport((input, init) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        calls.push([url.origin, url.pathname, request.headers.get("authorization")]);
+        return Promise.resolve(
+          Response.json(
+            url.pathname.endsWith("/files")
+              ? { data: [], page_info: { self: null, first: null, next: null, prev: null } }
+              : { tools: [] },
+          ),
+        );
+      }, async () => {
+        await run.execute(async () => {
+          assertEquals((await getRemoteIntegrationToolDiscovery(context)).status, "ok");
+          assertEquals((await getRemoteIntegrationToolDiscovery()).status, "ok");
+          await knowledge.execute({ query: "help" }, { ...context, apiUrl: "https://other.test" });
+          await getRemoteIntegrationToolDiscovery({ ...context, authToken: "unrelated" });
+        });
+        await getRemoteIntegrationToolDiscovery(context);
+      });
+      assertEquals(calls.slice(0, 3), [
+        ["https://worker.test", "/integration-tools", "Bearer claim-helper"],
+        ["https://worker.test", "/integration-tools", "Bearer claim-helper"],
+        ["https://worker.test", "/projects/sample/files", "Bearer claim-helper"],
+      ]);
+      assertEquals(calls.map(([, , auth]) => auth).slice(3), [
+        "Bearer unrelated",
+        "Bearer claim-invocation",
+      ]);
+    } finally {
+      await run.finish("completed");
+    }
+  });
+
   it("requires private child claim authority after stream setup instead of executing an untracked child", async () => {
     const f = fixture();
     const run = await f.runtime.admit({

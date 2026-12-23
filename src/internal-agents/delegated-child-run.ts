@@ -130,6 +130,7 @@ export function createDelegatedChildRunScope(
       response = await admit();
     }
     const child = await acceptWorkflowInheritedRunAdmission(response, {
+      inheritedToken: binding.authToken,
       projectId: binding.projectId,
       parentRunId: binding.parentRunId,
       agentId: invocation.agentId,

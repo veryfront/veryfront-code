@@ -149,6 +149,7 @@ export function createWorkflowAgentNodeRunner(binding: {
         signal,
       });
       const child = await acceptWorkflowInheritedRunAdmission(admitted, {
+        inheritedToken: binding.authToken,
         parentRunId: parentId,
         agentId: invocation.agentId,
         projectId: binding.projectId,

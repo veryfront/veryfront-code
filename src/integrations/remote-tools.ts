@@ -15,6 +15,7 @@ import { privateTextTrim } from "#veryfront/security/private-text.ts";
  */
 
 import { getApiBaseUrlEnv, getApiTokenEnv } from "#veryfront/config/env.ts";
+import { claimWorkerHelperReader } from "#veryfront/agent/runtime/worker-helper-credential.ts";
 import { resolveIntegrationCallToken } from "./verified-integration-helper-context.ts";
 import { getEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -261,6 +262,8 @@ function snapshotToolExecutionContext(
 // Per-request token resolution
 // ---------------------------------------------------------------------------
 
+const resolveWorkerHelper = claimWorkerHelperReader("integrations");
+
 /**
  * Resolve the API token for the active runtime mode.
  * Proxy mode requires a valid request-scoped project token. Single-project
@@ -269,28 +272,25 @@ function snapshotToolExecutionContext(
 function resolveRequestAuth(
   context: RemoteIntegrationExecutionContext,
 ): { baseUrl: string; token: string | undefined } {
+  const requestContext = context.hasExplicitCredential ? null : getRuntimeRequestContext();
   const baseUrl = getApiBaseUrlEnv();
-  if (context.hasExplicitCredential) {
+  if (context.hasExplicitCredential || requestContext) {
+    const credential = context.hasExplicitCredential ? context.authToken : requestContext?.token;
+    if (!isValidApiToken(credential)) return { baseUrl, token: undefined };
+    const helper = resolveWorkerHelper(credential);
+    if (helper) return helper;
+    const token = resolveIntegrationCallToken(credential);
+    if (context.hasExplicitCredential) return { baseUrl, token };
     return {
-      baseUrl,
-      token: isValidApiToken(context.authToken)
-        ? resolveIntegrationCallToken(context.authToken)
-        : undefined,
-    };
-  }
-
-  const requestContext = getRuntimeRequestContext();
-  if (requestContext) {
-    const token = isValidApiToken(requestContext.token)
-      ? resolveIntegrationCallToken(requestContext.token)
-      : undefined;
-    return {
-      baseUrl: token !== undefined && token === getHostSecret("VERYFRONT_API_TOKEN")
+      baseUrl: token === getHostSecret("VERYFRONT_API_TOKEN")
         ? requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl())
         : baseUrl,
       token,
     };
   }
+  // A connected worker keeps its invocation token out of project tool contexts.
+  const worker = resolveWorkerHelper(undefined);
+  if (worker) return worker;
   if (getEnvironmentConfig().proxyMode) return { baseUrl, token: undefined };
 
   // Single-project runtimes may also authenticate from a stored

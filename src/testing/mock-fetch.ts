@@ -74,6 +74,18 @@ function setFetchMockQueue(queue: Promise<void>): void {
   (globalThis as Record<string, unknown>)[FETCH_MOCK_QUEUE_KEY] = queue;
 }
 
+/** Stub only the host transport and its resolver. Leave ambient fetch untouched. */
+export function withMockHostTransport<T>(
+  mockFetch: typeof globalThis.fetch,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return __runWithOutboundFetchTransportForTests(
+    stubTransport(mockFetch),
+    fn,
+    STUB_TRANSPORT_OPTIONS,
+  );
+}
+
 export async function withMockFetch<T>(
   mockFetch: FetchMock,
   fn: () => Promise<T>,
@@ -98,11 +110,7 @@ export async function withMockFetch<T>(
     if (typeof mockFetch !== "function") {
       return await fn();
     }
-    return await __runWithOutboundFetchTransportForTests(
-      stubTransport(mockFetch),
-      fn,
-      STUB_TRANSPORT_OPTIONS,
-    );
+    return await withMockHostTransport(mockFetch, fn);
   } finally {
     Object.defineProperty(globalThis, "fetch", {
       value: originalFetch,
