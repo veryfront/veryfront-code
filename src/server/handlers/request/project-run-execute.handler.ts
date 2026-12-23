@@ -178,6 +178,8 @@ import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
+import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import type { TaskDefinition } from "#veryfront/task/types.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
 import {
   checkDeclaredSchema,
@@ -453,7 +455,7 @@ export interface ProjectRunExecuteRequest {
   canonicalRunId?: string;
   /** Current dispatch lease identity, included in the signed body for captured execution. */
   executionAttemptId?: string;
-  kind: "task" | "workflow";
+  kind: "task" | "workflow" | "tool";
   target: string;
   projectId: string;
   runtimeAgUiEndpoint?: string;
@@ -538,6 +540,13 @@ export interface WorkflowWaitingDetails {
   approval_requests?: Record<string, { message?: string; payload?: unknown }>;
 }
 
+/**
+ * A direct tool run refused because the tool's `approval` gates every call.
+ * `error_detail` carries `{ approval }`, the tool's published approval metadata,
+ * so the caller can see who would have to decide (veryfront-issue-inbox#6076).
+ */
+export const TOOL_APPROVAL_REQUIRED_CODE = "TOOL_APPROVAL_REQUIRED";
+
 export interface ProjectRunExecuteResponse {
   success: boolean;
   /** Lifecycle outcome. Sent for a pause, which `success` alone cannot express (#2085). */
@@ -556,6 +565,8 @@ export interface ProjectRunExecuteResponse {
     | "OUTPUT_TOO_LARGE"
     | "TASK_FILESYSTEM_READ_ONLY"
     | "TASK_EXECUTION_FAILED"
+    /** A direct tool run named a tool whose `approval` gates every call (#6076). */
+    | typeof TOOL_APPROVAL_REQUIRED_CODE
     | typeof AGENT_NOT_FOUND_CODE;
   /**
    * Structured failure detail, such as schema validation errors, or
@@ -1005,7 +1016,7 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
       "Run kind 'eval' is retired; use kind 'task' with target 'task:eval'",
     );
   }
-  if (kind !== "task" && kind !== "workflow") {
+  if (kind !== "task" && kind !== "workflow" && kind !== "tool") {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid run kind" });
   }
   if (typeof target !== "string" || !target) {
@@ -1019,6 +1030,9 @@ function parseExecuteRequest(value: unknown, pathRunId: string): ProjectRunExecu
   }
   if (kind === "workflow" && !target.startsWith("workflow:")) {
     throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid workflow target" });
+  }
+  if (kind === "tool" && !target.startsWith("tool:")) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid tool target" });
   }
 
   const deadlineAt = parseProjectRunDeadline(value.deadlineAt);
@@ -1183,7 +1197,7 @@ function getRunId(pathname: string): string | null {
   return EXECUTE_PATH_REGEX.exec(pathname)?.[1] ?? null;
 }
 
-function stripTargetPrefix(target: string, prefix: "task:" | "workflow:"): string {
+function stripTargetPrefix(target: string, prefix: "task:" | "workflow:" | "tool:"): string {
   return target.slice(prefix.length);
 }
 
@@ -1664,6 +1678,122 @@ async function executeDiscoveredTaskRun(
     logs: null,
     ...(result.retryable ? { retryable: true as const } : {}),
     // Omitted rather than null, so a schema-less task response is byte-identical to before.
+    ...(result.inputSchemaSha256 ? { input_schema_sha256: result.inputSchemaSha256 } : {}),
+    ...(result.outputSchemaSha256 ? { output_schema_sha256: result.outputSchemaSha256 } : {}),
+    ...(result.schemaViolation ? { schema_violation: result.schemaViolation } : {}),
+  };
+}
+
+/**
+ * Runs one of the project's own source tools (`tools/*.ts`) once, on the input the request
+ * carries, with no model and no agent (veryfront-issue-inbox#6076).
+ *
+ * The tool is this run's definition, so the existing task runner executes it: the input is
+ * checked against the tool's own `inputSchema` before the call, and the outcome — output,
+ * failure, duration, schema identities — is reported exactly as a task run's is. There is no
+ * second runner, and nothing else about the run differs from a task run.
+ */
+async function executeProjectToolRun(
+  request: ProjectRunExecuteRequest,
+  ctx: HandlerContext,
+  signal: AbortSignal,
+  deps: ProjectRunExecuteHandlerDeps,
+  control?: TaskDeadlineControl,
+  onCompleted?: () => void,
+  onExecutionOwned?: () => void,
+  lifecycle?: TaskExecutionLifecycle,
+): Promise<ProjectRunExecuteResponse> {
+  const toolId = stripTargetPrefix(request.target, "tool:");
+  const discovery = await deps.ensureProjectDiscovery(ctx);
+  const tool = discovery.tools.get(toolId);
+  // An agent-owned tool is invisible outside its owner's context, so a direct run answers for it
+  // exactly as it does for a tool that does not exist: a caller cannot probe for another agent's
+  // owned tools.
+  if (!tool || tool.ownerAgentId !== undefined) {
+    return { success: false, error: `Tool not found: ${toolId}`, logs: null, duration_ms: 0 };
+  }
+  if (tool.approval) {
+    // Fails closed. A direct run has no model, no agent and no approval channel, so nobody can
+    // decide this call; the tool's own execute would throw an undiagnosable permission error.
+    // The answer names whom the tool would ask instead, and no call is made.
+    return {
+      success: false,
+      error: `Tool "${toolId}" requires approval and cannot be run directly`,
+      error_code: TOOL_APPROVAL_REQUIRED_CODE,
+      error_detail: { approval: describeToolApproval(tool.approval) },
+      logs: null,
+      duration_ms: 0,
+    };
+  }
+  control?.throwIfExpired();
+  const toolSignal = control
+    ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, control.signal]]) as AbortSignal
+    : signal;
+  // A tool is called with an arguments object, so an omitted input is the empty one. The runner
+  // then checks it against the tool's schema and rejects a missing required argument, instead of
+  // reading it as a config-only run the way a task's omitted input is read.
+  const toolInput = request.input ?? {};
+  const callTool = async (): Promise<unknown> => {
+    // The runner already checked this value against the same schema. The tool parses the input as
+    // called rather than the runner's result, because parsing a parsed value can reject or change
+    // it, and the tool's own parse is the one its execute runs under.
+    return await tool.execute(toolInput, {
+      runId: request.runId,
+      projectId: request.projectId,
+      abortSignal: toolSignal,
+    });
+  };
+  const definition: TaskDefinition = {
+    name: tool.id,
+    description: tool.description,
+    ...(tool.inputSchema === undefined ? {} : { inputSchema: tool.inputSchema }),
+    ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+    run: lifecycle
+      ? async () => {
+        await lifecycle.started();
+        // Persistence awaited before entry; cancellation during it must not enter project code.
+        if (isAbortSignalAborted(toolSignal)) throw getProjectRunObservationAbortReason(toolSignal);
+        let success = false;
+        try {
+          const value = await callTool();
+          success = true;
+          return value;
+        } finally {
+          // An abort is not settlement evidence and terminal runs reject new observations.
+          if (!isAbortSignalAborted(toolSignal)) await lifecycle.finished(success);
+        }
+      }
+      : callTool,
+  };
+  const result = await deps.runTask({
+    task: { id: tool.id, name: tool.id, definition },
+    onExecutionStarted: onExecutionOwned,
+    ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
+    // A tool declares no configuration contract, so a tool run carries none.
+    config: {},
+    input: toolInput,
+    runId: request.runId,
+    projectId: request.projectId,
+    environmentId: request.runtimeTargetEnvironmentId === undefined
+      ? ctx.environmentId
+      : request.runtimeTargetEnvironmentId ?? undefined,
+    // The control plane aborts its request when the run is cancelled; the tool sees that, or the
+    // run's deadline, as its abort signal and can stop cooperatively.
+    signal: toolSignal,
+    debug: ctx.debug,
+  });
+
+  if (result.success && !signal.aborted && !control?.signal.aborted) onCompleted?.();
+
+  return {
+    success: result.success,
+    result: result.result,
+    error: result.error,
+    ...(result.errorCode === undefined ? {} : { error_code: result.errorCode }),
+    ...(result.errorDetail === undefined ? {} : { error_detail: result.errorDetail }),
+    duration_ms: result.durationMs,
+    logs: null,
+    ...(result.retryable ? { retryable: true as const } : {}),
     ...(result.inputSchemaSha256 ? { input_schema_sha256: result.inputSchemaSha256 } : {}),
     ...(result.outputSchemaSha256 ? { output_schema_sha256: result.outputSchemaSha256 } : {}),
     ...(result.schemaViolation ? { schema_violation: result.schemaViolation } : {}),
@@ -6862,6 +6992,36 @@ async function executeProjectRun(
 ): Promise<ProjectRunExecuteResponse> {
   if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
+  }
+  if (request.kind === "tool") {
+    return executeTaskRun(
+      request,
+      async (control) => {
+        try {
+          const execute = async (
+            lifecycle?: TaskExecutionLifecycle,
+          ): Promise<ProjectRunExecuteResponse> =>
+            await executeProjectToolRun(
+              request,
+              ctx,
+              req.signal,
+              deps,
+              control,
+              onCompleted,
+              onExecutionOwned,
+              lifecycle,
+            );
+          const signal = control
+            ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[req.signal, control.signal]])
+            : req.signal;
+          return observeExecution ? await observeExecution(execute, signal) : await execute();
+        } finally {
+          await acknowledgeStop?.();
+        }
+      },
+      taskClock,
+      acknowledgeStop,
+    );
   }
   if (request.kind === "task") {
     return executeTaskRun(

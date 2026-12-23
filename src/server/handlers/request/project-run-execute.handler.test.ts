@@ -35,7 +35,7 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import type { Agent } from "#veryfront/agent";
 import { agent } from "#veryfront/agent/factory.ts";
-import { tool } from "#veryfront/tool";
+import { type Tool, tool } from "#veryfront/tool";
 import {
   createWorkflowClient,
   step,
@@ -23554,3 +23554,153 @@ function failedWorkflowClient(error: { message: string; code?: string }) {
     destroy: () => Promise.resolve(),
   };
 }
+
+/**
+ * One project source tool, run once on the input given, with no model and no agent
+ * (veryfront-issue-inbox#6076).
+ */
+describe("project run tool target", () => {
+  /** A handler whose project discovers exactly `tools`, running them through the real task runner. */
+  function toolHandler(tools: Record<string, Tool>): ProjectRunExecuteHandler {
+    return new ProjectRunExecuteHandler(createDeps({
+      ensureProjectDiscovery: async () => {
+        const discovery = createEmptyDiscoveryResult();
+        for (const [id, definition] of Object.entries(tools)) discovery.tools.set(id, definition);
+        return discovery;
+      },
+      runTask: (options) => runTask(options, createInMemoryHostRuntime()),
+    }));
+  }
+
+  /** Execute one tool target and return the handler's response body. */
+  async function executeToolRun(
+    handler: ProjectRunExecuteHandler,
+    runId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, projectId: "proj-1", ...body },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    return await result.response.json() as Record<string, unknown>;
+  }
+
+  const transferFunds = (
+    execute: (input: { amount: number }) => unknown,
+    approval?: Record<string, unknown>,
+  ) =>
+    tool({
+      id: "transfer-funds",
+      description: "Move money between accounts",
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      ...(approval === undefined ? {} : { approval }),
+      execute: (input: { amount: number }) => Promise.resolve(execute(input)),
+    });
+
+  it("runs the named source tool once and answers with its output", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      "transfer-funds": transferFunds((input) => {
+        calls.push(input);
+        return { transferred: input.amount };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_ok", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { transferred: 12 });
+    assertEquals(calls, [{ amount: 12 }]);
+  });
+
+  it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_invalid", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: "twelve" },
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertExists((body.error_detail as { errors?: unknown[] }).errors);
+    assertEquals(entered, 0);
+  });
+
+  it("refuses a tool whose approval gates every call, and names whom it asks", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }, { approvers: [{ kind: "list", name: "finance" }], quorum: 2 }),
+    });
+    const body = await executeToolRun(handler, "run_tool_approval", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "TOOL_APPROVAL_REQUIRED");
+    assertEquals(body.error_detail, {
+      approval: { approvers: [{ kind: "list", name: "finance" }], quorum: 2 },
+    });
+    assertEquals(entered, 0);
+  });
+
+  it("reports a tool that throws as a failed run", async () => {
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        throw new Error("Ledger refused the transfer");
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_threw", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, false);
+    assertStringIncludes(String(body.error), "Ledger refused the transfer");
+  });
+
+  it("answers for an unknown tool, and for another agent's owned tool, that it does not exist", async () => {
+    const owned = transferFunds(() => ({ transferred: 0 }));
+    owned.ownerAgentId = "desk-agent";
+    const handler = toolHandler({ "transfer-funds": owned });
+    for (const target of ["tool:missing", "tool:transfer-funds"]) {
+      const body = await executeToolRun(handler, "run_tool_absent", {
+        kind: "tool",
+        target,
+        input: { amount: 12 },
+      });
+      assertEquals(body.success, false);
+      assertStringIncludes(String(body.error), "Tool not found");
+    }
+  });
+
+  it("refuses a tool run whose target names no tool", async () => {
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ({ transferred: 0 })) });
+    const { request, publicKeyPem } = await signedRequest(
+      "/api/control-plane/runs/run_tool_prefix/execute",
+      {
+        runId: "run_tool_prefix",
+        projectId: "proj-1",
+        kind: "tool",
+        target: "task:transfer-funds",
+      },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    assertEquals(result.response.status, 400);
+    assertEquals(await result.response.json(), { error: "Invalid tool target" });
+  });
+});
