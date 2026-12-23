@@ -35067,7 +35067,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "hubspot",
     "displayName": "HubSpot",
     "icon": "hubspot.svg",
-    "description": "Access HubSpot forms, submissions, contacts, and leads",
+    "description":
+      "Access HubSpot contacts, companies, leads, deals, tickets, notes, tasks, and forms",
     "auth": {
       "type": "oauth2",
       "provider": "hubspot",
@@ -35206,9 +35207,56 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description": "Text query to match against contact properties",
           },
-          "filterGroups": { "type": "array", "description": "HubSpot CRM search filter groups" },
-          "sorts": { "type": "array", "description": "Sort expressions" },
-          "properties": { "type": "array", "description": "Contact properties to return" },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Contact properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
           "limit": { "type": "number", "description": "Maximum contacts to return", "default": 10 },
           "after": { "type": "string", "description": "Pagination cursor from the previous page" },
         },
@@ -35345,9 +35393,56 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description": "Text query to match against lead properties",
           },
-          "filterGroups": { "type": "array", "description": "HubSpot CRM search filter groups" },
-          "sorts": { "type": "array", "description": "Sort expressions" },
-          "properties": { "type": "array", "description": "Lead properties to return" },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Lead properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
           "limit": { "type": "number", "description": "Maximum leads to return", "default": 10 },
           "after": { "type": "string", "description": "Pagination cursor from the previous page" },
         },
@@ -35371,6 +35466,31 @@ export const connectors: IntegrationConfig[] = [
           "associations": {
             "type": "array",
             "description": "Associations to existing contacts or companies",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                  },
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "associationCategory": { "type": "string" },
+                        "associationTypeId": { "type": "integer" },
+                      },
+                      "required": ["associationCategory", "associationTypeId"],
+                    },
+                  },
+                },
+                "required": ["to", "types"],
+              },
+            },
           },
         },
       },
@@ -35449,9 +35569,56 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description": "Text query to match against company properties",
           },
-          "filterGroups": { "type": "array", "description": "HubSpot CRM search filter groups" },
-          "sorts": { "type": "array", "description": "Sort expressions" },
-          "properties": { "type": "array", "description": "Company properties to return" },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Company properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
           "limit": {
             "type": "number",
             "description": "Maximum companies to return",
@@ -35705,6 +35872,725 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "hubspot__get_deal",
+      "name": "Get Deal",
+      "description": "Get deal",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/{dealId}",
+        "params": {
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot deal record ID",
+            "required": true,
+          },
+          "properties": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated deal properties to return",
+          },
+          "associations": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated associated object types to include",
+          },
+          "archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return an archived deal",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__search_deals",
+      "name": "Search Deals",
+      "description": "Search deals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Text query to match against deal properties",
+          },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions, such as { propertyName, direction }",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Deal properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum records to return per page",
+            "default": 10,
+          },
+          "after": {
+            "type": "string",
+            "description": "Pagination cursor from paging.next.after of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__create_deal",
+      "name": "Create Deal",
+      "description": "Create deal",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals",
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Deal properties. Include dealname, and pipeline and dealstage as internal IDs from List Pipelines. Common fields: amount, closedate, hubspot_owner_id.",
+            "required": true,
+          },
+          "associations": {
+            "type": "array",
+            "description":
+              "Associations to existing contacts or companies. Each entry is { to: { id }, types: [{ associationCategory, associationTypeId }] }. Use List Association Labels to find the associationTypeId for a pair of object types.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                  },
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "associationCategory": { "type": "string" },
+                        "associationTypeId": { "type": "integer" },
+                      },
+                      "required": ["associationCategory", "associationTypeId"],
+                    },
+                  },
+                },
+                "required": ["to", "types"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__update_deal",
+      "name": "Update Deal",
+      "description": "Update deal",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.hubapi.com/crm/v3/objects/deals/{dealId}",
+        "params": {
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot deal record ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Deal properties to update. Move a deal by setting dealstage to a stage ID from List Pipeline Stages.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__get_ticket",
+      "name": "Get Ticket",
+      "description": "Get ticket",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/tickets/{ticketId}",
+        "params": {
+          "ticketId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot ticket record ID",
+            "required": true,
+          },
+          "properties": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated ticket properties to return",
+          },
+          "associations": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated associated object types to include",
+          },
+          "archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return an archived ticket",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__search_tickets",
+      "name": "Search Tickets",
+      "description": "Search tickets",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/tickets/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Text query to match against ticket properties",
+          },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions, such as { propertyName, direction }",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Ticket properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum records to return per page",
+            "default": 10,
+          },
+          "after": {
+            "type": "string",
+            "description": "Pagination cursor from paging.next.after of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__create_ticket",
+      "name": "Create Ticket",
+      "description": "Create ticket",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/tickets",
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Ticket properties. Include subject, and hs_pipeline and hs_pipeline_stage as internal IDs from List Pipelines. Common fields: content, hs_ticket_priority, hubspot_owner_id.",
+            "required": true,
+          },
+          "associations": {
+            "type": "array",
+            "description":
+              "Associations to existing contacts, companies or deals. Each entry is { to: { id }, types: [{ associationCategory, associationTypeId }] }. Use List Association Labels to find the associationTypeId for a pair of object types.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                  },
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "associationCategory": { "type": "string" },
+                        "associationTypeId": { "type": "integer" },
+                      },
+                      "required": ["associationCategory", "associationTypeId"],
+                    },
+                  },
+                },
+                "required": ["to", "types"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__update_ticket",
+      "name": "Update Ticket",
+      "description": "Update ticket",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.hubapi.com/crm/v3/objects/tickets/{ticketId}",
+        "params": {
+          "ticketId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot ticket record ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Ticket properties to update. Move a ticket by setting hs_pipeline_stage to a stage ID from List Pipeline Stages.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__get_note",
+      "name": "Get Note",
+      "description": "Get note",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/notes/{noteId}",
+        "params": {
+          "noteId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot note record ID",
+            "required": true,
+          },
+          "properties": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated note properties to return",
+          },
+          "associations": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated associated object types to include",
+          },
+          "archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return an archived note",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__create_note",
+      "name": "Create Note",
+      "description": "Create note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/notes",
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Note properties. Include hs_timestamp (when the note was taken, ISO 8601 or epoch milliseconds) and hs_note_body. Optional: hubspot_owner_id.",
+            "required": true,
+          },
+          "associations": {
+            "type": "array",
+            "description":
+              "Associations to existing contacts, companies, deals or tickets. A note without an association does not show on any record. Each entry is { to: { id }, types: [{ associationCategory, associationTypeId }] }. Use List Association Labels to find the associationTypeId for a pair of object types.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                  },
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "associationCategory": { "type": "string" },
+                        "associationTypeId": { "type": "integer" },
+                      },
+                      "required": ["associationCategory", "associationTypeId"],
+                    },
+                  },
+                },
+                "required": ["to", "types"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__update_note",
+      "name": "Update Note",
+      "description": "Update note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.hubapi.com/crm/v3/objects/notes/{noteId}",
+        "params": {
+          "noteId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot note record ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "properties": {
+            "type": "object",
+            "description": "Note properties to update, such as hs_note_body.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__get_task",
+      "name": "Get Task",
+      "description": "Get task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/objects/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot task record ID",
+            "required": true,
+          },
+          "properties": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated task properties to return",
+          },
+          "associations": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated associated object types to include",
+          },
+          "archived": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Whether to return an archived task",
+            "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__create_task",
+      "name": "Create Task",
+      "description": "Create task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/tasks",
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Task properties. Include hs_timestamp (the due date, ISO 8601 or epoch milliseconds) and hs_task_subject. Optional: hs_task_body, hs_task_status (such as NOT_STARTED or COMPLETED), hs_task_priority (LOW, MEDIUM or HIGH), hs_task_type (TODO, CALL or EMAIL), hubspot_owner_id.",
+            "required": true,
+          },
+          "associations": {
+            "type": "array",
+            "description":
+              "Associations to existing contacts, companies, deals or tickets. Each entry is { to: { id }, types: [{ associationCategory, associationTypeId }] }. Use List Association Labels to find the associationTypeId for a pair of object types.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"],
+                  },
+                  "types": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "associationCategory": { "type": "string" },
+                        "associationTypeId": { "type": "integer" },
+                      },
+                      "required": ["associationCategory", "associationTypeId"],
+                    },
+                  },
+                },
+                "required": ["to", "types"],
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__update_task",
+      "name": "Update Task",
+      "description": "Update task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://api.hubapi.com/crm/v3/objects/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "HubSpot task record ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "properties": {
+            "type": "object",
+            "description":
+              "Task properties to update, such as hs_task_status, hs_timestamp or hubspot_owner_id.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__search_objects",
+      "name": "Search Objects",
+      "description": "Search records by object type",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/{objectType}/search",
+        "params": {
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "CRM object type to search: a name such as contacts, companies, deals, tickets, notes, tasks, calls, meetings, emails, products, line_items or quotes, an object type ID such as 0-3, or a custom object name. One search covers one object type.",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Text query to match against record properties",
+          },
+          "filterGroups": {
+            "type": "array",
+            "description":
+              "CRM search filter groups (AND within a group, OR between groups). Filters use propertyName and operator, with value, values for IN/NOT_IN, or value and highValue for BETWEEN.",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "filters": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "propertyName": { "type": "string" },
+                        "operator": { "type": "string" },
+                        "value": { "type": "string" },
+                        "values": { "type": "array", "items": { "type": "string" } },
+                        "highValue": { "type": "string" },
+                      },
+                      "required": ["propertyName", "operator"],
+                    },
+                  },
+                },
+                "required": ["filters"],
+              },
+            },
+          },
+          "sorts": {
+            "type": "array",
+            "description": "Sort expressions, such as { propertyName, direction }",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "oneOf": [{ "type": "string" }, {
+                  "type": "object",
+                  "properties": {
+                    "propertyName": { "type": "string" },
+                    "direction": { "type": "string" },
+                  },
+                  "required": ["propertyName", "direction"],
+                }],
+              },
+            },
+          },
+          "properties": {
+            "type": "array",
+            "description": "Record properties to return",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum records to return per page",
+            "default": 10,
+          },
+          "after": {
+            "type": "string",
+            "description": "Pagination cursor from paging.next.after of the previous page",
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List pipelines with their stages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/pipelines/{objectType}",
+        "params": {
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "CRM object type that has pipelines, such as deals or tickets",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+        "response": { "transform": "results" },
+      },
+    }, {
+      "id": "hubspot__get_pipeline",
+      "name": "Get Pipeline",
+      "description": "Get pipeline",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/pipelines/{objectType}/{pipelineId}",
+        "params": {
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "CRM object type that has pipelines, such as deals or tickets",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+          "pipelineId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pipeline ID from List Pipelines",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "hubspot__list_pipeline_stages",
+      "name": "List Pipeline Stages",
+      "description": "List pipeline stages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hubapi.com/crm/v3/pipelines/{objectType}/{pipelineId}/stages",
+        "params": {
+          "objectType": {
+            "type": "string",
+            "in": "path",
+            "description": "CRM object type that has pipelines, such as deals or tickets",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+          "pipelineId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pipeline ID from List Pipelines",
+            "required": true,
+          },
+        },
+        "response": { "transform": "results" },
+      },
     }],
     "prompts": [{
       "id": "review_submissions",
@@ -35739,7 +36625,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Set the redirect URL and scopes",
         "description":
-          "Add oauth and crm.objects.contacts.read as required scopes and forms, crm.objects.leads.read and crm.objects.leads.write as optional scopes. Add the redirect URI of the environment that completes the flow: https://api.veryfront.com/oauth/callback/hubspot for hosted Veryfront, or your app origin followed by /oauth/callback/hubspot for a local or self-hosted app. Set HUBSPOT_CLIENT_ID and HUBSPOT_CLIENT_SECRET from the app's credentials.",
+          "Add oauth and crm.objects.contacts.read as required scopes and forms, crm.objects.leads.read and crm.objects.leads.write as optional scopes. Add the redirect URI of the environment that completes the flow: https://api.veryfront.com/oauth/callback/hubspot for hosted Veryfront, or your app origin followed by /oauth/callback/hubspot for a local or self-hosted app. Set HUBSPOT_CLIENT_ID and HUBSPOT_CLIENT_SECRET from the app's credentials. For CRM writes, also configure crm.objects.contacts.write (contacts, notes and tasks), crm.objects.companies.read and crm.objects.companies.write (companies), and crm.objects.deals.read and crm.objects.deals.write (deals and deal pipelines). Ticket tools and ticket pipelines require the tickets scope for this CRM v3 API. List Owners requires crm.objects.owners.read. Configure the matching crm.schemas.{objectType}.read scope for List Properties and write scopes on both object types for associations. Request these additional scopes in your app OAuth configuration and reconnect after changing grants.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -35749,6 +36635,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "The connection requests oauth and crm.objects.contacts.read. The optional scopes forms, crm.objects.leads.read and crm.objects.leads.write are granted only when the installing account has access to them; the form and lead tools need them.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "The default local OAuth grant is contact read-only. Adding a tool does not grant provider access: configure and request its scopes before calling it. Notes and tasks use contact read/write scopes. Custom-object search requires the matching object read scope. Hosted Veryfront requests scopes per selected tool; its scope mapping ships separately.",
       ],
       "documentation":
         "https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/oauth",
