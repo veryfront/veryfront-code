@@ -47,7 +47,10 @@ describe("createWorkflowApprovalGate", () => {
     const run = await backend.getRun(pending.runId);
     assertEquals(run?.workflowId, TOOL_APPROVAL_WORKFLOW_ID);
     assertEquals(run?.status, "completed");
+    assertEquals(run?.nodeStates.approval?.status, "completed");
     assertEquals(await approvals.pending(), []);
+    // Settled calls leave no recovery work behind.
+    assertEquals(await backend.listApprovalDecisionClaims(), []);
   });
 
   it("refuses the person who started the run and keeps the call waiting", async () => {
@@ -169,6 +172,26 @@ describe("createWorkflowApprovalGate", () => {
 
     assertEquals(decision.approved, false);
     assert(decision.reason?.includes("failed"));
+  });
+
+  it("refuses the call when its run was cancelled before anyone decided", async () => {
+    const backend = new MemoryBackend();
+    const approvals = createWorkflowApprovalGate({ backend, pollIntervalMs: 1 });
+
+    const decision = approvals.forRun({ requester: ALICE })(call({ approvers: [user(BOB)] }));
+    const pending = await firstPending(approvals);
+    await backend.updateRun(pending.runId, { status: "cancelled", completedAt: new Date() });
+
+    const settled = await decision;
+    assertEquals(settled.approved, false);
+    await assertRejects(() =>
+      approvals.decide({
+        runId: pending.runId,
+        approvalId: pending.approvalId,
+        responder: BOB,
+        approved: true,
+      })
+    );
   });
 
   it("refuses a policy that needs a recent sign-in, without opening anything", async () => {

@@ -184,16 +184,10 @@ export function createWorkflowApprovalGate(
         const runId = runs.get(approvalId);
         if (runId === undefined) throw NOT_SUPPORTED.create({ detail: "Unknown approval" });
         while (!signal.aborted) {
-          const approval = await backend.getPendingApproval!(runId, approvalId);
-          if (!approval) throw NOT_SUPPORTED.create({ detail: "The approval left the store" });
-          if (approval.status !== "pending") {
+          const answer = await readSettledDecision(backend, runId, approvalId);
+          if (answer !== undefined) {
             runs.delete(approvalId);
-            await settleRun(backend, runId, approval.status === "approved");
-            return {
-              approved: approval.status === "approved",
-              responder: approval.decidedBy ?? "",
-              ...(approval.comment ? { comment: approval.comment } : {}),
-            } satisfies CallbackApprovalAnswer;
+            return answer;
           }
           await delay(pollIntervalMs, signal);
         }
@@ -213,6 +207,7 @@ export function createWorkflowApprovalGate(
           ...(outcome === "expired" ? { error: { message: "Tool approval expired" } } : {}),
           completedAt: new Date(),
         });
+        await backend.finalizeApprovalDecision?.(runId, approvalId);
       },
     });
     return (request, signal) => {
@@ -255,6 +250,9 @@ export function createWorkflowApprovalGate(
       if (run?.workflowId !== TOOL_APPROVAL_WORKFLOW_ID) {
         throw INVALID_ARGUMENT.create({ detail: `Not a tool approval run: ${runId}` });
       }
+      if (run.status !== "waiting") {
+        throw INVALID_ARGUMENT.create({ detail: `The tool approval run is ${run.status}` });
+      }
       // Approvers are stored normalized, so the responder is compared the same way.
       const who = normalizeApprovalIdentity(responder) ?? "";
       if (approved) await manager.approve(runId, approvalId, who, comment);
@@ -263,13 +261,46 @@ export function createWorkflowApprovalGate(
   };
 }
 
-async function settleRun(backend: WorkflowBackend, runId: string, approved: boolean) {
-  if (!approved) return; // A rejection already failed the run.
-  await updateRunIfStatus(backend, runId, ACTIVE_STATUSES, {
-    status: "completed",
-    currentNodes: [],
-    completedAt: new Date(),
-  });
+/**
+ * The decision once the workflow run reflects it, or undefined while it is still pending. The run's
+ * approval node, not the approval record, is the source: `ApprovalManager` completes the node only
+ * after the decision is durable and reconciled. An approval counts only when the run then moves
+ * from waiting to completed; a run that was cancelled or failed meanwhile refuses the call.
+ */
+async function readSettledDecision(
+  backend: WorkflowBackend,
+  runId: string,
+  approvalId: string,
+): Promise<CallbackApprovalAnswer | undefined> {
+  const run = await backend.getRun(runId);
+  if (!run) throw NOT_SUPPORTED.create({ detail: "The approval run left the store" });
+  const node = run.nodeStates[APPROVAL_NODE_ID];
+  const output = node?.status === "completed"
+    ? node.output as { approved?: unknown; approver?: unknown; comment?: unknown } | undefined
+    : undefined;
+  if (output === undefined) {
+    if (ACTIVE_STATUSES.includes(run.status)) return undefined;
+    // The run ended without a decision (cancelled through run control, say): nothing may run.
+    throw NOT_SUPPORTED.create({ detail: "The approval run ended without a decision" });
+  }
+  const approved = output.approved === true;
+  const answer: CallbackApprovalAnswer = {
+    approved,
+    responder: typeof output.approver === "string" ? output.approver : "",
+    ...(typeof output.comment === "string" && output.comment ? { comment: output.comment } : {}),
+  };
+  if (approved) {
+    const completed = await updateRunIfStatus(backend, runId, ["waiting"], {
+      status: "completed",
+      currentNodes: [],
+      completedAt: new Date(),
+    });
+    if (!completed) {
+      throw NOT_SUPPORTED.create({ detail: "The approval run left the waiting state" });
+    }
+  }
+  await backend.finalizeApprovalDecision?.(runId, approvalId);
+  return answer;
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
