@@ -51696,6 +51696,47 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "sheets__batch_get_values",
+      "name": "Batch Get Values",
+      "description": "Read several ranges in one call",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheetId}/values:batchGet",
+        "params": {
+          "spreadsheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Google Sheets spreadsheet ID",
+            "required": true,
+          },
+          "ranges": {
+            "type": "string[]",
+            "in": "query",
+            "description":
+              "A1 notation ranges to read in one consistent call, such as Sheet1!A1:D10 and Sheet2!A:B. Values come back in the same order.",
+            "required": true,
+          },
+          "majorDimension": {
+            "type": "string",
+            "in": "query",
+            "description": "Major dimension for returned values: ROWS or COLUMNS",
+          },
+          "valueRenderOption": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How values should be rendered: FORMATTED_VALUE, UNFORMATTED_VALUE or FORMULA",
+          },
+          "dateTimeRenderOption": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How dates and times should be rendered: SERIAL_NUMBER or FORMATTED_STRING",
+          },
+        },
+      },
+    }, {
       "id": "sheets__write_range",
       "name": "Write Range",
       "description": "Write range",

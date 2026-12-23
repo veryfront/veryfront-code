@@ -963,7 +963,7 @@ describe("templates", () => {
       }
     }
 
-    assertEquals(toolCount, 27, "Expected every Drive, Docs, and Sheets tool");
+    assertEquals(toolCount, 28, "Expected every Drive, Docs, and Sheets tool");
     assertEquals(
       offenders,
       [],
