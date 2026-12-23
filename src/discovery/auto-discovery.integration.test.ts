@@ -501,31 +501,6 @@ describe(
       }
     });
 
-    it("registers an agent under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-agent-id-" });
-
-      try {
-        await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
-        await Deno.writeTextFile(
-          `${tempDir}/agents/team.ts`,
-          [
-            'import { agent } from "veryfront/agent";',
-            "",
-            'export const triage = agent({ id: "support", system: "Support." });',
-            'export const other = agent({ system: "Other." });',
-          ].join("\n"),
-        );
-
-        const result = await discoverAll({ baseDir: tempDir, verbose: false });
-
-        assertEquals(result.errors, []);
-        assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
-        assertEquals(agentRegistry.has("triage"), false);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
-    });
-
     it("registers an eval under its declared id in a multi-export file", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-eval-id-" });
 
@@ -800,6 +775,31 @@ describe(
         await Deno.remove(tempDir, { recursive: true });
       }
     });
+    it("registers an agent under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-agent-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/agents/team.ts`,
+          [
+            'import { agent } from "veryfront/agent";',
+            "",
+            'export const triage = agent({ id: "support", system: "Support." });',
+            'export const other = agent({ system: "Other." });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
+        assertEquals(agentRegistry.has("triage"), false);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
     it("discovers markdown agents from agents directory", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-markdown-agent-" });
 
