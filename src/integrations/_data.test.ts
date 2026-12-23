@@ -3521,4 +3521,56 @@ describe("integration endpoint specs", () => {
       }
     }
   });
+
+  it("covers the non-destructive ActiveCampaign CRM gaps and withholds the gated kinds", () => {
+    const expected: Array<[string, string, string, boolean]> = [
+      ["sync_contact", "POST", "/contact/sync", true],
+      ["list_tags", "GET", "/tags", false],
+      ["create_tag", "POST", "/tags", true],
+      ["add_tag_to_contact", "POST", "/contactTags", true],
+      ["remove_tag_from_contact", "DELETE", "/contactTags/{contactTagId}", true],
+      ["list_lists", "GET", "/lists", false],
+      ["create_list", "POST", "/lists", true],
+      ["get_contact_notes", "GET", "/contacts/{contactId}/notes", false],
+      ["get_contact_field_values", "GET", "/contacts/{contactId}/fieldValues", false],
+      ["list_fields", "GET", "/fields", false],
+      ["set_contact_field_value", "POST", "/fieldValues", true],
+      ["list_pipelines", "GET", "/dealGroups", false],
+      ["list_deal_stages", "GET", "/dealStages", false],
+      ["get_deal", "GET", "/deals/{dealId}", false],
+      ["update_deal", "PUT", "/deals/{dealId}", true],
+      ["create_task", "POST", "/dealTasks", true],
+      ["create_note", "POST", "/notes", true],
+      ["create_account", "POST", "/accounts", true],
+      ["update_account", "PUT", "/accounts/{accountId}", true],
+      ["list_automations", "GET", "/automations", false],
+      ["list_campaigns", "GET", "/campaigns", false],
+    ];
+    for (const [id, method, path, write] of expected) {
+      const tool = getTool("activecampaign", id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `https://{account}.api-us1.com/api/3${path}`, id);
+      assertEquals(tool.requiresWrite, write, id);
+      assertEquals(tool.endpoint?.params?.account?.in, "path", id);
+      if (method === "POST" || method === "PUT") {
+        assertEquals(Object.values(tool.endpoint?.body ?? {}).length, 1, `${id} needs a body`);
+      }
+    }
+
+    // Destructive and send kinds stay out until the kind gating in #5528 lands.
+    const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
+    for (const tool of getConnector("activecampaign").tools) {
+      assert(tool.endpoint?.method !== "DELETE" || tool.id.endsWith("remove_tag_from_contact"));
+    }
+    for (const withheld of ["/contactLists", "/contactAutomations", "/enable", "/test-send"]) {
+      assert(
+        !getConnector("activecampaign").tools.some((tool) =>
+          tool.endpoint?.url.endsWith(`/api/3${withheld}`) ||
+          tool.endpoint?.url.includes(`/api/3${withheld}/`)
+        ),
+        `${withheld} must stay gated`,
+      );
+    }
+    assertEquals(new Set(ids).size, ids.length);
+  });
 });

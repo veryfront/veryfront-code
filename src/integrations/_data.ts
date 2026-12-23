@@ -6,7 +6,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "activecampaign",
     "displayName": "ActiveCampaign",
     "icon": "activecampaign.svg",
-    "description": "Manage contacts, deals, and accounts in ActiveCampaign",
+    "description":
+      "Manage contacts, tags, lists, deals, tasks, notes, and accounts in ActiveCampaign",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -251,6 +252,979 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Number of accounts to skip for pagination",
             "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_tags",
+      "name": "List Tags",
+      "description": "List tags",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/tags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Return tags whose name contains this text",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_lists",
+      "name": "List Lists",
+      "description": "List mailing lists",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/lists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only lists whose name contains this text",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_tags",
+      "name": "Get Contact Tags",
+      "description": "Get contact tags",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactTags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_lists",
+      "name": "Get Contact List Memberships",
+      "description": "Get contact list memberships",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactLists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_field_values",
+      "name": "Get Contact Field Values",
+      "description": "Get contact field values",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/fieldValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_notes",
+      "name": "Get Contact Notes",
+      "description": "Get contact notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_deals",
+      "name": "Get Contact Deals",
+      "description": "Get contact deals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactDeals",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_bounce_logs",
+      "name": "Get Contact Bounce Logs",
+      "description": "Get contact bounce logs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/bounceLogs",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_score_values",
+      "name": "Get Contact Score Values",
+      "description": "Get contact score values",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/scoreValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_fields",
+      "name": "List Custom Fields",
+      "description": "List custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/fields",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List deal pipelines",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealGroups",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_deal_stages",
+      "name": "List Deal Stages",
+      "description": "List deal stages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealStages",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "filters[d_groupid]": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only stages of this pipeline ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_deal",
+      "name": "Get Deal",
+      "description": "Get deal",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/deals/{dealId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign deal ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_tasks",
+      "name": "List Tasks",
+      "description": "List deal tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "filters[status]": {
+            "type": "string",
+            "in": "query",
+            "description": "0 for open tasks, 1 for completed tasks",
+          },
+          "filters[dealTasktype]": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only tasks of this task type ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_task",
+      "name": "Get Task",
+      "description": "Get deal task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks/{taskId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Deal task ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_notes",
+      "name": "List Notes",
+      "description": "List notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "filters[reltype]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by related type: Subscriber, Deal, DealTask or CustomerAccount",
+          },
+          "filters[relid]": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by the related record ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_note",
+      "name": "Get Note",
+      "description": "Get note",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/notes/{noteId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "noteId": { "type": "string", "in": "path", "description": "Note ID", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_account",
+      "name": "Get Account",
+      "description": "Get account",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/accounts/{accountId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign account (company) ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_automations",
+      "name": "List Automations",
+      "description": "List automations",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Return automations whose name contains this text",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaigns",
+      "name": "List Campaigns",
+      "description": "List campaigns",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_campaign",
+      "name": "Get Campaign",
+      "description": "Get campaign",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_users",
+      "name": "List Users",
+      "description": "List users",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/users",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__sync_contact",
+      "name": "Upsert Contact",
+      "description": "Upsert contact by email",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contact/sync",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contact": {
+            "type": "object",
+            "description":
+              'Contact payload, e.g. { "email": "jane@acme.com", "firstName": "Jane", "lastName": "Doe" }; email is required; do not set list subscriptions here (subscribing can send email)',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_tag",
+      "name": "Create Tag",
+      "description": "Create tag",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/tags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag": {
+            "type": "object",
+            "description":
+              'Tag payload, e.g. { "tag": "VIP", "tagType": "contact", "description": "Top customers" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__add_tag_to_contact",
+      "name": "Add Tag To Contact",
+      "description": "Add tag to contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contactTags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contactTag": {
+            "type": "object",
+            "description": 'Payload { "contact": "<contactId>", "tag": "<tagId>" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__remove_tag_from_contact",
+      "name": "Remove Tag From Contact",
+      "description": "Remove tag from contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/contactTags/{contactTagId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "contactTagId": {
+            "type": "string",
+            "in": "path",
+            "description": "The contactTag assignment ID, not the tag ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_list",
+      "name": "Create List",
+      "description": "Create mailing list",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/lists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "list": {
+            "type": "object",
+            "description":
+              'List payload, e.g. { "name": "Newsletter", "stringid": "newsletter", "sender_url": "https://acme.com", "sender_reminder": "You signed up on our site" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__set_contact_field_value",
+      "name": "Set Contact Field Value",
+      "description": "Set contact field value",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/fieldValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldValue": {
+            "type": "object",
+            "description":
+              'Payload { "contact": "<contactId>", "field": "<fieldId>", "value": "<value>" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_deal",
+      "name": "Update Deal",
+      "description": "Update deal",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/deals/{dealId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign deal ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "deal": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "stage": "3", "value": 50000, "status": 1 }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_task",
+      "name": "Create Task",
+      "description": "Create deal task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTask": {
+            "type": "object",
+            "description":
+              'Task payload, e.g. { "title": "Call back", "relid": "<dealId>", "reltype": "Deal", "dealTasktype": "<taskTypeId>", "duedate": "2026-12-30T10:00:00-05:00" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_task",
+      "name": "Update Task",
+      "description": "Update deal task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks/{taskId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Deal task ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTask": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "status": 1 }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_note",
+      "name": "Create Note",
+      "description": "Create note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description":
+              'Note payload, e.g. { "note": "Called, wants a quote", "relid": "<recordId>", "reltype": "Subscriber" } (reltype: Subscriber, Deal, DealTask or CustomerAccount)',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_note",
+      "name": "Update Note",
+      "description": "Update note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/notes/{noteId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "noteId": { "type": "string", "in": "path", "description": "Note ID", "required": true },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "note": "Updated text" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_account",
+      "name": "Create Account",
+      "description": "Create account",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/accounts",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "object",
+            "description":
+              'Account payload, e.g. { "name": "Acme Inc", "accountUrl": "https://acme.com" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/accounts/{accountId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
+            "required": true,
+          },
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign account (company) ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "name": "Acme GmbH" }',
+            "required": true,
           },
         },
       },
