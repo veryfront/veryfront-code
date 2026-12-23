@@ -18,7 +18,6 @@ name. Prompts scaffolded before this release declare a `snake_case` id
 (`triage_ticket`) and now register under it; newly scaffolded prompts declare
 the camelCase id their file name derives.
 
-<<<<<<< HEAD
 ### Changed: the API transport no longer resends an unprotected mutation
 
 The default retry policy of the Veryfront API transport, used by
@@ -33,7 +32,7 @@ dedupes the replay by design. `VeryfrontApiClient` sets it on its release asset,
 asset manifest, dependency resolution, dependency build result and style build
 calls (style builds only without `force`), so those keep their retries. A host
 `shouldRetry` replaces the default policy and decides for every method.
-=======
+
 ### Fixed: a declared id wins in multi-export files
 
 A tool, agent, eval, workflow, schedule or webhook that declares an `id` now
@@ -41,7 +40,6 @@ registers under that id when its file has several exports. Before, discovery
 used the export name when the declared id equalled the file name, so
 `export const triage = tool({ id: "support", ... })` in `tools/support.ts`
 registered as `triage`.
->>>>>>> 99cb6723 (fix(discovery): honour declared ids in multi-export files; add changelog)
 
 ### Changed: an app can resolve its agent instead of naming an id
 
