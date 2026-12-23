@@ -6,7 +6,12 @@ import { prepareFacadedHostedChatRuntimeToolAssembly } from "./chat-runtime-tool
 import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { VeryfrontError } from "#veryfront/errors";
@@ -4636,3 +4641,87 @@ describe("hosted skill and tool discovery retention", () => {
     assertEquals(logged.includes("Hosted chat historical tool outputs compacted"), true);
   });
 });
+
+Deno.test("hosted preparation retains Gemini file URIs only for the target provider across turns", async () => {
+  const url = "https://generativelanguage.googleapis.com/v1beta/files/clip";
+  const history: ChatUiMessage[] = [
+    {
+      id: "file-turn",
+      role: "user",
+      parts: [{ type: "file", mediaType: "audio/mpeg", filename: "memo.mp3", url }],
+    },
+    { id: "answer", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
+    { id: "follow-up", role: "user", parts: [{ type: "text", text: "Thanks." }] },
+  ];
+  for (
+    const fileInputProvider of ["google", "google-ai-studio", "anthropic", "openai", undefined]
+  ) {
+    const messages = await prepareHostedChatRuntimeMessages(history, { fileInputProvider });
+    const parts = messages[0]!.parts;
+    const google = fileInputProvider === "google" || fileInputProvider === "google-ai-studio";
+    assertEquals(parts.some((part) => part.type === "file"), google);
+    if (!google) {
+      const text = parts.flatMap((part) =>
+        part.type === "text" && "text" in part ? [part.text] : []
+      ).join("\n");
+      assertStringIncludes(text, "<uploaded_files>");
+      assertStringIncludes(text, url);
+      assertStringIncludes(text, "memo.mp3");
+    }
+  }
+  assertEquals(history[0]!.parts[0]!.type, "file");
+});
+
+for (
+  const model of [
+    "google/gemini-3.5-flash",
+    "veryfront-cloud/google-ai-studio/gemini-3.5-flash",
+    "anthropic/claude-sonnet-4-6",
+  ]
+) {
+  Deno.test(`hosted execution selects file preparation from the requested model: ${model}`, async () => {
+    const result = await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        model,
+        messages: [{
+          id: "file-turn",
+          role: "user",
+          parts: [{
+            type: "file",
+            mediaType: "video/mp4",
+            url: "https://generativelanguage.googleapis.com/v1beta/files/clip",
+          }],
+        }],
+        durableRootRun: {
+          runId: "10000000-0000-4000-8000-000000000005",
+          messageId: "message-1",
+          latestEventId: 3,
+          latestExternalEventSequence: 2,
+        },
+      }),
+      agentConfig: { id: "agent-1", model: "google/gemini-3.5-flash" },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      createRuntime: (options) =>
+        Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model!,
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        }),
+    });
+    assertEquals(
+      result.finalMessages[0]!.parts.some((part) => part.type === "file"),
+      !model.startsWith("anthropic/"),
+    );
+  });
+}
