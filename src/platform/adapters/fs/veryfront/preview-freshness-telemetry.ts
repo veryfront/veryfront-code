@@ -37,7 +37,7 @@ export function recordPreviewFreshness(
 ): void {
   if (!projectSlug) return;
   const sourceId = createHash("sha256")
-    .update(JSON.stringify([projectSlug, branch || "main"]))
+    .update(JSON.stringify([projectSlug, branch === "" ? "main" : (branch ?? "main")]))
     .digest("hex");
   logger.info("Preview source freshness", {
     previewFreshnessEvent: event,
