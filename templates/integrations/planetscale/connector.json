@@ -256,6 +256,37 @@
           }
         }
       }
+    },
+    {
+      "id": "planetscale__get_branch_schema",
+      "name": "Get Branch Schema",
+      "description": "Get database branch schema",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.planetscale.com/v1/organizations/{organization}/databases/{database}/branches/{branch}/schema",
+        "params": {
+          "organization": {
+            "type": "string",
+            "in": "path",
+            "description": "Organization name",
+            "required": true
+          },
+          "database": {
+            "type": "string",
+            "in": "path",
+            "description": "Database name",
+            "required": true
+          },
+          "branch": {
+            "type": "string",
+            "in": "path",
+            "description": "Branch name",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [
