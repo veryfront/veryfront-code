@@ -20,14 +20,18 @@ the camelCase id their file name derives.
 
 ### Changed: the API transport no longer resends an unprotected mutation
 
-The default retry policy of the Veryfront API transport, used by the Runs and
-conversations SDKs, now checks the request method. A `POST` or `PATCH` without
+The default retry policy of the Veryfront API transport, used by
+`VeryfrontApiClient` and the Runs and conversations SDKs, now checks the request
+method. A `POST` or `PATCH` without
 an `Idempotency-Key` header is sent once after a 5xx, a timeout or a network
 failure, because the server may already have applied it. It is still retried
 after a 429. `GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE` and any request with an
 `Idempotency-Key` keep their configured retries. To retry a mutation, send an
-`Idempotency-Key`. A host `shouldRetry` replaces the default policy and decides
-for every method.
+`Idempotency-Key`, or set `replaySafe: true` on the request when the API
+dedupes the replay by design. `VeryfrontApiClient` sets it on its release asset,
+asset manifest, dependency resolution, dependency build result and style build
+calls (style builds only without `force`), so those keep their retries. A host
+`shouldRetry` replaces the default policy and decides for every method.
 
 ### Changed: an app can resolve its agent instead of naming an id
 

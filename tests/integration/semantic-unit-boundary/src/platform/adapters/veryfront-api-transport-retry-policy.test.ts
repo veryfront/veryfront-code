@@ -11,7 +11,8 @@ import {
   createCanonicalVeryfrontApiTransport,
   createVeryfrontApiTransport,
   type VeryfrontApiTransportConfig,
-} from "./veryfront-api-transport.ts";
+} from "#veryfront/platform/adapters/veryfront-api-transport.ts";
+import { VeryfrontAPIOperations } from "#veryfront/platform/adapters/veryfront-api-client/operations.ts";
 
 const BASE_URL = "https://api.example.com";
 const ONE_RETRY = { maxRetries: 1, initialDelay: 0, maxDelay: 0 };
@@ -19,7 +20,7 @@ const ONE_RETRY = { maxRetries: 1, initialDelay: 0, maxDelay: 0 };
 /** Count the requests one call sends when the first answer is `first`, then 200. */
 async function countRequests(
   first: () => Response | Promise<Response>,
-  init: { method: string; headers?: HeadersInit },
+  init: { method: string; headers?: HeadersInit; replaySafe?: boolean },
   shouldRetry?: VeryfrontApiTransportConfig<unknown>["shouldRetry"],
 ): Promise<number> {
   let requests = 0;
@@ -121,6 +122,12 @@ describe("Veryfront API transport default retry policy", () => {
     assertEquals(attempts, [0]);
   });
 
+  it("keeps bounded retries for a mutation the caller marks replay-safe", async () => {
+    assertEquals(await countRequests(unavailable, { method: "POST", replaySafe: true }), 2);
+    assertEquals(await countRequests(connectionReset, { method: "PATCH", replaySafe: true }), 2);
+    assertEquals(await countRequests(unavailable, { method: "POST", replaySafe: false }), 1);
+  });
+
   it("does not count a blank Idempotency-Key as protection", async () => {
     for (const key of ["", "  "]) {
       const headers = { "Idempotency-Key": key };
@@ -183,4 +190,77 @@ describe("Veryfront API transport default retry policy", () => {
     );
     assertEquals(requests, 1);
   });
+});
+
+describe("VeryfrontAPIOperations retries replay-safe POSTs", () => {
+  const MAX_RETRIES = 3;
+  const project = "project-1";
+  const version = "v1";
+  const cases: Array<[string, boolean, (ops: VeryfrontAPIOperations) => Promise<unknown>]> = [
+    [
+      "writeReleaseAsset",
+      true,
+      (ops) =>
+        ops.writeReleaseAsset(project, version, "sha256-abc", "text/css", new Uint8Array([1])),
+    ],
+    [
+      "startReleaseAssetManifestBuild",
+      true,
+      (ops) => ops.startReleaseAssetManifestBuild(project, version),
+    ],
+    [
+      "updateReleaseAssetManifestState",
+      true,
+      (ops) => ops.updateReleaseAssetManifestState(project, version, "failed", "boom"),
+    ],
+    ["createDependencyArtifactBuildResult", true, (ops) =>
+      ops.createDependencyArtifactBuildResult(
+        "artifact-1",
+        1,
+        { outcome: "failed" } as Parameters<
+          VeryfrontAPIOperations["createDependencyArtifactBuildResult"]
+        >[2],
+      )],
+    [
+      "resolveDependencies",
+      true,
+      (ops) => ops.resolveDependencies(project, { specifiers: ["react"] }),
+    ],
+    ["startStyleArtifactBuild", true, (ops) =>
+      ops.startStyleArtifactBuild(
+        project,
+        {
+          styleProfileHash: "hash",
+          branch: "main",
+        } as Parameters<VeryfrontAPIOperations["startStyleArtifactBuild"]>[1],
+      )],
+    ["startStyleArtifactBuild with force", false, (ops) =>
+      ops.startStyleArtifactBuild(
+        project,
+        {
+          styleProfileHash: "hash",
+          branch: "main",
+          force: true,
+        } as Parameters<VeryfrontAPIOperations["startStyleArtifactBuild"]>[1],
+      )],
+  ];
+
+  for (const [name, retried, call] of cases) {
+    it(`${name} sends ${retried ? "every retry" : "once"} on a constant 503`, async () => {
+      let requests = 0;
+      const ops = new VeryfrontAPIOperations(BASE_URL, "token", {
+        maxRetries: MAX_RETRIES,
+        initialDelay: 0,
+        maxDelay: 0,
+      });
+      await withMockFetch(
+        () => {
+          requests += 1;
+          return Promise.resolve(unavailable());
+        },
+        () => assertRejects(() => call(ops)),
+      );
+      assertEquals(requests, retried ? MAX_RETRIES + 1 : 1);
+    });
+  }
 });

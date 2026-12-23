@@ -95,6 +95,12 @@ export interface TransportRequestInit {
   redirect?: RequestRedirect;
   /** Allow bounded upstream error bodies in logs/error context. Defaults to true. */
   includeErrorBodyInDiagnostics?: boolean;
+  /**
+   * The operation is safe to send again by design (content-addressed, fenced by
+   * an attempt, or setting an absolute value), so the default retry policy treats
+   * it like an idempotent method. Set it only when the API dedupes the replay.
+   */
+  replaySafe?: boolean;
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -117,7 +123,7 @@ export interface VeryfrontApiTransportConfig<T> {
    * method check: the host then owns whether a mutation may be sent again.
    *
    * The default retries an idempotent request (GET, HEAD, OPTIONS, PUT, DELETE)
-   * or one that carries an `Idempotency-Key` on network failures, timeouts, 5xx
+   * or one that carries an `Idempotency-Key` or sets `replaySafe`, on network failures, timeouts, 5xx
    * and 429. Any other request (POST, PATCH without a key) is retried only on
    * 429, because a 5xx or a lost connection may come after the server applied it.
    */
@@ -209,6 +215,7 @@ function createValidatedVeryfrontApiTransport<T>(
       // A host predicate decides alone. Otherwise a mutation without an
       // idempotency guarantee is sent again only when the server refused it.
       const replaySafe = hostShouldRetry !== undefined ||
+        init.replaySafe === true ||
         IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
         hasIdempotencyKey(requestHeaders, defaultHeaderSnapshot);
       const responseInit: TransportRequestInit = Object.freeze({
