@@ -52770,6 +52770,65 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "sheets__batch_update_values",
+      "name": "Batch Update Values",
+      "description": "Write several ranges in one call",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheetId}/values:batchUpdate",
+        "params": {
+          "spreadsheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Google Sheets spreadsheet ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "array",
+            "description":
+              "Value ranges to write in one call, each with its own A1 notation range and 2D values, such as Sheet1!A1:D10 and Sheet2!A1:B5",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["range", "values"],
+                "additionalProperties": false,
+                "properties": {
+                  "range": { "type": "string", "minLength": 1 },
+                  "values": { "type": "array", "items": { "type": "array" } },
+                  "majorDimension": { "type": "string", "enum": ["ROWS", "COLUMNS"] },
+                },
+              },
+            },
+            "required": true,
+          },
+          "valueInputOption": {
+            "type": "string",
+            "description": "How input values should be interpreted: RAW or USER_ENTERED",
+            "default": "USER_ENTERED",
+          },
+          "includeValuesInResponse": {
+            "type": "boolean",
+            "description": "Whether the response should include the written values",
+            "default": false,
+          },
+          "responseValueRenderOption": {
+            "type": "string",
+            "description":
+              "How returned values should be rendered when they are included: FORMATTED_VALUE, UNFORMATTED_VALUE or FORMULA",
+          },
+          "responseDateTimeRenderOption": {
+            "type": "string",
+            "description":
+              "How returned dates and times should be rendered when they are included: SERIAL_NUMBER or FORMATTED_STRING",
+          },
+        },
+      },
+    }, {
       "id": "sheets__create_spreadsheet",
       "name": "Create Spreadsheet",
       "description": "Create spreadsheet",
@@ -52864,6 +52923,36 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "body": {},
+      },
+    }, {
+      "id": "sheets__batch_clear_values",
+      "name": "Batch Clear Values",
+      "description": "Clear several ranges in one call",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheetId}/values:batchClear",
+        "params": {
+          "spreadsheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Google Sheets spreadsheet ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "ranges": {
+            "type": "array",
+            "description":
+              "A1 notation ranges to clear in one call, such as Sheet1!A2:D100 and Sheet2!A2:B100. This clears cell values only; it does not delete cells or remove their formatting.",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 },
+            },
+            "required": true,
+          },
+        },
       },
     }, {
       "id": "sheets__batch_update",

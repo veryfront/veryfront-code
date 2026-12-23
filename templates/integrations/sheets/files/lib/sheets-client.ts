@@ -76,6 +76,32 @@ export interface AppendRangeOptions extends WriteRangeOptions {
   insertDataOption?: "OVERWRITE" | "INSERT_ROWS";
 }
 
+export interface ValueRangeInput {
+  range: string;
+  values: unknown[][];
+  majorDimension?: "ROWS" | "COLUMNS";
+}
+
+export interface WriteRangesOptions {
+  spreadsheetId: string;
+  data: ValueRangeInput[];
+  valueInputOption?: "RAW" | "USER_ENTERED";
+}
+
+export interface WriteRangesResult {
+  spreadsheetId: string;
+  totalUpdatedRows?: number;
+  totalUpdatedColumns?: number;
+  totalUpdatedCells?: number;
+  totalUpdatedSheets?: number;
+  responses: Array<{
+    updatedRange?: string;
+    updatedRows?: number;
+    updatedColumns?: number;
+    updatedCells?: number;
+  }>;
+}
+
 export interface BatchUpdateOptions {
   spreadsheetId: string;
   requests: Array<Record<string, unknown>>;
@@ -119,10 +145,15 @@ export function createSheetsClient(userId: string): {
       updatedCells: number;
     };
   }>;
+  writeRanges(options: WriteRangesOptions): Promise<WriteRangesResult>;
   clearRange(
     spreadsheetId: string,
     range: string,
   ): Promise<{ clearedRange: string }>;
+  clearRanges(
+    spreadsheetId: string,
+    ranges: string[],
+  ): Promise<{ spreadsheetId: string; clearedRanges: string[] }>;
   batchUpdate(options: BatchUpdateOptions): Promise<unknown>;
   createSpreadsheet(options: CreateSpreadsheetOptions): Promise<Spreadsheet>;
   addSheet(
@@ -308,6 +339,21 @@ export function createSheetsClient(userId: string): {
       );
     },
 
+    writeRanges(options: WriteRangesOptions): Promise<WriteRangesResult> {
+      return sheetsApiRequest(
+        `/spreadsheets/${options.spreadsheetId}/values:batchUpdate`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            // Google rejects the call without an interpretation mode, so send
+            // the same default as writeRange.
+            valueInputOption: options.valueInputOption ?? "USER_ENTERED",
+            data: options.data,
+          }),
+        },
+      );
+    },
+
     clearRange(
       spreadsheetId: string,
       range: string,
@@ -318,6 +364,19 @@ export function createSheetsClient(userId: string): {
         }:clear`,
         {
           method: "POST",
+        },
+      );
+    },
+
+    clearRanges(
+      spreadsheetId: string,
+      ranges: string[],
+    ): Promise<{ spreadsheetId: string; clearedRanges: string[] }> {
+      return sheetsApiRequest(
+        `/spreadsheets/${spreadsheetId}/values:batchClear`,
+        {
+          method: "POST",
+          body: JSON.stringify({ ranges }),
         },
       );
     },

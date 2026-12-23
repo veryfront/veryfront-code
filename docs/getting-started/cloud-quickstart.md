@@ -31,11 +31,12 @@ or `--no-cloud` on both `init` and `dev`.
 
 ## Select a cloud project
 
-During scaffolding, answer **Yes** to **Use Veryfront Cloud?** Then choose a
+During scaffolding, select **Veryfront Cloud** at **How should your agent get a model?** Then choose a
 new or existing cloud project by selecting **Create a new cloud project** or
 **Use an existing cloud project**. Follow the browser sign-in prompt when needed.
-Answer **No** to continue with the local project. You can link a cloud project
-when you run `npm run dev`.
+Select **Later** to continue without inference. The model setup prompt appears
+again when you run `npm run dev` without a provider key. **My own key** configures
+direct inference and stops that prompt from appearing again.
 
 Linking writes two files. `veryfront.json` holds `projectSlug` and `apiUrl`.
 Commit it so teammates reuse the cloud project after cloning. The ignored

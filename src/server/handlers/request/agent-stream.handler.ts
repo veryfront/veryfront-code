@@ -991,6 +991,29 @@ export async function withVeryfrontPlatformRemoteTools(input: {
   };
 }
 
+/**
+ * Apply the project's inline MCP servers policy the API forwards as `runtimeOverrides.inlineMcpServers`. Anything but
+ * `allowed` blocks: the run connects to none of the agent's own HTTP `mcpServers`, and neither does any agent it
+ * invokes. Absent keeps the agent as is, for an API that does not send the policy yet.
+ */
+export function withForwardedInlineMcpServersPolicy(
+  agent: Agent,
+  forwardedProps: Record<string, unknown> | undefined,
+): Agent {
+  const runtimeOverrides = forwardedProps?.runtimeOverrides;
+  if (
+    !isRecord(runtimeOverrides) || !Object.hasOwn(runtimeOverrides, "inlineMcpServers") ||
+    runtimeOverrides.inlineMcpServers === "allowed"
+  ) {
+    return agent;
+  }
+  const config: Agent["config"] & RuntimeRemoteToolConfig = {
+    ...agent.config,
+    __vfInlineMcpServersBlocked: true,
+  };
+  return { ...agent, config };
+}
+
 function isExplicitStudioMcpServer(
   server: AgentMcpServerConfig,
 ): server is AgentMcpServerConfig & AgentServiceVeryfrontStudioMcpServerConfig {
@@ -2197,7 +2220,10 @@ export class AgentStreamHandler extends BaseHandler {
         const localTools = this.deps.getLocalTools?.(runtimeBaseAgent.id);
         const platformRuntimeAgent = await withVeryfrontPlatformRemoteTools({
           currentRunId: projectEventPersistence?.canonicalRunId ?? currentRunId,
-          agent: runtimeBaseAgent as Agent,
+          agent: withForwardedInlineMcpServersPolicy(
+            runtimeBaseAgent as Agent,
+            payload.forwardedProps,
+          ),
           token: apiAuthToken || null,
           projectId: executionProject?.projectId ??
             projectScopedContext.projectId ?? null,

@@ -40,7 +40,7 @@ Deno.test("remote connection and local-only readiness remain explicit", () => {
 Deno.test("the not-linked line says how to link and discloses the source sync", () => {
   const output = devReadinessLines({ appUrl: "http://localhost:3000" }).join("\n");
   assertStringIncludes(output, "Not linked");
-  assertStringIncludes(output, 'answer Yes to "Use Veryfront Cloud?"');
+  assertStringIncludes(output, 'select Veryfront Cloud at "How should your agent get a model?"');
   // Linked dev uploads the source to the Cloud preview at startup.
   assertStringIncludes(output, "syncs your source to a Cloud preview");
   assertEquals(output.includes("publishes nothing"), false);
@@ -57,6 +57,6 @@ Deno.test("a linked project started with --no-sync is shown as linked, not as un
   assertStringIncludes(output, "--no-sync");
   assertStringIncludes(output, "VERYFRONT_DEV_NO_SYNC");
   assertEquals(output.includes("Not linked"), false);
-  assertEquals(output.includes("Use Veryfront Cloud?"), false);
+  assertEquals(output.includes("How should your agent get a model?"), false);
   assertEquals(output.includes("✓ Connected"), false);
 });

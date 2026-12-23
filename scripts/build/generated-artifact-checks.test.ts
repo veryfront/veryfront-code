@@ -13,9 +13,9 @@
  * proves they work on every PR.
  *
  * `generate` runs through the run-generate.ts orchestrator, so the
- * generate-side script list comes from its UNITS table rather than from
- * parsing the task string; the check side is still parsed out of the task
- * chain, so a unit added without a `--check` counterpart still fails here.
+ * generate-side script list includes its UNITS table and the serial
+ * prerequisites in the task string. The check side is parsed out of the task
+ * chain, so any generator added without a `--check` counterpart fails here.
  */
 
 import {
@@ -64,7 +64,9 @@ function scriptInvocations(command: string): Map<string, boolean> {
   return found;
 }
 
-const generators = new Map<string, boolean>();
+const generators = scriptInvocations(expandTask("generate"));
+// The orchestrator delegates to UNITS rather than writing an artifact itself.
+generators.delete("scripts/build/run-generate.ts");
 for (const unit of UNITS) {
   for (const argv of unit.commands) {
     const script = argv.find((arg) => arg.endsWith(".ts"));
@@ -166,6 +168,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 describe("generated artifact checks", () => {
+  it("generates integration metadata before concurrent bundles", () => {
+    for (const task of ["generate", "generate:force"]) {
+      const generate = expandTask(task);
+      const integration = generate.indexOf(
+        "scripts/build/generate-integrations-module.ts",
+      );
+      const orchestrator = generate.indexOf("scripts/build/run-generate.ts");
+      assert(integration >= 0 && orchestrator > integration, task);
+    }
+    assertStringIncludes(
+      String(tasks["build:prepare"]),
+      "deno task generate &&",
+    );
+    assertEquals(
+      generators.has("scripts/build/generate-integrations-module.ts"),
+      true,
+    );
+  });
+
   it("runs before source typechecking", () => {
     assertStringIncludes(
       String(tasks.typecheck),
@@ -296,9 +317,16 @@ describe("generated artifact checks", () => {
       assertEquals(result.code, 0, new TextDecoder().decode(result.stderr));
       assertEquals(await Deno.readTextFile(path), equivalent);
 
-      await Deno.writeTextFile(path, `${equivalent}throw new Error("drift");\n`);
+      await Deno.writeTextFile(
+        path,
+        `${equivalent}throw new Error("drift");\n`,
+      );
       const wrapperDrift = await runTemplateManifestGenerator(root, []);
-      assertEquals(wrapperDrift.code, 0, new TextDecoder().decode(wrapperDrift.stderr));
+      assertEquals(
+        wrapperDrift.code,
+        0,
+        new TextDecoder().decode(wrapperDrift.stderr),
+      );
       assert(
         !(await Deno.readTextFile(path)).includes("drift"),
         "wrapper drift around an equivalent payload must be regenerated",
@@ -308,7 +336,9 @@ describe("generated artifact checks", () => {
       const stale = await runTemplateManifestGenerator(root, []);
       assertEquals(stale.code, 0, new TextDecoder().decode(stale.stderr));
       assert(
-        (await Deno.readTextFile(path)).includes("COMPRESSED_TEMPLATE_MANIFEST_BASE64"),
+        (await Deno.readTextFile(path)).includes(
+          "COMPRESSED_TEMPLATE_MANIFEST_BASE64",
+        ),
         "a stale manifest must be regenerated",
       );
     } finally {

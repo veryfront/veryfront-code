@@ -22,13 +22,15 @@ cd support-agent
 The starter contains an assistant agent, `calculator.ts` tool, chat page,
 AG-UI route, and smoke eval.
 
-Answer **No** to **Use Veryfront Cloud?** to follow this direct-provider
+Select **My own key** at **How should your agent get a model?** to follow this direct-provider
 tutorial. To use Veryfront inference and inspect local runs in Studio without
 a provider API key, follow the [Cloud quickstart](./cloud-quickstart.md).
 
 ## Configure inference
 
-Set the API key in the terminal where you run Veryfront:
+Select **OpenAI** and paste your key in the setup prompt. Veryfront saves it in
+`.env`. If you selected **Later**, set the key in the terminal where you run
+Veryfront:
 
 ```bash
 export OPENAI_API_KEY="<API_KEY>"
