@@ -580,12 +580,36 @@ const chatCatalog = [
   definition("studio_navigate", "Navigate the studio to a page"),
 ];
 
-function chatSearch(query: string): string[] {
+// The same chat catalog with one account's connected apps, so the catalog is
+// larger than the selective-term minimum and the share governs again.
+const connectedCatalog = [
+  ...chatCatalog,
+  definition("gmail__list_messages", "List Gmail messages"),
+  definition("gmail__get_message", "Read one Gmail message"),
+  definition("gmail__send_message", "Send a Gmail message"),
+  definition("sheets__list_spreadsheets", "List the spreadsheets in a drive"),
+  definition("sheets__get_values", "Read values from a spreadsheet range"),
+  definition("sheets__update_values", "Write values to a spreadsheet range"),
+  definition("sheets__list_macros", "List spreadsheet macros"),
+  definition("slack__list_channels", "List Slack channels"),
+  definition("slack__post_message", "Post a Slack message"),
+  definition("drive__list_files", "List the files in a drive folder"),
+];
+
+function searchCatalog(authorized: readonly ToolDefinition[], query: string): string[] {
   return searchToolExposure({
     query,
-    authorized: chatCatalog,
+    authorized: authorized as ToolDefinition[],
     state: createToolExposureState(),
   }).matches.map((match) => match.name);
+}
+
+function chatSearch(query: string): string[] {
+  return searchCatalog(chatCatalog, query);
+}
+
+function connectedSearch(query: string): string[] {
+  return searchCatalog(connectedCatalog, query);
 }
 
 it("a question whose other words match nothing still finds the one tool that answers it", () => {
@@ -605,10 +629,67 @@ it("function words alone do not admit an unrelated tool", () => {
 });
 
 it("a common verb beside one specific noun returns the specific tool, not its siblings", () => {
-  // `list` names seven of these tools and `read` four, so neither chooses between
-  // them; `projects` and `file` each do.
+  // `list` names seven of these tools, so it does not choose between them;
+  // `projects` names one and does.
   assertEquals(chatSearch("see the list of projects"), ["list_projects"]);
-  assertEquals(chatSearch("read a file"), ["get_file"]);
+  // `file` names the two file tools, which is the whole file capability, and the
+  // one that also matches `read` ranks first.
+  assertEquals(chatSearch("read a file"), ["get_file", "list_files"]);
+});
+
+it("function words cannot cover a capability the catalog does not carry", () => {
+  // `weather` and `email` match nothing, so the query is left with `the`, `a`, `is`
+  // and `to`, which match most of the catalog. Counting those as the full coverage
+  // the one content word asked for returned five unrelated tools for "the weather".
+  assertEquals(chatSearch("the weather"), []);
+  assertEquals(chatSearch("what is the weather"), []);
+  assertEquals(chatSearch("how to email"), []);
+  assertEquals(connectedSearch("what is the weather"), []);
+  assertEquals(connectedSearch("how to email"), []);
+});
+
+it("a noun shared by a sibling pair stays selective in a small catalog", () => {
+  // An eighth of fourteen tools is under two, so only a term matching exactly one
+  // tool was selective. `members` names two and `file` two, and one unmatched verb
+  // then defeated coverage, so every one of these queries missed.
+  assertEquals(chatSearch("manage project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  assertEquals(chatSearch("find project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  assertEquals(chatSearch("open the file"), ["list_files", "get_file"]);
+  assertEquals(connectedSearch("manage project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  // The counterweights hold at both sizes: a common verb beside a capability the
+  // catalog does not carry is still a miss, and a named one still resolves.
+  assertEquals(chatSearch("list emails"), []);
+  assertEquals(connectedSearch("list emails"), []);
+  assertEquals(connectedSearch("list spreadsheet macros"), ["sheets__list_macros"]);
+});
+
+it("a pair is not selective in a catalog a pair is most of", () => {
+  // Admitting a sibling pair however small the catalog is made `loader` selective
+  // over three tools, where two hits leave one tool out and so discriminate
+  // nothing: "legacy loader" came back with the one unrelated project tool. A
+  // selective term has to leave at least as many candidates out as it admits.
+  const tinyCatalog = [
+    definition("project_loader", "Project loader"),
+    definition("skill_loader", "Canonical loader"),
+    definition("get_release", "Read one release"),
+  ];
+  assertEquals(searchCatalog(tinyCatalog, "legacy loader"), []);
+  // Both content words matched is still full coverage, and still resolves.
+  assertEquals(searchCatalog(tinyCatalog, "project loader"), ["project_loader"]);
+  // The pair governs again as soon as it is a minority of the catalog.
+  assertEquals(searchCatalog([...tinyCatalog, ...chatCatalog], "legacy loader"), [
+    "project_loader",
+    "skill_loader",
+  ]);
 });
 
 it("veryfront__tool_search parameters are authored without root combinators", () => {

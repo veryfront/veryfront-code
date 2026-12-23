@@ -177,6 +177,22 @@ const TOOL_SEARCH_STOPWORDS = createPrivateSet([
  * caller is authorized for.
  */
 const TOOL_SEARCH_SELECTIVE_TERM_SHARE = 8;
+/**
+ * The sibling tools of one capability share the noun that names it, so `file`
+ * matches both `list_files` and `get_file` however small the catalog is. A share
+ * alone puts the floor under that pair in any catalog of fewer than sixteen
+ * tools, which is most chat-level catalogs, and turns "open the file" into a
+ * miss. A term matching a sibling pair still excludes the rest of the catalog.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_MINIMUM = 2;
+/**
+ * However small the catalog, a selective term has to leave at least as many
+ * candidates out as it admits, or it discriminates nothing: in a three-tool
+ * catalog a pair is already most of it, and `loader` would answer "legacy
+ * loader" with the one unrelated tool whose name happens to end in it. A
+ * one-tool catalog has no selective term at all and is carried by full coverage.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_SHARE_CEILING = 2;
 const TOOL_SEARCH_QUERY_MAX_BYTES = 256;
 const TOOL_SEARCH_CANDIDATE_LIMIT = 4_096;
 const TOOL_SEARCH_NAME_MAX_BYTES = 256;
@@ -847,12 +863,15 @@ function scoreToolExposureTerms(
     }
   }
   if (evidenceTermCount === 0) return [];
-  // A unique match stays selective however small the catalog is, where one hit of
-  // three is already a third of it.
-  const selectiveDocumentFrequency = Math.max(1, total / TOOL_SEARCH_SELECTIVE_TERM_SHARE);
-  // A term every candidate matches excludes nothing, so it cannot be the term that
-  // admits one: a one-tool catalog is carried by full coverage, not by selectivity.
-  const selectiveDocumentFrequencyCeiling = total;
+  // A sibling pair stays selective down to the catalog size where the pair is
+  // still a minority of it: `file` names both file tools of a fourteen-tool chat
+  // catalog and excludes the other twelve. Below that the share governs again, so
+  // a term every candidate matches, or that two of three match, admits nobody: a
+  // one-tool catalog is carried by full coverage, not by selectivity.
+  const selectiveDocumentFrequency = Math.min(
+    Math.max(TOOL_SEARCH_SELECTIVE_TERM_MINIMUM, total / TOOL_SEARCH_SELECTIVE_TERM_SHARE),
+    Math.floor(total / TOOL_SEARCH_SELECTIVE_TERM_SHARE_CEILING),
+  );
   // The multiword-capability floor counts what the caller asked for, not what the
   // catalog happens to carry, so an unmatched content term still raises the bar.
   const requiredTerms = contentTermCount > 0 ? contentTermCount : terms.length;
@@ -862,6 +881,7 @@ function scoreToolExposureTerms(
   function scoreCandidate(candidate: SearchableTool): void {
     let score = 0;
     let matchedEvidenceCount = 0;
+    let matchedContentCount = 0;
     let matchedSelectiveTerm = false;
     let matchedCapabilityField = false;
     for (let index = 0; index < weightedTerms.length; index++) {
@@ -870,14 +890,10 @@ function scoreToolExposureTerms(
       if (field === null) continue;
       score += entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
       if (contentEvidence && !entry.isContentWord) continue;
+      if (entry.isContentWord) matchedContentCount += 1;
       matchedEvidenceCount += 1;
       if (field !== "parameterDescription") matchedCapabilityField = true;
-      if (
-        entry.documentFrequency <= selectiveDocumentFrequency &&
-        entry.documentFrequency < selectiveDocumentFrequencyCeiling
-      ) {
-        matchedSelectiveTerm = true;
-      }
+      if (entry.documentFrequency <= selectiveDocumentFrequency) matchedSelectiveTerm = true;
     }
     // Selectivity suppresses filler, which only means anything when there is
     // something better to prefer. A candidate matching *every* term is not filler
@@ -888,10 +904,13 @@ function scoreToolExposureTerms(
     // such as an integration reader mentioning the requested provider.
     // Full coverage counts the terms the caller asked for: a term no candidate
     // matches is a capability this catalog does not carry, so matching the rest
-    // is partial evidence and still has to clear the floor.
+    // is partial evidence and still has to clear the floor. Function words never
+    // count towards it, or "the weather" would read a tool matching `the` as the
+    // whole question answered.
     if (matchedEvidenceCount === 0) return;
     if (!matchedCapabilityField && matchedEvidenceCount < minimumMatchedTerms) return;
-    if (!matchedSelectiveTerm && matchedEvidenceCount < requiredTerms) return;
+    const coveredTerms = contentTermCount > 0 ? matchedContentCount : matchedEvidenceCount;
+    if (!matchedSelectiveTerm && coveredTerms < requiredTerms) return;
     pushPrivateArray(scored, { score, match: toSearchMatch(candidate) });
   }
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
