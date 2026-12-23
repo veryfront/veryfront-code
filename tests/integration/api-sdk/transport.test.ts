@@ -1,10 +1,12 @@
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createApiConfig } from "../../../src/api/client.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { createAgentsApi } from "../../../src/api/agents.generated.ts";
+import { createApiConfig, readVeryfrontApiProblem } from "../../../src/api/client.ts";
+import { createProjectsApi } from "../../../src/api/projects.generated.ts";
 
 describe("canonical SDK configuration", () => {
   it("supplies JSON and raw transports with host credentials and no retry", async () => {
-    const { withMockFetch } = await import("#veryfront/testing/mock-fetch.ts");
     let calls = 0;
     await withMockFetch((input, init) => {
       calls++;
@@ -41,8 +43,6 @@ describe("canonical SDK configuration", () => {
 });
 
 it("selects upload metadata or bytes without permitting redirects", async () => {
-  const { withMockFetch } = await import("#veryfront/testing/mock-fetch.ts");
-  const { createProjectsApi } = await import("../../../src/api/projects.generated.ts");
   const accepts: (string | null)[] = [];
   await withMockFetch((input, init) => {
     const request = new Request(input, init);
@@ -86,5 +86,88 @@ it("selects upload metadata or bytes without permitting redirects", async () => 
       "application/json",
       "text/plain",
     ]);
+  });
+});
+
+describe("generated API failures", () => {
+  it("hands a caught 404 the server's problem and writes nothing to the console", async () => {
+    const original = {
+      debug: console.debug,
+      log: console.log,
+      warn: console.warn,
+      error: console.error,
+    };
+    const lines: string[] = [];
+    const capture = (...args: unknown[]) => {
+      lines.push(args.map((argument) => String(argument)).join(" "));
+    };
+    console.debug = capture;
+    console.log = capture;
+    console.warn = capture;
+    console.error = capture;
+    try {
+      await withMockFetch(
+        () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                type: "https://api.veryfront.com/errors/resource-not-found",
+                title: "Resource Not Found",
+                status: 404,
+                detail: "Agent agent-7 not found",
+                instance: "/projects/example/agents/agent-7",
+                slug: "resource-not-found",
+                category: "RESOURCE",
+              }),
+              { status: 404, headers: { "Content-Type": "application/problem+json" } },
+            ),
+          ),
+        async () => {
+          const agents = createAgentsApi(
+            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+          );
+          // An existence check: the caller handles the 404 itself.
+          const error = await assertRejects(() =>
+            agents.getAgentSource({
+              path: { project_reference: "example", agent_id: "agent-7" },
+            })
+          );
+          const problem = readVeryfrontApiProblem(error);
+          assertEquals(problem?.slug, "resource-not-found");
+          assertEquals(problem?.title, "Resource Not Found");
+          assertEquals(problem?.status, 404);
+          assertEquals(problem?.detail, "Agent agent-7 not found");
+        },
+      );
+    } finally {
+      console.debug = original.debug;
+      console.log = original.log;
+      console.warn = original.warn;
+      console.error = original.error;
+    }
+    assertEquals(lines, [], "a handled API failure must not log");
+  });
+
+  it("keeps the problem when a retryable response ends a JSON or binary call", async () => {
+    for (const status of [429, 503]) {
+      const problem = { slug: "service-unavailable", status, detail: "Service unavailable" };
+      await withMockFetch(
+        () => Promise.resolve(Response.json(problem, { status })),
+        async () => {
+          const projects = createProjectsApi(
+            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+          );
+          const path = { project_reference: "example" };
+          const json = await assertRejects(() => projects.getProject({ path }));
+          const binary = await assertRejects(() =>
+            projects.getFile({ path: { ...path, file_path: "file.txt" } })
+          );
+          for (const error of [json, binary]) {
+            assertEquals(readVeryfrontApiProblem(error)?.slug, problem.slug);
+            assertEquals(readVeryfrontApiProblem(error)?.status, status);
+          }
+        },
+      );
+    }
   });
 });
