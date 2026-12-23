@@ -1,6 +1,7 @@
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { retryWithBackoff } from "#veryfront/errors/error-handlers.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors/error-registry.ts";
-import { VeryfrontError } from "#veryfront/errors/types.ts";
+import { snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
 import { injectContext, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { SpanNames } from "#veryfront/observability/tracing/span-names.ts";
 import {
@@ -101,6 +102,15 @@ export interface TransportRequestInit {
    * it like an idempotent method. Set it only when the API dedupes the replay.
    */
   replaySafe?: boolean;
+  /**
+   * Log an error response at the transport. Defaults to true.
+   *
+   * Callers that always hand the thrown error back, such as the generated API
+   * SDK, set this false. The server's problem details travel on the error
+   * itself, so logging them again is console noise for a caller that handles
+   * the failure, for example an existence check that expects a 404.
+   */
+  logErrorResponse?: boolean;
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -231,6 +241,7 @@ function createValidatedVeryfrontApiTransport<T>(
         signal: callerSignal,
         redirect,
         includeErrorBodyInDiagnostics: init.includeErrorBodyInDiagnostics !== false,
+        logErrorResponse: init.logErrorResponse !== false,
       });
       // Capture the token once per request: retries of this request must not
       // pick up mid-flight token mutations (setRequestToken/clearRequestToken),
@@ -395,6 +406,105 @@ export function createCanonicalVeryfrontApiTransport(
   );
 }
 
+/** The problem details the API returned with an error response (RFC 9457). */
+export interface VeryfrontApiProblem {
+  /** The server's own error slug, for example `resource-not-found`. */
+  readonly slug: string;
+  /** Short, human-readable summary of the problem, for example `Resource Not Found`. */
+  readonly title?: string;
+  /** HTTP status the server reported with the problem. */
+  readonly status: number;
+  /** What went wrong on this request, for example `Integration x not found`. */
+  readonly detail?: string;
+  /** Request path the problem refers to. */
+  readonly instance?: string;
+  /** The server's suggested next step. */
+  readonly suggestion?: string;
+}
+
+const PROBLEM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
+
+function problemText(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0
+    ? sanitizeBoundedDiagnosticText(value)
+    : undefined;
+}
+
+/**
+ * Read an RFC 9457 problem document out of a bounded error body.
+ *
+ * The API sends the slug both as its own field and as the last segment of the
+ * `type` URL; either spelling identifies the problem. Anything that does not
+ * name a problem is left out rather than guessed at.
+ */
+function parseVeryfrontApiProblem(
+  text: string,
+  status: number,
+): VeryfrontApiProblem | undefined {
+  if (text.length === 0) return undefined;
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof document !== "object" || document === null || Array.isArray(document)) {
+    return undefined;
+  }
+  const fields = document as Record<string, unknown>;
+  const type = fields.type;
+  const named = typeof fields.slug === "string"
+    ? fields.slug
+    : typeof type === "string"
+    ? type.split(/[#/]/).pop() ?? ""
+    : "";
+  if (!PROBLEM_SLUG_PATTERN.test(named)) return undefined;
+  const reported = fields.status;
+  return Object.freeze({
+    slug: named,
+    title: problemText(fields.title),
+    status: typeof reported === "number" && Number.isSafeInteger(reported) &&
+        reported >= 100 && reported <= 599
+      ? reported
+      : status,
+    detail: problemText(fields.detail),
+    instance: problemText(fields.instance),
+    suggestion: problemText(fields.suggestion),
+  });
+}
+
+/**
+ * Read the server's problem details off an error this transport threw.
+ *
+ * Every error response is reported as `api-client-error`, because the failing
+ * request is the client's. The problem the server named travels in the error
+ * context; this reads it back without the caller parsing the body again.
+ *
+ * @example
+ * ```ts
+ * try {
+ *   await agents.getAgentSource({ path: { project_reference: ref, agent_id: id } });
+ * } catch (error) {
+ *   if (readVeryfrontApiProblem(error)?.slug !== "resource-not-found") throw error;
+ *   return undefined;
+ * }
+ * ```
+ */
+export function readVeryfrontApiProblem(error: unknown): VeryfrontApiProblem | undefined {
+  const snapshot = snapshotVeryfrontError(error);
+  if (!snapshot || snapshot.slug !== API_CLIENT_ERROR.slug) return undefined;
+  const context = snapshot.context;
+  if (typeof context !== "object" || context === null) return undefined;
+  const details = (context as { details?: unknown }).details;
+  if (typeof details !== "object" || details === null) return undefined;
+  const problem = (details as { problem?: unknown }).problem;
+  if (typeof problem !== "object" || problem === null) return undefined;
+  const slug = (problem as { slug?: unknown }).slug;
+  return typeof slug === "string" && PROBLEM_SLUG_PATTERN.test(slug)
+    ? problem as VeryfrontApiProblem
+    : undefined;
+}
+
 function logTimeout(url: string, timeoutMs: number, attempt: number): void {
   log.warn("Request timed out", {
     url: sanitizeUrlCredentials(url),
@@ -420,20 +530,29 @@ export async function readVeryfrontApiResponse(
     const level = isExpected404 ? "debug" : response.status >= 500 ? "error" : "warn";
     const redactedUrl = sanitizeUrlCredentials(url);
     const includeErrorBody = init.includeErrorBodyInDiagnostics !== false;
-    apiClientLog[level]("Request failed", {
-      url: redactedUrl,
-      status: response.status,
-      statusText: response.statusText,
-      responseText: includeErrorBody ? text.slice(0, 500) : undefined,
-      responseTruncated: truncated,
-    });
+    // The problem is read out of the upstream body, so a caller that keeps that
+    // body out of diagnostics keeps the problem out of them too.
+    const problem = includeErrorBody ? parseVeryfrontApiProblem(text, response.status) : undefined;
+    if (init.logErrorResponse !== false) {
+      apiClientLog[level]("Request failed", {
+        url: redactedUrl,
+        status: response.status,
+        statusText: response.statusText,
+        responseText: includeErrorBody ? text.slice(0, 500) : undefined,
+        responseTruncated: truncated,
+      });
+    }
     const details: Record<string, unknown> = {
       url: redactedUrl,
       responseTruncated: truncated,
     };
     if (includeErrorBody) details.responseText = text;
+    // The server names the failure; without this the caller sees only the
+    // status line and has to re-parse the body to learn which problem it was.
+    if (problem) details.problem = problem;
     throw API_CLIENT_ERROR.create({
-      detail: `API request failed: ${response.status} ${response.statusText}`,
+      detail: `API request failed: ${response.status} ${response.statusText}` +
+        (problem?.detail === undefined ? "" : `: ${problem.detail}`),
       status: response.status,
       // Redacted so error telemetry cannot leak token query params.
       context: {

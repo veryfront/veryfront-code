@@ -6,6 +6,12 @@ import {
   type VeryfrontApiTransport,
 } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
+/** Read the slug, title, detail and status the API reported with a failed call. */
+export {
+  readVeryfrontApiProblem,
+  type VeryfrontApiProblem,
+} from "#veryfront/platform/adapters/veryfront-api-transport.ts";
+
 /** Host-owned transports own credentials and origin and honor per-request onResponse decoding. */
 export interface ApiConfig {
   transport: VeryfrontApiTransport<unknown>;
@@ -232,6 +238,9 @@ export async function callOperation<K extends keyof operations, Raw extends bool
     signal: options?.signal,
     timeoutMs: options?.timeoutMs,
     maxResponseBytes: options?.maxResponseBytes,
+    // Every failure reaches the caller with the server's problem on it, so the
+    // transport must not also warn about an error the caller is handling.
+    logErrorResponse: false,
     onResponse: responseDecoder(descriptor, options),
     method: descriptor.method,
     headers,

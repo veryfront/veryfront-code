@@ -17,6 +17,13 @@
  *
  * @module api
  */
-export type { ApiArgs, ApiConfig, ApiInput, ApiOptions, ApiResult } from "./client.ts";
+export type {
+  ApiArgs,
+  ApiConfig,
+  ApiInput,
+  ApiOptions,
+  ApiResult,
+  VeryfrontApiProblem,
+} from "./client.ts";
 
-export { createApiConfig } from "./client.ts";
+export { createApiConfig, readVeryfrontApiProblem } from "./client.ts";

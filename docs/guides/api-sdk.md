@@ -77,6 +77,35 @@ JSON methods return their contract success body. Errors pass through from the ho
 transport. Empty successful responses return `undefined` when the host transport
 uses the canonical decoder.
 
+## Handle a failed call
+
+A failed call rejects with one error whose status is the response status. The
+problem the API itself reported travels on that error:
+`readVeryfrontApiProblem` reads back its slug, title, detail and status, so a
+caller can branch on the server's own classification instead of the status alone.
+Nothing is logged for a failure the caller receives.
+
+```ts
+import type { ApiConfig } from "veryfront/api/client";
+import { readVeryfrontApiProblem } from "veryfront/api/client";
+import { createAgentsApi } from "veryfront/api/agents";
+
+export async function findAgentSource(
+  config: ApiConfig,
+  projectReference: string,
+  agentId: string,
+) {
+  try {
+    return await createAgentsApi(config).getAgentSource({
+      path: { project_reference: projectReference, agent_id: agentId },
+    });
+  } catch (error) {
+    if (readVeryfrontApiProblem(error)?.slug !== "resource-not-found") throw error;
+    return undefined;
+  }
+}
+```
+
 ## Read streams and binary responses
 
 Operations with a non-JSON success response require `config.responseTransport`.

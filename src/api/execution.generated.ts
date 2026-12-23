@@ -1115,6 +1115,7 @@ export function createExecutionApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated Renamed by the agents domain contract. Use List agent runtimes (`listAgentRuntimes`) instead. */
     listConnectedAgents: (
       ...args: ApiArgs<"listConnectedAgents">
     ): Promise<ApiResult<"listConnectedAgents", false>> =>

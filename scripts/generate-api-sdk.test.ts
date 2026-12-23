@@ -53,6 +53,40 @@ describe("API SDK generation", () => {
     assertThrows(() => collectOperations(input), Error, "Duplicate");
   });
 
+  it("marks a deprecated operation with the replacement the contract names", () => {
+    const input = kit();
+    const operation = input.paths["/widgets/{id}"].get!;
+    operation.deprecated = true;
+    operation.description =
+      "List widgets.\n\n**Deprecated.** Renamed by the widgets domain contract.\nUse List gadgets (`listGadgets`) instead.";
+    const operations = collectOperations(input);
+    assertEquals(
+      operations[0].deprecated,
+      "Renamed by the widgets domain contract. Use List gadgets (`listGadgets`) instead.",
+    );
+    assertStringIncludes(
+      renderDomain("projects", operations),
+      "/** @deprecated Renamed by the widgets domain contract. Use List gadgets (`listGadgets`) instead. */",
+    );
+  });
+
+  it("still tags a deprecated operation whose description omits the note", () => {
+    const input = kit();
+    input.paths["/widgets/{id}"].get!.deprecated = true;
+    const operations = collectOperations(input);
+    assertEquals(operations[0].deprecated, "This operation is deprecated.");
+    assertStringIncludes(renderDomain("projects", operations), "@deprecated");
+  });
+
+  it("leaves a supported operation untagged", () => {
+    const operations = collectOperations(kit());
+    assertEquals(operations[0].deprecated, undefined);
+    assertEquals(
+      renderDomain("projects", operations).includes("@deprecated"),
+      false,
+    );
+  });
+
   it("accounts for exclusions without exporting them", () => {
     const input = kit();
     input.paths["/widgets/{id}"].get!["x-veryfront-operation"]!.sdk = {

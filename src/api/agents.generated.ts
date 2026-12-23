@@ -1005,6 +1005,7 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated No caller lists labels across an account; it is removed once usage logs show no calls. Use List agent labels (`listAgentLabels`) instead. */
     listAccountAgentLabels: (
       ...args: ApiArgs<"listAccountAgentLabels">
     ): Promise<ApiResult<"listAccountAgentLabels", false>> =>
@@ -1086,6 +1087,7 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated The same list as listAgents under a second path. Use List agents (`listAgents`) instead. */
     listAgentCards: (
       ...args: ApiArgs<"listAgentCards">
     ): Promise<ApiResult<"listAgentCards", false>> =>
@@ -1178,6 +1180,7 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated Renamed by the agents domain contract. Use List assignable tools (`listAssignableTools`) instead. */
     listAgentToolReferences: (
       ...args: ApiArgs<"listAgentToolReferences">
     ): Promise<ApiResult<"listAgentToolReferences", false>> =>
@@ -1228,6 +1231,7 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    /** @deprecated Marketplace agents are the agent templates of kind installable_agent. Use List agent templates (`listAgentTemplates`) instead. */
     listMarketplaceAgents: (
       ...args: ApiArgs<"listMarketplaceAgents">
     ): Promise<ApiResult<"listMarketplaceAgents", false>> =>

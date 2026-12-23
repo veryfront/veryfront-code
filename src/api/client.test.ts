@@ -1,6 +1,13 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type ApiConfig, callOperation } from "./client.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  type ApiConfig,
+  callOperation,
+  createApiConfig,
+  readVeryfrontApiProblem,
+} from "./client.ts";
+import { createAgentsApi } from "./agents.generated.ts";
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -245,6 +252,69 @@ describe("contract response decoding", () => {
     assertEquals(etag, '"v1"');
     await api.updateRun({ path: { run_id: "example" }, headers: { "If-Match": etag }, body: {} });
     assertEquals(new Headers(calls[1]?.headers).get("If-Match"), etag);
+  });
+});
+
+describe("generated API failures", () => {
+  it("hands a caught 404 the server's problem and writes nothing to the console", async () => {
+    const original = {
+      debug: console.debug,
+      log: console.log,
+      warn: console.warn,
+      error: console.error,
+    };
+    const lines: string[] = [];
+    const capture = (...args: unknown[]) => {
+      lines.push(args.map((argument) => String(argument)).join(" "));
+    };
+    console.debug = capture;
+    console.log = capture;
+    console.warn = capture;
+    console.error = capture;
+    try {
+      await withMockFetch(
+        () =>
+          Promise.resolve(
+            new Response(
+              JSON.stringify({
+                type: "https://api.veryfront.com/errors/resource-not-found",
+                title: "Resource Not Found",
+                status: 404,
+                detail: "Agent agent-7 not found",
+                instance: "/projects/example/agents/agent-7",
+                slug: "resource-not-found",
+                category: "RESOURCE",
+              }),
+              { status: 404, headers: { "Content-Type": "application/problem+json" } },
+            ),
+          ),
+        async () => {
+          const agents = createAgentsApi(
+            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+          );
+          // An existence check: the caller handles the 404 itself.
+          const error = await assertRejects(() =>
+            agents.getAgentSource({
+              path: { project_reference: "example", agent_id: "agent-7" },
+            })
+          );
+          assertEquals(readVeryfrontApiProblem(error)?.slug, "resource-not-found");
+          assertEquals(readVeryfrontApiProblem(error)?.detail, "Agent agent-7 not found");
+        },
+      );
+    } finally {
+      console.debug = original.debug;
+      console.log = original.log;
+      console.warn = original.warn;
+      console.error = original.error;
+    }
+    assertEquals(lines, [], "a handled API failure must not log");
+  });
+
+  it("tells the transport that the caller receives every error", async () => {
+    const { config, calls } = recorder();
+    await createProjectsApi(config).getProject({ path: { project_reference: "example" } });
+    assertEquals(calls[0]?.init?.logErrorResponse, false);
   });
 });
 
