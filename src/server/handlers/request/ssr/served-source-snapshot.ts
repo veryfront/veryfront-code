@@ -42,7 +42,26 @@ export function recordServedPreviewSnapshot(
   recordPreviewFreshness(
     event,
     ctx.projectSlug,
-    ctx.requestContext?.branch ?? ctx.parsedDomain?.branch,
+    effectiveSourceBranch(ctx),
     { sourceSnapshot },
   );
+}
+
+/**
+ * The branch the adapter actually serves, so response events share the source
+ * scope of the poke events (which use the adapter's effective content context,
+ * including a configured `contentSource.branch` when the request names none).
+ */
+function effectiveSourceBranch(ctx: HandlerContext): string | undefined {
+  const fallback = ctx.requestContext?.branch ?? ctx.parsedDomain?.branch ?? undefined;
+  let identity: unknown;
+  try {
+    const read = ctx.adapter.fs.getSourceSnapshotIdentity;
+    identity = typeof read === "function" ? read.call(ctx.adapter.fs) : undefined;
+  } catch {
+    return fallback;
+  }
+  const prefix = `branch:${ctx.projectSlug}:`;
+  if (typeof identity !== "string" || !identity.startsWith(prefix)) return fallback;
+  return identity.slice(prefix.length) || fallback;
 }

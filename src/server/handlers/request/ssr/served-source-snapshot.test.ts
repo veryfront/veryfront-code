@@ -100,3 +100,34 @@ describe("Preview served response evidence", () => {
     }
   });
 });
+
+describe("Preview served response scope", () => {
+  function sourceIdFor(identity: string | undefined, requestBranch?: string): unknown {
+    const ctx = {
+      resolvedEnvironment: "preview",
+      projectSlug: "test-project",
+      requestContext: requestBranch ? { branch: requestBranch } : undefined,
+      adapter: { fs: identity === undefined ? {} : { getSourceSnapshotIdentity: () => identity } },
+    } as unknown as HandlerContext;
+    let sourceId: unknown;
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) sourceId = entry.context.sourceId;
+    });
+    try {
+      recordServedPreviewSnapshot(ctx, "veryfront-source-snapshot-multiset-v1:abc123");
+    } finally {
+      unsubscribe();
+    }
+    return sourceId;
+  }
+
+  it("scopes a response to the adapter's configured branch when the request names none", () => {
+    const configured = sourceIdFor("branch:test-project:staging");
+    assertEquals(configured, sourceIdFor("branch:test-project:staging", "staging"));
+    assertEquals(configured !== sourceIdFor(undefined), true);
+  });
+
+  it("keeps the request branch when the adapter cannot name its context", () => {
+    assertEquals(sourceIdFor(undefined, "feature"), sourceIdFor("branch:test-project:feature"));
+  });
+});
