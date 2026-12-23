@@ -310,6 +310,7 @@ For example, the agent can call `form_input` with:
 ```
 
 Use `text` or `textarea` for open answers such as names, URLs and descriptions.
+For API keys, passwords or tokens, use a `password` field.
 For a yes/no approval, use a `confirm` field with `details` containing the exact
 content to approve, for example:
 

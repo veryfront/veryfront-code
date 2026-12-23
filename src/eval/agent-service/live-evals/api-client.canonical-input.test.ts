@@ -3,6 +3,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import {
   cancelLiveEvalInputRequest,
   listOpenLiveEvalInputRequests,
+  type LiveEvalInputResponseValues,
   submitLiveEvalInputResponse,
   waitForOpenLiveEvalInputRequest,
 } from "./api-client.ts";
@@ -109,4 +110,55 @@ Deno.test("live eval input request polling rejects malformed canonical records",
     Error,
     "Timed out while waiting for an open input request",
   );
+});
+
+Deno.test("live eval responses preserve choose-any answers and scalar values", async () => {
+  const bodies: unknown[] = [];
+  const context = {
+    ...createApiContext(null),
+    fetch: (_url: string | URL | Request, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(new Response(null, { status: 201 }));
+    },
+  };
+  const values = {
+    channels: ["email", "chat"],
+    empty: [],
+    other: "Custom",
+    approved: true,
+    count: 2,
+    unset: null,
+  };
+  await submitLiveEvalInputResponse(context, {
+    conversationId: "conversation",
+    inputRequestId: "request-id",
+    values,
+    requestTimeoutMs: 1000,
+  });
+  assertEquals(bodies, [{ values }]);
+});
+
+Deno.test("live eval responses reject mixed arrays and objects before sending", async () => {
+  let calls = 0;
+  const context = {
+    ...createApiContext(null),
+    fetch: () => {
+      calls++;
+      return Promise.resolve(new Response(null, { status: 201 }));
+    },
+  };
+  for (const answer of [["email", 1], [true], [["email"]], { value: "email" }]) {
+    await assertRejects(
+      () =>
+        submitLiveEvalInputResponse(context, {
+          conversationId: "conversation",
+          inputRequestId: "request-id",
+          values: { answer } as unknown as LiveEvalInputResponseValues,
+          requestTimeoutMs: 1000,
+        }),
+      Error,
+      "has an unsupported type",
+    );
+  }
+  assertEquals(calls, 0);
 });
