@@ -148,7 +148,8 @@ describe("tool approval titles", () => {
     } finally {
       Array.prototype[Symbol.iterator] = iterator;
     }
-    assertEquals((bodies[0]?.tool_call as Record<string, unknown>).argument_titles, {
+    const toolCall = bodies[0]?.tool_call as Record<string, unknown> | undefined;
+    assertEquals(toolCall?.argument_titles, {
       amount: "Amount",
       recipient: "Recipient",
     });
