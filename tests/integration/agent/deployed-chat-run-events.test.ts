@@ -363,7 +363,7 @@ it("answers a deployed agent's live form through the same app route", async () =
     let stream = "";
     for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
       stream += chunk;
-      const created = stream.match(/event: InputRequestCreated\ndata: (.*)\n/);
+      const created = /event: InputRequestCreated\ndata: (.*)\n/.exec(stream);
       if (answered || !created) continue;
       const { inputRequest } = JSON.parse(created[1]!);
       const submission = await post(
@@ -384,7 +384,7 @@ it("answers a deployed agent's live form through the same app route", async () =
     assert(answered);
     assert(!stream.includes("fixture-run-credential"));
     assertEquals(stream.split("fixture-answer").length, 2);
-    const update = stream.match(/event: InputRequestUpdated\ndata: (.*)\n/);
+    const update = /event: InputRequestUpdated\ndata: (.*)\n/.exec(stream);
     assert(update);
     assertEquals(JSON.parse(update[1]!).inputRequest.status, "submitted");
     assert(stream.includes("event: RunFinished"));

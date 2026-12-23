@@ -92,11 +92,6 @@ export function ControlledChat(
     attachments !== undefined ||
     onRemoveAttachment !== undefined ||
     onSelectAttachment !== undefined;
-  // When the caller wires no attachment props, `<Chat>` self-manages pending
-  // files through `useUpload` — the SAME hook app-mode uses — so drag/`+`
-  // uploads get an instant thumbnail (`preview`) and a resolved `url` (base64
-  // `data:` by default, or a durable POST when `uploadApi` is set). The old
-  // path only recorded name/size, so pills had no preview and never sent.
   const upload = useUpload({ url: uploadApi });
   const manageAttachments = !isAttachControlled;
 
@@ -212,12 +207,7 @@ export function ControlledChat(
       {/* With no transcript to end, the notice sits above the composer instead. */}
       {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
-      {api && isLoading && streamingMessageId && (
-        <VisitorForms
-          api={api}
-          parts={messages.find((message) => message.id === streamingMessageId)?.parts ?? []}
-        />
-      )}
+      <VisitorForms api={api} chat={chat} />
       <ChatInput
         input={input}
         onChange={onChange}

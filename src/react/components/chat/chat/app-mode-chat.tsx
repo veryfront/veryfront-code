@@ -70,11 +70,10 @@ function UncontrolledChat(
   // uploaded via the `+` menu / drag land here, ride along on submit as
   // `file` parts, and clear once sent.
   const upload = useUpload({ url: uploadApi });
-  const attachControlled = userOnAttach !== undefined ||
-    userOnDrop !== undefined ||
-    userAttachments !== undefined ||
-    userOnRemoveAttachment !== undefined;
-  const manageAttachments = !attachControlled;
+  const manageAttachments = userOnAttach === undefined &&
+    userOnDrop === undefined &&
+    userAttachments === undefined &&
+    userOnRemoveAttachment === undefined;
 
   const submitWithAttachments = React.useCallback((e?: React.FormEvent) => {
     e?.preventDefault();

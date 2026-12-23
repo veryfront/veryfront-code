@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { ChatMessagePart } from "#veryfront/agent/react";
+import type { UseChatResult } from "#veryfront/agent/react";
 import {
   formAnswerHeader,
   formLifecyclePart,
@@ -239,7 +239,15 @@ function AnswerForm({ api, request }: { api: string; request: VisitorForm }) {
   );
 }
 
-export function VisitorForms({ api, parts }: { api: string; parts: readonly ChatMessagePart[] }) {
+export function VisitorForms({ api, chat }: {
+  api?: string;
+  chat: Pick<UseChatResult, "messages" | "isLoading" | "streamingMessageId">;
+}) {
+  const { isLoading, messages, streamingMessageId } = chat;
+  if (!api || !isLoading || !streamingMessageId) return null;
+  const parts = messages.find((message) => message.id === streamingMessageId)?.parts;
+  if (!parts) return null;
+
   const open = new Map<string, VisitorForm>();
   for (const part of parts) {
     if (part.type !== formLifecyclePart || !("data" in part) || !isRecord(part.data)) continue;
