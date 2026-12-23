@@ -31,11 +31,13 @@ describe("CodeQL extraction scope", () => {
     });
   }
 
-  it("excludes only generated metadata copies, keeping generators and inputs present", async () => {
+  it("excludes only test files and generated metadata copies, keeping generators and inputs present", async () => {
     const config = parse(await Deno.readTextFile(new URL(configPath, root)));
     assertEquals(config, {
       name: "Veryfront source analysis",
       "paths-ignore": [
+        "**/*.test.*",
+        "tests/**",
         "src/integrations/_data.ts",
         "templates/manifest.json",
         "templates/manifest.generated.ts",

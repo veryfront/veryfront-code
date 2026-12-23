@@ -1,10 +1,16 @@
 name: Veryfront source analysis
 
-# Exclude generated metadata, preserving generators, authored code, tests, and
-# security-and-quality. Template source code remains scanned. connector.json
-# inputs are not extracted by CodeQL: _data.ts is excluded as generated data,
-# with freshness enforced by generate:manifests:check.
+# Scan shipped code only. Test files are over half of the JS/TS bytes and do
+# not ship, so excluding them keeps full scans inside the job timeout
+# (veryfront-issue-inbox#5963). Test helpers in src/testing stay scanned.
+#
+# The generated metadata copies are excluded too, while their generators and
+# template source code stay scanned. connector.json inputs are not extracted by
+# CodeQL: _data.ts is excluded as generated data, with freshness enforced by
+# generate:manifests:check.
 paths-ignore:
+  - "**/*.test.*"
+  - tests/**
   - src/integrations/_data.ts
   - templates/manifest.json
   - templates/manifest.generated.ts
