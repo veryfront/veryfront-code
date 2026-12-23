@@ -374,6 +374,7 @@ describe("Veryfront API error problem details", () => {
       const error = await assertRejects(() =>
         transport.request("/integrations/slack-mirror", { errorResponseMode: "problem" })
       );
+      assertInstanceOf(error, VeryfrontError);
       const problem = readVeryfrontApiProblem(error);
       assertEquals(problem?.slug, "resource-not-found");
       assertEquals(problem?.title, "Resource Not Found");
@@ -418,6 +419,7 @@ describe("Veryfront API error problem details", () => {
           includeErrorBodyInDiagnostics: false,
         })
       );
+      assertInstanceOf(error, VeryfrontError);
       assertEquals(readVeryfrontApiProblem(error), undefined);
       assertEquals(
         error.message.includes("slack-mirror not found"),
