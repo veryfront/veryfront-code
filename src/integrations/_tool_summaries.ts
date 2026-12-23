@@ -4479,6 +4479,29 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "pagination", "kind": "object" }],
     "omitted": "git metadata, checks, and provider-specific payload fields",
   },
+  "vercel__list_dns_records": {
+    "collectionKeys": ["records"],
+    "collectionName": "records",
+    "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, { "name": "value" }, {
+      "name": "ttl",
+    }],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "creator, comments, and provider-specific fields",
+  },
+  "vercel__list_project_domains": {
+    "collectionKeys": ["domains"],
+    "collectionName": "domains",
+    "itemFields": [
+      { "name": "name" },
+      { "name": "apexName" },
+      { "name": "verified" },
+      { "name": "gitBranch" },
+      { "name": "redirect" },
+      { "name": "createdAt" },
+    ],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
+    "omitted": "verification challenges and provider-specific fields",
+  },
   "vercel__list_projects": {
     "collectionKeys": ["projects"],
     "collectionName": "projects",
