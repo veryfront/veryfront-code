@@ -1221,7 +1221,7 @@ async function validateReleaseTools(
   const discovery = createProjectDiscoveryConfig({ projectDir: "", config });
   // Discovery paths are project-relative, including roots written as "/tools".
   const discoveryPrefix = (root: string) => {
-    const dir = normalize(root).replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    const dir = normalize(root).replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
     return dir === "." || !dir ? "" : `${dir}/`;
   };
   const toolPrefixes = discovery.toolDirs.map(discoveryPrefix);
