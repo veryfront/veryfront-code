@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { assertEquals } from "@std/assert";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
 Deno.test("YAML runtime bundle matches the frozen official browser entry", async () => {
   const output = await new Deno.Command(Deno.execPath(), {
@@ -17,7 +18,7 @@ Deno.test("YAML runtime bundle matches the frozen official browser entry", async
 });
 
 Deno.test("YAML generation does not depend on Deno's internal bundler npm cache", async () => {
-  const cache = await Deno.makeTempDir({ prefix: "yaml-bundler-cache-" });
+  const cache = await makeTempDir({ prefix: "yaml-bundler-cache-" });
   const platform = Deno.build.os === "windows" ? "win32" : Deno.build.os;
   const arch = Deno.build.arch === "x86_64" ? "x64" : "arm64";
   // A restored cache can contain the native package directory without its
