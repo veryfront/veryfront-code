@@ -3305,29 +3305,30 @@ async function traceConfiguredToolExecution(input: {
           ),
           input.context,
         );
-        const result = await runWithInlineMcpServersBlocked(
-          input.inlineMcpServersBlocked,
-          () =>
-            runWithRuntimeRemoteToolSources(
-              inheritedRemoteToolSources,
-              () =>
-                executeConfiguredTool(
-                  input.toolName,
-                  input.args,
-                  input.toolsConfig,
-                  input.context,
-                  input.allowedRemoteToolNames,
-                  input.remoteToolSources,
-                  input.sourceIntegrationPolicy,
-                  {
-                    strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                    frameworkLocalTools: input.frameworkLocalTools,
-                    toolApprovalRules: input.toolApprovalRules,
-                    forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
-                  },
-                ),
-            ),
-        );
+        const executeTool = () =>
+          runWithRuntimeRemoteToolSources(
+            inheritedRemoteToolSources,
+            () =>
+              executeConfiguredTool(
+                input.toolName,
+                input.args,
+                input.toolsConfig,
+                input.context,
+                input.allowedRemoteToolNames,
+                input.remoteToolSources,
+                input.sourceIntegrationPolicy,
+                {
+                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+                  frameworkLocalTools: input.frameworkLocalTools,
+                  toolApprovalRules: input.toolApprovalRules,
+                  forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
+                },
+              ),
+          );
+        // Agents this tool invokes inherit the run's inline MCP servers block.
+        const result = await (input.inlineMcpServersBlocked
+          ? runWithInlineMcpServersBlocked(executeTool)
+          : executeTool());
         const resultError = getToolResultError(result);
         if (resultError !== undefined) {
           // Identify the tool, not the failure text: `resultError` is a raw

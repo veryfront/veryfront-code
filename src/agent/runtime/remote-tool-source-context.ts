@@ -34,7 +34,7 @@ export function isInlineMcpServersBlockedInContext(): boolean {
   return inlineMcpServersBlockedStorage.getStore() === true;
 }
 
-/** Run `fn` with inline MCP servers blocked for it and every agent it invokes, or as is when `blocked` is false. */
-export function runWithInlineMcpServersBlocked<T>(blocked: boolean, fn: () => T): T {
-  return blocked ? inlineMcpServersBlockedStorage.run(true, fn) : fn();
+/** Run `fn` with inline MCP servers blocked for it and every agent it invokes. */
+export function runWithInlineMcpServersBlocked<T>(fn: () => T): T {
+  return inlineMcpServersBlockedStorage.run(true, fn);
 }

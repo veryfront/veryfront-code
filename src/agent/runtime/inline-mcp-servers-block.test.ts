@@ -72,9 +72,8 @@ Deno.test("a blocked run drops the agent's own HTTP MCP servers and keeps Veryfr
 });
 
 Deno.test("an agent running inside a blocked run drops its own HTTP MCP servers", () => {
-  const sources = runWithInlineMcpServersBlocked(
-    true,
-    () => getRuntimeRemoteToolSources(inlineAgentConfig()),
+  const sources = runWithInlineMcpServersBlocked(() =>
+    getRuntimeRemoteToolSources(inlineAgentConfig())
   );
 
   assertEquals(sources?.map((source) => source.id).includes("docs"), false);
