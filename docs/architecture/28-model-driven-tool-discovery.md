@@ -143,6 +143,23 @@ descriptions must match at least half the terms. One incidental field descriptio
 does not identify a capability. Name and tool-description matches retain their
 existing ranking, including integration catalog navigation.
 
+Models ask in sentences, so the term pass reads the query as content words:
+
+- English function words (`who`, `has`, `to`, `this`, …) still contribute to the
+  score, where their document frequency already shrinks them, but they cannot be
+  the evidence that admits a candidate. Verbs the catalog itself uses (`get`,
+  `list`, `create`, `read`) are content words. With no content word matched, the
+  function words are all the query has and count as evidence.
+- A term is selective when it matches at most an eighth of the authorized
+  candidates and leaves at least one out. Selectivity is a property of the
+  catalog, not of the other terms: averaging the terms let a term that matches
+  _nothing_ set the floor, so "who has access" reported a miss over a catalog
+  whose `list_project_members` description says who can use a project.
+- Full coverage still answers for a candidate no term distinguishes, counted over
+  the content words the caller asked for. A term no candidate matches is a
+  capability the catalog does not carry, so matching the rest stays partial
+  evidence and has to clear the floor.
+
 ### Bounded reference results
 
 Agents can enable `toolResultContext` to replace oversized tool results with a

@@ -563,6 +563,54 @@ it("tool search misses when a common verb is the only match in a realistic catal
   );
 });
 
+const chatCatalog = [
+  definition("list_project_members", "List the people who can use a project"),
+  definition("list_account_members", "List the people in this account"),
+  definition("list_account_invitations", "List pending invitations to the account"),
+  definition("invite_account_member", "Invite a person to the account"),
+  definition("get_project", "Read a project"),
+  definition("list_projects", "List the projects in the account"),
+  definition("list_files", "List the files in a project"),
+  definition("get_file", "Read one file in a project"),
+  definition("list_agents", "List the agents a project defines"),
+  definition("get_agent", "Read one agent in a project"),
+  definition("list_runs", "List the runs of a project agent"),
+  definition("get_run", "Read one agent run"),
+  definition("create_project", "Create a project in the account"),
+  definition("studio_navigate", "Navigate the studio to a page"),
+];
+
+function chatSearch(query: string): string[] {
+  return searchToolExposure({
+    query,
+    authorized: chatCatalog,
+    state: createToolExposureState(),
+  }).matches.map((match) => match.name);
+}
+
+it("a question whose other words match nothing still finds the one tool that answers it", () => {
+  // `has` and `access` match no candidate, so they say nothing about how selective
+  // `who` is. Averaging them in put the floor below the only description that
+  // answers the question and reported the certain match as a miss.
+  assertEquals(chatSearch("who has access"), ["list_project_members"]);
+  assertEquals(chatSearch("what agents are defined"), ["list_agents"]);
+});
+
+it("function words alone do not admit an unrelated tool", () => {
+  // `studio_navigate` ("Navigate the studio to a page") matches `to` and `the`
+  // and nothing else about inviting anyone.
+  const matches = chatSearch("invite someone to the account");
+  assertEquals(matches.includes("studio_navigate"), false);
+  assertEquals(matches[0], "invite_account_member");
+});
+
+it("a common verb beside one specific noun returns the specific tool, not its siblings", () => {
+  // `list` names seven of these tools and `read` four, so neither chooses between
+  // them; `projects` and `file` each do.
+  assertEquals(chatSearch("see the list of projects"), ["list_projects"]);
+  assertEquals(chatSearch("read a file"), ["get_file"]);
+});
+
 it("veryfront__tool_search parameters are authored without root combinators", () => {
   // OpenAI rejects root combinators; the definition itself must not rely on a
   // provider sanitizer to remove them.

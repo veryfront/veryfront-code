@@ -86,6 +86,97 @@ const TOOL_SEARCH_FIELD_WEIGHTS: Record<ToolSearchMatchField, number> = {
   description: 2,
   parameterDescription: 1,
 };
+/**
+ * English function words a model types because it is asking a question, not
+ * because it names a capability. They stay in the score, where their document
+ * frequency already shrinks them, but they cannot admit a candidate on their own.
+ *
+ * Verbs the catalog itself uses (`get`, `list`, `create`, `read`, `open`, `show`,
+ * `find`) are content words: they are how half the tool ids are named.
+ */
+const TOOL_SEARCH_STOPWORDS = createPrivateSet([
+  "a",
+  "all",
+  "am",
+  "an",
+  "and",
+  "any",
+  "are",
+  "as",
+  "at",
+  "be",
+  "been",
+  "but",
+  "by",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "how",
+  "i",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "just",
+  "me",
+  "my",
+  "need",
+  "of",
+  "on",
+  "one",
+  "or",
+  "our",
+  "out",
+  "please",
+  "should",
+  "so",
+  "some",
+  "someone",
+  "that",
+  "the",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "this",
+  "those",
+  "to",
+  "us",
+  "want",
+  "was",
+  "we",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "whom",
+  "whose",
+  "why",
+  "will",
+  "with",
+  "would",
+  "you",
+  "your",
+]);
+/**
+ * A term matching more than this share of the catalog discriminates nothing.
+ * Expressed as a divisor so the threshold scales with however many tools the
+ * caller is authorized for.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_SHARE = 8;
 const TOOL_SEARCH_QUERY_MAX_BYTES = 256;
 const TOOL_SEARCH_CANDIDATE_LIMIT = 4_096;
 const TOOL_SEARCH_NAME_MAX_BYTES = 256;
@@ -708,6 +799,12 @@ function rankWholeQueryMatches(
  * candidate must match at least one *selective* term to be returned at all;
  * otherwise a query containing one common word returns whichever tools happen to
  * sort first, and reports it as a hit.
+ *
+ * Selectivity is measured against the catalog, not against the other terms: a
+ * term matching more than `TOOL_SEARCH_SELECTIVE_TERM_SHARE` of the candidates
+ * discriminates nothing. Averaging the terms instead let a term that matches
+ * *nothing* decide the floor, so "who has access" reported a miss over a catalog
+ * whose `list_project_members` description says who can use a project.
  */
 function scoreToolExposureTerms(
   terms: readonly string[],
@@ -725,32 +822,62 @@ function scoreToolExposureTerms(
     }
     return {
       term,
+      isContentWord: !setHas(TOOL_SEARCH_STOPWORDS, term),
       documentFrequency,
       inverseDocumentFrequency: documentFrequency === 0
         ? 0
         : Math.log((total + 1) / (documentFrequency + 0.5)),
     };
   });
-  let documentFrequencyTotal = 0;
+  // Function words are weak evidence, never the evidence that admits a tool:
+  // "invite someone to the account" returned `studio_navigate` ("Navigate the
+  // studio to a page") on `to` and `the` alone. With nothing better matched they
+  // are all the query has, so the question word in "who has access" still counts.
+  const contentEvidence = somePrivateArray(
+    weightedTerms,
+    (entry) => entry.isContentWord && entry.documentFrequency > 0,
+  );
+  let evidenceTermCount = 0;
+  let contentTermCount = 0;
   for (let index = 0; index < weightedTerms.length; index++) {
-    documentFrequencyTotal += weightedTerms[index]!.documentFrequency;
+    const entry = weightedTerms[index]!;
+    if (entry.isContentWord) contentTermCount += 1;
+    if (entry.documentFrequency > 0 && (!contentEvidence || entry.isContentWord)) {
+      evidenceTermCount += 1;
+    }
   }
-  const averageDocumentFrequency = documentFrequencyTotal / weightedTerms.length;
+  if (evidenceTermCount === 0) return [];
+  // A unique match stays selective however small the catalog is, where one hit of
+  // three is already a third of it.
+  const selectiveDocumentFrequency = Math.max(1, total / TOOL_SEARCH_SELECTIVE_TERM_SHARE);
+  // A term every candidate matches excludes nothing, so it cannot be the term that
+  // admits one: a one-tool catalog is carried by full coverage, not by selectivity.
+  const selectiveDocumentFrequencyCeiling = total;
+  // The multiword-capability floor counts what the caller asked for, not what the
+  // catalog happens to carry, so an unmatched content term still raises the bar.
+  const requiredTerms = contentTermCount > 0 ? contentTermCount : terms.length;
+  const minimumMatchedTerms = requiredTerms >= 3 ? Math.ceil(requiredTerms / 2) : 1;
 
   const scored: { score: number; match: ToolSearchMatch }[] = [];
   function scoreCandidate(candidate: SearchableTool): void {
     let score = 0;
-    let matchedTermCount = 0;
+    let matchedEvidenceCount = 0;
     let matchedSelectiveTerm = false;
     let matchedCapabilityField = false;
     for (let index = 0; index < weightedTerms.length; index++) {
-      const { term, documentFrequency, inverseDocumentFrequency } = weightedTerms[index]!;
-      const field = getMatchedField(term, candidate);
+      const entry = weightedTerms[index]!;
+      const field = getMatchedField(entry.term, candidate);
       if (field === null) continue;
-      matchedTermCount += 1;
+      score += entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
+      if (contentEvidence && !entry.isContentWord) continue;
+      matchedEvidenceCount += 1;
       if (field !== "parameterDescription") matchedCapabilityField = true;
-      score += inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
-      if (documentFrequency <= averageDocumentFrequency) matchedSelectiveTerm = true;
+      if (
+        entry.documentFrequency <= selectiveDocumentFrequency &&
+        entry.documentFrequency < selectiveDocumentFrequencyCeiling
+      ) {
+        matchedSelectiveTerm = true;
+      }
     }
     // Selectivity suppresses filler, which only means anything when there is
     // something better to prefer. A candidate matching *every* term is not filler
@@ -759,9 +886,12 @@ function scoreToolExposureTerms(
     // A rare generic parameter field does not establish a multiword capability.
     // Name and description evidence can still route to catalog navigation,
     // such as an integration reader mentioning the requested provider.
-    const minimumMatchedTerms = terms.length >= 3 ? Math.ceil(terms.length / 2) : 1;
-    if (!matchedCapabilityField && matchedTermCount < minimumMatchedTerms) return;
-    if (!matchedSelectiveTerm && matchedTermCount < terms.length) return;
+    // Full coverage counts the terms the caller asked for: a term no candidate
+    // matches is a capability this catalog does not carry, so matching the rest
+    // is partial evidence and still has to clear the floor.
+    if (matchedEvidenceCount === 0) return;
+    if (!matchedCapabilityField && matchedEvidenceCount < minimumMatchedTerms) return;
+    if (!matchedSelectiveTerm && matchedEvidenceCount < requiredTerms) return;
     pushPrivateArray(scored, { score, match: toSearchMatch(candidate) });
   }
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
