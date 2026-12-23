@@ -166,9 +166,10 @@ function eligibleApprovers(
 }
 
 /**
- * An approval channel backed by the app's own store. `open` records a gated call and asks its
- * approvers; `wait` resolves with the answer. The gate refuses the call unless a named approver
- * other than the requester and the makers approved it in time.
+ * @internal An approval channel backed by the app's own store. `open` records a gated call and asks
+ * its approvers; `wait` resolves with the answer. The gate refuses the call unless a named approver
+ * other than the requester and the makers approved it in time. Apps use it through
+ * `createWorkflowApprovalGate` from `veryfront/workflow`; it is not a public export yet.
  */
 export function createCallbackApprovalGate(options: CallbackApprovalGateOptions): ToolApprovalGate {
   const { open, wait, close, resolveApprovers } = options;

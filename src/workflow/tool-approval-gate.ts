@@ -304,6 +304,8 @@ async function readSettledDecision(
 }
 
 function delay(ms: number, signal: AbortSignal): Promise<void> {
+  // A call withdrawn while the store was read must not leave a timer behind.
+  if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
     function done() {
