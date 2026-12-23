@@ -2860,6 +2860,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Payment Session",
       "description": "Create payment session",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions",
@@ -2956,6 +2957,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Payment Link",
       "description": "Create payment link",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentLinks",
@@ -3009,6 +3011,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Capture Payment",
       "description": "Start payment capture",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/payments/{paymentPspReference}/captures",
@@ -3044,6 +3047,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Refund",
       "description": "Start payment refund",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/payments/{paymentPspReference}/refunds",
@@ -18331,6 +18335,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Review Timesheet",
       "description": "Review timesheet (approval schedules payment)",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.letsdeel.com/rest/v2/timesheets/{timesheetId}/reviews",
@@ -26903,6 +26908,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Payment",
       "description": "Create payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gocardless.com/payments",
@@ -26936,6 +26942,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Subscription",
       "description": "Create subscription",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gocardless.com/subscriptions",
@@ -26969,6 +26976,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Retry Payment",
       "description": "Retry failed payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.gocardless.com/payments/{paymentId}/actions/retry",
@@ -39102,6 +39110,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Capture Order",
       "description": "Capture fulfilled order",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/captures",
@@ -39136,6 +39145,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Refund Order",
       "description": "Refund captured order amount",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/refunds",
@@ -39166,6 +39176,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Cancel Order",
       "description": "Cancel uncaptured order",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/cancel",
@@ -39184,6 +39195,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Release Remaining Authorization",
       "description": "Release remaining authorization",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url":
@@ -44898,6 +44910,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Payment",
       "description": "Create payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payments",
@@ -44994,6 +45007,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Payment Link",
       "description": "Create payment link",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payment-links",
@@ -45063,6 +45077,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Refund",
       "description": "Create refund",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds",
@@ -51091,6 +51106,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Price",
       "description": "Create price",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/prices",
@@ -59330,6 +59346,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Shipment",
       "description": "Create shipment",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/announce",
@@ -68846,6 +68863,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Charge",
       "description": "Create charge",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/charges",
@@ -68886,6 +68904,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Refund Charge",
       "description": "Refund charge",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges/{chargeId}/cancels",
@@ -68919,6 +68938,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Authorize Payment",
       "description": "Authorize payment (approximately seven-day hold)",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/authorize",
@@ -68959,6 +68979,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Charge Authorization",
       "description": "Capture authorized payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges",
@@ -68987,6 +69008,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Cancel Authorization",
       "description": "Cancel uncaptured authorization",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/authorize/cancels",
