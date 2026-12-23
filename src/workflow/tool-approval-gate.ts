@@ -77,7 +77,14 @@ export interface WorkflowApprovalGateOptions {
 /** A workflow store approval channel: one gate per run, and the approver side. */
 export interface WorkflowApprovalGate {
   /** The approval gate for one run. Pass it as `requestToolApproval` in the tool execution context. */
-  forRun(run: { requester: string; makers?: readonly string[] }): ToolApprovalGate;
+  forRun(run: {
+    requester: string;
+    makers?: readonly string[];
+    /** The run's id; with it, each call is announced on its stream so the chat shows it waits. */
+    runId?: string;
+    /** The run's conversation, when it has one. */
+    threadId?: string;
+  }): ToolApprovalGate;
   /** The gated calls still waiting for a decision. */
   pending(): Promise<PendingWorkflowToolApproval[]>;
   /** Record an approver's decision. Throws `PERMISSION_DENIED` when this responder may not decide. */
@@ -123,11 +130,12 @@ export function createWorkflowApprovalGate(
     decisionClaimCheckInterval: 0,
   });
 
-  const forRun: WorkflowApprovalGate["forRun"] = ({ requester, makers }) => {
+  const forRun: WorkflowApprovalGate["forRun"] = ({ requester, makers, runId, threadId }) => {
     const runs = new Map<string, string>();
     const inner = createCallbackApprovalGate({
       requester,
       ...(makers ? { makers } : {}),
+      ...(runId ? { run: { runId, ...(threadId ? { threadId } : {}) } } : {}),
       ...(options.resolveApprovers ? { resolveApprovers: options.resolveApprovers } : {}),
       open: async (ticket) => {
         const runId = generateId("run");

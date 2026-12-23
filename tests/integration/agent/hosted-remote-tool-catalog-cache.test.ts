@@ -178,7 +178,12 @@ describe("hosted remote tool catalog per-run cache", () => {
       registerModelProvider("test", () => model);
       try {
         await withMockFetch(fakeFetch(server), async () => {
+          const phases: string[] = [];
           const runtime = await createDefaultHostedChatRuntime({
+            traceRemoteTools: (name, operation) => {
+              phases.push(name);
+              return operation();
+            },
             sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
             options,
             config: {
@@ -191,6 +196,12 @@ describe("hosted remote tool catalog per-run cache", () => {
           });
           try {
             assertEquals(server.count("tools/list"), 1);
+            assertEquals(phases, [
+              "chat.listRemoteTools",
+              "chat.fetchRemoteCatalog",
+              "chat.normalizeRemoteCatalog",
+              "chat.fetchToolAccessProfile",
+            ]);
             const stream = await runtime.agent.stream({
               messages: [],
               abortSignal: new AbortController().signal,
@@ -199,6 +210,15 @@ describe("hosted remote tool catalog per-run cache", () => {
             assertEquals(server.count(`tools/call ${RUN_TOOL}`), 1);
             assertEquals(server.count("tools/list"), 1);
             assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+            const count = (phase: string) => phases.filter((name) => name === phase).length;
+            assertEquals(count("chat.fetchRemoteCatalog"), 1);
+            assertEquals(count("chat.fetchToolAccessProfile"), 1);
+            assertEquals(count("chat.prepareRemoteTool"), 1);
+            assertEquals(count("chat.executeRemoteTool"), 1);
+            assertEquals(
+              count("chat.normalizeRemoteCatalog"),
+              count("chat.listRemoteTools") + count("chat.prepareRemoteTool"),
+            );
           } finally {
             await runtime.cleanup();
           }

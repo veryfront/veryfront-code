@@ -327,6 +327,52 @@ describe("createCallbackApprovalGate", () => {
     assertEquals(freshDecision.approved, true);
   });
 
+  it("announces the call on its stream when it opens and when it settles", async () => {
+    const events: { data?: unknown }[] = [];
+    const backing = store(() => Promise.resolve({ approved: true, responder: BOB }));
+    const gate = createCallbackApprovalGate({
+      requester: ALICE,
+      run: { runId: "run-1" },
+      ...backing,
+    });
+
+    await gate({
+      ...call({ approvers: [user(BOB)], summary: "Send {amount}" }),
+      publishDataEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    const statuses = events.map((event) => {
+      const inputRequest = (event.data as { inputRequest: Record<string, unknown> }).inputRequest;
+      return [
+        inputRequest.status,
+        inputRequest.title,
+        inputRequest.toolCallId,
+        inputRequest.metadata,
+      ];
+    });
+    assertEquals(statuses, [
+      ["open", "Send 10", "call-1", null],
+      ["submitted", "Send 10", "call-1", { decision: "approved" }],
+    ]);
+  });
+
+  it("announces nothing without a run", async () => {
+    const events: unknown[] = [];
+    const backing = store(() => Promise.resolve({ approved: true, responder: BOB }));
+    const gate = createCallbackApprovalGate({ requester: ALICE, ...backing });
+
+    await gate({
+      ...call({ approvers: [user(BOB)] }),
+      publishDataEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    assertEquals(events, []);
+  });
+
   it("drives requireToolApproval: approved runs, a self-approval is refused", async () => {
     const approvedBy = (responder: string) =>
       createCallbackApprovalGate({

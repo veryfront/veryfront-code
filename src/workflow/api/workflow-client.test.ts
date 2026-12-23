@@ -457,6 +457,78 @@ describe("WorkflowClient", () => {
     assertEquals(run?.output, { tickets: [{ category: "billing" }] });
   });
 
+  describe("four eyes on the run's own approvals", () => {
+    const reviewWorkflow = workflow({
+      id: "starter-review-workflow",
+      steps: [
+        waitForApproval("review", {
+          message: "Review the change",
+          approvers: ["alice@example.com", "bob@example.com"],
+        }),
+      ],
+    });
+
+    beforeEach(() => client.register(reviewWorkflow));
+
+    it("refuses the starter and lets another named approver decide", async () => {
+      const handle = await client.start("starter-review-workflow", {}, {
+        startedBy: "alice@example.com",
+      });
+      await handle.settled();
+      assertEquals((await backend.getRun(handle.runId))?.startedBy, "alice@example.com");
+
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+      assertEquals(approval.requestedBy, "alice@example.com");
+
+      await assertRejects(
+        () => client.approve(handle.runId, approval.id, "alice@example.com"),
+        VeryfrontError,
+        "cannot approve",
+      );
+      assertEquals((await backend.getPendingApprovals(handle.runId)).length, 1);
+
+      await client.approve(handle.runId, approval.id, "bob@example.com");
+      await waitFor(async () => (await backend.getRun(handle.runId))?.status === "completed");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("lets the starter reject their own run", async () => {
+      const handle = await client.start("starter-review-workflow", {}, {
+        startedBy: "alice@example.com",
+      });
+      await handle.settled();
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+
+      await client.reject(handle.runId, approval.id, "alice@example.com", "withdrawn");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("keeps the approvers-only check for a run started without a starter", async () => {
+      const handle = await client.start("starter-review-workflow", {});
+      await handle.settled();
+      assertEquals((await backend.getRun(handle.runId))?.startedBy, undefined);
+
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+      assertEquals(approval.requestedBy, undefined);
+
+      await client.approve(handle.runId, approval.id, "alice@example.com");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("refuses a blank starter instead of dropping the check", async () => {
+      for (const startedBy of ["", "   "]) {
+        await assertRejects(
+          () => client.start("starter-review-workflow", {}, { startedBy }),
+          VeryfrontError,
+          "startedBy",
+        );
+      }
+    });
+  });
+
   describe("typed approval payload", () => {
     const schemaWorkflow = workflow({
       id: "typed-approval-workflow",

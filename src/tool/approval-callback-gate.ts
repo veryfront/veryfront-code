@@ -10,6 +10,8 @@
  */
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
+import { buildInputRequestLifecycleDataEvent } from "#veryfront/agent/input/request-lifecycle.ts";
+import { fillToolApprovalSummary } from "./approval-summary.ts";
 import type {
   ApproverTarget,
   ToolApprovalDecision,
@@ -120,6 +122,12 @@ export interface CallbackApprovalGateOptions {
   wait: (id: string, signal: AbortSignal) => Promise<CallbackApprovalAnswer>;
   /** Told when a call stops waiting without an answer, so the store can close it. Errors are ignored. */
   close?: (id: string, outcome: "expired" | "withdrawn") => Promise<void> | void;
+  /**
+   * The run the calls belong to. With it, each call is announced on its stream as an input request
+   * (opened, then decided, expired or withdrawn), the same event Veryfront approvals send, so the
+   * chat shows that the call waits and how it settled.
+   */
+  run?: { runId: string; threadId?: string };
 }
 
 /** How long a call waits when its policy names no expiry. */
@@ -206,6 +214,8 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
 
     let id: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The chat keys the request by its own UUID; the store's id stays with the store.
+    const announce = announcer(options.run, request, crypto.randomUUID(), expiresAt);
     try {
       // Sentinels the store cannot return by accident, unlike a string id.
       const deadline = new Promise<typeof EXPIRED>((resolve) => {
@@ -267,16 +277,23 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
         return refuse("the approval channel did not record the call.");
       }
       id = opened;
+      announce("open");
       const answer = await bounded(() => wait(opened, lifetime.signal)).race;
       if (answer === EXPIRED || answer === WITHDRAWN) {
         const outcome = outcomeOf(answer);
         closeQuietly(close, id, outcome, request);
+        announce(outcome === "expired" ? "expired" : "cancelled");
         return { approved: false, outcome, approvalId: id };
       }
-      return judgeAnswer(answer, { requester, makers, approvers, policy, id });
+      const decision = judgeAnswer(answer, { requester, makers, approvers, policy, id });
+      announce("submitted", decision.approved ? "approved" : "denied");
+      return decision;
     } catch (error) {
       logGateFailure("ask for approval", request, error);
-      if (id !== undefined) closeQuietly(close, id, "withdrawn", request);
+      if (id !== undefined) {
+        closeQuietly(close, id, "withdrawn", request);
+        announce("cancelled");
+      }
       return refuse("the approval channel failed.");
     } finally {
       clearTimeout(timer);
@@ -344,6 +361,78 @@ function closeQuietly(
   void Promise.resolve()
     .then(() => close(id, outcome))
     .catch((error) => logGateFailure("close the approval", request, error));
+}
+
+/** The decision form a Veryfront approval carries, so the chat reads the request as an approval card. */
+const DECISION_FIELDS = [
+  {
+    name: "decision",
+    type: "radio",
+    label: "Decision",
+    required: true,
+    options: [
+      { value: "approve", label: "Approve" },
+      { value: "deny", label: "Deny" },
+    ],
+  },
+];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+type AnnouncedStatus = "open" | "submitted" | "cancelled" | "expired";
+
+/**
+ * Announces one call's input request on its stream. Best effort: a stream that cannot take the
+ * event never changes the decision. Without a run or a stream it announces nothing.
+ */
+function announcer(
+  run: CallbackApprovalGateOptions["run"],
+  request: ToolApprovalRequest,
+  id: string,
+  expiresAt: Date,
+): (status: AnnouncedStatus, decision?: "approved" | "denied") => void {
+  const publish = request.publishDataEvent;
+  if (!run || typeof run.runId !== "string" || run.runId.length === 0 || !publish) {
+    return () => {};
+  }
+  const threadId = run.threadId?.toLowerCase();
+  const conversationId = threadId && UUID.test(threadId) ? threadId : crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const title = fillToolApprovalSummary(request.policy.summary, request.input) ??
+    `Approve ${request.toolTitle ?? request.toolName}`;
+  return (status, decision) => {
+    const now = new Date().toISOString();
+    try {
+      void Promise.resolve(publish(buildInputRequestLifecycleDataEvent({
+        action: status === "open" ? "created" : "updated",
+        inputRequest: {
+          id,
+          conversationId,
+          runId: run.runId,
+          ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
+          kind: "form",
+          status,
+          requestedResponderType: "human",
+          title,
+          description: null,
+          fields: DECISION_FIELDS,
+          recommendations: null,
+          metadata: decision ? { decision } : null,
+          createdAt,
+          expiresAt: expiresAt.toISOString(),
+          submittedAt: status === "submitted" ? now : null,
+          cancelledAt: status === "cancelled" ? now : null,
+          expiredAt: status === "expired" ? now : null,
+          latestResponse: null,
+        },
+      }))).catch(() => undefined);
+    } catch (error) {
+      // Best effort, as for Veryfront approvals: the decision stands either way.
+      agentLogger.warn("Could not announce the tool approval on the call's stream", {
+        toolName: request.toolName,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
 }
 
 function logGateFailure(step: string, request: ToolApprovalRequest, error: unknown): void {

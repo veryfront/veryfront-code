@@ -74,6 +74,28 @@ import { captureWorkflowNodes } from "./workflow-definition-snapshot.ts";
 
 const logger = baseLogger.component("workflow-executor");
 
+/** Options for starting a workflow run. */
+export interface WorkflowStartOptions {
+  /** Run id to use instead of a generated one. */
+  runId?: string;
+  /**
+   * Who starts the run, usually the authenticated user id. Approvals the run's
+   * `waitForApproval` nodes open name this identity as their requester, so it can
+   * never approve them. Omit it and those approvals apply no requester check.
+   */
+  startedBy?: string;
+}
+
+/** Read `startedBy`, refusing a blank or non-string identity rather than dropping the check. */
+function readStartedBy(options: WorkflowStartOptions | undefined): string | undefined {
+  const startedBy = options?.startedBy;
+  if (startedBy === undefined) return undefined;
+  if (typeof startedBy !== "string" || startedBy.trim().length === 0) {
+    throw INVALID_ARGUMENT.create({ detail: "startedBy must name who starts the run" });
+  }
+  return startedBy;
+}
+
 function requireDurableWorkflowSourceContext(): void {
   if (hasRuntimeRequestContextOverride()) {
     throw ORCHESTRATION_ERROR.create({
@@ -322,9 +344,10 @@ export class WorkflowExecutor {
   async start<TInput, TOutput>(
     workflowId: string,
     input: TInput,
-    options?: { runId?: string; [CONTROL_PLANE_OWNED_START]?: true },
+    options?: WorkflowStartOptions & { [CONTROL_PLANE_OWNED_START]?: true },
   ): Promise<WorkflowHandle<TOutput>> {
     requireDurableWorkflowSourceContext();
+    const startedBy = readStartedBy(options);
     if (options?.runId !== undefined) {
       validateWorkflowPathSegment(options.runId, "Workflow run ID");
       if (
@@ -382,6 +405,7 @@ export class WorkflowExecutor {
       pendingApprovals: [],
       createdAt: new Date(),
       workerId: executionWorkerId,
+      ...(startedBy === undefined ? {} : { startedBy }),
       ...(options?.[CONTROL_PLANE_OWNED_START] === true ? { _controlPlaneOwned: true } : {}),
       sourceIntegrationPolicy: captureWorkflowSourceIntegrationPolicy(),
       _tenant: tenant,

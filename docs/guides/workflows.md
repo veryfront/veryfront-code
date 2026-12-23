@@ -389,6 +389,8 @@ hosted step needs at least one approver. To name a person, import `user` from
 `veryfront/tool` and pass their user ID to `user()`. Existing `user:<id>` strings
 also work.
 
+Start the run with `startedBy` to keep its starter from approving it: `workflows.start("publish", input, { startedBy: userId })`. See [Self-hosted approvals](./approvals-self-hosted.md#approvals-inside-workflows).
+
 ### Structured approval responses
 
 In a standalone workflow client, set `responseSchema` for structured data such as a

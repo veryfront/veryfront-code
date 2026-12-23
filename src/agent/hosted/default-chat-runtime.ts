@@ -282,6 +282,7 @@ export type CreateDefaultHostedChatRuntimeOptions = {
     PrepareHostedChatRuntimeToolAssemblyInput["projectScopedRemoteToolOptions"];
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   traceLocalTools?: PrepareHostedChatRuntimeToolAssemblyInput["traceLocalTools"];
+  traceRemoteTools?: PrepareHostedChatRuntimeToolAssemblyInput["traceRemoteTools"];
   preloadLatestConversationUserText?: boolean;
   logger?: DefaultHostedChatRuntimeLogger;
 };
@@ -401,6 +402,7 @@ async function buildToolAssembly(
     projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
     createRemoteToolSource: input.createRemoteToolSource,
     traceLocalTools: input.traceLocalTools,
+    traceRemoteTools: Object.hasOwn(input, "traceRemoteTools") ? input.traceRemoteTools : undefined,
     preloadLatestConversationUserText: input.preloadLatestConversationUserText,
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     prepareRemoteToolInput: ({ toolName, toolInput, context }) => {

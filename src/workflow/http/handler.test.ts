@@ -508,7 +508,9 @@ describe("createWorkflowHandler", () => {
     const fetchedApproval = await fetched.json() as { responseSchemaId?: string };
     expect("responseSchemaId" in fetchedApproval).toBe(false);
 
-    const decided = await handlers.POST(
+    // "tester" started the run, so a second person decides it.
+    const reviewer = createWorkflowHandler(client, { authorize: () => "reviewer" });
+    const decided = await reviewer.POST(
       post(`/api/workflows/runs/${runId}/approvals/${approvalId}`, {
         approved: true,
         approver: "impersonated-user",
@@ -520,7 +522,7 @@ describe("createWorkflowHandler", () => {
       approvalId,
       approved: true,
       result: null,
-      resolvedBy: "tester",
+      resolvedBy: "reviewer",
     });
 
     // A 200 alone cannot tell an approval from a rejection: the run has to
@@ -530,6 +532,42 @@ describe("createWorkflowHandler", () => {
       `run ${runId} to complete after approval`,
     );
     expect((await client.getRun(runId))?.context.after).toBeDefined();
+  });
+
+  it("records the authorized identity as the starter, who cannot approve the run", async () => {
+    client.register(
+      workflow({
+        id: "starter-approval",
+        steps: [
+          waitForApproval("sign-off", { message: "ok?" }),
+          step("after", { tool: passthroughTool("starter-after") }),
+        ],
+      }),
+    );
+
+    const started = await handlers.POST(
+      post("/api/workflows/starter-approval/start", { input: {} }),
+    );
+    const { runId } = await started.json() as { runId: string };
+    await until(
+      async () => (await client.getPendingApprovals(runId)).length > 0,
+      `run ${runId} to pause for approval`,
+    );
+    expect((await client.getRun(runId))?.startedBy).toBe("tester");
+    const [approval] = await client.getPendingApprovals(runId);
+    if (!approval) throw new Error("expected a pending approval");
+
+    const refused = await handlers.POST(
+      post(`/api/workflows/runs/${runId}/approvals/${approval.id}`, {
+        approved: true,
+        approver: "someone-else",
+      }),
+    );
+    expect(refused.status).toBe(403);
+    expect((await client.getPendingApprovals(runId)).length).toBe(1);
+
+    // Cancel so no execution outlives the test.
+    await client.cancel(runId);
   });
 
   // A workflow run the control plane owns is

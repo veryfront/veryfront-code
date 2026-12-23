@@ -2073,6 +2073,7 @@ export class RedisBackend implements WorkflowBackend {
       version: run.version || "",
       status: run.status,
       workerId: run.workerId || "",
+      startedBy: run.startedBy ?? "",
       controlPlaneOwned: run._controlPlaneOwned === true ? "1" : "",
       tenant: run._tenant ? JSON.stringify(run._tenant) : "",
       traceContext: run._traceContext || "",
@@ -2401,6 +2402,8 @@ export class RedisBackend implements WorkflowBackend {
       version: data.version || undefined,
       status: status ?? "pending",
       workerId: data.workerId || undefined,
+      // Runs stored before `startedBy` existed have no such field and read back without it.
+      startedBy: data.startedBy || undefined,
       _controlPlaneOwned: data.controlPlaneOwned === "1" ? true : undefined,
       _tenant: parseJsonOr(data.id, "tenant", data.tenant, undefined),
       _traceContext: data.traceContext || undefined,

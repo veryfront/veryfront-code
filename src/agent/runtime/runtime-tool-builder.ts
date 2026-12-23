@@ -16,7 +16,6 @@ interface RuntimeToolDefinition {
   onInputAvailable?: (...args: unknown[]) => unknown;
   onInputStart?: (...args: unknown[]) => unknown;
   onInputDelta?: (...args: unknown[]) => unknown;
-  needsApproval?: (...args: unknown[]) => unknown;
 }
 
 interface RuntimeProviderToolDefinition {
@@ -26,7 +25,6 @@ interface RuntimeProviderToolDefinition {
   inputSchema: RuntimeLazySchema;
   outputSchema?: RuntimeLazySchema;
   execute?: undefined;
-  needsApproval?: undefined;
   toModelOutput?: undefined;
   onInputStart?: undefined;
   onInputDelta?: undefined;

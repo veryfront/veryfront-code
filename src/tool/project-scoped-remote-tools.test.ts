@@ -579,6 +579,47 @@ it("createProjectScopedRemoteToolCatalog rejects missing required remote tool in
   );
 });
 
+it("rejects a missing definition in a project catalog", async () => {
+  const definitions = [toolDefinition({ name: "search" })];
+  definitions.length = 2;
+  const catalog = createProjectScopedRemoteToolCatalog({
+    source: {
+      id: "synthetic",
+      listTools: async () => definitions,
+      executeTool: async () => ({}),
+    },
+    defaultProjectId: "project-one",
+  });
+  await assertRejects(() => catalog.listTools(), TypeError, "malformed tool definition");
+});
+
+it("normalizes the advertised entries once without calling a source-provided map", async () => {
+  let nameReads = 0;
+  const definition = toolDefinition({ name: "search" });
+  Object.defineProperty(definition, "name", {
+    get() {
+      nameReads++;
+      return "search";
+    },
+  });
+  const definitions = [definition];
+  Object.defineProperty(definitions, "map", {
+    value: () => {
+      throw new Error("source array method invoked");
+    },
+  });
+  const catalog = createProjectScopedRemoteToolCatalog({
+    source: {
+      id: "synthetic",
+      listTools: async () => definitions,
+      executeTool: async () => ({}),
+    },
+    defaultProjectId: "project-one",
+  });
+  assertEquals(await catalog.listTools(), [toolDefinition({ name: "search" })]);
+  assertEquals(nameReads, 1);
+});
+
 it("createProjectScopedRemoteToolCatalog rejects duplicate advertised names", async () => {
   const source: RemoteToolSource = {
     id: "api",
