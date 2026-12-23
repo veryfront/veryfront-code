@@ -979,8 +979,9 @@ export default agent({
 });
 ```
 
-The reference names a prompt in `prompts/` by its id. Discovery derives the id
-from the file name in camelCase, so `prompts/triage-ticket.ts` registers as
+The reference names a prompt in `prompts/` by its id. A prompt that declares an
+`id` registers under that id. Without one, discovery derives the id from the
+file name in camelCase, so `prompts/triage-ticket.ts` registers as
 `triageTicket`:
 
 ```ts

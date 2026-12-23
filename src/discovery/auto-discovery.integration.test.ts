@@ -205,6 +205,41 @@ describe(
       }
     });
 
+    it("keeps a declared prompt id that equals the file name in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-prompt-multi-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/prompts`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/prompts/support.ts`,
+          [
+            'import { prompt } from "veryfront/prompt";',
+            "",
+            "export const triage = prompt({",
+            '  id: "support",',
+            '  description: "Support",',
+            '  content: "Support {ticket}",',
+            "});",
+            "",
+            "export const other = prompt({",
+            '  id: "triage",',
+            '  description: "Triage",',
+            '  content: "Triage {ticket}",',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.prompts.keys()).sort(), ["support", "triage"]);
+        assertEquals(result.prompts.get("support")?.description, "Support");
+        assertEquals(result.prompts.get("triage")?.description, "Triage");
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
     it("should register discovered tools in registry", async () => {
       await discoverAll({
         baseDir: getFixturePath(),
