@@ -155,8 +155,12 @@ import {
   createRuntimeMcpSourceCleanup,
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
+  isInlineMcpServersBlocked,
 } from "./mcp-server-tool-sources.ts";
-import { runWithRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
+import {
+  runWithInlineMcpServersBlocked,
+  runWithRuntimeRemoteToolSources,
+} from "./remote-tool-source-context.ts";
 import {
   hasRuntimeObservationCapability,
   type RuntimeObservationCapability,
@@ -3257,6 +3261,8 @@ async function traceConfiguredToolExecution(input: {
   context: ToolExecutionContext;
   allowedRemoteToolNames: string[] | undefined;
   remoteToolSources: ReturnType<typeof getRuntimeRemoteToolSources>;
+  /** The run blocks inline MCP servers; agents this tool invokes inherit the block. */
+  inlineMcpServersBlocked: boolean;
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest | undefined;
   strictConfiguredToolsOnly?: boolean;
   frameworkLocalTools?: Record<string, Tool>;
@@ -3299,25 +3305,30 @@ async function traceConfiguredToolExecution(input: {
           ),
           input.context,
         );
-        const result = await runWithRuntimeRemoteToolSources(
-          inheritedRemoteToolSources,
-          () =>
-            executeConfiguredTool(
-              input.toolName,
-              input.args,
-              input.toolsConfig,
-              input.context,
-              input.allowedRemoteToolNames,
-              input.remoteToolSources,
-              input.sourceIntegrationPolicy,
-              {
-                strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                frameworkLocalTools: input.frameworkLocalTools,
-                toolApprovalRules: input.toolApprovalRules,
-                forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
-              },
-            ),
-        );
+        const executeTool = () =>
+          runWithRuntimeRemoteToolSources(
+            inheritedRemoteToolSources,
+            () =>
+              executeConfiguredTool(
+                input.toolName,
+                input.args,
+                input.toolsConfig,
+                input.context,
+                input.allowedRemoteToolNames,
+                input.remoteToolSources,
+                input.sourceIntegrationPolicy,
+                {
+                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+                  frameworkLocalTools: input.frameworkLocalTools,
+                  toolApprovalRules: input.toolApprovalRules,
+                  forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
+                },
+              ),
+          );
+        // Agents this tool invokes inherit the run's inline MCP servers block.
+        const result = await (input.inlineMcpServersBlocked
+          ? runWithInlineMcpServersBlocked(executeTool)
+          : executeTool());
         const resultError = getToolResultError(result);
         if (resultError !== undefined) {
           // Identify the tool, not the failure text: `resultError` is a raw
@@ -5068,6 +5079,7 @@ export class AgentRuntime {
                 context,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               });
@@ -5806,6 +5818,7 @@ export class AgentRuntime {
                   context: executionContext,
                   allowedRemoteToolNames,
                   remoteToolSources,
+                  inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                   sourceIntegrationPolicy,
                   strictConfiguredToolsOnly: hasToolReplacements,
                   frameworkLocalTools,
@@ -6376,6 +6389,7 @@ export class AgentRuntime {
               context,
               allowedRemoteToolNames,
               remoteToolSources,
+              inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
               sourceIntegrationPolicy,
               frameworkLocalTools,
             });
@@ -6567,6 +6581,7 @@ export class AgentRuntime {
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               }),
@@ -7852,6 +7867,7 @@ export class AgentRuntime {
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               }),

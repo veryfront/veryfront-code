@@ -53,10 +53,14 @@ import {
 } from "#veryfront/platform/cloud/resolver.ts";
 import { createAgentServiceRemoteMcpConfig } from "../service/mcp-server-config.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
-import { getActiveRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
+import {
+  getActiveRuntimeRemoteToolSources,
+  isInlineMcpServersBlockedInContext,
+} from "./remote-tool-source-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   createAgentKnowledgeSource,
   inheritAgentKnowledgeSource,
@@ -75,7 +79,21 @@ export type RuntimeRemoteToolConfig = {
    * decided from this selection, never from the run's filtered map.
    */
   __vfAuthoredTools?: AgentConfig["tools"];
+  /**
+   * Set by a Cloud host when the project blocks inline MCP servers: the run connects to none of the agent's own HTTP
+   * `mcpServers`. Veryfront-owned servers stay available.
+   */
+  __vfInlineMcpServersBlocked?: boolean;
 };
+
+/**
+ * Whether a run of this config may not connect to the agent's own HTTP `mcpServers`: its host blocked them, or it runs
+ * inside a run that did.
+ */
+export function isInlineMcpServersBlocked(config: AgentConfig): boolean {
+  return (config as AgentConfig & RuntimeRemoteToolConfig).__vfInlineMcpServersBlocked === true ||
+    isInlineMcpServersBlockedInContext();
+}
 
 /** Canonical source id for the Veryfront API MCP server. */
 export const VERYFRONT_API_MCP_SOURCE_ID = "veryfront-platform-mcp";
@@ -212,7 +230,22 @@ export function getRuntimeUnavailableOptionalRemoteTools(
       (toolName) => appendUnique(names, toolName),
     );
   }
+  appendBlockedInlineMcpToolSelections(config, names);
   return { names, prefixes };
+}
+
+/**
+ * A run that dropped the agent's own HTTP MCP servers cannot serve their tools. A `true` selector nothing else serves
+ * is then one of those tools: it is skipped like an unavailable optional tool instead of failing the run. Reserved
+ * `veryfront__` names keep their own diagnostics.
+ */
+function appendBlockedInlineMcpToolSelections(config: AgentConfig, names: string[]): void {
+  const tools = config.tools;
+  if (!tools || tools === true || !isInlineMcpServersBlocked(config)) return;
+  if (!(config.mcpServers ?? []).some(isHttpMcpServerConfig)) return;
+  for (const [toolName, entry] of Object.entries(tools)) {
+    if (entry === true && !isReservedPlatformToolName(toolName)) appendUnique(names, toolName);
+  }
 }
 
 function stripTrailingSlashes(value: string): string {
@@ -795,6 +828,7 @@ export function getRuntimeRemoteToolSources(
     ? activeSources
     : [];
   const injectedSources = configuredInjectedSources ?? inheritedSources;
+  const inlineMcpServersBlocked = isInlineMcpServersBlocked(config);
   const configuredServers: AgentMcpServerConfig[] = config.mcpServers ??
     (implicitToolNames.length > 0 && configuredInjectedSources === undefined
       ? [{ kind: "veryfront-api", toolPolicy: { allow: implicitToolNames } }]
@@ -836,6 +870,8 @@ export function getRuntimeRemoteToolSources(
   const defaultExposedSources: RemoteToolSource[] = [];
   const configuredSources = flatMapPrivateArray(configuredServers, (server) => {
     if (isHttpMcpServerConfig(server)) {
+      // Dropped before a source exists, so a blocked run never connects to the server.
+      if (inlineMcpServersBlocked) return [];
       const source = createMcpServerToolSource(server);
       pushPrivateArray(defaultExposedSources, source);
       return [source];
