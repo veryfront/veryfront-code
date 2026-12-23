@@ -513,3 +513,118 @@ describe("ConversationBoundChat — app mode without an agentId", () => {
     assert(!urls.includes("/api/agents"), "an explicit agentId needs no agents list");
   });
 });
+
+it("answers a live form through the configured chat route and retires it on update", async () => {
+  const restore = installDom();
+  const element = document.getElementById("root")!;
+  const root = createRoot(element);
+  const api = "/support/chat";
+  const request = {
+    id: "11111111-1111-4111-a111-111111111111",
+    conversationId: "22222222-2222-4222-a222-222222222222",
+    runId: "33333333-3333-4333-a333-333333333333",
+    kind: "form",
+    status: "open",
+    requestedResponderType: "human",
+    title: "Book seats",
+    fields: [
+      { type: "number", name: "seats", label: "Seats", required: true },
+      { type: "checkbox", name: "aisle", label: "Aisle seat" },
+      {
+        type: "radio",
+        name: "meals",
+        label: "Meals",
+        multiple: true,
+        allowOther: true,
+        options: [{ value: "tea", label: "Tea" }, { value: "coffee", label: "Coffee" }],
+        defaultValue: ["tea"],
+      },
+      {
+        type: "confirm",
+        name: "return",
+        label: "Return journey?",
+        details: [{ label: "Day", value: "Friday" }],
+      },
+    ],
+    answerToken: "visitor-fixture",
+  };
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const send = (event: string, data: unknown) =>
+    stream.enqueue(new TextEncoder().encode(
+      "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
+    ));
+  const answers: unknown[] = [];
+  const snapshots: unknown[] = [];
+  try {
+    await withMockFetch((input, init) => {
+      if (String(input) !== api) {
+        return Promise.resolve(Response.json({ agent: { id: "assistant", name: "Assistant" } }));
+      }
+      if (new Headers(init?.headers).get("x-agent-form-answer") === "1") {
+        answers.push(JSON.parse(String(init?.body)));
+        return Promise.resolve(Response.json({ accepted: true }));
+      }
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              stream = controller;
+              send("InputRequestCreated", { inputRequest: request });
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      );
+    }, async () => {
+      flushSync(() =>
+        root.render(
+          <ConversationBoundChat
+            api={api}
+            agentId="assistant"
+            emptyState={{ title: "Welcome" }}
+            suggestions={["Book"]}
+            onUpdate={(value) => snapshots.push(value)}
+          />,
+        )
+      );
+      await settle();
+      const book = Array.from(element.querySelectorAll("button")).find((b) =>
+        b.textContent === "Book"
+      );
+      assert(book);
+      book.click();
+      await settle();
+      const field = element.querySelector<HTMLInputElement>("input[type=number]");
+      assert(field, "live form is actionable");
+      assert(!element.innerHTML.includes("visitor-fixture"));
+      field.value = "2";
+      const other = element.querySelector<HTMLInputElement>('input[placeholder="Other"]');
+      const confirmation = element.querySelector<HTMLSelectElement>(
+        'select[aria-label="Return journey?"]',
+      );
+      assert(other && confirmation);
+      other.value = "fruit";
+      confirmation.value = "no";
+      field.form!.requestSubmit();
+      field.form!.requestSubmit();
+      await settle();
+      assertEquals(answers, [{
+        input_request_id: request.id,
+        conversation_id: request.conversationId,
+        run_id: request.runId,
+        answer_token: "visitor-fixture",
+        values: { seats: 2, aisle: false, meals: ["tea", "fruit"], return: false },
+      }]);
+      assert(snapshots.length > 0);
+      assert(!JSON.stringify(snapshots).includes("visitor-fixture"));
+      send("InputRequestUpdated", { inputRequest: { id: request.id, status: "submitted" } });
+      await settle();
+      assertEquals(element.querySelector("input[type=number]"), null);
+      stream.close();
+      await settle();
+    });
+  } finally {
+    await unmountReactRoot(root);
+    restore();
+  }
+});

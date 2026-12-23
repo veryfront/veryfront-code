@@ -1,3 +1,4 @@
+import { VisitorForms } from "./components/visitor-forms.tsx";
 import * as React from "react";
 import type { UseChatResult } from "#veryfront/agent/react";
 import { defaultChatTheme, mergeThemes } from "../theme.ts";
@@ -28,6 +29,7 @@ interface ControlledChatProps extends Omit<ChatProps, "chat"> {
 export function ControlledChat(
   {
     chat,
+    api,
     submit,
     placeholder = "Type a message...",
     maxHeight = "100%",
@@ -210,6 +212,12 @@ export function ControlledChat(
       {/* With no transcript to end, the notice sits above the composer instead. */}
       {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
+      {api && isLoading && streamingMessageId && (
+        <VisitorForms
+          api={api}
+          parts={messages.find((message) => message.id === streamingMessageId)?.parts ?? []}
+        />
+      )}
       <ChatInput
         input={input}
         onChange={onChange}

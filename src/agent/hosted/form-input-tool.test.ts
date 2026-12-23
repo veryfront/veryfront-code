@@ -968,3 +968,93 @@ it("does not treat a user message as submitted platform form history", () => {
     undefined,
   );
 });
+
+it("issues a visitor answer only for the open created event and keeps the update clean", async () => {
+  const events: unknown[] = [];
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  const paths: string[] = [];
+  await withMockFetch((input, init) => {
+    const req = new Request(input, init);
+    const path = new URL(req.url).pathname;
+    paths.push(path);
+    if (path.endsWith("/answer-token")) {
+      assertEquals(req.method, "POST");
+      assert(req.headers.has("authorization"));
+      return Promise.resolve(Response.json({ answer_token: "visitor-fixture" }));
+    }
+    return Promise.resolve(
+      req.method === "POST" ? jsonResponse(createInputRequestRecord(), 201) : jsonResponse(
+        createInputRequestRecord({ status: "cancelled", cancelled_at: CREATED_AT }),
+        200,
+      ),
+    );
+  }, async () => {
+    await form.execute(
+      createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+      {
+        toolCallId: TOOL_CALL_ID,
+        publishDataEvent: (event) => {
+          events.push(event);
+        },
+      },
+    );
+  });
+  assertEquals(paths[1], "/input-requests/" + INPUT_REQUEST_ID + "/answer-token");
+  assertEquals(events.length, 2);
+  assertEquals(
+    (events[0] as { value: { inputRequest: { answerToken: string } } }).value.inputRequest
+      .answerToken,
+    "visitor-fixture",
+  );
+  assert(!JSON.stringify(events[1]).includes("visitor-fixture"));
+});
+
+it("refuses a mismatched visitor run before issuance", async () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  let calls = 0;
+  await withMockFetch(() => {
+    calls++;
+    return Promise.resolve(jsonResponse(createInputRequestRecord({ run_id: "different" }), 201));
+  }, async () => {
+    await assertRejects(
+      () =>
+        form.execute(createExecuteInput([{ type: "text", name: "city", label: "City" }]), {
+          toolCallId: TOOL_CALL_ID,
+          publishDataEvent: () => {
+            throw new Error("unexpected publication");
+          },
+        }),
+      Error,
+      "does not belong",
+    );
+  });
+  assertEquals(calls, 1);
+});
+
+it("does not publish an unusable form or upstream diagnostics when issuance fails", async () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
+  const events: unknown[] = [];
+  await withMockFetch((input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    return Promise.resolve(
+      url.endsWith("/answer-token")
+        ? new Response("private response", { status: 403 })
+        : jsonResponse(createInputRequestRecord(), 201),
+    );
+  }, async () => {
+    const error = await assertRejects(
+      () =>
+        form.execute(createExecuteInput([{ type: "text", name: "city", label: "City" }]), {
+          toolCallId: TOOL_CALL_ID,
+          publishDataEvent: (event) => {
+            events.push(event);
+          },
+        }),
+      Error,
+      "Could not enable visitor answers",
+    );
+    assert(error instanceof Error);
+    assert(!error.message.includes("private response"));
+  });
+  assertEquals(events, []);
+});

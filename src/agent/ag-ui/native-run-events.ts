@@ -273,10 +273,19 @@ export function buildInputRequestLifecycleEvent(input: {
   action: "created" | "updated";
   inputRequest: Record<string, unknown>;
 }): NativeRunEventFrame {
-  return toFrame(
+  // Only the visitor on the live stream may answer. Both connected and
+  // deployed run mirrors store the durable frame, which can be replayed.
+  const { answerToken, ...inputRequest } = input.inputRequest;
+  const frame = toFrame(
     input.action === "created" ? INPUT_REQUEST_CREATED : INPUT_REQUEST_UPDATED,
-    { inputRequest: input.inputRequest },
+    { inputRequest },
   );
+  if (
+    input.action === "created" && inputRequest.status === "open" && typeof answerToken === "string"
+  ) {
+    frame.live.payload = { inputRequest: { ...inputRequest, answerToken } };
+  }
+  return frame;
 }
 
 /**

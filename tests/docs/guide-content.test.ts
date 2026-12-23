@@ -1675,14 +1675,12 @@ describe("guide content contracts", () => {
   });
 
   // The hosted form tool is not registered by `createAgUiHandler`'s agent
-  // factory, and a visitor of a deployed app has no identity that may answer an
-  // input request. Until both change together, the guides have to say so, or a
-  // reader of `tools: true` expects a form tool that is never offered.
+  // factory. Visitor answers require a server-configured project tool.
   it("says that a createAgUiHandler app's agent does not get the hosted form tool", async () => {
     const tools = (await Deno.readTextFile(
       new URL("docs/guides/tools.md", repoRoot),
     )).replace(/\s+/g, " ");
-    assertStringIncludes(tools, "### Forms are hosted-only");
+    assertStringIncludes(tools, "### Forms in hosted chat and public apps");
     assertStringIncludes(
       tools,
       "An agent served from your own app through `createAgUiHandler()` never receives it",
@@ -1694,6 +1692,9 @@ describe("guide content contracts", () => {
     );
     // And a way forward, so the section is not a dead end.
     assertStringIncludes(tools, "define your own tool that returns the question");
+    assertStringIncludes(tools, "{ visitorAnswers: true }");
+    assertStringIncludes(tools, "single-use answer token");
+    assertStringIncludes(tools, "It cannot create a form, submit secrets or approve a tool call.");
 
     const run = (await Deno.readTextFile(
       new URL("docs/concepts/run.md", repoRoot),
@@ -1704,7 +1705,7 @@ describe("guide content contracts", () => {
     );
     assertStringIncludes(
       run,
-      "[Forms are hosted-only](../guides/tools.md#forms-are-hosted-only)",
+      "[Forms in hosted chat and public apps](../guides/tools.md#forms-in-hosted-chat-and-public-apps)",
     );
   });
 

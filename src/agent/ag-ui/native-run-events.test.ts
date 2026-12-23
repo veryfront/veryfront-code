@@ -663,3 +663,13 @@ describe("agent/ag-ui-native-run-events", () => {
     );
   });
 });
+
+it("keeps visitor answer authority out of durable records and terminal updates", () => {
+  const inputRequest = { ...INPUT_REQUEST, answerToken: "visitor-fixture" };
+  const created = buildInputRequestLifecycleEvent({ action: "created", inputRequest });
+  assertEquals(created.live.payload, { inputRequest });
+  assertEquals(created.durable.inputRequest, INPUT_REQUEST);
+  const updated = buildInputRequestLifecycleEvent({ action: "updated", inputRequest });
+  assertEquals(updated.live.payload, { inputRequest: INPUT_REQUEST });
+  assertEquals(updated.durable.inputRequest, INPUT_REQUEST);
+});

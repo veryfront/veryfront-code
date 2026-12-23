@@ -109,6 +109,7 @@ function UncontrolledChat(
       {...rest}
       ref={ref}
       chat={chat}
+      api={api}
       submit={manageAttachments ? submitWithAttachments : chat.handleSubmit}
       emptyState={presentation.emptyState}
       agent={presentation.agent}

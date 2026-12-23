@@ -1,3 +1,5 @@
+import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
+import { forwardFormAnswer } from "./form-answer.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { devApprovalGateFor } from "#veryfront/tool/approval-dev-gate.ts";
 import {
@@ -97,7 +99,7 @@ export {
 
 const AG_UI_HEADERS: Record<string, string> = {
   "Content-Type": "text/event-stream",
-  "Cache-Control": "no-cache",
+  "Cache-Control": "no-cache, no-store",
   Connection: "keep-alive",
 };
 
@@ -1361,6 +1363,10 @@ export function createAgUiHandler(
       } finally {
         cancelUnusedRequestBody(authorizationRequest);
       }
+    }
+
+    if (applicationRequest.headers.get(formAnswerHeader) === "1") {
+      return await forwardFormAnswer(applicationRequest);
     }
 
     let agent: Agent | undefined;
