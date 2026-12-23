@@ -202,7 +202,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -440,7 +441,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -570,7 +572,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -655,7 +658,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -797,7 +801,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -914,7 +919,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -955,6 +961,1012 @@
             "type": "string",
             "in": "query",
             "description": "Comma-separated project fields to return"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__search_tasks",
+      "name": "Search Tasks",
+      "description": "Search workspace tasks (premium)",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/tasks/search",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true
+          },
+          "text": {
+            "type": "string",
+            "in": "query",
+            "description": "Text to match in task name or description"
+          },
+          "assignee.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated assignee GIDs, or 'me'"
+          },
+          "projects.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated project GIDs"
+          },
+          "sections.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated section GIDs"
+          },
+          "tags.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated tag GIDs"
+          },
+          "completed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only completed (true) or incomplete (false) tasks"
+          },
+          "due_on.before": {
+            "type": "string",
+            "in": "query",
+            "description": "Due before this date (YYYY-MM-DD)"
+          },
+          "due_on.after": {
+            "type": "string",
+            "in": "query",
+            "description": "Due after this date (YYYY-MM-DD)"
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by due_date, created_at, completed_at, likes or modified_at"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum tasks to return (max 100)",
+            "default": 50
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated task fields to return"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "tasks"
+            ],
+            "collectionName": "tasks",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__typeahead",
+      "name": "Typeahead Search",
+      "description": "Find objects by name",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/typeahead",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true
+          },
+          "resource_type": {
+            "type": "string",
+            "in": "query",
+            "description": "Object type: task, project, user, portfolio, tag, custom_field, goal or team",
+            "required": true
+          },
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "Name text to search for"
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results (1-100)",
+            "default": 20
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__list_subtasks",
+      "name": "List Subtasks",
+      "description": "List task subtasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/subtasks",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Parent task GID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated subtask fields to return"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "subtasks"
+            ],
+            "collectionName": "subtasks",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__create_subtask",
+      "name": "Create Subtask",
+      "description": "Create task subtask",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/subtasks",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Parent task GID",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Subtask payload with name, assignee, notes, due_on, etc.",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__set_task_parent",
+      "name": "Set Task Parent",
+      "description": "Set task parent",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/setParent",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Task GID to move",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "{ parent: '<task gid>' | null, insert_after?: '<subtask gid>', insert_before?: '<subtask gid>' }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__list_sections",
+      "name": "List Sections",
+      "description": "List project sections",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "sections"
+            ],
+            "collectionName": "sections",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__create_section",
+      "name": "Create Section",
+      "description": "Create project section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Section payload, e.g. { name: 'In review' }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__update_section",
+      "name": "Update Section",
+      "description": "Rename section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana section GID",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Section fields to update, e.g. { name: 'Done' }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__insert_section",
+      "name": "Reorder Section",
+      "description": "Reorder project section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections/insert",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "{ section: '<section gid>', before_section?: '<gid>', after_section?: '<gid>' }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__list_section_tasks",
+      "name": "List Section Tasks",
+      "description": "List section tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}/tasks",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana section GID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated task fields to return"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "section_tasks"
+            ],
+            "collectionName": "section_tasks",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__add_task_to_section",
+      "name": "Move Task To Section",
+      "description": "Move task to section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}/addTask",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Target section GID",
+            "required": true
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "{ task: '<task gid>', insert_before?: '<task gid>', insert_after?: '<task gid>' }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__list_status_updates",
+      "name": "List Status Updates",
+      "description": "List status updates",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/status_updates",
+        "params": {
+          "parent": {
+            "type": "string",
+            "in": "query",
+            "description": "GID of the project, portfolio or goal",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated status update fields to return"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "status_updates"
+            ],
+            "collectionName": "status_updates",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__create_status_update",
+      "name": "Create Status Update",
+      "description": "Post status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/status_updates",
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "{ parent: '<gid>', status_type: 'on_track'|'at_risk'|'off_track'|'on_hold'|'complete'|'achieved'|'partial'|'missed'|'dropped', title?: string, text: string }",
+            "required": true
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "asana__list_workspace_custom_fields",
+      "name": "List Workspace Custom Fields",
+      "description": "List workspace custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/custom_fields",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated custom field fields to return"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "workspace_custom_fields"
+            ],
+            "collectionName": "workspace_custom_fields",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "name"
+              },
+              {
+                "name": "resource_type"
+              },
+              {
+                "name": "resource_subtype"
+              },
+              {
+                "name": "created_at"
+              },
+              {
+                "name": "modified_at"
+              },
+              {
+                "name": "due_on"
+              },
+              {
+                "name": "completed"
+              },
+              {
+                "name": "status_type"
+              },
+              {
+                "name": "title"
+              },
+              {
+                "name": "text",
+                "maxLength": 300
+              },
+              {
+                "name": "assignee",
+                "kind": "contact"
+              },
+              {
+                "name": "author",
+                "kind": "contact"
+              },
+              {
+                "name": "created_by",
+                "kind": "contact"
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__list_project_custom_field_settings",
+      "name": "List Project Custom Fields",
+      "description": "List project custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/custom_field_settings",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana"
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+            "default": "custom_field.gid,custom_field.name,custom_field.resource_subtype,custom_field.enum_options.gid,custom_field.enum_options.name"
+          }
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": [
+              "data",
+              "project_custom_field_settings"
+            ],
+            "collectionName": "project_custom_field_settings",
+            "itemFields": [
+              {
+                "name": "gid"
+              },
+              {
+                "name": "custom_field_gid",
+                "path": [
+                  "custom_field",
+                  "gid"
+                ]
+              },
+              {
+                "name": "custom_field_name",
+                "path": [
+                  "custom_field",
+                  "name"
+                ]
+              },
+              {
+                "name": "custom_field_type",
+                "path": [
+                  "custom_field",
+                  "resource_subtype"
+                ]
+              }
+            ],
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page",
+                "kind": "object"
+              },
+              {
+                "name": "offset"
+              }
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields"
+          }
+        }
+      }
+    },
+    {
+      "id": "asana__get_custom_field",
+      "name": "Get Custom Field",
+      "description": "Get custom field",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/custom_fields/{customFieldGid}",
+        "params": {
+          "customFieldGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana custom field GID",
+            "required": true
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
           }
         },
         "response": {

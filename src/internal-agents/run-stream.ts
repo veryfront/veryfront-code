@@ -174,6 +174,7 @@ import {
   type ProviderReplayInvokeAgentToolName,
   type ProviderReplayTurnFailure,
 } from "#veryfront/agent/runtime/runtime-tool-config.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED } from "#veryfront/errors";
 import type { ProviderReplayCheckpointPersister } from "./provider-replay-checkpoint-persister.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";
@@ -1389,12 +1390,26 @@ type ProviderReplayPrivateFrame = {
 };
 
 /** Error carrying the run error code the provider failure was classified with. */
-type ProviderReplayTurnError = Error & { vfRunErrorCode?: string };
+type ProviderReplayTurnError = Error & {
+  vfRunErrorCode?: string;
+  vfRunErrorLimit?: CreditLimit;
+};
 
 /** Read the classified run error code a failed replay boundary carried. */
 function readProviderReplayTurnErrorCode(error: unknown): string | undefined {
   const code = (error as ProviderReplayTurnError | null)?.vfRunErrorCode;
   return typeof code === "string" && code.length > 0 ? code : undefined;
+}
+
+/**
+ * Read the credit limit kind a failed replay boundary carried.
+ *
+ * Re-read defensively rather than trusted: the error travels as a plain
+ * property, so only one of the three registered kinds reaches the RunError.
+ */
+function readProviderReplayTurnErrorLimit(error: unknown): CreditLimit | undefined {
+  const kind = (error as ProviderReplayTurnError | null)?.vfRunErrorLimit?.kind;
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 function createProviderReplayCheckpointRelay(): {
@@ -1462,6 +1477,9 @@ function createProviderReplayCheckpointRelay(): {
         failure?.message ?? "Provider replay turn failed before its boundary",
       );
       if (failure?.code) terminalError.vfRunErrorCode = failure.code;
+      // Which credit limit refused the request travels with the cause, so the
+      // durable RunError can name it instead of making the client match text.
+      if (failure?.limit) terminalError.vfRunErrorLimit = { kind: failure.limit.kind };
       buffered.length = 0;
       const reject = rejectPending;
       resolvePending = undefined;
@@ -2561,6 +2579,7 @@ export async function createRuntimeAgentStreamResponse(
               deps.sessionManager.failRun(input.runId, abortSignal);
               const errorMessage = error instanceof Error ? error.message : String(error);
               const runErrorCode = readProviderReplayTurnErrorCode(error) ?? "RUNTIME_ERROR";
+              const runErrorLimit = readProviderReplayTurnErrorLimit(error);
               setSpanAttributes(runSpan, {
                 ...buildInternalAgentRunTraceAttributes({
                   runInput: input,
@@ -2591,6 +2610,7 @@ export async function createRuntimeAgentStreamResponse(
               enqueueIfAttached("RunError", {
                 code: runErrorCode,
                 message: errorMessage,
+                ...(runErrorLimit ? { limit: runErrorLimit } : {}),
               });
             }
           } finally {

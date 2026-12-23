@@ -5345,6 +5345,77 @@ describe("resolveRelayableExecutionFailure", () => {
       "the run error relays the classified cause",
     );
   });
+
+  it("relays the gateway credit limit kind on both provider paths", async () => {
+    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+      const providerError = await buildProviderError(
+        "openai",
+        new Response(
+          JSON.stringify({
+            slug: "insufficient-credits",
+            // Only the kind may cross: the rest of a gateway `limit` body is private.
+            limit: { kind, remaining: 0, accountId: "acct_private" },
+          }),
+          { status: 402, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const expected = {
+        message: "Insufficient AI credits",
+        code: "INSUFFICIENT_CREDITS",
+        limit: { kind },
+      } as const;
+
+      assertEquals(
+        resolveRelayableExecutionFailure(createRuntimeProviderStreamFailure(providerError)),
+        expected,
+        "a wrapped provider stream failure relays the kind",
+      );
+      assertEquals(
+        resolveRelayableExecutionFailure(
+          new StreamLifecycleFailure({
+            code: "PROVIDER_TERMINAL_ERROR",
+            providerCode: "INSUFFICIENT_CREDITS",
+            providerLimit: { kind },
+            phase: "streaming",
+            source: "provider",
+            retryable: false,
+            publicMessage: "Insufficient AI credits",
+          }),
+        ),
+        expected,
+        "a lifecycle failure relays the kind",
+      );
+    }
+  });
+
+  it("relays no limit key when the credit error names no limit", async () => {
+    const providerError = await buildProviderError(
+      "openai",
+      new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const expected = { message: "Insufficient AI credits", code: "INSUFFICIENT_CREDITS" } as const;
+
+    assertEquals(
+      resolveRelayableExecutionFailure(createRuntimeProviderStreamFailure(providerError)),
+      expected,
+    );
+    assertEquals(
+      resolveRelayableExecutionFailure(
+        new StreamLifecycleFailure({
+          code: "PROVIDER_TERMINAL_ERROR",
+          providerCode: "INSUFFICIENT_CREDITS",
+          phase: "streaming",
+          source: "provider",
+          retryable: false,
+          publicMessage: "Insufficient AI credits",
+        }),
+      ),
+      expected,
+    );
+  });
 });
 
 describe("native provider authentication failures", () => {

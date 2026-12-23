@@ -49,11 +49,16 @@ const NativeHeaders = Headers;
 const NativeURL = URL;
 const IntrinsicReflectApply = Reflect.apply;
 const HeadersPrototypeHas = NativeHeaders.prototype.has;
+const HeadersPrototypeGet = NativeHeaders.prototype.get;
 const HeadersPrototypeSet = NativeHeaders.prototype.set;
 const HeadersPrototypeDelete = NativeHeaders.prototype.delete;
 
 function hasHeader(headers: Headers, name: string): boolean {
   return IntrinsicReflectApply(HeadersPrototypeHas, headers, [name]) as boolean;
+}
+
+function getHeader(headers: Headers, name: string): string | null {
+  return IntrinsicReflectApply(HeadersPrototypeGet, headers, [name]) as string | null;
 }
 
 function setHeader(headers: Headers, name: string, value: string): void {
@@ -90,6 +95,12 @@ export interface TransportRequestInit {
   redirect?: RequestRedirect;
   /** Allow bounded upstream error bodies in logs/error context. Defaults to true. */
   includeErrorBodyInDiagnostics?: boolean;
+  /**
+   * The operation is safe to send again by design (content-addressed, fenced by
+   * an attempt, or setting an absolute value), so the default retry policy treats
+   * it like an idempotent method. Set it only when the API dedupes the replay.
+   */
+  replaySafe?: boolean;
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -107,6 +118,15 @@ export interface VeryfrontApiTransportConfig<T> {
     signal?: AbortSignal,
   ) => Promise<T>;
   afterFetch?: (status: number, durationMs: number) => void;
+  /**
+   * Host retry decision. It replaces the default policy outright, including its
+   * method check: the host then owns whether a mutation may be sent again.
+   *
+   * The default retries an idempotent request (GET, HEAD, OPTIONS, PUT, DELETE)
+   * or one that carries an `Idempotency-Key` or sets `replaySafe`, on network failures, timeouts, 5xx
+   * and 429. Any other request (POST, PATCH without a key) is retried only on
+   * 429, because a 5xx or a lost connection may come after the server applied it.
+   */
   shouldRetry?: (error: unknown, attempt: number) => boolean;
   onRetry?: (info: {
     error: Error;
@@ -161,12 +181,13 @@ function createValidatedVeryfrontApiTransport<T>(
   const { maxRetries, initialDelay, maxDelay } = retry;
   const onResponse = config.onResponse ??
     (readVeryfrontApiResponse as (r: Response, i: TransportRequestInit, u: string) => Promise<T>);
-  const shouldRetry = config.shouldRetry ?? defaultShouldRetry;
+  const hostShouldRetry = config.shouldRetry ?? undefined;
+  const shouldRetry = hostShouldRetry ?? defaultShouldRetry;
   const customWrapFinalError = config.wrapFinalError;
   const wrapFinalError = customWrapFinalError ??
-    ((err: Error) =>
+    ((err: Error, lastAttempt: number) =>
       API_CLIENT_ERROR.create({
-        detail: `API request failed after ${maxRetries} retries: ${err.message}`,
+        detail: `API request failed after ${lastAttempt} retries: ${err.message}`,
         cause: err,
         context: { details: { originalError: err } },
       }));
@@ -191,6 +212,12 @@ function createValidatedVeryfrontApiTransport<T>(
       const requestHeaders = new NativeHeaders(init.headers);
       const body = init.body;
       const redirect = requireRedirectPolicy(init.redirect);
+      // A host predicate decides alone. Otherwise a mutation without an
+      // idempotency guarantee is sent again only when the server refused it.
+      const replaySafe = hostShouldRetry !== undefined ||
+        init.replaySafe === true ||
+        IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
+        hasIdempotencyKey(requestHeaders, defaultHeaderSnapshot);
       const responseInit: TransportRequestInit = Object.freeze({
         onResponse: init.onResponse,
         method,
@@ -210,9 +237,12 @@ function createValidatedVeryfrontApiTransport<T>(
       // matching the pre-transport requestWithRetry semantics.
       const token = authMode === "none" ? "" : getToken();
       let responseError: unknown;
+      // The status of this attempt's response, kept even when decoding its body fails.
+      let attemptStatus: number | undefined;
       return await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
+          attemptStatus = undefined;
           const doFetch = async (): Promise<T> => {
             const headers = new NativeHeaders(requestHeaders);
             for (const [k, v] of defaultHeaderSnapshot) {
@@ -256,6 +286,8 @@ function createValidatedVeryfrontApiTransport<T>(
               const fetchArguments = nativeFetchArguments(url, requestInit);
               res = await trustedHostFetch(fetchArguments[0], fetchArguments[1]);
             }
+            // A redirected 429 answers a later hop: the original request may have run.
+            attemptStatus = res.redirected ? undefined : res.status;
             afterFetch?.(res.status, performance.now() - start);
             try {
               return await (responseInit.onResponse ?? onResponse)(
@@ -284,6 +316,10 @@ function createValidatedVeryfrontApiTransport<T>(
           timeoutMs,
           shouldRetry(error, attempt) {
             return callerSignal?.aborted !== true && shouldRetry(error, attempt);
+          },
+          mayResend() {
+            // A 429 is sent before the server does the work.
+            return replaySafe || attemptStatus === 429;
           },
           onRetry: onRetry
             ? ({ error, attempt, delay, isTimeout }) =>
@@ -607,6 +643,21 @@ function cancelResponseReaderIfPresent(response: Response, reason: unknown): voi
   } catch {
     // Cancellation is best-effort; the Content-Length limit has already failed closed.
   }
+}
+
+// RFC 9110 section 9.2.2: sending these again has the same effect as sending once.
+const IDEMPOTENT_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
+/** The header the request sends, request over default, must carry a nonblank key. */
+function hasIdempotencyKey(requestHeaders: Headers, defaultHeaders: Headers): boolean {
+  const source = hasHeader(requestHeaders, "Idempotency-Key") ? requestHeaders : defaultHeaders;
+  return (getHeader(source, "Idempotency-Key") ?? "").trim() !== "";
 }
 
 function defaultShouldRetry(error: unknown): boolean {

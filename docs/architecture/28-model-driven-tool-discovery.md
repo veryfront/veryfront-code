@@ -143,6 +143,32 @@ descriptions must match at least half the terms. One incidental field descriptio
 does not identify a capability. Name and tool-description matches retain their
 existing ranking, including integration catalog navigation.
 
+Models ask in sentences, so the term pass reads the query as content words:
+
+- English function words (`who`, `has`, `to`, `this`, …) still contribute to the
+  score, where their document frequency already shrinks them, but they cannot be
+  the evidence that admits a candidate. Verbs the catalog itself uses (`get`,
+  `list`, `create`, `read`) are content words. With no content word matched, the
+  function words are all the query has and count as evidence.
+- A term is selective when it matches at most an eighth of the authorized
+  candidates, or two of them, and in no case more than half of them. Selectivity is
+  a property of the catalog, not of the other terms: averaging the terms let a term
+  that matches _nothing_ set the floor, so "who has access" reported a miss over a
+  catalog whose `list_project_members` description says who can use a project. The
+  two-candidate minimum is what a share cannot express: the sibling tools of one
+  capability share the noun that names it, so `file` matches both `list_files` and
+  `get_file` in a fourteen-tool chat catalog and still excludes the other twelve.
+  The half ceiling is the bound on that minimum: a term has to leave at least as
+  many candidates out as it admits, or a pair in a three-tool catalog would
+  discriminate nothing and answer "legacy loader" with an unrelated tool whose name
+  ends in it. A one-tool catalog therefore has no selective term and is carried by
+  full coverage alone.
+- Full coverage still answers for a candidate no term distinguishes, counted over
+  the content words the caller asked for and matched. A term no candidate matches
+  is a capability the catalog does not carry, so matching the rest stays partial
+  evidence and has to clear the floor; and function words never count towards
+  coverage, or a tool matching `the` would read "the weather" as answered in full.
+
 ### Bounded reference results
 
 Agents can enable `toolResultContext` to replace oversized tool results with a
