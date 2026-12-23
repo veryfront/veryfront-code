@@ -361,28 +361,28 @@ describe("integration endpoint specs", () => {
         "analyze_invoice",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_receipt",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_layout",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_read",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
@@ -1569,6 +1569,122 @@ describe("integration endpoint specs", () => {
     assertEquals(figma.auth.scopes?.includes("file_content:read"), true);
   });
 
+  it("covers the high-priority Harvest project, assignment, expense and report endpoints", () => {
+    const base = "https://api.harvestapp.com/v2";
+    const cases: Array<[string, string, string, boolean, string[]]> = [
+      ["create_project", "POST", "/projects", true, [
+        "client_id",
+        "name",
+        "is_billable",
+        "bill_by",
+        "budget_by",
+      ]],
+      ["update_project", "PATCH", "/projects/{projectId}", true, []],
+      ["create_client", "POST", "/clients", true, ["name"]],
+      ["update_client", "PATCH", "/clients/{clientId}", true, []],
+      ["list_task_assignments", "GET", "/task_assignments", false, []],
+      ["create_project_task_assignment", "POST", "/projects/{projectId}/task_assignments", true, [
+        "task_id",
+      ]],
+      [
+        "update_project_task_assignment",
+        "PATCH",
+        "/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        true,
+        [],
+      ],
+      ["list_user_assignments", "GET", "/user_assignments", false, []],
+      ["list_project_user_assignments", "GET", "/projects/{projectId}/user_assignments", false, []],
+      ["create_project_user_assignment", "POST", "/projects/{projectId}/user_assignments", true, [
+        "user_id",
+      ]],
+      [
+        "update_project_user_assignment",
+        "PATCH",
+        "/projects/{projectId}/user_assignments/{userAssignmentId}",
+        true,
+        [],
+      ],
+      ["list_expenses", "GET", "/expenses", false, []],
+      ["get_expense", "GET", "/expenses/{expenseId}", false, []],
+      ["create_expense", "POST", "/expenses", true, [
+        "project_id",
+        "expense_category_id",
+        "spent_date",
+      ]],
+      ["update_expense", "PATCH", "/expenses/{expenseId}", true, []],
+      ["list_expense_categories", "GET", "/expense_categories", false, []],
+      ["uninvoiced_report", "GET", "/reports/uninvoiced", false, []],
+      ["project_budget_report", "GET", "/reports/project_budget", false, []],
+      ["expense_report_by_client", "GET", "/reports/expenses/clients", false, []],
+      ["expense_report_by_project", "GET", "/reports/expenses/projects", false, []],
+      ["expense_report_by_category", "GET", "/reports/expenses/categories", false, []],
+      ["expense_report_by_team", "GET", "/reports/expenses/team", false, []],
+      ["detailed_time_report", "GET", "/reports/time/detailed", false, []],
+      ["detailed_expense_report", "GET", "/reports/expenses/detailed", false, []],
+      ["profitability_report", "GET", "/reports/profitability", false, []],
+      ["list_approvals", "GET", "/approvals", false, []],
+      ["submit_timesheet_for_approval", "POST", "/approvals/submit", true, [
+        "period_start",
+        "period_end",
+      ]],
+    ];
+
+    for (const [toolId, method, path, requiresWrite, requiredBody] of cases) {
+      const tool = getTool("harvest", toolId);
+      const params = tool.endpoint?.params ?? {};
+      const body = (tool.endpoint?.body ?? {}) as Record<string, { required?: boolean }>;
+
+      assertEquals(tool.requiresWrite, requiresWrite, toolId);
+      assertEquals(tool.endpoint?.method, method, toolId);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, toolId);
+      assertEquals(params.account_id?.in, "header", toolId);
+      assertEquals(params.account_id?.headerName, "Harvest-Account-Id", toolId);
+      assertEquals(params.account_id?.required, true, toolId);
+      for (const placeholder of path.matchAll(/\{(\w+)\}/g)) {
+        assertEquals(params[placeholder[1]!]?.in, "path", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.required, true, `${toolId} ${placeholder[1]}`);
+      }
+      assertEquals(
+        Object.keys(body).filter((name) => body[name]?.required).sort(),
+        [...requiredBody].sort(),
+        toolId,
+      );
+    }
+
+    const reportRange = getTool("harvest", "uninvoiced_report").endpoint?.params;
+    assertEquals(reportRange?.from?.required, true);
+    assertEquals(reportRange?.to?.required, true);
+    // Profitability groups by project, client, team or task: keep every row identity.
+    const profitabilityFields = getTool("harvest", "profitability_report").endpoint?.response
+      ?.historicalSummary?.itemFields.map((field) => field.name) ?? [];
+    for (
+      const name of ["project_id", "client_id", "user_id", "user_name", "task_id", "task_name"]
+    ) {
+      assert(profitabilityFields.includes(name), `profitability_report keeps ${name}`);
+    }
+    const approvalPeriod = getTool("harvest", "list_approvals").endpoint?.params;
+    assertEquals(approvalPeriod?.period_start?.required, true);
+    assertEquals(approvalPeriod?.period_end?.required, true);
+
+    // Harvest wants units or total_cost on an expense; the schema cannot say "one of", so the
+    // descriptions do. A project budget in hours is a read-only sum with budget_by task or person, and a
+    // user assignment rate applies only with use_default_rates false.
+    const expenseBody = getTool("harvest", "create_expense").endpoint?.body;
+    assertStringIncludes(expenseBody?.units?.description ?? "", "units or total_cost");
+    assertStringIncludes(expenseBody?.total_cost?.description ?? "", "units or total_cost");
+    const updateExpenseBody = getTool("harvest", "update_expense").endpoint?.body;
+    assertEquals(updateExpenseBody?.units?.description.includes("units or total_cost"), false);
+    for (const toolId of ["create_project", "update_project"]) {
+      const budget = getTool("harvest", toolId).endpoint?.body?.budget?.description ?? "";
+      assertStringIncludes(budget, "With task or person it is a read-only sum");
+    }
+    for (const toolId of ["create_project_user_assignment", "update_project_user_assignment"]) {
+      const rate = getTool("harvest", toolId).endpoint?.body?.hourly_rate?.description ?? "";
+      assertStringIncludes(rate, "use_default_rates false");
+    }
+  });
+
   it("replies in a Figma comment thread through the post_comment write tool", () => {
     const tool = getTool("figma", "post_comment");
     const body = tool.endpoint?.body as Record<string, { type: string; required?: boolean }>;
@@ -1661,12 +1777,23 @@ describe("integration endpoint specs", () => {
     assertEquals(
       getLocalToolIds("sentry", endpointTools).sort(),
       [
+        "add_comment",
+        "get_event",
         "get_issue",
         "get_latest_event",
+        "get_release",
+        "list_activity",
+        "list_comments",
+        "list_events",
         "list_issues",
         "list_organizations",
         "list_projects",
+        "list_releases",
+        "list_suspect_commits",
+        "list_tag_values",
         "resolve_issue",
+        "search_events",
+        "update_issue",
       ],
     );
 

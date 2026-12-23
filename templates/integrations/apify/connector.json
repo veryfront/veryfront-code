@@ -114,6 +114,86 @@
       }
     },
     {
+      "id": "apify__start_actor_run",
+      "name": "Start Actor Run",
+      "description": "Start actor run (consumes credits)",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/actors/{actorId}/runs",
+        "params": {
+          "actorId": {
+            "type": "string",
+            "in": "path",
+            "description": "Actor ID or username~actorname, e.g. apify~web-scraper",
+            "required": true
+          },
+          "timeout": {
+            "type": "number",
+            "in": "query",
+            "description": "Run timeout in seconds (overrides the actor default). If this request itself times out, Apify may already have started the run: check List Runs before retrying"
+          },
+          "memory": {
+            "type": "number",
+            "in": "query",
+            "description": "Memory limit in megabytes (power of 2, at least 128)"
+          },
+          "maxItems": {
+            "type": "number",
+            "in": "query",
+            "description": "Most dataset items charged for a pay-per-result actor"
+          },
+          "maxTotalChargeUsd": {
+            "type": "number",
+            "in": "query",
+            "description": "Most the run may charge in USD across all pricing models"
+          },
+          "build": {
+            "type": "string",
+            "in": "query",
+            "description": "Build tag or number to run (default: the actor's configured build, usually latest)"
+          }
+        },
+        "body": {
+          "input": {
+            "type": "object",
+            "description": "Actor input JSON sent as the request body; see the actor's input schema, e.g. {\"startUrls\":[{\"url\":\"https://example.com\"}]}",
+            "required": true
+          }
+        },
+        "bodyMode": "passthrough",
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
+      "id": "apify__abort_run",
+      "name": "Abort Run",
+      "description": "Abort run",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/actor-runs/{runId}/abort",
+        "params": {
+          "runId": {
+            "type": "string",
+            "in": "path",
+            "description": "Actor run ID to stop",
+            "required": true
+          },
+          "gracefully": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Let the actor save its state first; it is force-stopped after 30 seconds"
+          }
+        },
+        "response": {
+          "transform": "data"
+        }
+      }
+    },
+    {
       "id": "apify__get_run",
       "name": "Get Run",
       "description": "Get run",
@@ -253,7 +333,7 @@
     ],
     "notes": [
       "Actor runs consume platform credits based on compute, memory, and storage — check the actor's pricing on the Apify Store",
-      "Run Actor (Sync) waits up to 300 seconds; for longer scrapes start the run asynchronously in the Apify Console and fetch results with Get Dataset Items",
+      "Run Actor (Sync) suits runs that finish within about 30 seconds, the tool timeout; for anything longer use Start Actor Run, poll Get Run until it finishes, then read its defaultDatasetId with Get Dataset Items. Abort Run stops a run that is no longer needed",
       "Responses are wrapped in a 'data' property; dataset item responses are plain arrays"
     ],
     "documentation": "https://docs.apify.com/api/v2"

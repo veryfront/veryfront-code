@@ -52,6 +52,14 @@ function hiddenLength(text: string, index: number): number {
   return 0;
 }
 
+/** @internal Whether `text` holds a control or invisible formatting character a checker could be misled by. */
+export function hasHiddenCharacters(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    if (hiddenLength(text, index) > 0) return true;
+  }
+  return false;
+}
+
 function isNameCode(code: number, first: boolean): boolean {
   return code === 0x5f || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) ||
     (!first && code >= 0x30 && code <= 0x39);

@@ -390,9 +390,11 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
       const promptNames = data.result.prompts.map((p: { name: string }) => p.name);
       assertEquals(promptNames.includes("veryfront"), true);
       assertEquals(promptNames.includes("flywheel"), true);
-      assertEquals(promptNames.includes("veryfront-routing"), true);
-      assertEquals(promptNames.includes("veryfront-ai-tools"), true);
-      assertEquals(promptNames.includes("veryfront-components"), true);
+      assertEquals(promptNames.includes("veryfront-integrations"), true);
+      // The published skill carries no docs, so the reference prompts it replaced are gone.
+      assertEquals(promptNames.includes("veryfront-routing"), false);
+      assertEquals(promptNames.includes("veryfront-ai-tools"), false);
+      assertEquals(promptNames.includes("veryfront-components"), false);
     });
 
     it("should serve bundled skill prompts and the skill resource", async () => {
@@ -404,11 +406,11 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
         method: "resources/read",
         params: { uri: "veryfront://skill" },
       })).json();
-      const routing = await (await postMcp(portNum, {
+      const integrations = await (await postMcp(portNum, {
         jsonrpc: "2.0",
         id: 2,
         method: "prompts/get",
-        params: { name: "veryfront-routing" },
+        params: { name: "veryfront-integrations" },
       })).json();
       const unknown = await (await postMcp(portNum, {
         jsonrpc: "2.0",
@@ -421,7 +423,7 @@ describe("cli/mcp/server", { sanitizeOps: false, sanitizeResources: false }, () 
         skill.result.contents[0].text.includes("veryfront integration connect"),
         true,
       );
-      assertEquals(routing.result.messages[0].content.text.length > 0, true);
+      assertEquals(integrations.result.messages[0].content.text.includes("## Recovery"), true);
       assertExists(unknown.error);
     });
 

@@ -8,7 +8,7 @@ import {
 } from "./child-run-event-writer-token.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { FakeTime } from "#std/testing/time";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 import {
@@ -130,6 +130,22 @@ function createSubmittedFormInputPart(inputRequestId: string, values: Record<str
 describe("agent/hosted-form-input-tool", () => {
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it("guides the model to choices and includes a schema-valid example", () => {
+    const form = createHostedFormInputTool(createContext(), API_URL);
+    const description = form.description!;
+    assertEquals(description.includes("Prefer choices"), true);
+    assertEquals(description.includes("details"), true);
+    assertEquals(
+      description.includes("For API keys, passwords or tokens, use a password field"),
+      true,
+    );
+    const exampleJson = description.split("Example form_input call: ")[1];
+    assert(exampleJson);
+    const example = JSON.parse(exampleJson);
+    const parsed = form.inputSchema.parse(example);
+    assertEquals(parsed.fields.map((field) => field.type), ["radio", "radio"]);
   });
 
   it("creates and polls a durable input request until it is submitted", async () => {

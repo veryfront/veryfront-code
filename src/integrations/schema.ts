@@ -241,6 +241,7 @@ export const getIntegrationToolSchema = defineSchema((v) =>
     name: v.string(),
     description: v.string(),
     requiresWrite: v.boolean().optional(),
+    kind: v.enum(["read", "write"]).optional(),
     file: v.string().optional(),
     endpoint: getIntegrationEndpointSchema().optional(),
   })

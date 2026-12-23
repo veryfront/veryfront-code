@@ -461,9 +461,11 @@ publish_npm_package_with_retry() {
 }
 
 # Read one immutable version. Status 2 means the endpoint is unavailable;
-# malformed or wrong-identity metadata fails closed with status 1.
+# malformed or wrong-identity metadata fails closed with status 1. Status 3 means
+# the version document is not published yet (404) and status 4 means it is
+# published but carries no gitHead yet; both print nothing and keep polling.
 lookup_npm_version_git_head() {
-  local package_name="$1" registry path response status
+  local package_name="$1" registry path response status document
   registry="$(npm config get registry 2>/dev/null)" || return 2
   [[ -n "${registry}" ]] || return 2
   path="$(jq -nr --arg name "${package_name}" --arg version "${VERSION}" \
@@ -474,21 +476,30 @@ lookup_npm_version_git_head() {
     --header 'Cache-Control: no-cache' --write-out $'\n%{http_code}' \
     "${registry%/}/${path}" 2>/dev/null)" || return 2
   status="${response##*$'\n'}"
-  if [[ "${status}" == 404 ]]; then return 0; fi
+  if [[ "${status}" == 404 ]]; then return 3; fi
   if [[ "${status}" != 200 ]]; then return 2; fi
-  printf '%s' "${response%$'\n'*}" | jq -er \
+  document="$(printf '%s' "${response%$'\n'*}" | jq -er \
     --arg name "${package_name}" --arg version "${VERSION}" \
     'if .name != $name or .version != $version then error("npm metadata identity mismatch")
-     elif .gitHead == null then ""
-     elif (.gitHead | type) == "string" then .gitHead
-     else error("Invalid npm gitHead metadata") end' || return 1
+     elif .gitHead == null then "null:"
+     elif (.gitHead | type) == "string" then "head:" + .gitHead
+     else error("Invalid npm gitHead metadata") end')" || return 1
+  if [[ "${document}" == "null:" ]]; then return 4; fi
+  printf '%s' "${document#head:}"
 }
 
 lookup_npm_git_head() {
   LOOKUP_STARTED_AT="$(date +%s)"
   PUBLISHED_GIT_HEAD=""
+  # What the last read saw: version-missing (404), git-head-missing (200 without
+  # gitHead), or empty when the read did not reach the version endpoint.
+  NPM_LOOKUP_STATE=""
   local lookup_status=0
   PUBLISHED_GIT_HEAD="$(lookup_npm_version_git_head "$1")" || lookup_status=$?
+  case "${lookup_status}" in
+    3) NPM_LOOKUP_STATE="version-missing"; lookup_status=0 ;;
+    4) NPM_LOOKUP_STATE="git-head-missing"; lookup_status=0 ;;
+  esac
   # Stable publication can fall back when the endpoint cannot be read. A 404
   # or missing gitHead keeps polling the version endpoint, never the packument.
   if [[ "${2:-}" != rc && "${lookup_status}" == 2 ]]; then
@@ -553,8 +564,10 @@ wait_for_npm_git_head() {
 # charging lookup time and one sleep per round to the existing shared budget.
 wait_for_stable_npm_git_heads() {
   local pending=("$@") remaining=() package_name attempt final_read=0
+  local pending_states=() remaining_states=() index
   for attempt in $(seq 1 "$((NPM_GIT_HEAD_WAIT_ATTEMPTS + 1))"); do
     remaining=()
+    remaining_states=()
     for package_name in "${pending[@]}"; do
       if ! lookup_npm_git_head "${package_name}"; then
         echo "::error::Published ${package_name}@${VERSION} gitHead is ${PUBLISHED_GIT_HEAD}, expected ${GITHUB_SHA}."
@@ -568,18 +581,20 @@ wait_for_stable_npm_git_heads() {
         return 1
       fi
       remaining+=("${package_name}")
+      remaining_states+=("${NPM_LOOKUP_STATE:-unknown}")
     done
     if [[ "${#remaining[@]}" == 0 ]]; then
       return 0
     fi
     pending=("${remaining[@]}")
+    pending_states=("${remaining_states[@]}")
     if [[ "${NPM_GIT_HEAD_WAIT_SPENT_SECONDS}" -ge "${NPM_GIT_HEAD_WAIT_TOTAL_SECONDS}" ]]; then
       echo "Shared npm metadata wait of ${NPM_GIT_HEAD_WAIT_TOTAL_SECONDS}s is spent; checking unresolved packages once more." >&2
       final_read=1
       continue
     fi
-    for package_name in "${pending[@]}"; do
-      echo "Waiting for npm registry metadata for ${package_name}@${VERSION} (attempt ${attempt}/${NPM_GIT_HEAD_WAIT_ATTEMPTS})."
+    for index in "${!pending[@]}"; do
+      echo "Waiting for npm registry metadata for ${pending[index]}@${VERSION} (attempt ${attempt}/${NPM_GIT_HEAD_WAIT_ATTEMPTS}, ${pending_states[index]:-unknown})."
     done
     sleep "${NPM_GIT_HEAD_WAIT_DELAY_SECONDS}"
     NPM_GIT_HEAD_WAIT_SPENT_SECONDS=$((NPM_GIT_HEAD_WAIT_SPENT_SECONDS + NPM_GIT_HEAD_WAIT_DELAY_SECONDS))
