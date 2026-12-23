@@ -1657,14 +1657,19 @@ describe("integration endpoint specs", () => {
     assertEquals(approvalPeriod?.period_end?.required, true);
 
     // Harvest wants units or total_cost on an expense; the schema cannot say "one of", so the
-    // descriptions do. A project budget in hours is refused with budget_by task (422).
+    // descriptions do. A project budget in hours is a read-only sum with budget_by task or person, and a
+    // user assignment rate applies only with use_default_rates false.
     const expenseBody = getTool("harvest", "create_expense").endpoint?.body;
     assertStringIncludes(expenseBody?.units?.description ?? "", "units or total_cost");
     assertStringIncludes(expenseBody?.total_cost?.description ?? "", "units or total_cost");
-    assertStringIncludes(
-      getTool("harvest", "create_project").endpoint?.body?.budget?.description ?? "",
-      "not accepted with task",
-    );
+    for (const toolId of ["create_project", "update_project"]) {
+      const budget = getTool("harvest", toolId).endpoint?.body?.budget?.description ?? "";
+      assertStringIncludes(budget, "With task or person it is a read-only sum");
+    }
+    for (const toolId of ["create_project_user_assignment", "update_project_user_assignment"]) {
+      const rate = getTool("harvest", toolId).endpoint?.body?.hourly_rate?.description ?? "";
+      assertStringIncludes(rate, "use_default_rates false");
+    }
   });
 
   it("replies in a Figma comment thread through the post_comment write tool", () => {

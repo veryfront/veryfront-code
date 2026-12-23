@@ -26979,7 +26979,7 @@ export const connectors: IntegrationConfig[] = [
           "budget": {
             "type": "number",
             "description":
-              "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)",
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
           },
           "budget_by": {
             "type": "string",
@@ -27060,7 +27060,7 @@ export const connectors: IntegrationConfig[] = [
           "budget": {
             "type": "number",
             "description":
-              "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)",
+              "Budget in hours when budget_by is project. With task or person it is a read-only sum: set the budget on the task or user assignments (task is refused with 422)",
           },
           "budget_by": {
             "type": "string",
@@ -27535,11 +27535,13 @@ export const connectors: IntegrationConfig[] = [
           },
           "use_default_rates": {
             "type": "boolean",
-            "description": "Use the user's default billable rate",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
           },
           "hourly_rate": {
             "type": "number",
-            "description": "Rate when the project bills by person",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
           },
           "budget": {
             "type": "number",
@@ -27588,11 +27590,13 @@ export const connectors: IntegrationConfig[] = [
           },
           "use_default_rates": {
             "type": "boolean",
-            "description": "Use the user's default billable rate",
+            "description":
+              "Use the user's default billable rate (Harvest default true); set false to use hourly_rate",
           },
           "hourly_rate": {
             "type": "number",
-            "description": "Rate when the project bills by person",
+            "description":
+              "Custom rate when the project bills by person; applies only with use_default_rates false",
           },
           "budget": {
             "type": "number",
