@@ -1620,6 +1620,9 @@ describe("integration endpoint specs", () => {
       ["expense_report_by_project", "GET", "/reports/expenses/projects", false, []],
       ["expense_report_by_category", "GET", "/reports/expenses/categories", false, []],
       ["expense_report_by_team", "GET", "/reports/expenses/team", false, []],
+      ["detailed_time_report", "GET", "/reports/time/detailed", false, []],
+      ["detailed_expense_report", "GET", "/reports/expenses/detailed", false, []],
+      ["profitability_report", "GET", "/reports/profitability", false, []],
       ["list_approvals", "GET", "/approvals", false, []],
       ["submit_timesheet_for_approval", "POST", "/approvals/submit", true, [
         "period_start",

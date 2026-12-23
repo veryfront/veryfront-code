@@ -3368,6 +3368,418 @@
       }
     },
     {
+      "id": "harvest__detailed_time_report",
+      "name": "Detailed Time Report",
+      "description": "Get detailed time report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/time/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true
+          },
+          "client_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by client ID"
+          },
+          "project_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by project ID"
+          },
+          "task_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by task ID"
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by user ID"
+          },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) entries"
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved"
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, tasks or users"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50
+          }
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": [
+              "results",
+              "data"
+            ],
+            "collectionName": "detailedTimeReports",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "spent_date"
+              },
+              {
+                "name": "hours"
+              },
+              {
+                "name": "billable"
+              },
+              {
+                "name": "is_billed"
+              },
+              {
+                "name": "approval_status"
+              },
+              {
+                "name": "client_name"
+              },
+              {
+                "name": "project_name"
+              },
+              {
+                "name": "task_name"
+              },
+              {
+                "name": "user_name"
+              }
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page"
+              },
+              {
+                "name": "next"
+              },
+              {
+                "name": "offset"
+              },
+              {
+                "name": "total"
+              },
+              {
+                "name": "per_page"
+              },
+              {
+                "name": "page"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__detailed_expense_report",
+      "name": "Detailed Expense Report",
+      "description": "Get detailed expense report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/expenses/detailed",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true
+          },
+          "client_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by client ID"
+          },
+          "project_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by project ID"
+          },
+          "expense_category_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by expense category ID"
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Filter by user ID"
+          },
+          "is_billed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only invoiced (true) or uninvoiced (false) expenses"
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by approval status: unsubmitted, submitted or approved"
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Order rows by dates (default), clients, projects, categories or users"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50
+          }
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": [
+              "results",
+              "data"
+            ],
+            "collectionName": "detailedExpenseReports",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "spent_date"
+              },
+              {
+                "name": "total_cost"
+              },
+              {
+                "name": "currency"
+              },
+              {
+                "name": "billable"
+              },
+              {
+                "name": "is_billed"
+              },
+              {
+                "name": "approval_status"
+              },
+              {
+                "name": "client_name"
+              },
+              {
+                "name": "project_name"
+              },
+              {
+                "name": "expense_category_name"
+              },
+              {
+                "name": "user_name"
+              }
+            ],
+            "omitted": "report totals and provider-specific payload fields",
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page"
+              },
+              {
+                "name": "next"
+              },
+              {
+                "name": "offset"
+              },
+              {
+                "name": "total"
+              },
+              {
+                "name": "per_page"
+              },
+              {
+                "name": "page"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__profitability_report",
+      "name": "Profitability Report",
+      "description": "Get profitability report",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/reports/profitability",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "from": {
+            "type": "string",
+            "in": "query",
+            "description": "Report start date (YYYY-MM-DD)",
+            "required": true
+          },
+          "to": {
+            "type": "string",
+            "in": "query",
+            "description": "Report end date (YYYY-MM-DD)",
+            "required": true
+          },
+          "group_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Group by project, client, team or task (default depends on the filters)"
+          },
+          "client_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this client and its projects"
+          },
+          "project_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only report on this project"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50
+          }
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": [
+              "results",
+              "data"
+            ],
+            "collectionName": "profitabilityReports",
+            "itemFields": [
+              {
+                "name": "project_id"
+              },
+              {
+                "name": "project_name"
+              },
+              {
+                "name": "client_id"
+              },
+              {
+                "name": "client_name"
+              },
+              {
+                "name": "currency"
+              },
+              {
+                "name": "total_revenue"
+              },
+              {
+                "name": "total_cost"
+              },
+              {
+                "name": "total_profit"
+              },
+              {
+                "name": "return_on_cost"
+              }
+            ],
+            "omitted": "report breakdown details and provider-specific payload fields",
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page"
+              },
+              {
+                "name": "next"
+              },
+              {
+                "name": "offset"
+              },
+              {
+                "name": "total"
+              },
+              {
+                "name": "per_page"
+              },
+              {
+                "name": "page"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "id": "harvest__expense_report_by_client",
       "name": "Expense Report by Client",
       "description": "Get expense report by client",
