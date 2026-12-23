@@ -563,17 +563,23 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
       input: unknown,
       context?: ToolExecutionContext,
     ) {
+      // A caller that already parsed this exact input (agent rules ask before the call) hands the
+      // result and the approval function's decision over, so neither runs twice.
+      const handed = takeHandedToolCall(this, input);
       if (!approval) {
-        const result = await execute(parseDynamicInput(input), context);
+        const result = await execute(handed ? handed.parsed : parseDynamicInput(input), context);
         return toModelOutput ? toModelOutput(result) : result;
       }
       // The checker approves one JSON snapshot of the arguments, and that snapshot is what runs.
-      const args = snapshotToolApprovalArguments(id, input === undefined ? {} : input);
-      const validated = parseDynamicInput(args);
+      const args = handed
+        ? input as Record<string, unknown>
+        : snapshotToolApprovalArguments(id, input === undefined ? {} : input);
+      const validated = handed ? handed.parsed : parseDynamicInput(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      const resolved = decide
-        ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
-        : { kind: "ask" as const, policy: approval };
+      const resolved = handed?.resolved ??
+        (decide
+          ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
+          : { kind: "ask" as const, policy: approval });
       if (resolved.kind === "refuse") return resolved.refusal;
       if (resolved.kind === "ask") {
         const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context, {
@@ -591,6 +597,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
   markSelfParsingExecute(createdTool.execute, {
     inputSchema,
     approval,
+    parse: parseDynamicInput,
     ...(decide
       ? {
         resolveApproval: (
