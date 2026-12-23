@@ -74,10 +74,11 @@ failed runs, introduces no newly failed examples, satisfies the groundedness
 threshold when measured, and improves cost, token use, or p95 latency. Otherwise
 the comparison keeps the baseline or asks for review.
 
-Gateway-backed runs add split input/output tokens, billable input/output tokens,
-provider cost, Veryfront charge, credits, and cost source to the comparison
-report. Direct local runs do not estimate prices in the framework; their cost
-cells stay `not measured` unless a gateway supplies billing metadata.
+Gateway-backed runs report input and output tokens, billable token counts,
+credits, and the cost source. When both runs report only gateway credits,
+the default comparison uses credits. For rows with `costSource` set to
+`gateway`, `comparison.md` shows missing USD values as `-`. Direct local
+runs do not estimate prices.
 
 ## Set comparison criteria
 
@@ -116,9 +117,11 @@ Use `costCredits` for credits-only gateway runs. When you migrate a policy
 from `costUsd`, change the metric key and set thresholds in credits. Recalculate
 each limit from your credit budget before you compare models.
 
-`costUsd` reads historical USD measurements only. Without a USD measurement,
-a `costUsd` constraint fails with `costUsd was not measured` and a `costUsd`
-objective cannot score the report.
+For historical reports, `costUsd` checks `veryfrontChargeUsd`,
+`veryfrontBilledUsd`, `costUsd`, then `providerCostUsd` in order. It uses
+the first available value.
+Without a USD measurement, a `costUsd` constraint fails with
+`costUsd was not measured` and a `costUsd` objective cannot score the report.
 
 Each report includes provenance metadata. Local runs record git SHA, branch,
 dirty state, and a dirty hash. Cloud runs prefer release, deployment, or preview

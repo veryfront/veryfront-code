@@ -492,6 +492,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/evals.md": {
     references: ["../api-reference/veryfront/eval.md"],
     snippets: [
+      "missing USD values as `-`",
       "evalAgent",
       "datasets.inline",
       "metrics.answer.contains",
@@ -1178,6 +1179,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/eval-comparison.md": {
     references: ["/code/guides/evals"],
     snippets: [
+      "missing USD values as `-`",
       "baselineModel",
       "candidateModels",
       "comparison.json",

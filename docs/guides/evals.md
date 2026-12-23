@@ -241,13 +241,12 @@ threshold when measured, and improves cost, token use, or p95 latency. Otherwise
 the comparison keeps the baseline or asks for review.
 
 Gateway-backed runs add split input/output tokens, billable input/output tokens,
-credits, and cost source to the comparison report. The comparison Markdown
-renderer still includes legacy USD columns for historical reports; those columns
-are `not measured` for credits-only gateway usage.
+credits, and cost source to the comparison report. For rows with `costSource`
+set to `gateway`, `comparison.md` shows missing USD values as `-`.
 
-Its metered-USD note describes
-the preference when both reports contain USD measurements. When both reports
-contain only gateway credit measurements, the default comparison uses credits.
+The metered-USD note applies when both reports include metered USD charges.
+When both reports contain only gateway credit measurements, the default
+comparison uses credits.
 
 The framework keeps no pricing table and does not convert credits to currency.
 Direct local runs do not estimate prices in the framework.
