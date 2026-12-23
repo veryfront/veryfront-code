@@ -121,6 +121,19 @@ describe("local integration credential auth", () => {
     });
   });
 
+  it("authenticates SAP S/4HANA with a communication user over HTTP Basic", async () => {
+    const plan = createLocalCredentialAuthPlan(connector("sap"));
+    assertEquals(plan.kind, "basic");
+    assertEquals(plan.requiredEnvironmentVariables, ["SAP_USERNAME", "SAP_PASSWORD"]);
+
+    const resolved = await resolveLocalCredentialAuth(
+      plan,
+      providerFrom({ SAP_USERNAME: "COMM_USER", SAP_PASSWORD: SECRET }),
+    );
+    assertEquals(resolved.kind, "headers");
+    assertEquals(resolved.headers, { Authorization: `Basic ${btoa(`COMM_USER:${SECRET}`)}` });
+  });
+
   it("resolves HTTP Basic without exposing credentials in the safe plan", async () => {
     const plan = createLocalCredentialAuthPlan(connector("sendcloud"));
     assertEquals(plan.requiredEnvironmentVariables, [

@@ -58797,23 +58797,28 @@ export const connectors: IntegrationConfig[] = [
     "icon": "sap.svg",
     "description": "Manage supplier invoices and finance operations in SAP S/4HANA",
     "auth": {
-      "type": "api-key",
+      "type": "basic",
       "requiredApis": [{
         "name": "SAP S/4HANA Supplier Invoice OData API",
         "enableUrl": "https://api.sap.com/package/SAPS4HANACloud",
       }],
-      "keyName": "SAP_ACCESS_TOKEN",
-      "headerName": "Authorization",
-      "headerPrefix": "Bearer",
+      "usernameKey": "SAP_USERNAME",
+      "passwordKey": "SAP_PASSWORD",
     },
     "envVars": [{
       "name": "SAP_HOST",
-      "description": "SAP S/4HANA host, for example mytenant-api.s4hana.cloud.sap",
+      "description": "SAP S/4HANA host without scheme, for example mytenant-api.s4hana.cloud.sap",
       "required": true,
       "sensitive": true,
     }, {
-      "name": "SAP_ACCESS_TOKEN",
-      "description": "SAP S/4HANA API access token",
+      "name": "SAP_USERNAME",
+      "description":
+        "Communication user name from the SAP communication arrangement (basic auth username)",
+      "required": true,
+      "sensitive": false,
+    }, {
+      "name": "SAP_PASSWORD",
+      "description": "Communication user password (basic auth password)",
       "required": true,
       "sensitive": true,
     }],
@@ -58938,9 +58943,9 @@ export const connectors: IntegrationConfig[] = [
           "Set SAP_HOST to the tenant's API host without a scheme, for example mytenant-api.s4hana.cloud.sap. The tools build every request against that host.",
       }, {
         "step": 3,
-        "title": "Set the access token",
+        "title": "Set the communication user",
         "description":
-          "Issue an access token for the communication user and set SAP_ACCESS_TOKEN. Veryfront sends it as an Authorization: Bearer header. The token expires on SAP's schedule, so refresh the variable before it lapses.",
+          "Set SAP_USERNAME and SAP_PASSWORD to the communication user of the arrangement (authentication method: user name and password). Veryfront sends them as an HTTP Basic Authorization header.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -58948,7 +58953,8 @@ export const connectors: IntegrationConfig[] = [
           "Run List Supplier Invoices (read-only). It returns the tenant's supplier invoices without changing them.",
       }],
       "notes": [
-        "SAP_HOST and SAP_ACCESS_TOKEN are both required; a partial set fails closed.",
+        "SAP_HOST, SAP_USERNAME and SAP_PASSWORD are all required; a partial set fails closed.",
+        "The SAP API Hub sandbox authenticates with an APIKey header instead and is not covered by this connector yet.",
         "Release Supplier Invoice is marked as a write and needs write authority; the other tools are read-only.",
       ],
       "documentation": "https://api.sap.com/package/SAPS4HANACloud",
