@@ -1385,6 +1385,31 @@ describe("integration endpoint specs", () => {
     assertEquals(toolIds.includes("list_associations"), true);
     assertEquals(toolIds.includes("associate_records"), true);
     assertEquals(toolIds.includes("remove_association"), true);
+    // veryfront-issue-inbox#5553: the high-rated gaps each have a tool.
+    for (
+      const id of [
+        "get_deal",
+        "search_deals",
+        "create_deal",
+        "update_deal",
+        "get_ticket",
+        "search_tickets",
+        "create_ticket",
+        "update_ticket",
+        "get_note",
+        "create_note",
+        "update_note",
+        "get_task",
+        "create_task",
+        "update_task",
+        "search_objects",
+        "list_pipelines",
+        "get_pipeline",
+        "list_pipeline_stages",
+      ]
+    ) {
+      assertEquals(toolIds.includes(id), true, `Expected HubSpot tool ${id}`);
+    }
     assertEquals(
       hubspot.tools.every((tool) => Boolean(tool.endpoint)),
       true,
