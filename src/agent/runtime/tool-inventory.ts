@@ -1,3 +1,4 @@
+import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
   concatPrivateArrays,
@@ -63,6 +64,39 @@ function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
 const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
   `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
 
+function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): string {
+  const groups: { prefix: string; count: number }[] = [];
+  for (let index = 0; index < deferredTools.length; index++) {
+    const tool = deferredTools[index]!;
+    const identity = parseIntegrationToolIdentity(tool.name);
+    if (!identity) continue;
+    const prefix = `${identity.integration}__`;
+    let found = false;
+    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+      const group = groups[groupIndex]!;
+      if (group.prefix !== prefix) continue;
+      group.count++;
+      found = true;
+      break;
+    }
+    if (!found) groups[groups.length] = { prefix, count: 1 };
+  }
+  if (groups.length === 0) return "";
+  const entries = mapPrivateArray(
+    slicePrivateArray(groups, 0, 20),
+    (group) =>
+      `- ${group.prefix}: ${group.count} tool${
+        group.count === 1 ? "" : "s"
+      }; load with query: "${group.prefix}".`,
+  );
+  const remaining = groups.length > 20
+    ? `\n${groups.length - 20} additional groups are omitted.`
+    : "";
+  return `\n\nAuthorized tool groups (load before calling):\n\n${
+    joinPrivateArray(entries, "\n")
+  }${remaining}`;
+}
+
 /**
  * Render the deferred catalog.
  *
@@ -97,7 +131,7 @@ function createDeferredToolSection(deferredTools: readonly DeferredToolSummary[]
 
   return `\n\n${RUNTIME_DEFERRED_TOOL_HEADER}
 
-${entries}${omittedGuidance}
+${entries}${omittedGuidance}${createToolGroupMap(deferredTools)}
 
 ${RUNTIME_DEFERRED_TOOL_FOOTER}`;
 }

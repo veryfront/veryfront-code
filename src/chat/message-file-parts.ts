@@ -1,3 +1,4 @@
+import { isGeminiFileUri } from "../provider/file-uri.ts";
 import {
   buildDataFileAnnotation,
   type ChatUiMessage,
@@ -72,6 +73,7 @@ function appendDataFileAnnotation(
 /** Rewrite unsupported file parts as annotations. */
 export function rewriteUnsupportedFilePartsAsAnnotations(
   messages: ChatUiMessage[],
+  fileInputProvider?: string,
 ): ChatUiMessage[] {
   return messages.map((message) => {
     if (message.parts.length === 0) {
@@ -88,11 +90,13 @@ export function rewriteUnsupportedFilePartsAsAnnotations(
       }
 
       const normalized = normalizeFilePart(part);
-      // Inline data has no upload a tool could read, so the provider sends or
-      // rejects it. Runtimes send files only from user messages.
+      // Inline bytes require provider validation. Provider-owned remote files
+      // survive only for their target; ordinary uploads retain tool references.
       if (
         isModelSupportedFileMediaType(normalized.mediaType) ||
-        (message.role === "user" && isInlineDataFilePart(part))
+        (message.role === "user" && (isInlineDataFilePart(part) ||
+          ((fileInputProvider === "google" || fileInputProvider === "google-ai-studio") &&
+            isGeminiFileUri(part.url))))
       ) {
         kept.push(normalized);
         continue;

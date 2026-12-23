@@ -253,17 +253,38 @@ List all mail folders.
 
 **Returns:** Array of folders with counts and metadata.
 
-## OAuth Configuration
+## OAuth configuration
 
-### Authorization URL
-```
-https://login.microsoftonline.com/common/oauth2/v2.0/authorize
+The local Code connector uses these default endpoints for multi-tenant apps:
+
+| Endpoint | Default URL |
+| --- | --- |
+| Authorization | `https://login.microsoftonline.com/common/oauth2/v2.0/authorize` |
+| Token | `https://login.microsoftonline.com/common/oauth2/v2.0/token` |
+
+For a single-tenant app, use tenant-specific endpoints. In a local Code project,
+set `authorizationUrl` and `tokenUrl` on the OAuth configuration passed to the
+init handler, callback handler and `OAuthService`. Use the same configuration
+for all three so authorization, token exchange and refresh use the same tenant.
+
+For a hosted Cloud project, set these **project environment variables** in the
+environment where you connect Outlook. Replace `<TENANT_ID>`, `<CLIENT_ID>` and
+`<CLIENT_SECRET>` with your app's values:
+
+```env title="Project environment variables"
+MICROSOFT_CLIENT_ID=<CLIENT_ID>
+MICROSOFT_CLIENT_SECRET=<CLIENT_SECRET>
+MICROSOFT_AUTHORIZATION_URL=https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/authorize
+MICROSOFT_TOKEN_URL=https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/token
 ```
 
-### Token URL
-```
-https://login.microsoftonline.com/common/oauth2/v2.0/token
-```
+Cloud refresh uses the token URL pinned when you connect. Changing the project
+override does not change an existing connection's pinned URL. Reconnect Outlook
+to pin the new token URL.
+
+These delegated OAuth settings are separate from Cloud application access through
+`OUTLOOK_SERVICE_ACCOUNT_*`. See the [Cloud Outlook guide](https://veryfront.com/docs/cloud/integrations/outlook)
+for hosted access modes. The local Code connector uses delegated OAuth only.
 
 ### Scopes
 - `Mail.Read` - Read user mail

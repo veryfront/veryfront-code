@@ -27,6 +27,7 @@ import {
 } from "./chat-request-parser.ts";
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
+  getHostedChatRequestSchema,
   MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS,
   MAX_HOSTED_CHAT_REQUEST_MESSAGES,
 } from "./chat-request.ts";
@@ -338,6 +339,38 @@ describe("agent/hosted-chat-request", () => {
       }).success,
       false,
     );
+  });
+
+  it("validates the workspace tabs a Studio chat request was sent from", () => {
+    const tabs = [
+      { href: "/projects/acme/runs/run_1", active: true },
+      { href: "/projects/acme/schedules", active: false },
+    ];
+    const parsed = getHostedChatRequestSchema().parse({
+      messages: [],
+      context: { projectId: null, branchId: null, tabs },
+    });
+    assertEquals(parsed.context.tabs, tabs);
+
+    const refused = [
+      // Studio sends the active tab and ten others.
+      Array.from({ length: 12 }, () => ({ href: "/projects/acme", active: false })),
+      [{ href: "/projects/acme", active: "yes" }],
+      [{ href: "", active: false }],
+      [{ href: "/projects/acme" }],
+      // A tab says where the user is and no more; an extra key would reach Studio unread.
+      [{ href: "/projects/acme", active: false, title: "Acme" }],
+    ];
+    for (const candidate of refused) {
+      assertEquals(
+        getHostedChatRequestSchema().safeParse({
+          messages: [],
+          context: { projectId: null, branchId: null, tabs: candidate },
+        }).success,
+        false,
+        `tabs ${JSON.stringify(candidate)} must not be admitted`,
+      );
+    }
   });
 
   it("accepts runtime context metadata on hosted chat request messages", () => {
@@ -1952,6 +1985,7 @@ describe("agent/hosted-chat-request", () => {
             projectId,
             branchId,
             environmentContext: "<date_time>\nToday's date is 2026-06-03\n</date_time>",
+            tabs: [{ href: "/projects/demo-project/schedules", active: true }],
           },
         },
       ],
@@ -1963,6 +1997,9 @@ describe("agent/hosted-chat-request", () => {
       request.context.environmentContext,
       "<date_time>\nToday's date is 2026-06-03\n</date_time>",
     );
+    assertEquals(request.context.tabs, [
+      { href: "/projects/demo-project/schedules", active: true },
+    ]);
   });
 
   it("ignores non-Studio JSON context environment fields", () => {
@@ -1974,6 +2011,7 @@ describe("agent/hosted-chat-request", () => {
           title: "other_context",
           data: {
             environmentContext: "Unrelated context",
+            tabs: [{ href: "/projects/other", active: true }],
           },
         },
       ],
@@ -1982,6 +2020,7 @@ describe("agent/hosted-chat-request", () => {
     const request = buildHostedChatRequestFromRuntimeAgentInvocation(invocation);
 
     assertEquals(request.context.environmentContext, undefined);
+    assertEquals(request.context.tabs, undefined);
   });
 
   it("parses hosted chat requests with auth and project-access callbacks", async () => {

@@ -62,8 +62,8 @@ function chatContext(overrides: Partial<ChatContextValue>): ChatContextValue {
   } as ChatContextValue;
 }
 
-function installDom(): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+function installDom(url = "about:blank"): { host: HTMLElement; restore: () => void } {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
   const window = dom.window;
   const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
   const previous: Record<string, unknown> = {};

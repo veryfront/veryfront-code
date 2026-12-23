@@ -8,6 +8,7 @@ import type {
 import {
   buildStudioMcpHeaders,
   createLiveStudioMcpTools,
+  STUDIO_CONTEXT_HEADER,
   STUDIO_PROJECT_REFERENCES_HEADER,
 } from "./live-studio-mcp-tools.ts";
 import type { RuntimeClientProfile } from "../runtime/client-profile.ts";
@@ -105,6 +106,66 @@ Deno.test("buildStudioMcpHeaders marks project references resolved only when ask
       undefined,
     );
   }
+});
+
+Deno.test("buildStudioMcpHeaders forwards the workspace tabs the request carried", () => {
+  // veryfront-studio server/mcp/context.ts parses exactly this header and this shape.
+  assertEquals(STUDIO_CONTEXT_HEADER, "x-studio-context");
+  const tabs = [
+    { href: "/projects/acme/runs/run_1", active: true },
+    { href: "/projects/acme/schedules", active: false },
+  ];
+  assertEquals(
+    buildStudioMcpHeaders("token", "project-1", undefined, { studioTabs: tabs })[
+      STUDIO_CONTEXT_HEADER
+    ],
+    JSON.stringify({ layout: { tabs } }),
+  );
+});
+
+Deno.test("buildStudioMcpHeaders carries Unicode paths through native HTTP headers", () => {
+  const tabs = [{ href: "/projects/日本/files/café", active: true }];
+  const headers = new Headers(
+    buildStudioMcpHeaders("token", "project-1", undefined, { studioTabs: tabs }),
+  );
+  assertEquals(
+    JSON.parse(headers.get(STUDIO_CONTEXT_HEADER) ?? "null"),
+    { layout: { tabs } },
+  );
+});
+
+Deno.test("buildStudioMcpHeaders says nothing about location without tabs", () => {
+  for (const options of [undefined, {}, { studioTabs: [] }, { studioTabs: undefined }]) {
+    assertEquals(
+      buildStudioMcpHeaders("token", "project-1", "conversation-1", options)[
+        STUDIO_CONTEXT_HEADER
+      ],
+      undefined,
+      // An empty or absent strip must not become `{"layout":{"tabs":[]}}`: Studio would read
+      // that as an answer, and studio_current_location would report no open page as fact.
+      `options ${JSON.stringify(options)} must not claim a location`,
+    );
+  }
+});
+
+Deno.test("buildStudioMcpHeaders rebuilds each tab and holds Studio's cap", () => {
+  const header = buildStudioMcpHeaders("token", "project-1", undefined, {
+    studioTabs: [
+      // A tab reaches the runtime from the request body, so anything beyond href/active is
+      // dropped here rather than handed to Studio.
+      { href: "/projects/acme", active: true, title: "Acme" },
+      ...Array.from({ length: 12 }, (_unused, index) => ({
+        href: `/projects/acme/runs/run_${index}`,
+        active: false,
+      })),
+    ] as { href: string; active: boolean }[],
+  })[STUDIO_CONTEXT_HEADER];
+  const { layout } = JSON.parse(String(header)) as {
+    layout: { tabs: Record<string, unknown>[] };
+  };
+  assertEquals(layout.tabs.length, 11);
+  assertEquals(layout.tabs[0], { href: "/projects/acme", active: true });
+  assertEquals(layout.tabs.every((tab) => Object.keys(tab).length === 2), true);
 });
 
 Deno.test("createLiveStudioMcpTools reconnects studio tools when the active project changes", async () => {

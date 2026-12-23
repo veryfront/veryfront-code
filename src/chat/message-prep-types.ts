@@ -81,6 +81,8 @@ export type HistoricalToolInputRetentionOptions = {
 
 /** Options accepted by prepare provider model messages from UI messages. */
 export interface PrepareProviderModelMessagesFromUiMessagesOptions {
+  /** Target provider used to retain its native remote file URIs. */
+  fileInputProvider?: string;
   /** Source identities supplied by a verified control-plane runtime envelope. */
   trustedToolReplayMessageIds?: readonly string[];
   providerOwnedToolNames?: readonly string[];
