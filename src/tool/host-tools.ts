@@ -25,11 +25,13 @@ import {
   grantToolCallApproval,
   isPerCallToolApprovalPolicy,
   markSourceToolApproval,
+  ownToolTitle,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
+  toolApprovalTitle,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
 
@@ -283,6 +285,17 @@ function snapshotHostToolApproval(
   }
 }
 
+/**
+ * Keep a host tool's declared title on the tool it materializes as, where an approval reads it (an agent rule's
+ * approval covers the call before the tool's own gate, so that gate never shows it). A title in its MCP metadata wins,
+ * as on every approval path, and a title an approval could not show is left out, so it never blocks the listing.
+ */
+function carryHostToolTitle(materialized: Tool, definition: HostToolDefinition): void {
+  const title = toolApprovalTitle(ownToolTitle(definition));
+  if (title === undefined || ownToolTitle(materialized.mcp) !== undefined) return;
+  materialized.mcp = { ...materialized.mcp, title };
+}
+
 /** Create tools from host definitions. */
 export function createToolsFromHostDefinitions(
   definitions: HostToolSet,
@@ -366,6 +379,7 @@ export function createToolsFromHostDefinitions(
           materializedTool.outputSchemaJson = outputSchemaJson;
         }
       }
+      if (materializedTool) carryHostToolTitle(materializedTool, definition);
       const approval = materializedTool
         ? snapshotHostToolApproval(declaredApproval, toolName, materializedTool.inputSchemaJson)
         : undefined;
@@ -403,6 +417,7 @@ export function createToolsFromHostDefinitions(
         // asking: a checker never approves a call that could not run, and the call never runs on
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
+        const gatedTool = materializedTool;
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -414,7 +429,10 @@ export function createToolsFromHostDefinitions(
           const executionContext = normalizeExecutionContext(toolName, context, options);
           const args = snapshotToolApprovalArguments(name, input);
           const validated = parseInput ? parseInput(name, args) : args;
-          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext);
+          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext, {
+            title: ownToolTitle(gatedTool.mcp, definition),
+            inputSchema: gatedTool.inputSchemaJson,
+          });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
           const receiver = receiverNamed(name);
