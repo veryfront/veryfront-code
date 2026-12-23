@@ -3523,54 +3523,94 @@ describe("integration endpoint specs", () => {
   });
 
   it("covers the non-destructive ActiveCampaign CRM gaps and withholds the gated kinds", () => {
-    const expected: Array<[string, string, string, boolean]> = [
-      ["sync_contact", "POST", "/contact/sync", true],
-      ["list_tags", "GET", "/tags", false],
-      ["create_tag", "POST", "/tags", true],
-      ["add_tag_to_contact", "POST", "/contactTags", true],
-      ["remove_tag_from_contact", "DELETE", "/contactTags/{contactTagId}", true],
-      ["list_lists", "GET", "/lists", false],
-      ["create_list", "POST", "/lists", true],
-      ["get_contact_notes", "GET", "/contacts/{contactId}/notes", false],
-      ["get_contact_field_values", "GET", "/contacts/{contactId}/fieldValues", false],
-      ["list_fields", "GET", "/fields", false],
-      ["set_contact_field_value", "POST", "/fieldValues", true],
-      ["list_pipelines", "GET", "/dealGroups", false],
-      ["list_deal_stages", "GET", "/dealStages", false],
-      ["get_deal", "GET", "/deals/{dealId}", false],
-      ["update_deal", "PUT", "/deals/{dealId}", true],
-      ["create_task", "POST", "/dealTasks", true],
-      ["create_note", "POST", "/notes", true],
-      ["create_account", "POST", "/accounts", true],
-      ["update_account", "PUT", "/accounts/{accountId}", true],
-      ["list_automations", "GET", "/automations", false],
-      ["list_campaigns", "GET", "/campaigns", false],
+    const expected: Array<[string, string, string, boolean, string[]]> = [
+      ["list_tags", "GET", "/tags", false, ["search"]],
+      ["list_lists", "GET", "/lists", false, ["filters[name][contains]"]],
+      ["get_contact_tags", "GET", "/contacts/{contactId}/contactTags", false, []],
+      ["get_contact_lists", "GET", "/contacts/{contactId}/contactLists", false, []],
+      ["get_contact_field_values", "GET", "/contacts/{contactId}/fieldValues", false, []],
+      ["get_contact_notes", "GET", "/contacts/{contactId}/notes", false, []],
+      ["get_contact_deals", "GET", "/contacts/{contactId}/deals", false, []],
+      ["get_contact_bounce_logs", "GET", "/contacts/{contactId}/bounceLogs", false, []],
+      ["get_contact_score_values", "GET", "/contacts/{contactId}/scoreValues", false, []],
+      ["list_fields", "GET", "/fields", false, []],
+      ["list_pipelines", "GET", "/dealGroups", false, []],
+      ["list_deal_stages", "GET", "/dealStages", false, ["filters[d_groupid]"]],
+      ["get_deal", "GET", "/deals/{dealId}", false, []],
+      ["list_tasks", "GET", "/dealTasks", false, ["filters[status]", "filters[d_tasktypeid]"]],
+      ["get_task", "GET", "/dealTasks/{taskId}", false, []],
+      ["list_notes", "GET", "/notes", false, []],
+      ["get_note", "GET", "/notes/{noteId}", false, []],
+      ["get_account", "GET", "/accounts/{accountId}", false, []],
+      ["list_automations", "GET", "/automations", false, ["filters[name]"]],
+      ["list_campaigns", "GET", "/campaigns", false, []],
+      ["get_campaign", "GET", "/campaigns/{campaignId}", false, []],
+      ["list_users", "GET", "/users", false, []],
+      ["sync_contact", "POST", "/contact/sync", true, []],
+      ["create_tag", "POST", "/tags", true, []],
+      ["add_tag_to_contact", "POST", "/contactTags", true, []],
+      ["remove_tag_from_contact", "DELETE", "/contactTags/{contactTagId}", true, []],
+      ["create_list", "POST", "/lists", true, []],
+      ["set_contact_field_value", "POST", "/fieldValues", true, []],
+      ["update_deal", "PUT", "/deals/{dealId}", true, []],
+      ["create_task", "POST", "/dealTasks", true, []],
+      ["update_task", "PUT", "/dealTasks/{taskId}", true, []],
+      ["create_note", "POST", "/notes", true, []],
+      ["update_note", "PUT", "/notes/{noteId}", true, []],
+      ["create_account", "POST", "/accounts", true, []],
+      ["update_account", "PUT", "/accounts/{accountId}", true, []],
     ];
-    for (const [id, method, path, write] of expected) {
+    for (const [id, method, path, write, queryNames] of expected) {
       const tool = getTool("activecampaign", id);
       assertEquals(tool.endpoint?.method, method, id);
-      assertEquals(tool.endpoint?.url, `https://{account}.api-us1.com/api/3${path}`, id);
+      const host = id.endsWith("_account") && write ? "accountSubdomain" : "account";
+      assertEquals(tool.endpoint?.url, `https://{${host}}.api-us1.com/api/3${path}`, id);
       assertEquals(tool.requiresWrite, write, id);
-      assertEquals(tool.endpoint?.params?.account?.in, "path", id);
+      assertEquals(tool.endpoint?.params?.[host]?.in, "path", id);
+      const queries = Object.entries(tool.endpoint?.params ?? {})
+        .filter(([name, param]) => param.in === "query" && name !== "limit" && name !== "offset")
+        .map(([name]) => name);
+      assertEquals(queries, queryNames, `${id} query names`);
       if (method === "POST" || method === "PUT") {
         assertEquals(Object.values(tool.endpoint?.body ?? {}).length, 1, `${id} needs a body`);
       }
     }
 
-    // Destructive and send kinds stay out until the kind gating in #5528 lands.
+    // Account tools send the `account` payload in the body, so the hostname input needs another name.
+    for (const id of ["create_account", "update_account"]) {
+      const tool = getTool("activecampaign", id);
+      assertEquals(tool.endpoint?.url.startsWith("https://{accountSubdomain}."), true, id);
+      assertEquals(tool.endpoint?.params?.accountSubdomain?.in, "path", id);
+      assertEquals(Object.keys(tool.endpoint?.body ?? {}), ["account"], id);
+    }
+
+    // Destructive and send kinds stay out until the kind gating in #5528 lands: only these writes ship.
+    const writes = getConnector("activecampaign").tools
+      .filter((tool) => tool.requiresWrite)
+      .map((tool) => tool.id?.replace("activecampaign__", ""))
+      .sort();
+    assertEquals(
+      writes,
+      [
+        "add_tag_to_contact",
+        "create_account",
+        "create_contact",
+        "create_deal",
+        "create_list",
+        "create_note",
+        "create_tag",
+        "create_task",
+        "remove_tag_from_contact",
+        "set_contact_field_value",
+        "sync_contact",
+        "update_account",
+        "update_deal",
+        "update_contact",
+        "update_note",
+        "update_task",
+      ].sort(),
+    );
     const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
-    for (const tool of getConnector("activecampaign").tools) {
-      assert(tool.endpoint?.method !== "DELETE" || tool.id?.endsWith("remove_tag_from_contact"));
-    }
-    for (const withheld of ["/contactLists", "/contactAutomations", "/enable", "/test-send"]) {
-      assert(
-        !getConnector("activecampaign").tools.some((tool) =>
-          tool.endpoint?.url.endsWith(`/api/3${withheld}`) ||
-          tool.endpoint?.url.includes(`/api/3${withheld}/`)
-        ),
-        `${withheld} must stay gated`,
-      );
-    }
     assertEquals(new Set(ids).size, ids.length);
   });
 });

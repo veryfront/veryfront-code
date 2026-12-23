@@ -306,7 +306,7 @@ export const connectors: IntegrationConfig[] = [
               "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
             "required": true,
           },
-          "name": {
+          "filters[name][contains]": {
             "type": "string",
             "in": "query",
             "description": "Return only lists whose name contains this text",
@@ -424,11 +424,11 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "activecampaign__get_contact_deals",
       "name": "Get Contact Deals",
-      "description": "Get contact deals",
+      "description": "Get primary contact deals",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactDeals",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/deals",
         "params": {
           "account": {
             "type": "string",
@@ -633,7 +633,7 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "0 for open tasks, 1 for completed tasks",
           },
-          "filters[dealTasktype]": {
+          "filters[d_tasktypeid]": {
             "type": "string",
             "in": "query",
             "description": "Return only tasks of this task type ID",
@@ -691,16 +691,6 @@ export const connectors: IntegrationConfig[] = [
             "description":
               "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
             "required": true,
-          },
-          "filters[reltype]": {
-            "type": "string",
-            "in": "query",
-            "description": "Filter by related type: Subscriber, Deal, DealTask or CustomerAccount",
-          },
-          "filters[relid]": {
-            "type": "string",
-            "in": "query",
-            "description": "Filter by the related record ID",
           },
           "limit": {
             "type": "number",
@@ -775,10 +765,10 @@ export const connectors: IntegrationConfig[] = [
               "ActiveCampaign account subdomain — the 'youraccount' part of https://youraccount.api-us1.com",
             "required": true,
           },
-          "search": {
+          "filters[name]": {
             "type": "string",
             "in": "query",
-            "description": "Return automations whose name contains this text",
+            "description": "Return only automations with this name",
           },
           "limit": {
             "type": "number",
@@ -1178,9 +1168,9 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "POST",
-        "url": "https://{account}.api-us1.com/api/3/accounts",
+        "url": "https://{accountSubdomain}.api-us1.com/api/3/accounts",
         "params": {
-          "account": {
+          "accountSubdomain": {
             "type": "string",
             "in": "path",
             "description":
@@ -1204,9 +1194,9 @@ export const connectors: IntegrationConfig[] = [
       "requiresWrite": true,
       "endpoint": {
         "method": "PUT",
-        "url": "https://{account}.api-us1.com/api/3/accounts/{accountId}",
+        "url": "https://{accountSubdomain}.api-us1.com/api/3/accounts/{accountId}",
         "params": {
-          "account": {
+          "accountSubdomain": {
             "type": "string",
             "in": "path",
             "description":
