@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { primordialArraySet } from "#veryfront/platform/compat/primordials/array.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 /**
@@ -117,7 +118,7 @@ const URLPathnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pat
 const URLHostnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hostname")?.get;
 const URLSearchGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "search")?.get;
 const URLHashGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hash")?.get;
-const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+const RequestUrlGet = resolveInheritedGetter(NativeRequest.prototype, "url");
 const StringPrototypeIndexOf = String.prototype.indexOf;
 const StringPrototypeSlice = String.prototype.slice;
 const StringPrototypeTrim = String.prototype.trim;
@@ -227,7 +228,7 @@ function splitOnCommas(value: string): string[] {
   }
 }
 
-function readNativeURLString<T>(target: T, getter: ((this: T) => string) | undefined): string {
+function readNativeURLString<T>(target: T, getter: ((this: T) => unknown) | undefined): string {
   if (!getter) {
     throw new TypeError("URL/Request accessors are unavailable");
   }
