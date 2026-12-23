@@ -1,6 +1,8 @@
 import {
   type HostedKnowledgeLookup,
   prepareHostedKnowledgeLookup,
+  type VerifiedIntegrationHelper,
+  verifyIntegrationHelperCredential,
 } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import type { HostedServiceRunEventAppendTokenResult } from "#veryfront/agent/service/auth.ts";
@@ -185,6 +187,20 @@ export function consumeVerifiedControlPlaneKnowledgeLookup(
   const grant = verifiedKnowledgeLookups.get(claims);
   verifiedKnowledgeLookups.set(claims, null);
   return grant && grant.expiresAt > DateNow() / 1000 ? grant.lookup : null;
+}
+
+const verifiedIntegrationHelpers = createPrivateWeakStore<
+  VerifiedControlPlaneRequestClaims,
+  VerifiedIntegrationHelper | null
+>();
+
+/** Consume the host-only scoped integration helper of this exact signed request once. */
+export function consumeVerifiedControlPlaneIntegrationHelper(
+  claims: VerifiedControlPlaneRequestClaims,
+): VerifiedIntegrationHelper | null {
+  const helper = verifiedIntegrationHelpers.get(claims);
+  verifiedIntegrationHelpers.set(claims, null);
+  return helper && helper.expiresAt > DateNow() / 1000 ? helper : null;
 }
 
 export class ControlPlaneRequestError extends Error {
@@ -417,17 +433,16 @@ export async function verifyControlPlaneRequest(
         expiresAt: claims.exp,
       }),
     );
+    const operatorSigned = pinnedKey
+      ? pinnedKey === publicKeyPem ||
+        await verifyOperatorSignature(controlPlaneJws, rawBody, verificationOptions, pinnedKey)
+      : false;
+    const ingressApiToken = readIngressCredential(req, INGRESS_API_TOKEN_HEADER);
+    const ingressHelperToken = readIngressCredential(req, INGRESS_HELPER_TOKEN_HEADER);
     verifiedKnowledgeLookups.set(
       verifiedClaims,
       ObjectFreeze({
-        lookup: pinnedKey &&
-            (pinnedKey === publicKeyPem ||
-              await verifyOperatorSignature(
-                controlPlaneJws,
-                rawBody,
-                verificationOptions,
-                pinnedKey,
-              ))
+        lookup: operatorSigned
           ? await prepareHostedKnowledgeLookup(
             rawBody,
             {
@@ -435,13 +450,24 @@ export async function verifyControlPlaneRequest(
               projectReference: claims.aud,
               runId: claims.sub,
             },
-            readIngressCredential(req, INGRESS_API_TOKEN_HEADER),
+            ingressApiToken,
             headerSourceToken,
-            readIngressCredential(req, INGRESS_HELPER_TOKEN_HEADER),
+            ingressHelperToken,
           )
           : null,
         expiresAt: claims.exp,
       }),
+    );
+    verifiedIntegrationHelpers.set(
+      verifiedClaims,
+      operatorSigned
+        ? await verifyIntegrationHelperCredential(
+          rawBody,
+          { projectId: claims.project_id, runId: claims.sub },
+          ingressApiToken,
+          ingressHelperToken,
+        )
+        : null,
     );
     return verifiedClaims;
   } catch (error) {

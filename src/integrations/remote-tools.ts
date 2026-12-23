@@ -15,6 +15,7 @@ import { privateTextTrim } from "#veryfront/security/private-text.ts";
  */
 
 import { getApiBaseUrlEnv, getApiTokenEnv } from "#veryfront/config/env.ts";
+import { resolveIntegrationCallToken } from "./verified-integration-helper-context.ts";
 import { getEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   requireHostPrivateApiHttps,
@@ -272,13 +273,17 @@ function resolveRequestAuth(
   if (context.hasExplicitCredential) {
     return {
       baseUrl,
-      token: isValidApiToken(context.authToken) ? context.authToken : undefined,
+      token: isValidApiToken(context.authToken)
+        ? resolveIntegrationCallToken(context.authToken)
+        : undefined,
     };
   }
 
   const requestContext = getRuntimeRequestContext();
   if (requestContext) {
-    const token = isValidApiToken(requestContext.token) ? requestContext.token : undefined;
+    const token = isValidApiToken(requestContext.token)
+      ? resolveIntegrationCallToken(requestContext.token)
+      : undefined;
     return {
       baseUrl: token !== undefined && token === getHostSecret("VERYFRONT_API_TOKEN")
         ? requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl())

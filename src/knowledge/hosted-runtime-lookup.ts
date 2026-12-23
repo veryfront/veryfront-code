@@ -534,6 +534,68 @@ function isScopedHelper(helper: InvocationBinding, run: InvocationBinding): bool
   return true;
 }
 
+/** A helper verified for framework-owned integration calls of one exact run. @internal */
+export interface VerifiedIntegrationHelper {
+  /** The run credential the helper replaces; nothing else is ever swapped. */
+  readonly runToken: string;
+  readonly helperToken: string;
+  readonly expiresAt: number;
+}
+
+const INTEGRATION_SCOPES = ["integrations:read", "integrations:write"] as const;
+
+/**
+ * Called only while authenticating the exact signed ingress body. The helper must
+ * narrow the run credential without losing any integration scope it holds, so an
+ * integration call keeps its capability. Shared-source dispatches keep the
+ * legacy path.
+ */
+export async function verifyIntegrationHelperCredential(
+  rawBody: string,
+  identity: { projectId: string; runId: string },
+  ingressApiToken: string | null,
+  ingressHelperToken: string | null,
+): Promise<VerifiedIntegrationHelper | null> {
+  if (ingressHelperToken === null) return null;
+  try {
+    const body = privateJsonParse(rawBody);
+    if (read(body, "sourceProject") !== undefined) return null;
+    const run = read(body, "run");
+    const agentId = read(run, "agentId");
+    const projectId = read(read(run, "project"), "projectId");
+    if (
+      read(run, "runId") !== identity.runId || typeof agentId !== "string" || !agentId ||
+      projectId !== identity.projectId
+    ) return null;
+    const credentials = read(body, "credentials");
+    const runToken = ingressApiToken ??
+      (credentials === undefined ? undefined : read(credentials, "authToken"));
+    if (typeof runToken !== "string" || runToken === ingressHelperToken) return null;
+    const original = await invocationBinding(runToken, projectId, identity.runId, agentId, false);
+    const helper = await invocationBinding(
+      ingressHelperToken,
+      projectId,
+      identity.runId,
+      agentId,
+      false,
+    );
+    if (!original || !helper || !isScopedHelper(helper, original)) return null;
+    for (const scope of INTEGRATION_SCOPES) {
+      if (
+        apply(arrayIncludes, original.scope, [scope]) &&
+        !apply(arrayIncludes, helper.scope, [scope])
+      ) return null;
+    }
+    return Object.freeze({
+      runToken,
+      helperToken: ingressHelperToken,
+      expiresAt: Math.min(helper.expiresAt, original.expiresAt),
+    });
+  } catch {
+    return null;
+  }
+}
+
 /** Called only while authenticating the exact signed ingress body; it grants no ambient scope. */
 export async function prepareHostedKnowledgeLookup(
   rawBody: string,

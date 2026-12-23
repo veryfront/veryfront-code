@@ -1,4 +1,5 @@
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
 import {
   type CachedSourceObservation,
@@ -2311,13 +2312,18 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        const started = runtimeBaseAgent.config.knowledge !== undefined
-          ? await runWithVerifiedHostedKnowledge(
-            verifiedClaims,
-            executeStream,
-            runtimeBaseAgent.config.knowledge,
-          )
-          : await executeStream();
+        const executeWithKnowledge = () =>
+          runtimeBaseAgent.config.knowledge !== undefined
+            ? runWithVerifiedHostedKnowledge(
+              verifiedClaims,
+              executeStream,
+              runtimeBaseAgent.config.knowledge,
+            )
+            : executeStream();
+        const started = await runWithVerifiedIntegrationHelper(
+          verifiedClaims,
+          executeWithKnowledge,
+        );
         let response = started;
         try {
           // A deadline cancellation that landed before the run was registered
