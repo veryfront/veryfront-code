@@ -426,6 +426,13 @@ export interface WorkflowRun<TInput = unknown, TOutput = unknown> {
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Worker ID for distributed execution */
   workerId?: string;
+  /**
+   * Who started the run, as passed to `start({ startedBy })`. Fixed at creation.
+   * Approvals the run's `waitForApproval` nodes open name this identity as their
+   * requester, so it can never approve them. Runs started without it, including
+   * runs stored before it existed, apply no requester check.
+   */
+  startedBy?: string;
   /** @internal Marks runs created by the signed control-plane dispatch path. */
   _controlPlaneOwned?: true;
   /** Captured tenant context for multi-tenant job execution */

@@ -380,6 +380,8 @@ export default workflow({
 
 The workflow pauses at `waitForApproval` and resumes when an approver responds. If the timeout expires, the workflow fails.
 
+Start the run with `startedBy` to keep its starter from approving it: `workflows.start("publish", input, { startedBy: userId })`. See [Self-hosted approvals](./approvals-self-hosted.md#approvals-inside-workflows).
+
 ### Structured approval responses
 
 Set `responseSchema` when the decision must carry structured data, such as a

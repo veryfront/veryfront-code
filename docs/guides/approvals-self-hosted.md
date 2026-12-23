@@ -95,6 +95,18 @@ The channel fails closed. A gated call returns a `not_approved` result, and neve
 
 A runtime with no approval channel at all refuses every gated call with a `PERMISSION_DENIED` error.
 
+## Approvals inside workflows
+
+A `waitForApproval` node applies the same four-eyes rule when the run records who started it. Pass `startedBy` when you start the run:
+
+```ts
+const handle = await workflows.start("publish", input, { startedBy: session.user.id });
+```
+
+The approval the node opens names that identity as its requester. The starter can reject it but never approve it, even when the node's `approvers` name them, and identities compare case-insensitively. When the node names only the starter, nobody can approve it, so the run stays paused until it is rejected or times out. `createWorkflowHandler` records the identity its `authorize` callback returns, so runs started through its start route get the check without extra code. A blank `startedBy` is refused.
+
+A run started without `startedBy`, including a run stored before the field existed, records no starter. Its approvals keep the earlier rule: any approver the node names may decide, and with no `approvers`, anyone may. The empty identity from `authorize` also records no starter.
+
 ## Gate dynamic and MCP tools
 
 `dynamicTool()` takes the same `approval` as `tool()`, a policy or a per-call function, and asks the same channel:

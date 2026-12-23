@@ -2169,7 +2169,7 @@ describe("Guide: approvals-self-hosted.md", () => {
   it("runs the guide's channel and refuses the requester while another approver decides", async () => {
     const guide = await readGuide("approvals-self-hosted.md");
     const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
-    assertEquals(fences.length, 4);
+    assertEquals(fences.length, 5);
     const source = fences[0]![1]!
       .replaceAll(
         '"veryfront/schemas"',

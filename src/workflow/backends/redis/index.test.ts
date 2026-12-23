@@ -3051,6 +3051,16 @@ describe("RedisBackend", () => {
       assertEquals(retrieved?._tenant?.token, "vf_token");
     });
 
+    it("persists who started the run, and reads a run stored without it as unknown", async () => {
+      await backend.createRun(createTestRun("run-started-by", { startedBy: "alice@example.com" }));
+      await backend.createRun(createTestRun("run-no-starter"));
+
+      assertEquals((await backend.getRun("run-started-by"))?.startedBy, "alice@example.com");
+      const legacy = await backend.getRun("run-no-starter");
+      assertExists(legacy);
+      assertEquals(legacy.startedBy, undefined);
+    });
+
     it("reports an invalid duplicated input through the workflow serializer", async () => {
       const input = { total: 1n };
       const run = createTestRun("run-invalid-input", {
