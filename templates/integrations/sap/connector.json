@@ -176,8 +176,8 @@
       }
     ],
     "notes": [
-      "SAP_HOST, SAP_USERNAME and SAP_PASSWORD are all required; a partial set fails closed.",
-      "The SAP API Hub sandbox authenticates with an APIKey header instead and is not covered by this connector yet.",
+      "If you previously set SAP_ACCESS_TOKEN, replace it with SAP_USERNAME and SAP_PASSWORD. Keep SAP_HOST set to the tenant API host.",
+      "For read-only sample data, use the separate SAP S/4HANA Sandbox connector with SAP_SANDBOX_API_KEY.",
       "Release Supplier Invoice is marked as a write and needs write authority; the other tools are read-only."
     ],
     "documentation": "https://api.sap.com/package/SAPS4HANACloud"
