@@ -42611,10 +42611,20 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.perplexity.ai/v1/agent",
         "body": {
+          "effort": {
+            "type": "string",
+            "description":
+              "Effort level, a tuned model, prompt and search bundle: fast, low, medium, high, xhigh, or ultra. Set this or model",
+          },
           "model": {
             "type": "string",
-            "description": "Model ID or preset, e.g. fast-search, pro-search, deep-research",
-            "required": true,
+            "description":
+              "Model in provider/model format, e.g. openai/gpt-5.6-terra. Set this or effort; with model alone, set max_steps",
+          },
+          "max_steps": {
+            "type": "number",
+            "description":
+              "Research loop steps; a model without an effort level gets only 1, so set 3-10 for multi-step research",
           },
           "input": {
             "type": "string",
@@ -42624,6 +42634,47 @@ export const connectors: IntegrationConfig[] = [
           "reasoning": {
             "type": "object",
             "description": 'Reasoning configuration, e.g. {"effort":"medium"}',
+          },
+          "background": {
+            "type": "boolean",
+            "description":
+              "Set true for runs that take longer than about 30 seconds (deep research): the call returns at once with status queued and an id to poll with Get Agent Response",
+          },
+        },
+      },
+    }, {
+      "id": "perplexity__get_agent_response",
+      "name": "Get Agent Response",
+      "description": "Poll agent response",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.perplexity.ai/v1/agent/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Response id (resp_...) from Create Agent Response; call again while status is queued or in_progress",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "perplexity__cancel_agent_response",
+      "name": "Cancel Agent Response",
+      "description": "Cancel agent response",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/v1/agent/{id}/cancel",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Response id (resp_...) of a running background run; the run stops shortly after, so poll Get Agent Response for cancelled",
+            "required": true,
           },
         },
       },
@@ -42669,6 +42720,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Sonar chat completions and agent responses are billed per token plus per-request search fees — they cost money on every call",
         "The Search API is billed per request and returns ranked results without LLM generation",
+        "Long agent runs: create with background true, poll Get Agent Response until status is completed, failed, cancelled or incomplete, and stop one with Cancel Agent Response. A run paused on a token limit stays in_progress; keep polling, do not resubmit",
       ],
       "documentation": "https://docs.perplexity.ai",
     },
