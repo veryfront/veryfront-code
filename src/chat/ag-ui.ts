@@ -10,7 +10,8 @@ import {
   toRenderableCustomChunk,
 } from "./ag-ui-helpers.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
-import { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./provider-errors.ts";
+// From the leaf, not `provider-errors.ts`: this module is a client bundle entry.
+import { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
 import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,

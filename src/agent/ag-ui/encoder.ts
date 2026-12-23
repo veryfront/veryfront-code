@@ -32,7 +32,7 @@ import { buildNativeRunEventFrame, buildRuntimeEventRecordedEvent } from "./nati
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
 import { getStepIdentity } from "../streaming/step-identity.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
-import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/provider-errors.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 
 // Project code can replace globals before runtime observations are stamped.
 // Keep the timing path on load-time captures.

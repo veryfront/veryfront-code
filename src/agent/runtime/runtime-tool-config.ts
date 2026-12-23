@@ -1,5 +1,5 @@
 import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
-import type { CreditLimit } from "#veryfront/chat/provider-errors.ts";
+import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { appendPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";

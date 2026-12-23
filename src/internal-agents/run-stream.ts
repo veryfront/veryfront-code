@@ -174,7 +174,7 @@ import {
   type ProviderReplayInvokeAgentToolName,
   type ProviderReplayTurnFailure,
 } from "#veryfront/agent/runtime/runtime-tool-config.ts";
-import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/provider-errors.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED } from "#veryfront/errors";
 import type { ProviderReplayCheckpointPersister } from "./provider-replay-checkpoint-persister.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";

@@ -1,4 +1,4 @@
-import type { CreditLimit } from "#veryfront/chat/provider-errors.ts";
+import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
 import { isPersistedReasoningPart } from "./streamed-assistant-message.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { isTerminalRunControlError } from "./terminal-run-control.ts";

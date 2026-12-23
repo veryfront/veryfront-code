@@ -34,6 +34,7 @@ import {
   registeredProviderFailure,
   REQUEST_TOO_LARGE_ERROR,
 } from "./provider-error-registry.ts";
+import { type CreditLimit, isCreditLimitKind } from "./credit-limit.ts";
 export { safeJsonParse };
 export type { SafeJsonParseResult } from "#veryfront/utils/json.ts";
 
@@ -46,21 +47,11 @@ export interface ParsedProviderError {
   limit?: CreditLimit;
 }
 
-/** The credit limits a gateway insufficient-credits problem can name. */
-export const CREDIT_LIMIT_KINDS = ["account_balance", "agent_run", "provider_spend"] as const;
-
-/** A credit limit kind named by the gateway's insufficient-credits problem. */
-export type CreditLimitKind = typeof CREDIT_LIMIT_KINDS[number];
-
-/** The credit limit carried, additively, on an INSUFFICIENT_CREDITS error. */
-export interface CreditLimit {
-  kind: CreditLimitKind;
-}
-
-/** Whether a value is one of the three registered credit limit kinds. */
-export function isCreditLimitKind(value: unknown): value is CreditLimitKind {
-  return typeof value === "string" && (CREDIT_LIMIT_KINDS as readonly string[]).includes(value);
-}
+// Re-exported from the dependency-free leaf so this module stays the one place
+// provider error consumers import from, while a client-bundled module can take
+// the kind set without pulling the provider HTTP loader in behind it.
+export { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
+export type { CreditLimit, CreditLimitKind } from "./credit-limit.ts";
 
 /**
  * Reads `limit.kind` from a gateway problem body. Only a known kind is kept,

@@ -13,7 +13,7 @@ import {
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { resolveSchemaValidator } from "#veryfront/schemas/define.ts";
-import { CREDIT_LIMIT_KINDS } from "#veryfront/chat/provider-errors.ts";
+import { CREDIT_LIMIT_KINDS } from "#veryfront/chat/credit-limit.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 
 const encoder = new TextEncoder();
