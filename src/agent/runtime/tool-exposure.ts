@@ -581,39 +581,59 @@ function isAsciiVowel(code: number): boolean {
  * the term is already its own stem or the stem would be too short to mean
  * anything.
  */
-function stemSearchTerm(term: string): string | null {
+function isAsciiWord(term: string): boolean {
   for (let index = 0; index < term.length; index++) {
-    if (!isAsciiLetterOrDigit(privateTextCharCodeAt(term, index))) return null;
+    if (!isAsciiLetterOrDigit(privateTextCharCodeAt(term, index))) return false;
   }
-  let stem = term;
+  return true;
+}
+
+/**
+ * Strip the longest inflection that leaves a stem of at least
+ * `TOOL_SEARCH_STEM_MINIMUM` characters. A double consonant stays: `pressing` is
+ * `press`, not `pres`, even though `planned` then misses `plan`. A miss is better
+ * than a false hit.
+ */
+function stripInflection(term: string): string {
   const yEnd = term.length - 3;
   const yTail = yEnd > 0 ? privateTextSlice(term, yEnd) : "";
   if (yEnd >= TOOL_SEARCH_STEM_MINIMUM - 1 && (yTail === "ied" || yTail === "ies")) {
     // `replied` and `copies` are forms of a -y word: `reply`, `copy`.
-    stem = `${privateTextSlice(term, 0, yEnd)}y`;
-  } else {
-    // A double consonant stays: `pressing` is `press`, not `pres`, even though
-    // `planned` then misses `plan`. A miss is better than a false hit.
-    for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
-      const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
-      const end = stem.length - suffix.length;
-      if (end < TOOL_SEARCH_STEM_MINIMUM) continue;
-      if (privateTextSlice(stem, end) !== suffix) continue;
-      stem = privateTextSlice(stem, 0, end);
-      break;
+    return `${privateTextSlice(term, 0, yEnd)}y`;
+  }
+  for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
+    const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
+    const end = term.length - suffix.length;
+    if (end >= TOOL_SEARCH_STEM_MINIMUM && privateTextSlice(term, end) === suffix) {
+      return privateTextSlice(term, 0, end);
     }
   }
-  // A final silent `e` or consonant `y` is where `invite`/`invitation` and
-  // `policy`/`policies` part ways. A short -y word keeps its `y`: `repl` would
-  // also start `replace`, where `reply` does not.
+  return term;
+}
+
+/**
+ * A final silent `e` or consonant `y` is where `invite`/`invitation` and
+ * `policy`/`policies` part ways. A short -y word keeps its `y`: `repl` would
+ * also start `replace`, where `reply` does not.
+ */
+function dropSilentEnding(stem: string): string {
   const final = privateTextCharCodeAt(stem, stem.length - 1);
-  if (
-    (final === 101 && stem.length > TOOL_SEARCH_STEM_MINIMUM) ||
-    (final === 121 && stem.length > TOOL_SEARCH_STEM_MINIMUM + 1 &&
-      !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2)))
-  ) {
-    stem = privateTextSlice(stem, 0, stem.length - 1);
-  }
+  const silentE = final === 101 && stem.length > TOOL_SEARCH_STEM_MINIMUM;
+  const consonantY = final === 121 && stem.length > TOOL_SEARCH_STEM_MINIMUM + 1 &&
+    !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2));
+  return silentE || consonantY ? privateTextSlice(stem, 0, stem.length - 1) : stem;
+}
+
+/**
+ * Reduce an inflected query term to the prefix its other forms share:
+ * `invited`, `invites` and `invitations` all become `invit`, `deployments`
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
+ */
+function stemSearchTerm(term: string): string | null {
+  if (!isAsciiWord(term)) return null;
+  const stem = dropSilentEnding(stripInflection(term));
   return stem === term || stem.length < TOOL_SEARCH_STEM_MINIMUM ? null : stem;
 }
 
