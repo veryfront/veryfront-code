@@ -36960,6 +36960,1320 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "attachmentLinkGitHubIssue" },
       },
+    }, {
+      "id": "linear__update_comment",
+      "name": "Update Comment",
+      "description": "Edit comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $body: String!) { commentUpdate(id: $id, input: { body: $body }) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Comment ID", "required": true },
+          "body": {
+            "type": "string",
+            "in": "body",
+            "description": "New comment text (markdown)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "commentUpdate" },
+      },
+    }, {
+      "id": "linear__resolve_comment",
+      "name": "Resolve Comment",
+      "description": "Resolve comment thread",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the thread's top comment",
+            "required": true,
+          },
+          "resolvingCommentId": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the reply that resolves the thread",
+          },
+        },
+        "response": { "transform": "commentResolve" },
+      },
+    }, {
+      "id": "linear__unresolve_comment",
+      "name": "Unresolve Comment",
+      "description": "Reopen resolved comment thread",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { commentUnresolve(id: $id) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the thread's top comment",
+            "required": true,
+          },
+        },
+        "response": { "transform": "commentUnresolve" },
+      },
+    }, {
+      "id": "linear__list_project_milestones",
+      "name": "List Project Milestones",
+      "description": "List project milestones",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ProjectMilestoneFilter, $first: Int, $after: String, $includeArchived: Boolean) { projectMilestones(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear ProjectMilestoneFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived milestones (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "projectMilestones",
+          "historicalSummary": {
+            "collectionKeys": ["projectMilestones", "nodes", "data"],
+            "collectionName": "projectMilestones",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "targetDate" },
+              { "name": "status" },
+              { "name": "progress" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "milestone descriptions and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_project_milestone",
+      "name": "Get Project Milestone",
+      "description": "Get project milestone with issues",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { projectMilestone(id: $id) { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt issues(first: 50) { nodes { id identifier title state { id name type } assignee { id name } } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+        },
+        "response": { "transform": "projectMilestone" },
+      },
+    }, {
+      "id": "linear__create_project_milestone",
+      "name": "Create Project Milestone",
+      "description": "Create project milestone",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($projectId: String!, $name: String!, $description: String, $targetDate: TimelessDate, $sortOrder: Float) { projectMilestoneCreate(input: { projectId: $projectId, name: $name, description: $description, targetDate: $targetDate, sortOrder: $sortOrder }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "body",
+            "description": "Milestone name",
+            "required": true,
+          },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Milestone description (markdown)",
+          },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+          "sortOrder": {
+            "type": "number",
+            "in": "body",
+            "description": "Position among the project's milestones",
+          },
+        },
+        "response": { "transform": "projectMilestoneCreate" },
+      },
+    }, {
+      "id": "linear__update_project_milestone",
+      "name": "Update Project Milestone",
+      "description": "Update project milestone",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $description: String, $targetDate: TimelessDate, $sortOrder: Float) { projectMilestoneUpdate(id: $id, input: { name: $name, description: $description, targetDate: $targetDate, sortOrder: $sortOrder }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New description (markdown)",
+          },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "New target date (YYYY-MM-DD)",
+          },
+          "sortOrder": {
+            "type": "number",
+            "in": "body",
+            "description": "New position among the project's milestones",
+          },
+        },
+        "response": { "transform": "projectMilestoneUpdate" },
+      },
+    }, {
+      "id": "linear__move_project_milestone",
+      "name": "Move Project Milestone",
+      "description": "Move milestone to another project",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $projectId: String!, $newIssueTeamId: String, $addIssueTeamToProject: Boolean) { projectMilestoneMove(id: $id, input: { projectId: $projectId, newIssueTeamId: $newIssueTeamId, addIssueTeamToProject: $addIssueTeamToProject }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Target project ID",
+            "required": true,
+          },
+          "newIssueTeamId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Team to move the issues to when their team is not in the target project",
+          },
+          "addIssueTeamToProject": {
+            "type": "boolean",
+            "in": "body",
+            "description":
+              "Add the issues' teams to the target project instead of moving the issues",
+          },
+        },
+        "response": { "transform": "projectMilestoneMove" },
+      },
+    }, {
+      "id": "linear__list_project_updates",
+      "name": "List Project Updates",
+      "description": "List project status updates",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ProjectUpdateFilter, $first: Int, $after: String, $includeArchived: Boolean) { projectUpdates(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear ProjectUpdateFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived updates (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "projectUpdates",
+          "historicalSummary": {
+            "collectionKeys": ["projectUpdates", "nodes", "data"],
+            "collectionName": "projectUpdates",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "body", "maxLength": 500 },
+              { "name": "health" },
+              { "name": "user", "kind": "contact" },
+              { "name": "project", "kind": "object" },
+              { "name": "createdAt" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "update diffs, reactions and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_project_update",
+      "name": "Get Project Update",
+      "description": "Get project status update",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { projectUpdate(id: $id) { id body health url createdAt updatedAt editedAt user { id name email } project { id name } diffMarkdown comments(first: 50) { nodes { id body createdAt user { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "projectUpdate" },
+      },
+    }, {
+      "id": "linear__create_project_update",
+      "name": "Create Project Update",
+      "description": "Post project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($projectId: String!, $body: String, $health: ProjectUpdateHealthType) { projectUpdateCreate(input: { projectId: $projectId, body: $body, health: $health }) { success projectUpdate { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } } }",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID",
+            "required": true,
+          },
+          "body": { "type": "string", "in": "body", "description": "Update text (markdown)" },
+          "health": {
+            "type": "string",
+            "in": "body",
+            "description": "Project health: onTrack, atRisk or offTrack",
+          },
+        },
+        "response": { "transform": "projectUpdateCreate" },
+      },
+    }, {
+      "id": "linear__update_project_update",
+      "name": "Update Project Update",
+      "description": "Edit project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $body: String, $health: ProjectUpdateHealthType) { projectUpdateUpdate(id: $id, input: { body: $body, health: $health }) { success projectUpdate { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+          "body": { "type": "string", "in": "body", "description": "New text (markdown)" },
+          "health": {
+            "type": "string",
+            "in": "body",
+            "description": "Project health: onTrack, atRisk or offTrack",
+          },
+        },
+        "response": { "transform": "projectUpdateUpdate" },
+      },
+    }, {
+      "id": "linear__archive_project_update",
+      "name": "Archive Project Update",
+      "description": "Archive project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { projectUpdateArchive(id: $id) { success entity { id archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "projectUpdateArchive" },
+      },
+    }, {
+      "id": "linear__list_documents",
+      "name": "List Documents",
+      "description": "List documents",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: DocumentFilter, $first: Int, $after: String, $includeArchived: Boolean) { documents(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description": 'Linear DocumentFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived documents (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "documents",
+          "historicalSummary": {
+            "collectionKeys": ["documents", "nodes", "data"],
+            "collectionName": "documents",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "title" },
+              { "name": "url" },
+              { "name": "updatedAt" },
+              { "name": "creator", "kind": "contact" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "document content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_document",
+      "name": "Get Document",
+      "description": "Get document with content",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { document(id: $id) { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } content updatedBy { id name } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Document ID or slug ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "document" },
+      },
+    }, {
+      "id": "linear__search_documents",
+      "name": "Search Documents",
+      "description": "Search documents",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($term: String!, $teamId: String, $includeComments: Boolean, $first: Int, $after: String, $includeArchived: Boolean) { searchDocuments(term: $term, teamId: $teamId, includeComments: $includeComments, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "term": {
+            "type": "string",
+            "in": "body",
+            "description": "Search text",
+            "required": true,
+          },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Boost results from this team",
+          },
+          "includeComments": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Also match comment text",
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived documents (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "searchDocuments",
+          "historicalSummary": {
+            "collectionKeys": ["searchDocuments", "nodes", "data"],
+            "collectionName": "documents",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "updatedAt",
+            }, { "name": "project", "kind": "object" }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "document content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__create_document",
+      "name": "Create Document",
+      "description": "Create document",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($title: String!, $content: String, $projectId: String, $teamId: String, $issueId: String, $cycleId: String, $parentDocumentId: String, $icon: String, $color: String) { documentCreate(input: { title: $title, content: $content, projectId: $projectId, teamId: $teamId, issueId: $issueId, cycleId: $cycleId, parentDocumentId: $parentDocumentId, icon: $icon, color: $color }) { success document { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } } }",
+        "params": {
+          "title": {
+            "type": "string",
+            "in": "body",
+            "description": "Document title",
+            "required": true,
+          },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "Document content (markdown)",
+          },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project to attach the document to",
+          },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Team to attach the document to",
+          },
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue to attach the document to",
+          },
+          "cycleId": {
+            "type": "string",
+            "in": "body",
+            "description": "Cycle to attach the document to",
+          },
+          "parentDocumentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Parent document ID, for a sub-document",
+          },
+          "icon": { "type": "string", "in": "body", "description": "Icon (emoji or icon name)" },
+          "color": { "type": "string", "in": "body", "description": "Icon hex color" },
+        },
+        "response": { "transform": "documentCreate" },
+      },
+    }, {
+      "id": "linear__update_document",
+      "name": "Update Document",
+      "description": "Update document",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $title: String, $content: String, $projectId: String, $teamId: String, $issueId: String, $cycleId: String, $parentDocumentId: String, $icon: String, $color: String) { documentUpdate(id: $id, input: { title: $title, content: $content, projectId: $projectId, teamId: $teamId, issueId: $issueId, cycleId: $cycleId, parentDocumentId: $parentDocumentId, icon: $icon, color: $color }) { success document { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Document ID or slug ID",
+            "required": true,
+          },
+          "title": { "type": "string", "in": "body", "description": "New title" },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "New content (markdown); replaces the current content",
+          },
+          "projectId": { "type": "string", "in": "body", "description": "Move to this project" },
+          "teamId": { "type": "string", "in": "body", "description": "Move to this team" },
+          "issueId": { "type": "string", "in": "body", "description": "Move to this issue" },
+          "cycleId": { "type": "string", "in": "body", "description": "Move to this cycle" },
+          "parentDocumentId": {
+            "type": "string",
+            "in": "body",
+            "description": "New parent document ID",
+          },
+          "icon": { "type": "string", "in": "body", "description": "Icon (emoji or icon name)" },
+          "color": { "type": "string", "in": "body", "description": "Icon hex color" },
+        },
+        "response": { "transform": "documentUpdate" },
+      },
+    }, {
+      "id": "linear__list_release_pipelines",
+      "name": "List Release Pipelines",
+      "description": "List release pipelines",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($first: Int, $after: String, $includeArchived: Boolean) { releasePipelines(first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name type isProduction url teams { nodes { id key name } } stages { nodes { id name type } } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived pipelines (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releasePipelines",
+          "historicalSummary": {
+            "collectionKeys": ["releasePipelines", "nodes", "data"],
+            "collectionName": "releasePipelines",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
+              "name": "isProduction",
+            }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "pipeline stages, teams and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__list_releases",
+      "name": "List Releases",
+      "description": "List releases",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ReleaseFilter, $first: Int, $after: String, $includeArchived: Boolean) { releases(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description": 'Linear ReleaseFilter, e.g. {"pipeline":{"id":{"eq":"<pipelineId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived releases (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releases",
+          "historicalSummary": {
+            "collectionKeys": ["releases", "nodes", "data"],
+            "collectionName": "releases",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "version" },
+              { "name": "url" },
+              { "name": "startedAt" },
+              { "name": "completedAt" },
+              { "name": "stage", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "release descriptions, pipelines and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_release",
+      "name": "Get Release",
+      "description": "Get release with issues",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { release(id: $id) { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } issues(first: 50) { nodes { id identifier title url state { id name type } } } releaseNotes { id title url } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
+        },
+        "response": { "transform": "release" },
+      },
+    }, {
+      "id": "linear__list_release_notes",
+      "name": "List Release Notes",
+      "description": "List release notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ReleaseNoteFilter, $first: Int, $after: String, $includeArchived: Boolean) { releaseNotes(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url createdAt updatedAt pipeline { id name } releases { id name version } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": { "type": "object", "in": "body", "description": "Linear ReleaseNoteFilter" },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived release notes (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releaseNotes",
+          "historicalSummary": {
+            "collectionKeys": ["releaseNotes", "nodes", "data"],
+            "collectionName": "releaseNotes",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "createdAt",
+            }, { "name": "pipeline", "kind": "object" }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "release note content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__create_release",
+      "name": "Create Release",
+      "description": "Create release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($pipelineId: String!, $name: String!, $version: String, $description: String, $commitSha: String, $stageId: String, $startDate: TimelessDate, $targetDate: TimelessDate) { releaseCreate(input: { pipelineId: $pipelineId, name: $name, version: $version, description: $description, commitSha: $commitSha, stageId: $stageId, startDate: $startDate, targetDate: $targetDate }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "pipelineId": {
+            "type": "string",
+            "in": "body",
+            "description": "Release pipeline ID",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "body",
+            "description": "Release name",
+            "required": true,
+          },
+          "version": { "type": "string", "in": "body", "description": "Version, e.g. 1.4.0" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Description (markdown)",
+          },
+          "commitSha": {
+            "type": "string",
+            "in": "body",
+            "description": "Commit SHA the release is built from",
+          },
+          "stageId": {
+            "type": "string",
+            "in": "body",
+            "description": "Stage ID (defaults to the pipeline's first stage)",
+          },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+        },
+        "response": { "transform": "releaseCreate" },
+      },
+    }, {
+      "id": "linear__update_release",
+      "name": "Update Release",
+      "description": "Update release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $version: String, $description: String, $commitSha: String, $stageId: String, $startDate: TimelessDate, $targetDate: TimelessDate) { releaseUpdate(id: $id, input: { name: $name, version: $version, description: $description, commitSha: $commitSha, stageId: $stageId, startDate: $startDate, targetDate: $targetDate }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "version": { "type": "string", "in": "body", "description": "New version" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New description (markdown)",
+          },
+          "commitSha": { "type": "string", "in": "body", "description": "New commit SHA" },
+          "stageId": { "type": "string", "in": "body", "description": "Move to this stage" },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+        },
+        "response": { "transform": "releaseUpdate" },
+      },
+    }, {
+      "id": "linear__complete_release",
+      "name": "Complete Release",
+      "description": "Complete pipeline's current release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($pipelineId: String!, $version: String, $name: String, $description: String, $commitSha: String) { releaseComplete(input: { pipelineId: $pipelineId, version: $version, name: $name, description: $description, commitSha: $commitSha }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "pipelineId": {
+            "type": "string",
+            "in": "body",
+            "description": "Release pipeline ID",
+            "required": true,
+          },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description": "Version of the release to complete",
+          },
+          "name": { "type": "string", "in": "body", "description": "Release name" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Description (markdown)",
+          },
+          "commitSha": {
+            "type": "string",
+            "in": "body",
+            "description": "Commit SHA that was released",
+          },
+        },
+        "response": { "transform": "releaseComplete" },
+      },
+    }, {
+      "id": "linear__add_issue_to_release",
+      "name": "Add Issue To Release",
+      "description": "Add issue to release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $releaseId: String!) { issueToReleaseCreate(input: { issueId: $issueId, releaseId: $releaseId }) { success issueToRelease { id issue { id identifier title url } release { id name version } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "releaseId": {
+            "type": "string",
+            "in": "body",
+            "description": "Release ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueToReleaseCreate" },
+      },
+    }, {
+      "id": "linear__get_team",
+      "name": "Get Team",
+      "description": "Get team",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { team(id: $id) { id key name displayName description timezone visibility cyclesEnabled triageEnabled issueEstimationType activeCycle { id number name startsAt endsAt } defaultIssueState { id name } parent { id key name } createdAt } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID or key",
+            "required": true,
+          },
+        },
+        "response": { "transform": "team" },
+      },
+    }, {
+      "id": "linear__list_team_members",
+      "name": "List Team Members",
+      "description": "List team members",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($teamId: String!, $first: Int, $after: String) { team(id: $teamId) { id key name memberships(first: $first, after: $after) { nodes { id owner createdAt user { id name displayName email active } } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID or key",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "team.memberships",
+          "historicalSummary": {
+            "collectionKeys": ["memberships", "nodes", "data"],
+            "collectionName": "teamMemberships",
+            "itemFields": [{ "name": "id" }, { "name": "owner" }, {
+              "name": "user",
+              "kind": "contact",
+            }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "membership sort order and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_user",
+      "name": "Get User",
+      "description": "Get user with teams",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { user(id: $id) { id name displayName email active admin guest timezone url lastSeen teams(first: 50) { nodes { id key name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "User ID", "required": true },
+        },
+        "response": { "transform": "user" },
+      },
+    }, {
+      "id": "linear__get_viewer",
+      "name": "Get Viewer",
+      "description": "Get connected user",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query { viewer { id name displayName email active admin guest timezone url organization { id name urlKey } teams(first: 50) { nodes { id key name } } } }",
+        "params": {},
+        "response": { "transform": "viewer" },
+      },
+    }, {
+      "id": "linear__list_notifications",
+      "name": "List Notifications",
+      "description": "List inbox notifications",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: NotificationFilter, $first: Int, $after: String, $includeArchived: Boolean) { notifications(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id type category readAt snoozedUntilAt createdAt actor { id name } ... on IssueNotification { issue { id identifier title url } comment { id body } } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear NotificationFilter, e.g. {"createdAt":{"gte":"-P7D"}} for the last week; unread ones have readAt null',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived notifications (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "notifications",
+          "historicalSummary": {
+            "collectionKeys": ["notifications", "nodes", "data"],
+            "collectionName": "notifications",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "readAt" },
+              { "name": "createdAt" },
+              { "name": "actor", "kind": "contact" },
+              { "name": "issue", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "comment text and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__update_notification",
+      "name": "Update Notification",
+      "description": "Mark notification read or snooze",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $readAt: DateTime, $snoozedUntilAt: DateTime) { notificationUpdate(id: $id, input: { readAt: $readAt, snoozedUntilAt: $snoozedUntilAt }) { success notification { id readAt snoozedUntilAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Notification ID",
+            "required": true,
+          },
+          "readAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to mark it read (usually now); null marks it unread",
+          },
+          "snoozedUntilAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to snooze it until",
+          },
+        },
+        "response": { "transform": "notificationUpdate" },
+      },
+    }, {
+      "id": "linear__archive_notification",
+      "name": "Archive Notification",
+      "description": "Archive notification",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { notificationArchive(id: $id) { success entity { id archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Notification ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "notificationArchive" },
+      },
+    }, {
+      "id": "linear__mark_notifications_read",
+      "name": "Mark Notifications Read",
+      "description": "Mark entity notifications read",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($readAt: DateTime!, $issueId: String, $projectId: String, $projectUpdateId: String) { notificationMarkReadAll(readAt: $readAt, input: { issueId: $issueId, projectId: $projectId, projectUpdateId: $projectUpdateId }) { success notifications { id readAt } } }",
+        "params": {
+          "readAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to record as read (usually now)",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue whose notifications to mark read",
+          },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project whose notifications to mark read",
+          },
+          "projectUpdateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update whose notifications to mark read",
+          },
+        },
+        "response": { "transform": "notificationMarkReadAll" },
+      },
+    }, {
+      "id": "linear__subscribe_to_issue",
+      "name": "Subscribe To Issue",
+      "description": "Subscribe user to issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $userId: String) { issueSubscribe(id: $id, userId: $userId) { success issue { id identifier title url subscribers { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "body",
+            "description": "User to subscribe (defaults to the connected user)",
+          },
+        },
+        "response": { "transform": "issueSubscribe" },
+      },
+    }, {
+      "id": "linear__unsubscribe_from_issue",
+      "name": "Unsubscribe From Issue",
+      "description": "Unsubscribe user from issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $userId: String) { issueUnsubscribe(id: $id, userId: $userId) { success issue { id identifier title url subscribers { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "body",
+            "description": "User to unsubscribe (defaults to the connected user)",
+          },
+        },
+        "response": { "transform": "issueUnsubscribe" },
+      },
+    }, {
+      "id": "linear__set_issue_reminder",
+      "name": "Set Issue Reminder",
+      "description": "Set issue reminder",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $reminderAt: DateTime!) { issueReminder(id: $id, reminderAt: $reminderAt) { success issue { id identifier title url } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "reminderAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp for the reminder",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueReminder" },
+      },
+    }, {
+      "id": "linear__batch_update_issues",
+      "name": "Batch Update Issues",
+      "description": "Update up to 50 issues",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($ids: [UUID!]!, $stateId: String, $assigneeId: String, $priority: Int, $addedLabelIds: [String!], $removedLabelIds: [String!], $projectId: String, $projectMilestoneId: String, $cycleId: String, $dueDate: TimelessDate) { issueBatchUpdate(ids: $ids, input: { stateId: $stateId, assigneeId: $assigneeId, priority: $priority, addedLabelIds: $addedLabelIds, removedLabelIds: $removedLabelIds, projectId: $projectId, projectMilestoneId: $projectMilestoneId, cycleId: $cycleId, dueDate: $dueDate }) { success issues { id identifier title state { id name } assignee { id name } } } }",
+        "params": {
+          "ids": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Issue UUIDs (not identifiers like ENG-123), at most 50",
+            "required": true,
+          },
+          "stateId": { "type": "string", "in": "body", "description": "Workflow state ID" },
+          "assigneeId": { "type": "string", "in": "body", "description": "Assignee user ID" },
+          "priority": {
+            "type": "number",
+            "in": "body",
+            "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "addedLabelIds": { "type": "string[]", "in": "body", "description": "Label IDs to add" },
+          "removedLabelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Label IDs to remove",
+          },
+          "projectId": { "type": "string", "in": "body", "description": "Project ID" },
+          "projectMilestoneId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project milestone ID",
+          },
+          "cycleId": { "type": "string", "in": "body", "description": "Cycle ID" },
+          "dueDate": { "type": "string", "in": "body", "description": "Due date (YYYY-MM-DD)" },
+        },
+        "response": { "transform": "issueBatchUpdate" },
+      },
+    }, {
+      "id": "linear__archive_issue",
+      "name": "Archive Issue",
+      "description": "Archive issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueArchive(id: $id) { success entity { id identifier title url archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueArchive" },
+      },
+    }, {
+      "id": "linear__unarchive_issue",
+      "name": "Unarchive Issue",
+      "description": "Unarchive issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueUnarchive(id: $id) { success entity { id identifier title url archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueUnarchive" },
+      },
     }],
     "prompts": [{
       "id": "find_issues",

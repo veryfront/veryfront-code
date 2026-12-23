@@ -1358,7 +1358,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 97 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 137 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1381,7 +1381,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 97);
+    assertEquals(totalEndpointTools, 137);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
@@ -3076,6 +3076,65 @@ describe("integration endpoint specs", () => {
     );
     // Moving an issue to the trash stays with delete_issue, which is marked as such.
     assert(!(updateIssue.endpoint?.query ?? "").includes("trashed"));
+  });
+
+  it("covers Linear comment edits, milestones, status posts, documents, releases, teams and inbox", () => {
+    // veryfront-issue-inbox#6019: one tool per medium-priority gap; kind per #5528.
+    const expected: [string, string, boolean][] = [
+      ["update_comment", "commentUpdate(id: $id", true],
+      ["resolve_comment", "commentResolve(id: $id", true],
+      ["unresolve_comment", "commentUnresolve(id: $id)", true],
+      ["list_project_milestones", "projectMilestones(filter: $filter", false],
+      ["get_project_milestone", "projectMilestone(id: $id)", false],
+      ["create_project_milestone", "projectMilestoneCreate(input:", true],
+      ["update_project_milestone", "projectMilestoneUpdate(id: $id", true],
+      ["move_project_milestone", "projectMilestoneMove(id: $id", true],
+      ["list_project_updates", "projectUpdates(filter: $filter", false],
+      ["get_project_update", "projectUpdate(id: $id)", false],
+      ["create_project_update", "projectUpdateCreate(input:", true],
+      ["update_project_update", "projectUpdateUpdate(id: $id", true],
+      ["archive_project_update", "projectUpdateArchive(id: $id)", true],
+      ["list_documents", "documents(filter: $filter", false],
+      ["get_document", "document(id: $id)", false],
+      ["search_documents", "searchDocuments(term: $term", false],
+      ["create_document", "documentCreate(input:", true],
+      ["update_document", "documentUpdate(id: $id", true],
+      ["list_release_pipelines", "releasePipelines(first: $first", false],
+      ["list_releases", "releases(filter: $filter", false],
+      ["get_release", "release(id: $id)", false],
+      ["list_release_notes", "releaseNotes(filter: $filter", false],
+      ["create_release", "releaseCreate(input:", true],
+      ["update_release", "releaseUpdate(id: $id", true],
+      ["complete_release", "releaseComplete(input:", true],
+      ["add_issue_to_release", "issueToReleaseCreate(input:", true],
+      ["get_team", "team(id: $id)", false],
+      ["list_team_members", "memberships(first: $first, after: $after)", false],
+      ["get_user", "user(id: $id)", false],
+      ["get_viewer", "viewer {", false],
+      ["list_notifications", "notifications(filter: $filter", false],
+      ["update_notification", "notificationUpdate(id: $id", true],
+      ["archive_notification", "notificationArchive(id: $id)", true],
+      ["mark_notifications_read", "notificationMarkReadAll(readAt: $readAt", true],
+      ["subscribe_to_issue", "issueSubscribe(id: $id, userId: $userId)", true],
+      ["unsubscribe_from_issue", "issueUnsubscribe(id: $id, userId: $userId)", true],
+      ["set_issue_reminder", "issueReminder(id: $id, reminderAt: $reminderAt)", true],
+      ["batch_update_issues", "issueBatchUpdate(ids: $ids", true],
+      ["archive_issue", "issueArchive(id: $id)", true],
+      ["unarchive_issue", "issueUnarchive(id: $id)", true],
+    ];
+    for (const [toolId, operation, requiresWrite] of expected) {
+      const tool = getTool("linear", toolId);
+      assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
+      assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    // Trashing and access changes wait for the destructive kind (#5528).
+    for (const tool of getConnector("linear").tools) {
+      const query = tool.endpoint?.query ?? "";
+      if (tool.id === "linear__delete_issue") continue;
+      assert(!query.includes("trash"), `${tool.id} must not trash`);
+      assert(!/\b(issue|document)(Share|Unshare)\b/.test(query), `${tool.id} must not share`);
+    }
   });
 
   it("keeps every Linear GraphQL variable backed by a tool input", () => {
