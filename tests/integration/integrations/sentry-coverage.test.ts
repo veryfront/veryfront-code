@@ -134,6 +134,33 @@ describe("Sentry incident response coverage", () => {
     assertEquals(await run(false), [{ id: "a" }, { id: "b" }]);
   });
 
+  it("keeps the search metadata and adds Sentry's next cursor", async () => {
+    const endpoint = connector.tools.find((t) => t.id === "sentry__search_events")?.endpoint;
+    assert(endpoint, "Missing event search");
+    const base = "https://sentry.io/api/0/organizations/example/events/";
+    const result = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { organizationSlug: "example", field: ["title"] },
+      authHeaders: {},
+      allowedOrigin: "https://sentry.io",
+      connectorName: "sentry",
+      toolId: "sentry__search_events",
+      transport: () =>
+        Promise.resolve(
+          Response.json({ data: [{ title: "x" }], meta: { fields: { title: "string" } } }, {
+            headers: {
+              Link: `<${base}?&cursor=0:2:0>; rel="next"; results="true"; cursor="0:2:0"`,
+            },
+          }),
+        ),
+    });
+    assertEquals(result, {
+      data: [{ title: "x" }],
+      meta: { fields: { title: "string" } },
+      cursor: "0:2:0",
+    });
+  });
+
   it("declares per_page and Link cursors on every paginated read", () => {
     for (const tool of connector.tools) {
       const params = tool.endpoint?.params ?? {};

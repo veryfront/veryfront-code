@@ -112,6 +112,32 @@ describe("Sentry scaffold incident transport", () => {
     assertEquals(nextPageCursor(null), undefined);
   });
 
+  it("adds the next cursor to object-shaped search results", async () => {
+    const previous = Deno.env.get("SENTRY_AUTH_TOKEN");
+    Deno.env.set("SENTRY_AUTH_TOKEN", "fixture-only-token");
+    const link =
+      '<https://sentry.io/api/0/x/?&cursor=0:2:0>; rel="next"; results="true"; cursor="0:2:0"';
+    let body: Record<string, unknown> = { data: [{ id: "a" }], meta: { fields: {} } };
+    try {
+      await withMockFetch(
+        () => Promise.resolve(Response.json(body, { headers: { Link: link } })),
+        async () => {
+          const path = ["organizations", "example", "events"];
+          assertEquals(await incidentRequest(path), {
+            data: [{ id: "a" }],
+            meta: { fields: {} },
+            cursor: "0:2:0",
+          });
+          body = { data: [], cursor: "own" };
+          assertEquals(await incidentRequest(path), { data: [], cursor: "own" });
+        },
+      );
+    } finally {
+      if (previous === undefined) Deno.env.delete("SENTRY_AUTH_TOKEN");
+      else Deno.env.set("SENTRY_AUTH_TOKEN", previous);
+    }
+  });
+
   it("sends an explicit dataset from the event search tool", async () => {
     const source = await Deno.readTextFile(
       new URL(

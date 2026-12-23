@@ -168,6 +168,27 @@ describe("local integration endpoint executor", () => {
     }
   });
 
+  it("adds a declared Link cursor to object responses unless the key is taken", async () => {
+    const url = "https://api.example.test/items/";
+    const link = `<${url}?cursor=next>; rel="next"`;
+    for (
+      const [body, expected] of [
+        [{ data: [1], meta: { n: 1 } }, { data: [1], meta: { n: 1 }, cursor: "next" }],
+        [{ data: [1], cursor: "own" }, { data: [1], cursor: "own" }],
+        [null, null],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: { linkCursor: "cursor" } },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json(body, { headers: { Link: link } })),
+      });
+      assertEquals(result, expected);
+    }
+  });
+
   it("preserves a declared Link cursor and follows it without first-page filters", async () => {
     const endpoint = {
       method: "GET",

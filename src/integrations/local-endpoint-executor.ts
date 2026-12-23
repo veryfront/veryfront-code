@@ -1216,7 +1216,11 @@ function preserveLinkCursor(
   link?: string | null,
 ): unknown {
   const name = endpoint.response?.linkCursor;
-  if (!name || name === "data" || !arrayIsArray(value) || !link || link.length > 8192) return value;
+  if (!name || !link || link.length > 8192) return value;
+  // Arrays become { data, cursor }; objects (Sentry event search returns
+  // { data, meta }) keep their fields and gain the cursor unless it is taken.
+  const isArray = arrayIsArray(value);
+  if (isArray ? name === "data" : !isPlainResponseObject(value, name)) return value;
   const parts = apply(stringSplit, link, [/,\s*(?=<)/]) as string[];
   let target: string | undefined;
   for (let index = 0; index < parts.length; index++) {
@@ -1246,9 +1250,22 @@ function preserveLinkCursor(
   const cursors = apply(urlSearchParamsGetAll, params, [name]) as string[];
   if (cursors.length !== 1 || !cursors[0]) return value;
   const result = objectCreate(null) as Record<string, unknown>;
-  objectDefineProperty(result, "data", { enumerable: true, value });
+  if (isArray) objectDefineProperty(result, "data", { enumerable: true, value });
+  else {
+    const keys = objectKeys(value as object);
+    for (let index = 0; index < keys.length; index++) {
+      const descriptor = getOwnPropertyDescriptor(value as object, keys[index]!);
+      if (!descriptor || !("value" in descriptor)) return value;
+      objectDefineProperty(result, keys[index]!, { enumerable: true, value: descriptor.value });
+    }
+  }
   objectDefineProperty(result, name, { enumerable: true, value: cursors[0] });
   return freeze(result);
+}
+
+function isPlainResponseObject(value: unknown, name: string): boolean {
+  return value !== null && typeof value === "object" &&
+    getOwnPropertyDescriptor(value as object, name) === undefined;
 }
 
 /** Execute one admitted catalog REST endpoint through a bounded guarded transport. */

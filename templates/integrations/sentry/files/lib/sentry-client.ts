@@ -270,15 +270,15 @@ export function listEvents(
 
 /**
  * Execute an incident response request within the configured organization.
- * A list with more pages returns `{ data, cursor }`; pass `cursor` back to
- * read the next page.
+ * A list with more pages returns `{ data, cursor }`, and an object response
+ * (event search) gains a `cursor` field; pass `cursor` back to read the next page.
  */
 export async function incidentRequest<T>(
   path: string[],
   query: Record<string, string | number | boolean | string[] | undefined> = {},
   method: "GET" | "PUT" | "POST" = "GET",
   body?: Record<string, unknown>,
-): Promise<T | { data: T; cursor: string }> {
+): Promise<T | { data: T; cursor: string } | (T & { cursor: string })> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
     if (value === undefined) continue;
@@ -292,8 +292,14 @@ export async function incidentRequest<T>(
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const data: T = await response.json();
-  const cursor = Array.isArray(data) ? nextPageCursor(response.headers.get("Link")) : undefined;
-  return cursor ? { data, cursor } : data;
+  const cursor = nextPageCursor(response.headers.get("Link"));
+  if (!cursor) return data;
+  if (Array.isArray(data)) return { data, cursor };
+  // Event search returns { data, meta }: keep its fields and add the cursor.
+  if (data && typeof data === "object" && !("cursor" in (data as object))) {
+    return { ...data, cursor };
+  }
+  return data;
 }
 
 export function defaultOrganization(): string {
