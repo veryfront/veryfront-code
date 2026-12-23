@@ -478,6 +478,88 @@ describe(
       }
     });
 
+    it("registers a tool under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-tool-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/tools`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/tools/support.ts`,
+          [
+            'export const triage = { id: "support", execute: async () => "support" };',
+            'export const other = { execute: async () => "other" };',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.tools.keys()).sort(), ["other", "support"]);
+        assertEquals(toolRegistry.has("triage"), false);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
+    it("registers an agent under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-agent-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/agents/team.ts`,
+          [
+            'import { agent } from "veryfront/agent";',
+            "",
+            'export const triage = agent({ id: "support", system: "Support." });',
+            'export const other = agent({ system: "Other." });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
+        assertEquals(agentRegistry.has("triage"), false);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
+    it("registers an eval under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-eval-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/evals`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/evals/research.eval.ts`,
+          [
+            'import { datasets, evalAgent } from "veryfront/eval";',
+            "",
+            "export const first = evalAgent({",
+            '  id: "custom-research",',
+            '  target: "agent:researcher",',
+            '  dataset: datasets.inline([{ id: "q1", input: "capital" }]),',
+            "});",
+            "export const second = evalAgent({",
+            '  target: "agent:researcher",',
+            '  dataset: datasets.inline([{ id: "q1", input: "capital" }]),',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(result.evals.has("custom-research"), true);
+        assertEquals(result.evals.has("first"), false);
+        assertEquals(result.evals.get("custom-research")?.source?.exportName, "first");
+        assertEquals(result.evals.has("second"), true);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
     it("preserves an explicit tool id instead of forcing the filename-derived id", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-explicit-tool-id-" });
 
