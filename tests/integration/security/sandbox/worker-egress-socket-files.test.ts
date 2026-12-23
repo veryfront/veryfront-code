@@ -6,6 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { makeTempDirWithOptions } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import {
   guardedEgressFetch,
@@ -62,7 +63,7 @@ describe("worker egress broker on socket files", () => {
 
   it("serves its socket files in a directory it was given and leaves that directory", async () => {
     await withTarget(async (port) => {
-      const directory = await Deno.makeTempDir({ prefix: "vf-runner-test-" });
+      const directory = await makeTempDirWithOptions({ prefix: "vf-runner-test-" });
       const broker = startWorkerEgressBroker(
         { allowInternalEgress: true },
         undefined,
