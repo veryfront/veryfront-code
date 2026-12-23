@@ -42785,6 +42785,31 @@ export const connectors: IntegrationConfig[] = [
     }],
     "suggestedWith": ["sharepoint", "jira", "slack"],
     "category": "compliance",
+    "setupGuide": {
+      "title": "Persona setup",
+      "steps": [{
+        "step": 1,
+        "title": "Create a Persona API key",
+        "description":
+          "In the Persona Dashboard, open API Keys and create a key for the environment you will use. Start with a sandbox key: it reaches sandbox inquiries only, so a wrong tool call cannot touch a real applicant.",
+        "url": "https://docs.withpersona.com/api-reference",
+      }, {
+        "step": 2,
+        "title": "Set the API key",
+        "description":
+          "Set PERSONA_API_KEY on the project. Veryfront sends it as an Authorization: Bearer header on every call, so the key alone decides which Persona account and environment the tools reach.",
+      }, {
+        "step": 3,
+        "title": "Verify access",
+        "description":
+          "Run List Inquiries (read-only). It returns the account's most recent inquiries without changing them.",
+      }],
+      "notes": [
+        "PERSONA_API_KEY is required; without it every tool fails closed.",
+        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
+      ],
+      "documentation": "https://docs.withpersona.com/api-reference",
+    },
   },
   {
     "name": "personio",
@@ -48589,23 +48614,20 @@ export const connectors: IntegrationConfig[] = [
         "Service account: consumer key of an External Client App that uses the Client Credentials Flow. Set it together with the secret and login URL.",
       "required": false,
       "sensitive": false,
-      "docsUrl":
-        "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce",
     }, {
       "name": "SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET",
       "description": "Service account: consumer secret of the Client Credentials Flow app",
       "required": false,
       "sensitive": true,
-      "docsUrl":
-        "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce",
     }, {
       "name": "SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL",
       "description":
         "Service account: the org's My Domain origin, for example https://acme.my.salesforce.com. Generic login hosts are rejected.",
       "required": false,
       "sensitive": true,
-      "docsUrl":
-        "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce",
     }],
     "tools": [{
       "id": "salesforce__find_customer",
@@ -48961,42 +48983,30 @@ export const connectors: IntegrationConfig[] = [
       "title": "Salesforce setup",
       "steps": [{
         "step": 1,
-        "title": "Choose how Veryfront reaches Salesforce",
-        "description":
-          "Per-user OAuth acts as each connected Salesforce user; hosted Veryfront provides the OAuth app through the Veryfront Salesforce Integration package, so no environment variables are needed. A service account runs scheduled or project-owned automation as a dedicated integration user without browser consent.",
-        "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce",
-      }, {
-        "step": 2,
         "title": "Install the Veryfront package",
         "description":
-          "As a Salesforce administrator, install the Veryfront Salesforce Integration beta package in each org users connect, choosing Install for Admins Only. Salesforce rejects authorization from an org without it. Try a sandbox or test org first.",
+          "A Salesforce administrator installs the Veryfront Salesforce Integration beta package once per org, choosing Install for Admins Only. Salesforce rejects authorization from an org without it. Try a sandbox or test org first.",
         "url": "https://login.salesforce.com/packaging/installPackage.apexp?p0=04tfj000000RX37AAG",
       }, {
-        "step": 3,
+        "step": 2,
         "title": "Enable the Veryfront app",
         "description":
-          "In Setup, open External Client App Manager, select Veryfront and confirm it is Packaged (Installed) and Enabled. Under Policies, restrict the permitted users to the profiles or permission sets that should connect.",
+          "In Setup, open External Client App Manager, select Veryfront and confirm it is Packaged (Installed) and Enabled. Under Policies, optionally limit the permitted users to the profiles or permission sets that should connect.",
+      }, {
+        "step": 3,
+        "title": "Connect your own Salesforce",
+        "description":
+          "Each person starts the Salesforce connection from the project's integrations, signs in to the org where the package is installed and approves consent for Only me, so Salesforce's own sharing and field rules decide what the tools reach. No integration policy is needed before the first call.",
       }, {
         "step": 4,
-        "title": "Connect a Salesforce user",
-        "description":
-          "In Veryfront, start the Salesforce connection from the project's integrations, sign in to the org where the package is installed and approve consent. No integration policy is needed before the first call. Only when you use your own OAuth app instead of the package, register https://api.veryfront.com/oauth/callback/salesforce as its callback URL and set SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET.",
-      }, {
-        "step": 5,
-        "title": "Or configure a service account",
-        "description":
-          "Create a dedicated integration user with the least object, field and API permissions the tools need, and an External Client App with the Client Credentials Flow, the api scope and that user as Run As user. Set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the org's My Domain origin). All three are required in this mode; if one is missing, runs fail closed instead of falling back to a user connection.",
-        "docsUrl":
-          "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
-      }, {
-        "step": 6,
         "title": "Verify access",
         "description":
-          "Run Find Customer (read-only). With its default query it returns the most recently changed contacts and their accounts from the target org without changing them. For a service account, confirm the Salesforce audit trail attributes the request to the integration user.",
+          "Run Find Customer (read-only). With its default query it returns the most recently changed contacts and their accounts that the connected person can see, without changing them.",
       }],
       "notes": [
         "The user connection requests api, refresh_token and offline_access.",
-        "Non-interactive runs can use a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow with a dedicated Run As user. All three are required; see https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
+        "Bring your own OAuth app instead of the installed package: register https://api.veryfront.com/oauth/callback/salesforce as its callback URL, keep /api/auth/salesforce/callback for a local runtime, and set SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET.",
+        "A run with no person signed in uses a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow and the api scope with a dedicated, least-privilege Run As user. All three are required; a partial set fails closed instead of falling back to a user connection. See https://veryfront.com/docs/integrations/salesforce",
         "Tools that create, update or delete records are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation":
@@ -49135,6 +49145,36 @@ export const connectors: IntegrationConfig[] = [
     }],
     "suggestedWith": ["sharepoint", "gmail", "slack"],
     "category": "finance",
+    "setupGuide": {
+      "title": "SAP S/4HANA setup",
+      "steps": [{
+        "step": 1,
+        "title": "Expose the Supplier Invoice API",
+        "description":
+          "In SAP S/4HANA Cloud, give a communication system access to the API_SUPPLIERINVOICE_PROCESS_SRV OData service and create a communication arrangement for it. Without the arrangement the tenant answers 403 to every call.",
+        "url": "https://api.sap.com/package/SAPS4HANACloud",
+      }, {
+        "step": 2,
+        "title": "Set the tenant host",
+        "description":
+          "Set SAP_HOST to the tenant's API host without a scheme, for example mytenant-api.s4hana.cloud.sap. The tools build every request against that host.",
+      }, {
+        "step": 3,
+        "title": "Set the access token",
+        "description":
+          "Issue an access token for the communication user and set SAP_ACCESS_TOKEN. Veryfront sends it as an Authorization: Bearer header. The token expires on SAP's schedule, so refresh the variable before it lapses.",
+      }, {
+        "step": 4,
+        "title": "Verify access",
+        "description":
+          "Run List Supplier Invoices (read-only). It returns the tenant's supplier invoices without changing them.",
+      }],
+      "notes": [
+        "SAP_HOST and SAP_ACCESS_TOKEN are both required; a partial set fails closed.",
+        "Release Supplier Invoice is marked as a write and needs write authority; the other tools are read-only.",
+      ],
+      "documentation": "https://api.sap.com/package/SAPS4HANACloud",
+    },
   },
   {
     "name": "segment",
@@ -50826,6 +50866,37 @@ export const connectors: IntegrationConfig[] = [
     }],
     "suggestedWith": ["slack", "jira"],
     "category": "enterprise",
+    "setupGuide": {
+      "title": "ServiceNow setup",
+      "steps": [{
+        "step": 1,
+        "title": "Register an OAuth endpoint",
+        "description":
+          "In ServiceNow, open Application Registry and create an OAuth API endpoint for external clients. Use its client ID and secret in the OAuth flow supported by your instance to obtain an access token from https://<INSTANCE>/oauth_token.do as the integration user; client credentials alone are not the access token.",
+        "url": "https://developer.servicenow.com/dev.do",
+      }, {
+        "step": 2,
+        "title": "Grant the integration user its roles",
+        "description":
+          "Give the user the token runs as only the roles and table access the tools need: access to the incident, interaction and request tables, and read access to Service Catalog, Knowledge and sys_user for Search Users. ServiceNow access controls decide what each tool returns; an administrator must grant the required access for your instance.",
+      }, {
+        "step": 3,
+        "title": "Set the instance and the token",
+        "description":
+          "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com, and SERVICENOW_ACCESS_TOKEN to the access token. Veryfront sends the token as an Authorization: Bearer header on the Table API and Service Catalog API.",
+      }, {
+        "step": 4,
+        "title": "Verify access",
+        "description":
+          "Run List Incidents (read-only). It returns the instance's incidents the user may see, without changing them.",
+      }],
+      "notes": [
+        "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
+        "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only.",
+        "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
+      ],
+      "documentation": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html",
+    },
   },
   {
     "name": "sevdesk",
@@ -51621,6 +51692,47 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "How values should be rendered",
+          },
+        },
+      },
+    }, {
+      "id": "sheets__batch_get_values",
+      "name": "Batch Get Values",
+      "description": "Read several ranges in one call",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sheets.googleapis.com/v4/spreadsheets/{spreadsheetId}/values:batchGet",
+        "params": {
+          "spreadsheetId": {
+            "type": "string",
+            "in": "path",
+            "description": "Google Sheets spreadsheet ID",
+            "required": true,
+          },
+          "ranges": {
+            "type": "string[]",
+            "in": "query",
+            "description":
+              "A1 notation ranges to read in one consistent call, such as Sheet1!A1:D10 and Sheet2!A:B. Values come back in the same order.",
+            "required": true,
+          },
+          "majorDimension": {
+            "type": "string",
+            "in": "query",
+            "description": "Major dimension for returned values: ROWS or COLUMNS",
+          },
+          "valueRenderOption": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How values should be rendered: FORMATTED_VALUE, UNFORMATTED_VALUE or FORMULA",
+          },
+          "dateTimeRenderOption": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How dates and times should be rendered: SERIAL_NUMBER or FORMATTED_STRING",
           },
         },
       },
@@ -61838,6 +61950,33 @@ export const connectors: IntegrationConfig[] = [
     }],
     "suggestedWith": ["salesforce", "slack", "teams"],
     "category": "support",
+    "setupGuide": {
+      "title": "Zendesk setup",
+      "steps": [{
+        "step": 1,
+        "title": "Obtain an OAuth access token",
+        "description":
+          "In Zendesk Admin Center, register an OAuth client under Apps and integrations > APIs > Zendesk API. Follow the linked OAuth authorization flow as the agent account the tools should act as: authorize the client, then exchange the authorization code at /oauth/tokens for an OAuth access token with the scopes your tools need. An API token cannot be used as this bearer credential.",
+        "url":
+          "https://support.zendesk.com/hc/en-us/articles/4408845965210-Using-OAuth-authentication-with-your-application",
+      }, {
+        "step": 2,
+        "title": "Set the subdomain and the token",
+        "description":
+          "Set ZENDESK_ACCESS_TOKEN to the OAuth access token. Veryfront sends it as an Authorization: Bearer header. When configuring a hosted connection, set ZENDESK_SUBDOMAIN to the subdomain alone, for example example for example.zendesk.com.",
+      }, {
+        "step": 3,
+        "title": "Verify access",
+        "description":
+          "Run List Tickets (read-only), passing the subdomain argument, for example example for example.zendesk.com. It returns the tickets the agent may see, without changing them.",
+      }],
+      "notes": [
+        "ZENDESK_ACCESS_TOKEN is required. Each tool declares a required subdomain argument; pass it explicitly for local calls. ZENDESK_SUBDOMAIN stores the hosted connection subdomain.",
+        "Create Ticket and Update Ticket are marked as writes and need write authority; the other tools are read-only.",
+        "Replace ZENDESK_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
+      ],
+      "documentation": "https://developer.zendesk.com/api-reference/ticketing/introduction/",
+    },
   },
   {
     "name": "zoho-crm",

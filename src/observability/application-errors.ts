@@ -1,3 +1,4 @@
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
@@ -329,6 +330,14 @@ export async function flushApplicationErrors(timeoutMs = 2_000): Promise<boolean
 export function isExpectedApplicationError(error: unknown): boolean {
   try {
     if (error instanceof DOMException && error.name === "AbortError") return true;
+    // An explicit remote-import allow-list refusal is dropped, not downgraded to
+    // the `tenant-build` warning that errors/tenant-classification.ts assigns to
+    // tenant build failures in general. The validator refuses only on an
+    // explicitly classified rule, and the response already carries the reason
+    // and the remedy, so a second copy adds no diagnostic value; a tenant build
+    // failure it cannot classify stays a `tenant-build` warning there. Raise the
+    // level here instead if these are ever wanted for allow-list tuning.
+    if (isApiImportRejection(error)) return true;
     // Client-class (4xx) VeryfrontErrors describe caller or tenant content
     // (e.g. a rejected hosted config), not a server fault. They are still
     // logged at their throw sites; reporting them per request would flood the

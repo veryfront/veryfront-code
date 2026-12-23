@@ -71,6 +71,7 @@ const EXPECTED_PAIRS = [
     "list_all_conversation_child_run_summaries",
   ],
   ["list_schedule_agent_run_summaries", "list_schedule_run_summaries"],
+  ["search_project_definitions", "list_project_definitions"],
 ] as const;
 
 describe("renamed platform tool names", () => {

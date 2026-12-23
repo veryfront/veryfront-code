@@ -43,21 +43,21 @@
       "description": "Service account: consumer key of an External Client App that uses the Client Credentials Flow. Set it together with the secret and login URL.",
       "required": false,
       "sensitive": false,
-      "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account"
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce"
     },
     {
       "name": "SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET",
       "description": "Service account: consumer secret of the Client Credentials Flow app",
       "required": false,
       "sensitive": true,
-      "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account"
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce"
     },
     {
       "name": "SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL",
       "description": "Service account: the org's My Domain origin, for example https://acme.my.salesforce.com. Generic login hosts are rejected.",
       "required": false,
       "sensitive": true,
-      "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account"
+      "docsUrl": "https://veryfront.com/docs/integrations/salesforce"
     }
   ],
   "tools": [
@@ -537,41 +537,30 @@
     "steps": [
       {
         "step": 1,
-        "title": "Choose how Veryfront reaches Salesforce",
-        "description": "Per-user OAuth acts as each connected Salesforce user; hosted Veryfront provides the OAuth app through the Veryfront Salesforce Integration package, so no environment variables are needed. A service account runs scheduled or project-owned automation as a dedicated integration user without browser consent.",
-        "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce"
-      },
-      {
-        "step": 2,
         "title": "Install the Veryfront package",
-        "description": "As a Salesforce administrator, install the Veryfront Salesforce Integration beta package in each org users connect, choosing Install for Admins Only. Salesforce rejects authorization from an org without it. Try a sandbox or test org first.",
+        "description": "A Salesforce administrator installs the Veryfront Salesforce Integration beta package once per org, choosing Install for Admins Only. Salesforce rejects authorization from an org without it. Try a sandbox or test org first.",
         "url": "https://login.salesforce.com/packaging/installPackage.apexp?p0=04tfj000000RX37AAG"
       },
       {
-        "step": 3,
+        "step": 2,
         "title": "Enable the Veryfront app",
-        "description": "In Setup, open External Client App Manager, select Veryfront and confirm it is Packaged (Installed) and Enabled. Under Policies, restrict the permitted users to the profiles or permission sets that should connect."
+        "description": "In Setup, open External Client App Manager, select Veryfront and confirm it is Packaged (Installed) and Enabled. Under Policies, optionally limit the permitted users to the profiles or permission sets that should connect."
+      },
+      {
+        "step": 3,
+        "title": "Connect your own Salesforce",
+        "description": "Each person starts the Salesforce connection from the project's integrations, signs in to the org where the package is installed and approves consent for Only me, so Salesforce's own sharing and field rules decide what the tools reach. No integration policy is needed before the first call."
       },
       {
         "step": 4,
-        "title": "Connect a Salesforce user",
-        "description": "In Veryfront, start the Salesforce connection from the project's integrations, sign in to the org where the package is installed and approve consent. No integration policy is needed before the first call. Only when you use your own OAuth app instead of the package, register https://api.veryfront.com/oauth/callback/salesforce as its callback URL and set SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET."
-      },
-      {
-        "step": 5,
-        "title": "Or configure a service account",
-        "description": "Create a dedicated integration user with the least object, field and API permissions the tools need, and an External Client App with the Client Credentials Flow, the api scope and that user as Run As user. Set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the org's My Domain origin). All three are required in this mode; if one is missing, runs fail closed instead of falling back to a user connection.",
-        "docsUrl": "https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account"
-      },
-      {
-        "step": 6,
         "title": "Verify access",
-        "description": "Run Find Customer (read-only). With its default query it returns the most recently changed contacts and their accounts from the target org without changing them. For a service account, confirm the Salesforce audit trail attributes the request to the integration user."
+        "description": "Run Find Customer (read-only). With its default query it returns the most recently changed contacts and their accounts that the connected person can see, without changing them."
       }
     ],
     "notes": [
       "The user connection requests api, refresh_token and offline_access.",
-      "Non-interactive runs can use a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow with a dedicated Run As user. All three are required; see https://veryfront.com/docs/code/guides/integrations/salesforce#use-a-service-account",
+      "Bring your own OAuth app instead of the installed package: register https://api.veryfront.com/oauth/callback/salesforce as its callback URL, keep /api/auth/salesforce/callback for a local runtime, and set SALESFORCE_CLIENT_ID and SALESFORCE_CLIENT_SECRET.",
+      "A run with no person signed in uses a service account instead of a user connection: set SALESFORCE_SERVICE_ACCOUNT_CLIENT_ID, SALESFORCE_SERVICE_ACCOUNT_CLIENT_SECRET and SALESFORCE_SERVICE_ACCOUNT_LOGIN_URL (the My Domain origin) from an External Client App that uses the Client Credentials Flow and the api scope with a dedicated, least-privilege Run As user. All three are required; a partial set fails closed instead of falling back to a user connection. See https://veryfront.com/docs/integrations/salesforce",
       "Tools that create, update or delete records are marked as writes and need write authority; the other tools are read-only."
     ],
     "documentation": "https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/intro_rest.htm"

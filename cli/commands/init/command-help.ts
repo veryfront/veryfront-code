@@ -7,6 +7,12 @@ export const initHelp: CommandHelp = {
   usage: "veryfront init [project-name] [options]",
   options: [
     {
+      flag: "--cloud",
+      description:
+        "Link a new Cloud project without prompting. Connected dev syncs source to preview.",
+    },
+    { flag: "--no-cloud", description: "Skip Cloud setup and use your own provider key." },
+    {
       flag: "-t, --template <name>",
       description:
         "Project template (minimal | ai-agent | docs-agent, also chat-with-your-docs | agentic-workflow | multi-agent-system | coding-agent | saas-starter), a Veryfront template slug, or a public GitHub repository as <owner>/<repo>",
@@ -55,7 +61,7 @@ export const initHelp: CommandHelp = {
   notes: [
     "Run without arguments for interactive wizard",
     "Interactive mode prompts for: location, template, runtime, and git initialization",
-    "After scaffolding, optionally create or choose a Cloud project without publishing source",
+    "After scaffolding, choose Veryfront Cloud, My own key (saved in .env), or Later",
     "Project identity is saved in veryfront.json; remove any credentials before committing it",
     "Use --deploy to create, push, and deploy in one step",
     "Config file supports: name, template, runtime, integrations, skipInstall, skipEnvPrompt, env",

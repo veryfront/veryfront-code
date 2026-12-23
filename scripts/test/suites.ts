@@ -266,6 +266,16 @@ export function partitionDenoSuiteFiles(
       parallel = [];
       batches.push([file]);
     } else {
+      // Coverage shards can mix the cwd lock probes with ordinary tests. Only
+      // the probes may share a process while they change the working directory.
+      if (
+        parallel.length > 0 &&
+        UNIT_CWD_EXCLUSION_FILES.includes(parallel[0]!) !==
+          UNIT_CWD_EXCLUSION_FILES.includes(file)
+      ) {
+        batches.push(parallel);
+        parallel = [];
+      }
       parallel.push(file);
       if (parallel.length === maxFilesPerProcess) {
         batches.push(parallel);

@@ -64,6 +64,16 @@ async function readPublishedGuide(path: string): Promise<string> {
 }
 
 const GUIDE_CONTRACTS: Record<string, GuideContract> = {
+  "guides/api-sdk.md": {
+    references: ["./runs.md"],
+    snippets: [
+      "createProjectsApi",
+      "ApiConfig",
+      "responseTransport",
+      "project_reference",
+      "maxResponseBytes",
+    ],
+  },
   "guides/connect-runtime.md": {
     references: [
       "./agent-service-runtime.md",
@@ -75,8 +85,10 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       'import { Conversation, createConversationsApiTransport } from "veryfront/conversations";',
       '{ projectReference: projectId, title: "Runtime connection demo" }',
       'await conversation.createMessage({ parts: [{ type: "text", text: prompt }] });',
-      "registerWorker",
+      "createWorker",
       "claimRun",
+      "renewRunLease",
+      "deleteWorker",
       "ConversationRunEventEncoder",
       "const messageId = run.message_id;",
       "x-csrf-token",

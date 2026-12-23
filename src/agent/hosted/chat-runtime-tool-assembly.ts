@@ -45,6 +45,7 @@ import {
   updateDefaultResearchArtifacts,
 } from "../artifacts/default-research-artifact-support.ts";
 import { type AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
+import type { StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 import {
   createHostedProjectRemoteToolSource,
   createHostedProjectRemoteToolSources,
@@ -273,6 +274,11 @@ export type PrepareHostedChatRuntimeToolAssemblyInput<
    * lookup for a reference nobody resolved.
    */
   studioProjectReferencesResolved?: boolean;
+  /**
+   * The workspace tabs the Studio chat request carried. They reach Studio MCP as a header, so
+   * `studio_current_location` answers from the request rather than from what the model remembers.
+   */
+  studioTabs?: readonly StudioMcpTab[];
   mcpServers?: readonly AgentServiceMcpServerConfig[];
   /**
    * Integration tools the control plane resolved for this run, already verified
@@ -363,6 +369,9 @@ export type PrepareFacadedHostedChatRuntimeToolAssemblyInput<
     | "apiMcpUrl"
     | "studioMcpUrl"
     | "studioProjectReferencesResolved"
+    // Where the user is only ever leaves the runtime as a Studio MCP header, so it stays
+    // with the rest of the transport configuration the facade does not carry.
+    | "studioTabs"
     | "mcpServers"
     | "createRemoteToolSource"
     | "preloadLatestConversationUserText"
@@ -1174,6 +1183,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       apiMcpUrl: input.apiMcpUrl,
       studioMcpUrl: input.studioMcpUrl,
       studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
+      ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),
       mcpServers: augmentVeryfrontApiMcpServerPolicy(
         input.mcpServers,
         input.serverResolvedIntegrationToolNames,

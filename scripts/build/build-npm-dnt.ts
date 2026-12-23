@@ -35,6 +35,7 @@ import {
 } from "./dnt-polyfill.ts";
 import { NPM_DNT_COMPILER_OPTIONS } from "./dnt-compiler-options.ts";
 import { normalizeNpmPackageMetadata } from "./npm-package-metadata.ts";
+import { verifyNpmRealDenoPaths } from "./npm-real-deno-paths.ts";
 import { assertNpmRuntimeHelperContract } from "./npm-runtime-helper-contract.ts";
 import { normalizeEsmShReactNpmShims } from "./npm-react-shims.ts";
 import { NPM_NODE_ENGINE } from "./runtime-support.ts";
@@ -415,6 +416,7 @@ await buildExtensionPackages({
 	license,
 });
 
+await verifyNpmRealDenoPaths("./npm/esm");
 await verifyNpmRootImportLifecycle();
 
 async function verifyNpmRootImportLifecycle(): Promise<void> {

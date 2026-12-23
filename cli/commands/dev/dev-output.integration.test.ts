@@ -603,7 +603,7 @@ describe(
           assertStringIncludes(output, "App ready");
           assertStringIncludes(output, NO_INFERENCE_HEADING);
           assertStringIncludes(output, "veryfront login");
-          assertStringIncludes(output, "Use Veryfront Cloud?");
+          assertStringIncludes(output, "How should your agent get a model?");
           for (const name of PROVIDER_KEY_ENV_NAMES) assertStringIncludes(output, name);
           // dev reads .env once at startup, so a new key needs a restart.
           assertStringIncludes(output, DEV_ENV_RESTART_LINE);
@@ -623,9 +623,8 @@ describe(
           await scaffoldMinimalProject(context.projectDir);
           await ensureVeryfrontDevCliBootstrapCached(context.projectDir);
           const port = await context.allocatePort();
-          const run = startVeryfrontDev(context.projectDir, port, [], {
-            OPENAI_API_KEY: "<API_KEY>",
-          });
+          await writeTextFile(join(context.projectDir, ".env"), 'OPENAI_API_KEY="<API_KEY>"\n');
+          const run = startVeryfrontDev(context.projectDir, port);
           context.addCleanup(run.stop);
 
           await requestPageAndApi(port, run.request, run.output);

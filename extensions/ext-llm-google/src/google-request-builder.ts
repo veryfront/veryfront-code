@@ -1,5 +1,6 @@
 import {
   assertProviderFetchablePayloadFileUrls,
+  isGeminiFileUri,
   isImageFileInput,
   jsonValuesEqual,
   type PayloadFileUrlReader,
@@ -642,14 +643,6 @@ function toGoogleContents(
       : {}),
     contents,
   };
-}
-
-/** A URI the Gemini Files API returned; Gemini reads any supported type from it. */
-function isGeminiFileUri(url: string): boolean {
-  if (!URL.canParse(url)) return false;
-  const { protocol, hostname, pathname } = new URL(url);
-  return protocol === "https:" && hostname === "generativelanguage.googleapis.com" &&
-    /^\/v1[a-z0-9]*\/files\/[^/]+$/.test(pathname);
 }
 
 /**

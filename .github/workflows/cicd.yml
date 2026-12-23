@@ -189,13 +189,13 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
-        check: [test-layout, format, lint, typecheck, test-typecheck]
+        check: [test-layout, format, lint, typecheck, test-typecheck, scripts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Configure test migration baselines
-        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' || matrix.check == 'scripts' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -232,8 +232,9 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
+      # test:scripts also runs Node-based script tests.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'lint' || matrix.check == 'scripts' }}
         with:
           node-version: "24"
           package-manager-cache: false
@@ -262,11 +263,16 @@ jobs:
               ;;
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
+            # Tests for scripts/ and CI tooling. deno.json excludes scripts/
+            # from the unit planner, so no other lane runs them.
+            scripts) deno task test:scripts ;;
           esac
-      # test:scripts is a local task; CI needs this focused generator lane.
-      - name: Run Runs fixture generator regression tests
+      - name: Check generated API SDK coverage and drift
         if: ${{ matrix.check == 'typecheck' }}
-        run: deno task test:file scripts/generate-runs-fixtures.test.ts
+        run: |
+          deno task contracts:api:check
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
 
   # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
   # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in
@@ -2396,19 +2402,36 @@ jobs:
           done < <(jq -r '.packages[]' "$index")
 
       # Every asset must carry the build provenance this run signed for it.
+      # Eight verifications run at once: one at a time held the framework pins
+      # for 400-600 s over ~100 assets. Every asset is still verified, and each
+      # failing one is named.
       - name: Verify release asset attestations
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_DIGEST: ${{ github.sha }}
         run: |
           set -euo pipefail
-          for asset in public-release-assets/*; do
-            gh attestation verify "$asset" \
+          shopt -s nullglob
+          assets=(public-release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets to verify" >&2
+            exit 1
+          fi
+          verify_status=0
+          printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 8 bash -c '
+            if ! log="$(gh attestation verify "$1" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
               --source-digest "$SOURCE_DIGEST" \
-              --deny-self-hosted-runners > /dev/null
-          done
+              --deny-self-hosted-runners 2>&1 > /dev/null)"; then
+              printf "::error::Release asset %s failed attestation verification\n%s\n" "${1##*/}" "$log" >&2
+              exit 1
+            fi
+          ' verify-attestation || verify_status=$?
+          if [ "$verify_status" -ne 0 ]; then
+            echo "::error::Release asset attestation verification failed (xargs status ${verify_status})" >&2
+            exit 1
+          fi
 
       - name: Create release GitHub App token
         id: release-app-token
@@ -2779,6 +2802,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         timeout-minutes: 5
         env:
@@ -2809,7 +2838,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -2928,6 +2957,13 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         timeout-minutes: 5
@@ -2959,7 +2995,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:
@@ -3079,6 +3115,13 @@ jobs:
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.version-check.outputs.is_stable == 'true' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         timeout-minutes: 5
@@ -3110,7 +3153,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         env:

@@ -176,7 +176,7 @@ execution and a `workflow.node <id>` span per node, and agent spans nest beneath
 that produced them.
 
 Node spans are named after the node id so a trace reads at a glance. Map and loop children
-name their spans differently, and the difference decides which problem you get:
+name their spans differently:
 
 - **Map children carry generated ids.** A `map` over N items builds children `<map>_0`,
   `<map>_1`, and so on, so it emits one span per item _and_ one distinct span name per item.
@@ -184,9 +184,9 @@ name their spans differently, and the difference decides which problem you get:
 - **Loop children keep their authored ids.** A `loop` re-runs the same authored steps once
   per iteration, so every iteration emits a span carrying that step's own id as both its
   name and its `workflow.node.id`. Span names stay bounded no matter how long the loop runs,
-  and nothing on the span says which iteration produced it: only the span id and the start
-  timestamp separate iteration 0 from iteration 5. The `<loop>_iter_N` ids that appear in run
-  state are child-graph run ids, not span names, and no span is ever named after one.
+  and `workflow.node.iteration` identifies the zero-based iteration. The `<loop>_iter_N` ids
+  that appear in run state are child-graph run ids, not span names, and no span is ever named
+  after one.
 
 Two consequences worth planning for:
 
@@ -240,13 +240,20 @@ its frames would name framework files and the absolute paths they sit at rather 
 failure. A caller that wants the real stack on a span opts in with an `errorStatus` mapper that
 returns the error it was given.
 
-Retry attempts of a composite node appear as repeated sibling spans sharing one name. Status
-tells them apart only when an attempt eventually succeeds: that one is not ERROR while the
-earlier ones are. When the retries exhaust and every attempt fails, the sibling spans are
-identical in name, status and attributes, and only the span id and the timestamps separate
-them. `workflow.node.attempts` does not help either, because it reads `1` on every child: the
-attempt counter lives on the parent composite span, and each child re-runs from scratch
-counting its own attempts from one.
+Retry attempts of a composite node appear as repeated sibling spans sharing one name.
+Children of a composite with a retry policy carry `workflow.node.attempt`, the one-based
+attempt of that composite (including the first attempt). This distinguishes failed siblings
+when every retry exhausts. `workflow.node.attempts` still counts the child's own executions,
+so a child can report `attempt=3` and `attempts=1`. The parent node span carries a
+`workflow.node.retry` event per retry.
 
-The parent node span carries a `workflow.node.retry` event
-per retry, which is the reliable way to count them.
+Loop children carry `workflow.node.iteration`, the zero-based iteration, bounded by the
+loop's `maxIterations` (at most 100). Both attributes propagate through child graphs. Nested
+retry policies and loops report the nearest enclosing policy and loop; ancestor spans retain
+outer identity. Nodes outside those scopes omit the corresponding attributes.
+
+Span names and `workflow.node.id` remain unchanged. Map children keep their generated index
+in both, so `workflow.node.index` is not emitted. Loop names stay bounded by authored node
+names. This revises the earlier decision that loop iteration attributes were unnecessary:
+loop iteration identity was never present in span names. These attributes contain only
+execution counters, with no resolved inputs, outputs, raw error messages or stack traces.

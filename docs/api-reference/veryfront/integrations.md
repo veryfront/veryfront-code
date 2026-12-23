@@ -1,7 +1,7 @@
 ---
 title: "veryfront/integrations"
 description: "Integration metadata and SVG icons for all connectors."
-order: 16
+order: 17
 ---
 
 ## Import

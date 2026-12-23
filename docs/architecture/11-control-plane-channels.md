@@ -31,6 +31,22 @@ sides `null`: this means confirmed absence, rather than unknown schema state.
 If conversion fails, the complete marker is omitted; absence of the marker
 means unknown and must not qualify an authoritative schema pair.
 
+Release listings can include `agent_sharing_manifest` with `version: 1`,
+`project_id`, `release_id` and `agents`. Each row contains `id`, `source_path`,
+`visibility` (`"account"`, `"project"` or `null`) and `listed` (boolean).
+A null visibility records an omitted factory value. It is distinct from a missing row.
+The values come from the original evaluated factory snapshot.
+
+The manifest is withheld for previews, missing release identity, targeted or incomplete
+agent discovery, duplicate IDs (including barrel re-exports), registry-only inline agents,
+paths outside the supported `agents/` entrypoint contract, and replaced configs.
+An unrelated primitive discovery error does not invalidate a complete agent inventory.
+A release listing logs when its manifest is withheld. The existing agent list is still returned.
+Consumers must independently verify project, release and complete source path/ID coverage
+against the exact immutable release before accepting any row. Treat a missing manifest
+or row as project-only. Do not apply the legacy account default to missing evidence.
+The producer response alone does not grant account publication.
+
 For compatibility, convertible object output declarations also carry
 `output_schema`. Boolean declarations appear only in `schema_snapshot`.
 The legacy field is absent for undeclared or unconvertible output schemas;

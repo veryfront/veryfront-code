@@ -351,6 +351,14 @@ export const getChatRequestContextSchema = defineSchema((v) =>
       .optional(),
     runtimeTargetEnvironmentId: v.string().uuid().nullable().optional(),
     environmentContext: v.string().optional(),
+    // The workspace tabs the Studio message was sent from, the one on screen marked. The same
+    // facts `environmentContext` states as prose, kept as data so the runtime can hand them to
+    // Studio MCP (`x-studio-context`) and `studio_current_location` can answer mid-turn.
+    // Studio sends the active tab and ten others; a longer strip is a client this contract does
+    // not describe.
+    tabs: v.array(v.object({ href: v.string().min(1).max(2048), active: v.boolean() }).strict())
+      .max(11)
+      .optional(),
   }).strict()
 );
 

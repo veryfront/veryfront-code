@@ -15,6 +15,7 @@ import type { RuntimeSkillDefinition } from "../runtime/skill-metadata.ts";
 import type { ResolvedSkillSelectorPolicy } from "#veryfront/skill/selector.ts";
 import type { AgentConfig } from "../types.ts";
 import type { RuntimeObservationWriterCapability } from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 
 /** Public API contract for hosted chat runtime finish part. */
 export type HostedChatRuntimeFinishPart = {
@@ -157,6 +158,13 @@ export type HostedChatRuntimeCreationOptions<TRuntimeAgentDefinition, TThinkingC
    * it reaches here, and used only to widen the Veryfront API MCP allowlist.
    */
   serverResolvedIntegrationToolNames?: readonly string[];
+  /**
+   * The workspace tabs the Studio chat request was sent from, the one on screen marked. The
+   * runtime forwards them to Studio MCP as `x-studio-context`, which is how
+   * `studio_current_location` knows the page the user is looking at. Request-supplied, like
+   * `environmentContext`, which states the same facts to the model as prose.
+   */
+  studioTabs?: readonly StudioMcpTab[];
   /** Provider-native selection kept separate from local and MCP tool bindings. */
   allowedProviderTools?: string[];
   /** Authored tool schema loading mode. Request overrides cannot set this. */

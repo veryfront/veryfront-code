@@ -147,7 +147,64 @@ function storedSchedule(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** One named create call per run kind, so the title test needs no branching. */
+function namedRunCreators(
+  client: VeryfrontRunsClient,
+  input: { projectId: string; name: string },
+): Record<"task" | "workflow" | "eval", () => Promise<CreateRunResponse>> {
+  return {
+    task: () => client.createTaskRun({ ...input, target: "task:sync-data" }),
+    workflow: () =>
+      client.createWorkflowRun({
+        ...input,
+        workflowId: "content-pipeline",
+        target: "workflow:content-pipeline",
+      }),
+    eval: () => client.createEvalRun({ ...input, target: "eval:quality" }),
+  };
+}
+
+/**
+ * Read through the deprecated compatibility adapter, which these tests cover on
+ * purpose: `get` is the flat-run surface whose title handling is under test.
+ */
+function compatibilityRead(client: VeryfrontRunsClient, runId: string) {
+  return client.get(runId); // NOSONAR: the deprecated adapter is the surface under test.
+}
+
 describe("VeryfrontRunsClient", () => {
+  for (const kind of ["task", "workflow", "eval"] as const) {
+    it(`preserves custom ${kind} titles on creation, read and list`, async () => {
+      const title = `Named ${kind} run`;
+      const resource = { ...makeRun({ kind }), title };
+      mockFetch([
+        jsonResponse(resource, 202),
+        jsonResponse(resource),
+        jsonResponse({ data: [resource], page_info: { next: null } }),
+      ]);
+      const client = createTestClient();
+      const created = await namedRunCreators(client, { projectId, name: title })[kind]();
+      assertEquals((jsonBody(0) as { title?: string }).title, title);
+      assert("title" in created.run);
+      assertEquals(created.run.title, title);
+      const read = await compatibilityRead(client, resource.id);
+      assertEquals("title" in read && read.title, title);
+      const listed = await client.list();
+      assertEquals("title" in listed.data[0]! && listed.data[0]!.title, title);
+    });
+  }
+
+  it("preserves an omitted or cleared title on compatibility reads", async () => {
+    for (const title of [undefined, null, ""] as const) {
+      mockFetch([jsonResponse({ ...makeRun(), title })]);
+      const read = await compatibilityRead(
+        createTestClient(),
+        "11111111-1111-4111-8111-111111111111",
+      );
+      assertEquals("title" in read ? read.title : undefined, title);
+    }
+  });
+
   it("preserves canonical credential provenance and historical missing triggers", async () => {
     for (
       const [trigger, expected] of [

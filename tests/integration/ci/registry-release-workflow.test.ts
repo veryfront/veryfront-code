@@ -1376,8 +1376,9 @@ printf '%064d  %s\n' 0 "$1"
       const run = String(verify.run);
       for (
         const fragment of [
-          "for asset in public-release-assets/*; do",
-          'gh attestation verify "$asset"',
+          "assets=(public-release-assets/*)",
+          "printf '%s\\0' \"${assets[@]}\" | xargs -0 -n 1 -P 8 bash -c",
+          'gh attestation verify "$1"',
           '--repo "$GITHUB_REPOSITORY"',
           '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml"',
           '--source-digest "$SOURCE_DIGEST"',
@@ -1683,6 +1684,43 @@ printf '%064d  %s\n' 0 "$1"
     assertStringIncludes(run, "--write-out '%{http_code}'");
   });
 
+  it("mirrors every registry validation builder and loads its image locally", async () => {
+    const jobs = await readJobs();
+    for (
+      const name of [
+        "quality-gate-registry",
+        "npm-registry-validation-rc",
+        "registry-validation-rc",
+      ]
+    ) {
+      const job = asRecord(jobs[name], name);
+      const jobSteps = steps(job, name);
+      const builders = jobSteps.filter((step) =>
+        String(step.uses).startsWith("docker/setup-buildx-action@")
+      );
+      assertEquals(builders.length, 1, `${name} must configure one builder`);
+      const builder = builders[0]!;
+      assertEquals(
+        builder.uses,
+        "docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e",
+      );
+      assertEquals(asRecord(builder.with, `${name} builder inputs`), {
+        "driver-opts":
+          "image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea",
+        "buildkitd-config-inline": '[registry."docker.io"]\n  mirrors = ["mirror.gcr.io"]\n',
+      });
+      const build = namedStep(job, "Build registry validation image");
+      const validate = namedStep(job, "Validate exact registry release");
+      assertEquals(builder.if, build.if, `${name} setup must follow the build condition`);
+      assert(jobSteps.indexOf(builder) < jobSteps.indexOf(build));
+      assert(jobSteps.indexOf(build) < jobSteps.indexOf(validate));
+      assertStringIncludes(
+        String(build.run),
+        'docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"',
+      );
+    }
+  });
+
   it("runs the exact-version registry smoke after the selected release", async () => {
     const jobs = await readJobs();
     const gate = asRecord(
@@ -1758,7 +1796,7 @@ printf '%064d  %s\n' 0 "$1"
     assertStringIncludes(String(buildStep.run), "RUN mkdir /registry && chown 1000:1000 /registry");
     assertStringIncludes(
       String(buildStep.run),
-      'docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"',
+      'docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"',
     );
     assertEquals(
       asRecord(buildStep.env, "registry image build environment"),
@@ -1908,6 +1946,7 @@ printf '%064d  %s\n' 0 "$1"
         "Report selected release result",
         "Require RC release dependencies",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e",
         "Build registry validation image",
         "Validate exact registry release",
         "Resolve published version",

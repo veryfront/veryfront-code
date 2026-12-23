@@ -119,6 +119,11 @@ The first call without a connection returns a tool result with `isError: true`,
 `structuredContent.connectUrl`. No provider request is sent. Provider consent is
 a separate login to Gmail and always needs a person in a browser:
 
+- **Local chat:** In a linked project running `veryfront dev` on localhost,
+  select **Connect** on the latest message. Approve access in the default browser
+  on the development machine. Once Veryfront confirms the connection, the chat
+  reruns that turn in the same conversation. If the browser cannot open or
+  confirmation fails, run the command on the card and select **Try again**.
 - **CLI:** Run `veryfront integration connect gmail --project "$VERYFRONT_PROJECT"`.
   It opens the browser, waits at most `--timeout` seconds (default 300), and
   confirms the new connection from inventory. Add `--scope project` to create a

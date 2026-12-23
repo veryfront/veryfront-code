@@ -889,6 +889,7 @@ export function prepareProviderModelMessagesFromUiMessages(
   const strippedSupersededToolMessages = stripSupersededToolErrorParts(strippedPendingToolMessages);
   const rewrittenMessages = rewriteUnsupportedFilePartsAsAnnotations(
     strippedSupersededToolMessages,
+    options.fileInputProvider,
   );
   const providerModelMessages = preserveEmptyAssistantAnchors(
     convertUiMessagesToProviderModelMessages(

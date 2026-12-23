@@ -161,6 +161,10 @@ unset: when it is set, even to an empty value, the service does not read
 at startup. Registration also requires the immutable `runtimeSource` binding
 described below.
 
+Registration creates an agent push runtime service for the service URL, and
+the service sends its heartbeats to it. The push runtime service is one of the
+project's agent runtimes, so Studio lists it on the project's Runtimes tab.
+
 ```bash
 VERYFRONT_API_URL=https://api.example.com
 VERYFRONT_API_KEY=<API_KEY>
@@ -465,6 +469,32 @@ resolver-based endpoints retain guarded outbound networking. `http:` is
 appropriate only for private deployment-local networking; use `https:` for
 public networks. Never put a callback endpoint or a per-request URL in the
 trusted endpoint list.
+
+### Build platform sources with your own factory
+
+`createRemoteToolSource` replaces the default source factory. Inside a hosted
+tool call, only platform sources send the run's writer token and the tool
+call's admission receipt to the Veryfront API MCP endpoint. Sources from
+`createRemoteMCPToolSource` and `createRemoteMCPToolSourceFactoryWithTransport`
+never send them, including the sources in the previous example.
+
+To build platform sources with your own factory, claim the platform factory
+once at startup, before you start the service, and build those sources with it:
+
+```ts
+import { startNodeVeryfrontCloudAgentService, veryfrontApiMcpServer } from "veryfront/agent";
+import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+
+const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
+
+await startNodeVeryfrontCloudAgentService({
+  createRemoteToolSource: (config) => createPlatformSource(config),
+  mcpServers: [veryfrontApiMcpServer()],
+});
+```
+
+The claim works once. A second claim, or a claim after the service starts,
+throws.
 
 ## Refresh runtime state
 

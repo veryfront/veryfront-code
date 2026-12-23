@@ -366,6 +366,7 @@ async function buildToolAssembly(
     // Studio skips its own lookup exactly when the host resolves the reference
     // as the person, which is when the run holds a delegated grant.
     ...(delegatedProjectSwitch ? { studioProjectReferencesResolved: true } : {}),
+    ...(input.options.studioTabs ? { studioTabs: input.options.studioTabs } : {}),
     mcpServers: input.config.mcpServers,
     conversationId: input.options.conversationId,
     allowedToolNames: input.options.allowedTools ?? null,

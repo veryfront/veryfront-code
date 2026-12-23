@@ -1,0 +1,116 @@
+---
+title: "REST API SDK"
+description: "Call typed REST operations from generated domain modules."
+order: 65
+---
+
+## Call the REST API from a domain module
+
+The generated API modules provide typed methods for the REST operation contracts.
+Import the domain you need, for example `veryfront/api/projects` or
+`veryfront/api/execution`. Methods use the operation IDs in the API reference.
+Existing Veryfront clients and the Runs SDK continue to work.
+
+## Supply a host transport
+
+Your host supplies an API transport that owns the API origin, credentials,
+permissions, error handling and response decoding. Keep credentials in the host.
+The generated methods construct relative paths and do not read credentials or
+choose an API origin.
+
+Create the configuration in your host with the API origin and a credential callback.
+`createApiConfig` supplies both JSON and raw response transports. It disables
+automatic retries for every method, because a repeated write can duplicate work
+when the operation has no idempotency key. Custom transports must choose their
+retry policy explicitly. The canonical transport retries network failures, 429
+and 5xx responses for any method when retries are enabled.
+
+This setup reads a project without storing credentials in generated code:
+
+```ts
+import { type ApiConfig, createApiConfig } from "veryfront/api/client";
+import { createProjectsApi } from "veryfront/api/projects";
+
+export function configureApi(baseUrl: string, getToken: () => string): ApiConfig {
+  return createApiConfig({ baseUrl, getToken });
+}
+
+export async function readProject(config: ApiConfig, projectReference: string) {
+  const projects = createProjectsApi(config);
+  return await projects.getProject({
+    path: { project_reference: projectReference },
+  });
+}
+```
+
+Pass parameters in `path`, `query` and `headers`, using the API's names. Pass a
+JSON request in `body`. The method signature requires the fields that the contract
+requires. Path values are encoded as single URL segments. Query arrays use the
+contract's repeated or comma-separated representation. Optional null query values
+are omitted. For `listEmbeddings` and `getChunkEmbedding`, explicit
+`branch_id: null` selects current main by sending `environment=PREVIEW` when no
+environment is supplied. Omitting all selectors retains project-wide reads.
+
+The second argument accepts `signal`, `timeoutMs`, `maxResponseBytes` and
+`onHeaders`. For operations with non-JSON responses, it also accepts `accept`.
+Read `ETag` with `onHeaders` before passing it as the required
+`If-Match` header to `updateRun`. The same callback exposes `Location` after
+`createRun`:
+
+```ts
+import type { ApiConfig } from "veryfront/api/client";
+import { createProjectsApi } from "veryfront/api/projects";
+
+export async function readProjectWithCancellation(
+  config: ApiConfig,
+  projectReference: string,
+  signal: AbortSignal,
+) {
+  return await createProjectsApi(config).getProject(
+    { path: { project_reference: projectReference } },
+    { signal, maxResponseBytes: 1024 * 1024 },
+  );
+}
+```
+
+JSON methods return their contract success body. Errors pass through from the host
+transport. Empty successful responses return `undefined` when the host transport
+uses the canonical decoder.
+
+## Read streams and binary responses
+
+Operations with a non-JSON success response require `config.responseTransport`.
+This transport returns a `Response` and must enforce the same origin, credentials,
+permissions and error policy as the JSON transport. The caller owns consumption
+and cancellation of its body. The generated method fails before sending a request
+if this transport is absent. This also applies when an operation can return either
+JSON or a non-JSON representation. These operations send the first contracted
+success media type as `Accept` by default. Select another supported representation
+with the `accept` option. For example, `getUpload` defaults to JSON metadata;
+`{ accept: "application/octet-stream" }` selects file bytes. Both calls return a
+`Response`. Credential-bearing redirects remain disabled.
+
+For non-JSON request bodies, pass a `BodyInit` value in `body` and select the
+contract's media type in `contentType`. For a wildcard contract such as `*/*`,
+supply a concrete type such as `text/javascript`. JSON bodies default to the contract's JSON
+media type. Unsupported media types fail before dispatch.
+
+## Contract coverage
+
+Each generated domain module accounts for every eligible public operation in the
+pinned contract kit. Browser redirects and endpoints owned by standard protocol
+clients retain the API kit's explicit exclusions. Component-internal operations
+are generated separately and have no public import.
+
+The resource and receiver names in contract metadata do not change these method
+names. Higher-level resource clients remain separate from this operation-ID API.
+
+## Verify it worked
+
+Inspect the request in your host transport. A project read sends `GET` to
+`/projects/<PROJECT_ID>`. Verify that cancellation and response limits reach your
+transport, and that your host decodes the project response.
+
+## Related guides
+
+See [Runs](./runs.md) for the higher-level Runs client.

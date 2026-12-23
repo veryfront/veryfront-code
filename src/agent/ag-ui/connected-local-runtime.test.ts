@@ -63,7 +63,7 @@ function fixture(
   const registeredWorkers: Record<string, unknown>[] = [];
   const sequences: number[] = [];
   const client = {
-    registerWorker: (input: Record<string, unknown>) => {
+    createWorker: (input: Record<string, unknown>) => {
       registeredWorkers.push(input);
       if (options.abortBeforeWrite === "register") options.controller?.abort();
       registrations++;
@@ -72,7 +72,7 @@ function fixture(
       }
       return Promise.resolve(options.registerGate).then(() => ({ id: "worker" }));
     },
-    heartbeatWorker: () => {
+    heartbeat: () => {
       if (options.abortBeforeWrite === "heartbeat") options.controller?.abort();
       return options.heartbeatFailure
         ? Promise.reject(new Error("heartbeat offline"))
@@ -91,7 +91,7 @@ function fixture(
             latest_external_event_sequence: 0,
           },
       ),
-    renewLease: () =>
+    renewRunLease: () =>
       options.renew
         ? options.renew()
         : options.renewOutcome === "error"

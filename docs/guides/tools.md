@@ -334,7 +334,9 @@ An explicit tool map authorizes only the selected tools and sends those schemas
 to the model immediately. Use `tools: true` for a broad authorized scope. The
 framework initially sends only the `veryfront__load_skill` bootstrap schema when it is
 authorized, plus `veryfront__tool_search`, then loads matching schemas for the next model
-step. `veryfront__form_input` is authorized but deferred until it is needed. Omit `tools`
+step. `veryfront__form_input` is authorized but deferred until it is needed, and
+only in the hosted runtime; see
+[Forms are hosted-only](#forms-are-hosted-only). Omit `tools`
 to expose no project tools. Search results contain names and descriptions, not
 input or output schemas.
 
@@ -435,6 +437,22 @@ When a user asks "What's the weather in Tokyo?", an agent with `tools: true`:
 4. The next model step calls `getWeather({ city: "Tokyo" })`.
 5. The tool returns `{ temperature: 22, conditions: "sunny" }`.
 6. The model formats a natural language response.
+
+### Forms are hosted-only
+
+`veryfront__form_input` is available in the hosted runtime.
+An agent served from your own app through `createAgUiHandler()` never receives it
+from the framework, even with `tools: true`. That handler registers the
+framework's skill and search tools and your project's tools, but no form tool.
+
+A visitor on a deployed public app has no Veryfront identity. The answer route,
+`POST /input-requests/{input_request_id}/responses`, requires authenticated
+credentials that match the requested responder role. A run's execution credential
+cannot answer a form intended for a human. Keep app credentials on the server.
+
+To collect structured input in your own app, define your own tool that returns the question
+and render a form with an application-owned answer path. The framework does not
+provide a visitor answer client for hosted input requests.
 
 ## Tool surfaces in agent config
 

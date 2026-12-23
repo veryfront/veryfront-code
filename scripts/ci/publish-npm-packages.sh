@@ -189,8 +189,10 @@ verify_npm_compatibility_artifact() {
 # already landed server-side with `TLOG_CREATE_ENTRY_ERROR` and Rekor `(409) an
 # equivalent entry already exists`. npm signs provenance before it uploads the
 # tarball, so that failure also never reaches the registry, and a new attempt
-# signs with a fresh ephemeral certificate. Other TLOG codes and other Rekor
-# statuses still fail at once.
+# signs with a fresh ephemeral certificate. A Rekor 5xx on entry creation fails
+# at the same pre-registry point and is transient (code main run 48753024221:
+# a 500 hit a different package on each rerun), so it is retried the same way.
+# Other TLOG codes and Rekor 4xx statuses other than 409 still fail at once.
 NPM_PUBLISH_CONFLICT_ATTEMPTS="${NPM_PUBLISH_CONFLICT_ATTEMPTS:-5}"
 NPM_PUBLISH_CONFLICT_DELAY_SECONDS="${NPM_PUBLISH_CONFLICT_DELAY_SECONDS:-15}"
 # Stable publishes have landed close to an hour after `npm publish` started, and
@@ -239,7 +241,7 @@ is_transient_publish_failure() {
     | grep -E 'npm error code E409|409 Conflict|Failed to save packument|IDENTITY_TOKEN_READ_ERROR' >/dev/null; then
     return 0
   fi
-  is_sigstore_tlog_conflict "${CONFLICT_OUTPUT_CANDIDATE}"
+  is_sigstore_tlog_transient_failure "${CONFLICT_OUTPUT_CANDIDATE}"
 }
 
 is_identity_token_read_failure() {
@@ -247,18 +249,18 @@ is_identity_token_read_failure() {
   printf '%s\n' "${IDENTITY_OUTPUT_CANDIDATE}" | grep -F 'IDENTITY_TOKEN_READ_ERROR' >/dev/null
 }
 
-# Only Rekor's 409 on entry creation is transient; any other TLOG code or
-# Rekor status is not classified here and fails the publish at once.
-is_sigstore_tlog_conflict() {
+# Only Rekor's 409 and 5xx on entry creation are transient; any other TLOG
+# code or Rekor status is not classified here and fails the publish at once.
+is_sigstore_tlog_transient_failure() {
   TLOG_OUTPUT_CANDIDATE="$1"
   printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" | grep -F 'TLOG_CREATE_ENTRY_ERROR' >/dev/null \
     && printf '%s\n' "${TLOG_OUTPUT_CANDIDATE}" \
-      | grep -E 'error creating tlog entry - \(409\)' >/dev/null
+      | grep -E 'error creating tlog entry - \((409|5[0-9]{2})\)' >/dev/null
 }
 
 # Failures raised while npm prepares provenance, before any registry write.
 is_pre_registry_publish_failure() {
-  is_identity_token_read_failure "$1" || is_sigstore_tlog_conflict "$1"
+  is_identity_token_read_failure "$1" || is_sigstore_tlog_transient_failure "$1"
 }
 
 # npm rejects a reused name/version with "You cannot publish over the
