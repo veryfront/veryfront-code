@@ -226,12 +226,8 @@ function snapshotBoundedJsonWithSize(
   let activePath: SnapshotPathNode | undefined;
   try {
     const activeAncestors = new NativeSet<object>();
-    const stack: SnapshotFrame[] = [{
-      kind: "visit",
-      value,
-      depth: 0,
-      path: undefined,
-    }];
+    const stack = createWorkList<SnapshotFrame>();
+    stack[0] = { kind: "visit", value, depth: 0, path: undefined };
     const maxNodes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_NODES;
     const maxDepth = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_DEPTH;
     const maxKeyBytes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_KEY_BYTES;
@@ -378,13 +374,13 @@ function snapshotArray(
     return invalidSnapshotPath(frame.path);
   }
 
-  const values: unknown[] = [];
+  const values = createWorkList<unknown>();
   for (let index = 0; index < length; index++) {
     const descriptor = reflectGetOwnPropertyDescriptor(value, `${index}`);
     if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) {
       return invalidSnapshotPath(appendSnapshotPath(frame.path, index));
     }
-    defineOwnDataProperty(values, values.length, descriptor.value);
+    values[values.length] = descriptor.value;
   }
 
   const canonical: BoundedJsonValue[] = [];
@@ -392,16 +388,16 @@ function snapshotArray(
   canonical.length = length;
   assign(frame, canonical);
   reflectApply(setAdd, activeAncestors, [value]);
-  defineOwnDataProperty(stack, stack.length, { kind: "exit", value });
+  stack[stack.length] = { kind: "exit", value };
   for (let index = values.length - 1; index >= 0; index--) {
-    defineOwnDataProperty(stack, stack.length, {
+    stack[stack.length] = {
       kind: "visit",
       value: values[index],
       depth: frame.depth + 1,
       parent: canonical,
       key: index,
       path: appendSnapshotPath(frame.path, index),
-    });
+    };
   }
   return null;
 }
@@ -430,7 +426,7 @@ function snapshotObject(
     return invalidSnapshotPath(frame.path);
   }
 
-  const values: unknown[] = [];
+  const values = createWorkList<unknown>();
   for (let index = 0; index < ownKeys.length; index++) {
     const key = ownKeys[index] as string;
     const childPath = appendSnapshotPath(frame.path, key);
@@ -446,23 +442,23 @@ function snapshotObject(
     if (!descriptor || !("value" in descriptor) || descriptor.enumerable !== true) {
       return invalidSnapshotPath(childPath);
     }
-    defineOwnDataProperty(values, values.length, descriptor.value);
+    values[values.length] = descriptor.value;
   }
 
   const canonical: { [key: string]: BoundedJsonValue } = {};
   if (detachPrototypes) objectSetPrototypeOf(canonical, null);
   assign(frame, canonical);
   reflectApply(setAdd, activeAncestors, [value]);
-  defineOwnDataProperty(stack, stack.length, { kind: "exit", value });
+  stack[stack.length] = { kind: "exit", value };
   for (let index = values.length - 1; index >= 0; index--) {
-    defineOwnDataProperty(stack, stack.length, {
+    stack[stack.length] = {
       kind: "visit",
       value: values[index],
       depth: frame.depth + 1,
       parent: canonical,
       key: ownKeys[index] as string,
       path: appendSnapshotPath(frame.path, ownKeys[index] as string),
-    });
+    };
   }
   return null;
 }
@@ -479,6 +475,17 @@ function hasStringKey(keys: readonly PropertyKey[], expected: string): boolean {
     if (keys[index] === expected) return true;
   }
   return false;
+}
+
+/**
+ * A traversal buffer that never leaves this module. Without a prototype, an
+ * index write cannot reach an inherited setter, so plain appends stay own data
+ * without the slow per-element `Object.defineProperty` path.
+ */
+function createWorkList<T>(): T[] {
+  const list: T[] = [];
+  objectSetPrototypeOf(list, null);
+  return list;
 }
 
 function defineOwnDataProperty(
