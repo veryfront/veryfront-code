@@ -1,3 +1,4 @@
+import { captureFormAnswer, formLifecyclePart } from "#veryfront/chat/form-answer.ts";
 import { AGENT_ERROR } from "#veryfront/errors/error-registry/agent.ts";
 import {
   createAgUiChatEventDecoderState,
@@ -329,13 +330,16 @@ function processStreamEvent(
         Object.hasOwn(parsed, "data") &&
         parsed.data !== undefined
       ) {
+        const data = parsed.type === formLifecyclePart
+          ? captureFormAnswer(parsed.data)
+          : parsed.data;
         handleDataPart(
-          { type: parsed.type, data: parsed.data },
+          { type: parsed.type, data },
           state,
           onUpdate,
           getBuildParts,
         );
-        onData(parsed.data);
+        onData(data);
       }
       return;
   }
@@ -433,7 +437,8 @@ function processChatStreamEvent(
 
     default:
       if (event.type.startsWith("data-")) {
-        const data = (event as { data?: unknown }).data;
+        const raw = (event as { data?: unknown }).data;
+        const data = event.type === formLifecyclePart ? captureFormAnswer(raw) : raw;
         if (data === undefined) return;
         handleDataPart({ type: event.type, data }, state, onUpdate, getBuildParts);
         onData(data);

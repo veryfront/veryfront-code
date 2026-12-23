@@ -120,6 +120,7 @@ import {
 } from "./manifest-schema.ts";
 import type { CompileProjectCssResult } from "./css-compile.ts";
 import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
+import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { mergeImportMaps } from "#veryfront/modules/import-map/index.ts";
 import {
@@ -153,6 +154,7 @@ const SERVER_MODULE_EXTENSIONS = [
   ".mdx",
   ".md",
 ];
+const TOOL_MODULE_EXTENSIONS = [...SERVER_MODULE_EXTENSIONS, ".mts", ".cts", ".cjs"];
 /** Directories used as browser graph entry seeds. Imports may reach any project directory. */
 const BROWSER_MODULE_DIRS = ["components/", "layouts/", "lib/", "src/"];
 const PROJECT_IMPORT_ROOTS = ["app/", "pages/", ...BROWSER_MODULE_DIRS];
@@ -566,8 +568,11 @@ function isTransformableBrowserModule(path: string): boolean {
 }
 
 /** True when authored source can be traversed without publishing it to the browser. */
-function isTraversableServerModule(path: string): boolean {
-  if (!SERVER_MODULE_EXTENSIONS.some((ext) => path.endsWith(ext))) return false;
+function isTraversableServerModule(
+  path: string,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): boolean {
+  if (!extensions.some((ext) => path.endsWith(ext))) return false;
   return !/\.d\.(?:ts|mts|cts)$/.test(path);
 }
 
@@ -686,19 +691,18 @@ function resolveKnownModulePath(path: string, knownPaths: Set<string>): string |
   return resolveKnownModulePathWithExtensions(path, knownPaths, BROWSER_MODULE_EXTENSIONS);
 }
 
-function resolveKnownServerModulePath(path: string, knownPaths: Set<string>): string | null {
-  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, SERVER_MODULE_EXTENSIONS);
-  return resolved && isTraversableServerModule(resolved) ? resolved : null;
+function resolveKnownServerModulePath(
+  path: string,
+  knownPaths: Set<string>,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): string | null {
+  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, extensions);
+  return resolved && isTraversableServerModule(resolved, extensions) ? resolved : null;
 }
 
 function resolveKnownStylesheetPath(path: string, knownPaths: Set<string>): string | null {
   const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, [".css"]);
   return resolved?.endsWith(".css") ? resolved : null;
-}
-
-function resolveKnownServerDependencyPath(path: string, knownPaths: Set<string>): string | null {
-  return resolveKnownServerModulePath(path, knownPaths) ??
-    resolveKnownStylesheetPath(path, knownPaths);
 }
 
 function normalizeLogicalPath(path: string): string | null {
@@ -978,6 +982,7 @@ function collectResolvedServerModuleImports(
   knownPaths: Set<string>,
   resolveRuntimeImportAlias: (specifier: string) => ProjectImportAliasResolution,
   addResolved: (path: string | null, allowCss?: boolean) => boolean,
+  resolveModule: (path: string, knownPaths: Set<string>) => string | null,
 ): string[] {
   const missingSpecifiers: string[] = [];
   for (const { specifier, absolutePath } of parsed.imports) {
@@ -989,7 +994,7 @@ function collectResolvedServerModuleImports(
       continue;
     }
     const relativePath = relative(tempDir, absolutePath).replaceAll("\\", "/");
-    if (!addResolved(resolveKnownServerModulePath(relativePath, knownPaths))) {
+    if (!addResolved(resolveModule(relativePath, knownPaths))) {
       missingSpecifiers.push(specifier);
     }
   }
@@ -1044,7 +1049,13 @@ async function collectServerModuleImports(
   knownPaths: Set<string>,
   projectImportAliases: ReadonlyMap<string, string>,
   adapter: RuntimeAdapter,
+  target: "route" | "tool" = "route",
 ): Promise<string[]> {
+  const extensions = target === "tool" ? TOOL_MODULE_EXTENSIONS : SERVER_MODULE_EXTENSIONS;
+  const resolveModule = (path: string, paths: Set<string>) =>
+    resolveKnownServerModulePath(path, paths, extensions);
+  const resolveDependency = (path: string, paths: Set<string>) =>
+    resolveModule(path, paths) ?? resolveKnownStylesheetPath(path, paths);
   const materializedFs = createFileSystem();
   const resolutionAdapter: RuntimeAdapter = {
     ...adapter,
@@ -1075,7 +1086,7 @@ async function collectServerModuleImports(
     tempDir,
     resolutionAdapter,
   );
-  if (parsed.nonLiteralDynamicImports > 0) {
+  if (target === "route" && parsed.nonLiteralDynamicImports > 0) {
     throw new Error(
       `Server module has ${parsed.nonLiteralDynamicImports} non-literal dynamic import(s)`,
     );
@@ -1085,7 +1096,7 @@ async function collectServerModuleImports(
   const imports = new Set<string>();
   const addResolved = (importedPath: string | null, allowCss = true): boolean => {
     if (importedPath?.endsWith(".css")) return allowCss;
-    if (importedPath && isTraversableServerModule(importedPath)) {
+    if (importedPath && isTraversableServerModule(importedPath, extensions)) {
       imports.add(importedPath);
       return true;
     }
@@ -1097,7 +1108,7 @@ async function collectServerModuleImports(
         specifier,
         projectImportAliases,
         knownPaths,
-        resolveKnownServerDependencyPath,
+        resolveDependency,
       )
       : { matched: false };
   const missingSpecifiers = collectResolvedServerModuleImports(
@@ -1106,11 +1117,14 @@ async function collectServerModuleImports(
     knownPaths,
     resolveRuntimeImportAlias,
     addResolved,
+    resolveModule,
   );
   // Cross-project imports are resolved by the runtime's project boundary, not
   // by a single release asset. They cannot be represented in this closure, so
   // fail the route closed instead of publishing an incomplete server module.
-  for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
+  if (target === "route") {
+    for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
+  }
   const resolveUnresolvedImport = (
     specifier: string,
     hasJsonTypeAttribute?: boolean,
@@ -1135,7 +1149,7 @@ async function collectServerModuleImports(
     }
     const normalized = normalizeProjectSpecifier(specifier, logicalPath);
     if (normalized === null) return;
-    const importedPath = resolveKnownServerModulePath(normalized, knownPaths);
+    const importedPath = resolveModule(normalized, knownPaths);
     if (importedPath === null) {
       missingSpecifiers.push(specifier);
       return;
@@ -1178,8 +1192,77 @@ async function collectServerModuleImports(
   for (const [specifier, hasJsonTypeAttribute] of unresolvedImports) {
     resolveUnresolvedImport(specifier, hasJsonTypeAttribute, commonJsSpecifiers.has(specifier));
   }
-  if (missingSpecifiers.length > 0) throw new Error(describeMissingImports(missingSpecifiers));
+  if (missingSpecifiers.length > 0) {
+    if (target === "tool") {
+      const jsonAttributeError = 'JSON imports require with { type: "json" }';
+      const invalid = parsed.missing.find(({ reason, specifier }) =>
+        reason === jsonAttributeError && missingSpecifiers.includes(specifier)
+      );
+      if (invalid) {
+        throw new MissingServerImportsError(`'${invalid.specifier}': ${jsonAttributeError}`);
+      }
+    }
+    throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
+  }
   return [...imports];
+}
+
+/** Carries only the compiler-owned description of unresolved authored imports. */
+class MissingServerImportsError extends Error {}
+
+/** Validate discovered tools without executing them or publishing their server sources. */
+async function validateReleaseTools(
+  sourceByPath: ReadonlyMap<string, string>,
+  config: VeryfrontConfig,
+  tempDir: string,
+  projectImportAliases: ReadonlyMap<string, string>,
+  adapter: RuntimeAdapter,
+): Promise<void> {
+  const discovery = createProjectDiscoveryConfig({ projectDir: "", config });
+  // Discovery paths are project-relative, including roots written as "/tools".
+  const discoveryPrefix = (root: string) => {
+    const dir = normalize(root).replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
+    return dir === "." || !dir ? "" : `${dir}/`;
+  };
+  const toolPrefixes = discovery.toolDirs.map(discoveryPrefix);
+  const agentPrefixes = discovery.agentDirs.map(discoveryPrefix);
+  const roots = [...sourceByPath.keys()].filter((path) =>
+    /(?<!\.d)\.tsx?$/.test(path) &&
+    (toolPrefixes.some((prefix) => path.startsWith(prefix)) ||
+      agentPrefixes.some((prefix) => {
+        if (!path.startsWith(prefix)) return false;
+        const [agentId, folder] = path.slice(prefix.length).split("/");
+        return folder === "tools" && sourceByPath.has(`${prefix}${agentId}/AGENT.md`);
+      }))
+  );
+  const knownPaths = new Set(sourceByPath.keys());
+  const visited = new Set<string>();
+  const queue = [...roots];
+  for (let index = 0; index < queue.length; index++) {
+    const path = queue[index]!;
+    if (visited.has(path)) continue;
+    visited.add(path);
+    try {
+      queue.push(
+        ...await collectServerModuleImports(
+          sourceByPath.get(path)!,
+          path,
+          tempDir,
+          knownPaths,
+          projectImportAliases,
+          adapter,
+          "tool",
+        ),
+      );
+    } catch (error) {
+      // Parser/provider output can contain source excerpts and runtime details.
+      // Only the known missing-import diagnostic may leave this validation pass.
+      const reason = error instanceof MissingServerImportsError
+        ? error.message
+        : "invalid module syntax";
+      throw new Error(`Tool build failed: ${path}: ${reason}`);
+    }
+  }
 }
 
 interface ProjectImportAliasResolution {
@@ -3519,6 +3602,13 @@ async function runBuildInner(
     throw new Error("Release asset config loader returned an invalid config");
   }
   const projectImportAliases = readReleaseProjectImportAliases(sourceByPath, releaseConfig);
+  await validateReleaseTools(
+    sourceByPath,
+    releaseConfig,
+    tempDir,
+    projectImportAliases,
+    transformAdapter,
+  );
   const routeDirectories = releaseRouterDirectories(releaseConfig);
   const releaseRscEnabled = isRSCEnabled(releaseConfig);
   const dependencyPinningSource = createDependencyPinningSource({

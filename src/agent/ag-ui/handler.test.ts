@@ -3540,3 +3540,50 @@ describe("agent/ag-ui-handler onComplete (server-side persistence)", () => {
     assert(cancelled, "the agent's stream was still being read after the client left");
   });
 });
+
+describe("visitor stream lifecycle", () => {
+  for (const status of ["submitted", "cancelled", "expired"]) {
+    it("delivers the created token once and then " + status, async () => {
+      const { agent } = createTestAgent();
+      agent.stream = async (input) => {
+        const publish = input.context?.publishDataEvent;
+        assert(typeof publish === "function");
+        const name = "veryfront.input_request.lifecycle";
+        await publish({
+          type: name,
+          name,
+          value: {
+            action: "created",
+            inputRequest: { id: "form", status: "open", answerToken: "visitor-fixture" },
+          },
+        });
+        await publish({
+          type: name,
+          name,
+          value: { action: "updated", inputRequest: { id: "form", status } },
+        });
+        return { toDataStreamResponse: () => new Response(createDataStream(HOSTED_PARITY_RUN)) };
+      };
+      const response = await createAgUiHandler({ agent })(
+        new Request("https://app.example.test/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: [{ id: "user", role: "user", parts: [{ type: "text", text: "Book" }] }],
+          }),
+        }),
+      );
+      const body = await response.text();
+      const frames = parseSseFrames(body).filter((frame) => frame.event.startsWith("InputRequest"));
+      assertEquals(frames.map((frame) => frame.event), [
+        "InputRequestCreated",
+        "InputRequestUpdated",
+      ]);
+      assertEquals(frames.map((frame) => frame.payload.inputRequest), [
+        { id: "form", status: "open", answerToken: "visitor-fixture" },
+        { id: "form", status },
+      ]);
+      assertEquals(body.split("visitor-fixture").length, 2);
+    });
+  }
+});

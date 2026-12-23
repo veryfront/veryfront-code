@@ -349,7 +349,7 @@ export {
   type WorkflowStep,
 } from "./composition/index.ts";
 
-export { agent } from "./factory.ts";
+export { agent, createEphemeralAgent } from "./factory.ts";
 export { isResponseLike } from "./service/response-like.ts";
 export {
   type AgentContract,

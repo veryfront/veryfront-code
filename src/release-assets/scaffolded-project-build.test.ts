@@ -216,6 +216,216 @@ describe("release assets: scaffolded project build", () => {
     );
   });
 
+  type ToolValidationCase = readonly [
+    name: string,
+    files: readonly { path: string; content: string }[],
+    failed: boolean,
+    config?: VeryfrontConfig,
+  ];
+  for (
+    const [name, toolFiles, failed, config] of [
+      ["missing tool import", [{
+        path: "tools/search.ts",
+        content: 'import { search } from "./missing"; export default search;',
+      }], true],
+      [
+        "tool syntax error",
+        [{ path: "tools/search.ts", content: "export const search = ;" }],
+        true,
+      ],
+      ["transitive tool import", [
+        {
+          path: "tools/search.ts",
+          content: 'export { search as default } from "../server/search.ts";',
+        },
+        {
+          path: "server/search.ts",
+          content: 'import { search } from "./missing"; export { search };',
+        },
+      ], true],
+      ...["mts", "cts", "cjs"].flatMap((extension): ToolValidationCase[] =>
+        [
+          [`valid ${extension} tool helper`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            {
+              path: `server/helper.${extension}`,
+              content: extension === "cjs"
+                ? 'const marker = "server-only-tool-marker";'
+                : 'const marker: string = "server-only-tool-marker";',
+            },
+          ], false],
+          [`missing transitive ${extension} helper`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            { path: `server/helper.${extension}`, content: 'require("./missing");' },
+          ], true],
+          [`invalid ${extension} helper syntax`, [
+            {
+              path: "tools/search.ts",
+              content: `import "../server/helper.${extension}"; export default {};`,
+            },
+            { path: `server/helper.${extension}`, content: "const marker = ;" },
+          ], true],
+        ] as const
+      ),
+      ...["@/server/helper.mts", "/server/helper.mts"].map((specifier) =>
+        [
+          `valid aliased helper ${specifier}`,
+          [
+            { path: "tools/search.ts", content: `import "${specifier}"; export default {};` },
+            {
+              path: "server/helper.mts",
+              content: 'export const marker = "server-only-tool-marker";',
+            },
+          ],
+          false,
+        ] as const
+      ),
+      [
+        "absolute discovery root",
+        [{ path: "tools/search.ts", content: 'import "./missing";' }],
+        true,
+        { ai: { tools: { discovery: { paths: ["/tools/"] } } } },
+      ],
+      [
+        "absolute agent root",
+        [
+          { path: "custom/helper/AGENT.md", content: "# Helper" },
+          { path: "custom/helper/tools/search.ts", content: 'import "./missing";' },
+        ],
+        true,
+        { ai: { agents: { discovery: { paths: ["/custom"] } } } },
+      ],
+      ["JSON import without an attribute", [
+        {
+          path: "tools/search.ts",
+          content: 'import data from "./data.json"; export default data;',
+        },
+        { path: "tools/data.json", content: '{"value":42}' },
+      ], true],
+      ["JSON import with an attribute", [
+        {
+          path: "tools/search.ts",
+          content: 'import data from "./data.json" with { type: "json" }; export default data;',
+        },
+        { path: "tools/data.json", content: '{"value":42}' },
+      ], false],
+      ["tool folder without directory agent", [{
+        path: "agents/helper/tools/wip.ts",
+        content: 'import "./missing";',
+      }], false],
+      ["broken test file in tool root", [{
+        path: "tools/search.test.ts",
+        content: 'import "./missing";',
+      }], true],
+      ["nested non-tool folder", [{ path: "agents/helper/AGENT.md", content: "# Helper" }, {
+        path: "agents/helper/lib/tools/wip.ts",
+        content: 'import "./missing";',
+      }], false],
+      ["valid server-only tool", [
+        {
+          path: "tools/search.ts",
+          content: 'export { search as default } from "../server/search.ts";',
+        },
+        {
+          path: "server/search.ts",
+          content: 'export const search = () => "server-only-tool-marker";',
+        },
+      ], false],
+      [
+        "custom tool discovery",
+        [{ path: "custom-tools/search.ts", content: 'import "./missing";' }],
+        true,
+        { ai: { tools: { discovery: { paths: ["custom-tools"] } } } },
+      ],
+      [
+        "disabled tool discovery",
+        [{ path: "tools/search.ts", content: "export const search = ;" }],
+        false,
+        { ai: { tools: { discovery: { enabled: false } } } },
+      ],
+      ["colocated agent tool", [{ path: "agents/helper/AGENT.md", content: "# Helper" }, {
+        path: "agents/helper/tools/search.ts",
+        content: 'import "./missing";',
+      }], true],
+      ["type-only missing import", [{
+        path: "tools/search.ts",
+        content: 'import type { Missing } from "./missing"; export const search = () => "ok";',
+      }], false],
+      ["dynamic runtime import", [{
+        path: "tools/search.ts",
+        content: "export const search = (path: string) => import(path);",
+      }], false],
+    ] as const
+  ) {
+    it(`validates ${name} before publishing release assets`, async () => {
+      const files = await getTemplate("minimal");
+      assertExists(files);
+      const rec: Recorded = { uploads: [], manifest: null, states: [] };
+      const result = await runReleaseAssetBuild({
+        projectReference: "tool-export-repro",
+        projectId: "proj-uuid",
+        releaseId: "rel-uuid",
+        releaseVersion: 1,
+        releaseVersionRef: "rel-uuid",
+        adapter: fsAdapter,
+        dependencyMode: "source",
+        loadConfig: () =>
+          Promise.resolve({ experimental: { rsc: true }, ...config } as VeryfrontConfig),
+        client: makeClient(
+          [...files.filter((file) => !file.path.endsWith(".svg")), ...toolFiles],
+          rec,
+          "tool-export-repro",
+        ),
+        transform: (source, sourceFile, projectDir, adapter, options) =>
+          transformToESM(source, sourceFile, projectDir, adapter, options),
+      }, await tmp());
+      assertEquals(result.success, !failed, result.error);
+      if (failed) {
+        assertEquals(result.state, "failed");
+        assert(result.error?.includes("Tool build failed:"), result.error);
+        if (name === "JSON import without an attribute") {
+          assert(
+            result.error?.includes('JSON imports require with { type: "json" }'),
+            result.error,
+          );
+          assert(result.error?.includes("./data.json"), result.error);
+        }
+        if (name === "missing tool import") {
+          assert(result.error?.includes("tools/search.ts: cannot find './missing'"), result.error);
+        }
+        if (name === "tool syntax error") {
+          assert(result.error?.includes("tools/search.ts: invalid module syntax"), result.error);
+        }
+        if (name.startsWith("missing transitive") || name.startsWith("invalid ")) {
+          assert(result.error?.includes("server/helper."), result.error);
+          assert(
+            result.error?.includes(
+              name.startsWith("invalid ") ? "invalid module syntax" : "./missing",
+            ),
+            result.error,
+          );
+        }
+        assertEquals(rec.manifest, null);
+        assertEquals(rec.uploads.length, 0);
+        assertEquals(rec.states.map(({ state }) => state), ["failed"]);
+      } else {
+        assertEquals(result.state, "ready");
+        assert(!JSON.stringify(rec.manifest).includes("tools/search.ts"));
+        assert(
+          rec.uploads.every(({ bytes }) =>
+            !new TextDecoder().decode(bytes).includes("server-only-tool-marker")
+          ),
+        );
+      }
+    });
+  }
+
   for (const templateName of STARTER_TEMPLATE_NAMES) {
     it(`builds release assets for the ${templateName} scaffold without an optimiser`, async () => {
       assertEquals(
