@@ -9,7 +9,7 @@ import type { ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 export const getInputResponseValuesSchema = defineSchema((v) =>
   v.record(
     v.string(),
-    v.union([v.string(), v.boolean(), v.number(), v.null()]),
+    v.union([v.string(), v.boolean(), v.number(), v.null(), v.array(v.string())]),
   )
 );
 
@@ -50,7 +50,7 @@ export interface InputResponseRestOutput {
   actorType: string;
   actorId: string | null;
   unavailableActor?: UnavailableInputResponseActor;
-  values: Record<string, string | number | boolean | null>;
+  values: Record<string, string | string[] | number | boolean | null>;
   redactedFields?: string[];
   createdAt: string;
 }
@@ -89,7 +89,7 @@ export const getInputResponseRestSchema = defineSchema((v) =>
         ...(v2.unavailable_actor
           ? { unavailableActor: v2.unavailable_actor as UnavailableInputResponseActor }
           : {}),
-        values: v2.values as Record<string, string | number | boolean | null>,
+        values: v2.values as Record<string, string | string[] | number | boolean | null>,
         redactedFields: v2.redacted_fields as string[] | undefined,
         createdAt: v2.created_at as string,
       };
@@ -150,13 +150,17 @@ const getInputRequestReadFieldSchema = defineSchema((v) => {
       ...base,
       type: v.literal("select"),
       options: v.array(option).min(1).max(100),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
     }),
     v.object({
       ...base,
       type: v.literal("radio"),
       options: v.array(option).min(1).max(100),
-      defaultValue: v.string().optional(),
+      multiple: v.boolean().optional(),
+      allowOther: v.boolean().optional(),
+      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
     }),
     v.object({
       ...base,
@@ -166,6 +170,9 @@ const getInputRequestReadFieldSchema = defineSchema((v) => {
     v.object({
       ...base,
       type: v.literal("confirm"),
+      details: v.array(
+        v.object({ label: v.string().min(1).max(1000), value: v.string().max(20000) }),
+      ).max(100).optional(),
       defaultValue: v.boolean().optional(),
       confirmLabel: v.string().optional().default("Yes"),
       denyLabel: v.string().optional().default("No"),

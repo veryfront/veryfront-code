@@ -64,7 +64,8 @@ export function createHostedFormInputTool(
   let pendingControlPlaneForm = false;
   return tool<FormInputToolInput, unknown>({
     description:
-      "Display a durable structured form to collect user input. Use this when you need a concrete choice or structured values before continuing. The request is persisted as an input_request and the tool waits until the user submits or the request expires.",
+      `Ask the user one or more questions. Prefer choices: when the answer is one of a known set, use radio with 2-6 short options (multiple: true if several can apply, allowOther: true if the list may miss theirs) and mark one option recommended: true. Use text/textarea only for open answers such as names, URLs or free descriptions. For API keys, passwords or tokens, use a password field. For a yes/no approval, use one confirm field and put exactly what is being approved in details as { label, value } entries. Ask each question as its own field; Studio shows them one at a time. The request is durable and waits for submission or expiry.
+Example form_input call: {"title":"Plan your support agent","fields":[{"type":"radio","name":"channels","label":"Which channels should it support?","multiple":true,"allowOther":true,"options":[{"value":"email","label":"Email","recommended":true},{"value":"chat","label":"Chat"}]},{"type":"radio","name":"handoff","label":"When should it ask a person?","options":[{"value":"uncertain","label":"When unsure","recommended":true},{"value":"always","label":"Before every reply"}]}]}`,
     inputSchema: getDurableFormInputToolInputSchema(),
     execute: async (input, execOptions) => {
       if (inheritedExecution) {
