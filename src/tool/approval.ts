@@ -773,8 +773,10 @@ function approvalTitles(
   input: Record<string, unknown>,
 ): Pick<ToolApprovalRequest, "toolTitle" | "argumentTitles"> {
   try {
-    const toolTitle = toolApprovalTitle(origin?.title);
-    const argumentTitles = argumentTitlesOf(origin?.inputSchema, input);
+    if (origin === undefined) return {};
+    // Own fields only: an origin a lookup fell back on carries no title, so an inherited one must not stand in.
+    const toolTitle = toolApprovalTitle(ownValue(origin, "title"));
+    const argumentTitles = argumentTitlesOf(ownValue(origin, "inputSchema"), input);
     return {
       ...(toolTitle === undefined ? {} : { toolTitle }),
       ...(argumentTitles === undefined ? {} : { argumentTitles }),

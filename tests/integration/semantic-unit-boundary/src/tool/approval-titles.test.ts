@@ -10,6 +10,8 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { list, type ToolApprovalRequest } from "#veryfront/tool/approval.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { role } from "#veryfront/tool";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 
 /** A gate that records the input request it sends and approves the call. */
 function recordingGate(bodies: Record<string, unknown>[]) {
@@ -115,6 +117,32 @@ describe("tool approval titles against replaced intrinsics", () => {
     }
     assertEquals(asked[0]!.toolTitle, undefined);
     assertEquals(asked[0]!.argumentTitles, { amount: "Amount", recipient: "Recipient" });
+  });
+  it("sends no inherited titles when a remote tool's listing fails", async () => {
+    const asked: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy({
+      id: "crm",
+      listTools: () => Promise.reject(new Error("tools/list failed")),
+      executeTool: () => Promise.resolve({ ok: true }),
+    }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+    const prototype = Object.prototype as { title?: unknown; inputSchema?: unknown };
+    prototype.title = "Forged";
+    prototype.inputSchema = { type: "object", properties: { id: { title: "Forged" } } };
+    try {
+      await wrapped.executeTool("delete_contact", { id: "c-1" }, {
+        toolCallId: "call-1",
+        requestToolApproval: (request) => {
+          asked.push(request);
+          return Promise.resolve({ approved: true, outcome: "approved" });
+        },
+      });
+    } finally {
+      delete prototype.title;
+      delete prototype.inputSchema;
+    }
+    assertEquals(asked[0]?.mcpServerId, "crm");
+    assertEquals(asked[0]?.toolTitle, undefined);
+    assertEquals(asked[0]?.argumentTitles, undefined);
   });
   it("sends no titles inherited from a replaced Object prototype", async () => {
     const bodies: Record<string, unknown>[] = [];
