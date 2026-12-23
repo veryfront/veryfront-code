@@ -155,7 +155,9 @@ const SCAFFOLD_DEFINITIONS: Record<ScaffoldType, ScaffoldDefinition> = {
   },
   prompt: {
     getPath: ({ projectDir, slug }) => join(projectDir, "prompts", `${slug}.ts`),
-    getContent: ({ slug }) => generatePromptTemplate(slug.replace(/-/g, "_")),
+    // Discovery honours a prompt's declared id, so declare the one its
+    // filename would derive, as the tool entry does.
+    getContent: ({ slug }) => generatePromptTemplate(filenameToId(`${slug}.ts`)),
   },
   workflow: {
     getPath: ({ projectDir, slug }) => join(projectDir, "workflows", `${slug}.ts`),
