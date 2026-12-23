@@ -10,6 +10,8 @@ import {
   toRenderableCustomChunk,
 } from "./ag-ui-helpers.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
+// From the leaf, not `provider-errors.ts`: this module is a client bundle entry.
+import { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
 import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,
@@ -622,7 +624,14 @@ export const getAgUiWireEventSchema = defineSchema((v) =>
     }),
     v.object({
       eventName: v.literal("RunError"),
-      payload: v.object({ code: v.string().optional(), message: v.string().optional() }),
+      payload: v.object({
+        code: v.string().optional(),
+        message: v.string().optional(),
+        // Which credit limit refused an INSUFFICIENT_CREDITS request. Declared
+        // so the kind survives decoding the durable stream; the emitter
+        // (`ag-ui-sse.ts`) declares the same closed set.
+        limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
+      }),
     }),
   ])
 );
@@ -773,6 +782,13 @@ function hasOptionalNonEmptyStringField(payload: Record<string, unknown>, key: s
   return payload[key] === undefined || hasStringField(payload, key);
 }
 
+/** Accept an absent credit limit, or one naming a registered kind. */
+function hasOptionalCreditLimitField(payload: Record<string, unknown>, key: string): boolean {
+  const limit = payload[key];
+  return limit === undefined ||
+    (isRecord(limit) && isCreditLimitKind((limit as { kind?: unknown }).kind));
+}
+
 function isValidAgUiPayload(
   eventName: AgUiWireEventNameLiteral,
   payload: Record<string, unknown>,
@@ -878,7 +894,8 @@ function isValidAgUiPayload(
 
     case "RunError":
       return hasOptionalStringField(payload, "message") &&
-        hasOptionalStringField(payload, "code");
+        hasOptionalStringField(payload, "code") &&
+        hasOptionalCreditLimitField(payload, "limit");
   }
 }
 
