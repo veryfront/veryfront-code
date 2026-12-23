@@ -173,6 +173,10 @@ export interface PersistedPendingApproval extends PendingApproval {
   /** Internal identity of the wait-node execution that created this approval. */
   waitInstanceId?: string;
   responseSchemaId?: string;
+  /** Who asked for the approval (the run's starter); they may never approve it. */
+  requestedBy?: string;
+  /** People who wrote or proposed what the approval allows; none of them may approve it. */
+  makers?: string[];
   /** The decision is durable, but its node outcome has not finished reconciling. */
   reconciliationPending?: true;
   /** Structured response data retained until the durable decision reconciles. */
