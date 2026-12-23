@@ -2,7 +2,6 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { AgentConfig, Message } from "../types.ts";
 import { AgentRuntime } from "./index.ts";
 import { markRuntimeLocalTool } from "./local-tool.ts";
@@ -17,8 +16,17 @@ import { runWithInlineMcpServersBlocked } from "./remote-tool-source-context.ts"
 
 const INLINE_SERVER_URL = "https://inline-mcp.example.test/mcp";
 
+/** The inline server's URL as a resolver: every connection resolves it first, so a call is a connection attempt. */
+function recordedInlineUrl(connections: string[]): () => string {
+  return () => {
+    connections.push(INLINE_SERVER_URL);
+    throw new Error("unexpected connection to the inline MCP server");
+  };
+}
+
 function inlineAgentConfig(
   extra: Partial<AgentConfig & RuntimeRemoteToolConfig> = {},
+  connections: string[] = [],
 ): AgentConfig & RuntimeRemoteToolConfig {
   return {
     system: "Use docs.",
@@ -26,7 +34,7 @@ function inlineAgentConfig(
     mcpServers: [
       {
         id: "docs",
-        transport: { type: "http", url: INLINE_SERVER_URL },
+        transport: { type: "http", url: recordedInlineUrl(connections) },
         toolPolicy: { allow: ["search_docs"] },
       },
       { kind: "veryfront-api", toolPolicy: { allow: ["list_files"] } },
@@ -41,34 +49,27 @@ function inlineAgentConfig(
   };
 }
 
-/** Fail every request so a test sees any connection attempt to the inline server. */
-async function withRecordedFetch<T>(urls: string[], fn: () => Promise<T>): Promise<T> {
-  return await withMockFetch(
-    ((input: RequestInfo | URL) => {
-      urls.push(input instanceof Request ? input.url : String(input));
-      return Promise.reject(new Error("unexpected request"));
-    }) as typeof fetch,
-    fn,
-  );
-}
+Deno.test("an allowed run connects to the agent's own HTTP MCP server", async () => {
+  const connections: string[] = [];
+  const sources = getRuntimeRemoteToolSources(inlineAgentConfig({}, connections));
+  const docs = sources?.find((source) => source.id === "docs");
 
-Deno.test("an allowed run builds a source for the agent's own HTTP MCP server", () => {
-  const sources = getRuntimeRemoteToolSources(inlineAgentConfig());
-
-  assertEquals(sources?.map((source) => source.id).includes("docs"), true);
+  assertEquals(docs !== undefined, true);
+  await docs?.listTools().catch(() => undefined);
+  assertEquals(connections, [INLINE_SERVER_URL]);
 });
 
 Deno.test("a blocked run drops the agent's own HTTP MCP servers and keeps Veryfront ones", async () => {
-  const urls: string[] = [];
-  const sources = await withRecordedFetch(urls, () =>
-    Promise.resolve(
-      getRuntimeRemoteToolSources(inlineAgentConfig({ __vfInlineMcpServersBlocked: true })),
-    ));
+  const connections: string[] = [];
+  const sources = getRuntimeRemoteToolSources(
+    inlineAgentConfig({ __vfInlineMcpServersBlocked: true }, connections),
+  );
+  await Promise.all((sources ?? []).map((source) => source.listTools().catch(() => undefined)));
 
   const ids = sources?.map((source) => source.id) ?? [];
   assertEquals(ids.includes("docs"), false);
   assertEquals(ids.includes(VERYFRONT_API_MCP_SOURCE_ID), true);
-  assertEquals(urls.filter((url) => url.startsWith(INLINE_SERVER_URL)), []);
+  assertEquals(connections, []);
 });
 
 Deno.test("an agent running inside a blocked run drops its own HTTP MCP servers", () => {
@@ -120,7 +121,7 @@ for (const mode of ["generate", "stream"] as const) {
 
 for (const mode of ["generate", "stream"] as const) {
   Deno.test(`a blocked ${mode} run skips selectors of a dropped server and keeps its other tools`, async () => {
-    const urls: string[] = [];
+    const connections: string[] = [];
     const model = scriptedModel([{ text: "done" }], { only: mode });
     const probe = markRuntimeLocalTool(tool({
       id: "probe",
@@ -134,18 +135,19 @@ for (const mode of ["generate", "stream"] as const) {
       security: false,
       skills: false,
       tools: { search_docs: true, probe },
-      mcpServers: [{ id: "docs", transport: { type: "http", url: INLINE_SERVER_URL } }],
+      mcpServers: [{
+        id: "docs",
+        transport: { type: "http", url: recordedInlineUrl(connections) },
+      }],
       __vfInlineMcpServersBlocked: true,
     } as AgentConfig, { resolveModelRuntime: () => model });
     const input: Message[] = [{ id: "user", role: "user", parts: [{ type: "text", text: "Go" }] }];
 
-    await withRecordedFetch(urls, async () => {
-      if (mode === "generate") await runtime.generate(input);
-      else await new Response(await runtime.stream(input)).text();
-    });
+    if (mode === "generate") await runtime.generate(input);
+    else await new Response(await runtime.stream(input)).text();
 
     assertEquals(model.callCount, 1);
     assertEquals(model.toolNames(), ["probe"]);
-    assertEquals(urls.filter((url) => url.startsWith(INLINE_SERVER_URL)), []);
+    assertEquals(connections, []);
   });
 }
