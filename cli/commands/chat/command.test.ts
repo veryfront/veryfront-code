@@ -9,6 +9,7 @@ import {
 } from "../../../src/agent/project/agent-runtime.ts";
 import { normalizeSourceIntegrationPolicy } from "../../../src/integrations/source-policy.ts";
 import { setJsonMode } from "../../shared/json-output.ts";
+import { setQuietMode } from "../../utils/index.ts";
 import { DEFAULT_CHAT_TIMEOUT_SECONDS, resolveChatTimeoutMs, runChatCommand } from "./command.ts";
 import { type ChatArgs, parseChatArgs } from "./handler.ts";
 
@@ -74,8 +75,22 @@ function withFixtureAgent(
   return discovery;
 }
 
-function injecting(discovery: ProjectAgentRuntimeDiscovery) {
-  return { discoverProjectAgentRuntime: () => Promise.resolve(discovery) };
+/**
+ * Inject discovery and env loading. Loading the project's env files is a
+ * filesystem effect the semantic unit-boundary audit rejects in a unit test, so
+ * every case here replaces it; the cases that assert the load itself record it.
+ */
+function injecting(discovery: ProjectAgentRuntimeDiscovery, steps?: string[]) {
+  return {
+    discoverProjectAgentRuntime: () => {
+      steps?.push("discover");
+      return Promise.resolve(discovery);
+    },
+    loadProjectEnv: (projectDir: string) => {
+      steps?.push(`load-env:${projectDir}`);
+      return Promise.resolve();
+    },
+  };
 }
 
 async function captureConsoleOutput(fn: () => Promise<unknown>): Promise<{
@@ -277,5 +292,66 @@ describe("chat command", () => {
     });
 
     assertStringIncludes(stderr.join("\n"), "did not answer within");
+  });
+
+  it("ends a message whose agent never reacts to the abort", async () => {
+    const discovery = createEmptyDiscovery();
+    let settle: (() => void) | undefined;
+    discovery.agents.set("assistant", {
+      id: "assistant",
+      config: {},
+      // An agent awaiting a tool that ignores cancellation: aborting the signal
+      // settles nothing, so only racing the deadline returns control.
+      generate: () =>
+        new Promise<AgentResponse>((resolve) => {
+          settle = () =>
+            resolve({ messages: [], status: "completed", toolCalls: [], text: "late" });
+        }),
+    } as unknown as Agent);
+
+    const { stderr } = await captureConsoleOutput(async () => {
+      const exitCode = await runChatCommand(
+        createChatOptions({ agent: "assistant", message: "hi", timeout: 0.001 }),
+        injecting(discovery),
+      );
+      assertEquals(exitCode, 1);
+    });
+
+    assertStringIncludes(stderr.join("\n"), "did not answer within");
+    // Let the abandoned run settle, so the reply nobody reported is observed.
+    settle?.();
+  });
+
+  it("prints the reply even when diagnostic logging is quiet", async () => {
+    const discovery = withFixtureAgent({ text: "16" });
+
+    setQuietMode(true);
+    try {
+      const { stdout } = await captureConsoleOutput(async () => {
+        const exitCode = await runChatCommand(
+          createChatOptions({ agent: "assistant", message: "What is 128 divided by 8?" }),
+          injecting(discovery),
+        );
+        assertEquals(exitCode, 0);
+      });
+
+      assertEquals(stdout.join("\n").trim(), "16");
+    } finally {
+      setQuietMode(false);
+    }
+  });
+
+  it("loads the selected project's environment before agent discovery", async () => {
+    const discovery = withFixtureAgent({ text: "16" });
+    const steps: string[] = [];
+
+    await captureConsoleOutput(() =>
+      runChatCommand(
+        createChatOptions({ agent: "assistant", message: "hi" }),
+        injecting(discovery, steps),
+      )
+    );
+
+    assertEquals(steps, [`load-env:${PROJECT_DIR}`, "discover"]);
   });
 });

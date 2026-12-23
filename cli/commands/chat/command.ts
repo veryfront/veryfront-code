@@ -20,6 +20,8 @@ import {
   outputJson,
 } from "#cli/shared/json-output";
 import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
+import { refreshEnvironmentConfig } from "#cli/environment-config";
+import { loadAdditionalEnv, supportsEnvFiles } from "veryfront/utils/env-loader";
 import {
   releaseProjectCliExtensions,
   setupDefaultProjectCliExtensions,
@@ -42,6 +44,9 @@ import type { ChatArgs } from "./handler.ts";
  */
 export const DEFAULT_CHAT_TIMEOUT_SECONDS = 300;
 
+/** Raced against `generate()`, so a deadline holds even without cancellation. */
+const CHAT_TIMED_OUT = Symbol("chat-timed-out");
+
 /** A tool call reported with the reply, for a caller that checks what ran. */
 export interface ChatToolCall {
   id: string;
@@ -58,6 +63,24 @@ export interface ChatOptions extends ChatArgs {
 
 interface ChatCommandDependencies {
   discoverProjectAgentRuntime?: typeof discoverProjectAgentRuntime;
+  loadProjectEnv?: (projectDir: string) => Promise<void>;
+}
+
+/**
+ * Load the selected project's `.env` files before anything reads the
+ * environment.
+ *
+ * CLI startup loads the working directory's env files before the project is
+ * known, so `--project-dir <elsewhere>` would otherwise resolve config, auth and
+ * the agent's model without the credentials that project defines — an agent
+ * with its own `OPENAI_API_KEY` would fail for a missing key. Each directory is
+ * read at most once and a value the shell or the cwd already set is never
+ * replaced, exactly as `loadDevProjectEnv` does for `veryfront dev --project`.
+ */
+async function loadChatProjectEnv(projectDir: string): Promise<void> {
+  if (!supportsEnvFiles()) return;
+  await loadAdditionalEnv({ cwd: projectDir });
+  refreshEnvironmentConfig();
 }
 
 /** Normalize the reply's tool calls into the shape `--json` publishes. */
@@ -190,8 +213,11 @@ async function outputReply(
       ...(response.data !== undefined ? { data: response.data } : {}),
     }));
   } else {
-    // The reply alone, so a caller can read the answer out of stdout.
-    cliLogger.info(response.text);
+    // The reply goes straight to stdout, never through the diagnostic logger:
+    // `--quiet` and `LOG_LEVEL=WARN` filter `info`, which would exit 0 with no
+    // answer at all, and the logger decorates every line it writes. A caller
+    // reading an answer out of stdout gets the reply alone.
+    console.log(response.text);
     if (options.debug && toolCalls.length > 0) {
       cliLogger.info("");
       cliLogger.info("Tool calls:");
@@ -230,6 +256,8 @@ export async function runChatCommand(
   }
 
   const projectDir = options.projectDir ?? Deno.cwd();
+  await (dependencies.loadProjectEnv ?? loadChatProjectEnv)(projectDir);
+
   const discoverRuntime: (
     input: Parameters<typeof discoverProjectAgentRuntime>[0],
   ) => Promise<ProjectAgentRuntimeDiscovery> = dependencies.discoverProjectAgentRuntime ??
@@ -286,43 +314,73 @@ async function sendChatMessage(
   // This is the same host-created local identity `veryfront eval` scopes, and
   // it carries no durable writer authority.
   return await runWithLocalEvalIdentity(async (runId) => {
+    const request = {
+      input: message,
+      context: {
+        runId,
+        // A host-created local run authorizes no tool the project did not
+        // already grant this agent.
+        runIdBindsToolAuthorization: false,
+      },
+      ...(options.model ? { model: options.model } : {}),
+      ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+    };
+
+    if (timeoutMs === 0) {
+      return await reportReply(agentId, runId, await agent.generate(request), options);
+    }
+
     // Identity, not the message, decides what this command timed out: an agent
     // that rejects with its signal's reason hands this exact value back.
-    const timeoutReason = timeoutMs > 0
-      ? new Error(`The agent did not answer within ${timeoutMs / 1000}s (--timeout).`)
-      : undefined;
-    const controller = timeoutReason ? new AbortController() : undefined;
-    const deadline = controller
-      ? setTimeout(() => controller.abort(timeoutReason), timeoutMs)
-      : undefined;
+    const timeoutReason = new Error(
+      `The agent did not answer within ${timeoutMs / 1000}s (--timeout).`,
+    );
+    const controller = new AbortController();
+    let deadlineFired = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    // The deadline returns control on its own instead of only aborting the
+    // signal. An agent awaiting a tool that ignores cancellation never settles
+    // `generate()` — local tool execution awaits the project's callback
+    // directly — so aborting alone would leave the caller waiting past its
+    // deadline, which is the stall this command exists to end.
+    const timedOut = new Promise<typeof CHAT_TIMED_OUT>((resolve) => {
+      deadline = setTimeout(() => {
+        deadlineFired = true;
+        controller.abort(timeoutReason);
+        resolve(CHAT_TIMED_OUT);
+      }, timeoutMs);
+    });
+
+    const generated = agent.generate({ ...request, abortSignal: controller.signal });
+    // A rejection that arrives after the deadline already won the race is
+    // nobody's to report, and an unobserved one would take the process down.
+    generated.catch(() => {});
 
     try {
-      const response = await agent.generate({
-        input: message,
-        context: {
-          runId,
-          // A host-created local run authorizes no tool the project did not
-          // already grant this agent.
-          runIdBindsToolAuthorization: false,
-        },
-        ...(options.model ? { model: options.model } : {}),
-        ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-        ...(controller ? { abortSignal: controller.signal } : {}),
-      });
-
-      return response.status === "completed"
-        ? await outputReply(agentId, runId, response, options)
-        : await outputIncompleteReply(agentId, runId, response);
+      const outcome = await Promise.race([generated, timedOut]);
+      if (outcome === CHAT_TIMED_OUT) return await outputTimedOut(agentId, runId, timeoutMs);
+      return await reportReply(agentId, runId, outcome, options);
     } catch (error) {
-      // Only this command's own deadline is reported as a timeout. Any other
-      // failure — no model, a missing connection — keeps its own reason, which
-      // the CLI error boundary prints.
-      if (timeoutReason === undefined || error !== timeoutReason) throw error;
+      // Once the deadline fired, this command's own abort is why the run ended,
+      // whatever shape the agent rejected with. Any other failure — no model, a
+      // missing connection — keeps its own reason for the CLI error boundary.
+      if (!deadlineFired) throw error;
       return await outputTimedOut(agentId, runId, timeoutMs);
     } finally {
       if (deadline !== undefined) clearTimeout(deadline);
     }
   });
+}
+
+async function reportReply(
+  agentId: string,
+  runId: string,
+  response: AgentResponse,
+  options: ChatOptions,
+): Promise<number> {
+  return response.status === "completed"
+    ? await outputReply(agentId, runId, response, options)
+    : await outputIncompleteReply(agentId, runId, response);
 }
 
 export async function chatCommand(options: ChatOptions): Promise<void> {
