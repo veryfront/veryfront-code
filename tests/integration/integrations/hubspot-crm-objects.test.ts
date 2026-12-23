@@ -2,6 +2,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { getConnector } from "../../../src/integrations/index.ts";
+import { toolDefinition } from "../../../src/integrations/local-tool-source.ts";
 import { executeLocalIntegrationEndpoint } from "../../../src/integrations/local-endpoint-executor.ts";
 
 const ORIGIN = "https://api.hubapi.com";
@@ -185,5 +186,22 @@ describe("HubSpot pipeline tools", () => {
 
   it("refuses an object type that would change the request path", async () => {
     await assertRejects(() => call("hubspot__list_pipelines", { objectType: "deals/default" }));
+  });
+});
+
+describe("HubSpot model input schemas", () => {
+  it("defines items for every array input, including nested filters and associations", () => {
+    function checkArrays(schema: unknown, path: string): void {
+      if (!schema || typeof schema !== "object") return;
+      const node = schema as Record<string, unknown>;
+      if (node.type === "array") assert(node.items, `${path} needs items`);
+      for (const [key, value] of Object.entries(node)) {
+        checkArrays(value, `${path}.${key}`);
+      }
+    }
+    for (const tool of getConnector("hubspot")!.tools) {
+      if (!tool.endpoint) continue;
+      checkArrays(toolDefinition(tool, tool.endpoint, []).parameters, tool.id);
+    }
   });
 });
