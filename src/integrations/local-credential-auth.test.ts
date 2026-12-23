@@ -131,7 +131,8 @@ describe("local integration credential auth", () => {
       providerFrom({ SAP_USERNAME: "COMM_USER", SAP_PASSWORD: SECRET }),
     );
     assertEquals(resolved.kind, "headers");
-    assertEquals(resolved.headers, { Authorization: `Basic ${btoa(`COMM_USER:${SECRET}`)}` });
+    const encoded = btoa(`COMM_USER:${SECRET}`);
+    assertEquals(resolved.headers, { Authorization: `Basic ${encoded}` });
   });
 
   it("resolves HTTP Basic without exposing credentials in the safe plan", async () => {
