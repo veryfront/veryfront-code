@@ -13,6 +13,7 @@ The CLI MCP server is development-only. `veryfront start` does not expose
 
 ## Run the starter without a browser on the CLI machine
 
+Use Veryfront 0.1.1293 or later for the sign-in and model options below.
 From an empty directory, choose how the starter gets a model.
 
 - For **Veryfront Cloud**, run `npx veryfront@latest login --no-browser`.
@@ -22,13 +23,21 @@ From an empty directory, choose how the starter gets a model.
 - To use **your own key**, set `OPENAI_API_KEY` in your environment and replace
   `--cloud` with `--no-cloud` on `init` and `dev`. You can skip sign-in.
 
-Create the starter and ask its assistant one question. If you use
-Veryfront 0.1.1293, stop after `cd starter` and [test the HTTP route](#test-the-http-route).
-That version does not include `chat`.
+Create the starter and check the CLI version installed in the project.
 
 ```bash
 npx veryfront@latest init starter --template ai-agent --cloud
 cd starter
+npx veryfront --version
+```
+
+On Veryfront 0.1.1293 or earlier, [test the HTTP route](#test-the-http-route)
+to get your first reply. These versions do not include `chat`.
+
+On Veryfront 0.1.1294 or later, ask the assistant directly from `starter`.
+You can leave the dev server off.
+
+```bash
 npx veryfront chat assistant "What is two plus two?"
 ```
 
