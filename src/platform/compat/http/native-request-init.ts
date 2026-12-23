@@ -34,6 +34,7 @@ const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ObjectPrototype = Object.prototype;
 const SymbolIterator: symbol = Symbol.iterator;
+const SymbolToStringTag: symbol = Symbol.toStringTag;
 const ObjectCreate = Object.create;
 const ObjectHasOwn = Object.hasOwn;
 const ObjectKeys = Object.keys;
@@ -120,27 +121,45 @@ function snapshotProperty(
  * in `tests/integration/security/native-fetch-processing.test.ts` fails if a
  * native call starts using anything else.
  *
- * Each member is snapshotted on every prototype in the chain that can answer
- * for it, so a `Request` subclass or polyfill installed as the global still
- * has the native prototype behind it checked, and a member added to the
- * subclass to shadow a native one is caught as well.
+ * Every member is snapshotted on every prototype in the chain, with an absent
+ * descriptor recorded as absent. That is what covers a `Request` subclass or
+ * polyfill installed as the global: the native prototype behind it is still
+ * checked, and a member added to the subclass afterwards to shadow a native
+ * one turns a recorded absence into a descriptor, which refuses. Snapshotting
+ * only what each prototype already owns would leave the subclass, which owns
+ * nothing, unwatched — and `lockNativeRequestInternals` locks the native
+ * descriptors without preventing a shadow one hop down.
  */
 const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
   const snapshots: PropertySnapshot[] = [];
-  const addInternals = (target: object, owner: CheckedOwner) => {
-    const keys = ReflectOwnKeys(target);
+  const includesSymbol = (keys: readonly symbol[], key: symbol): boolean => {
     for (let index = 0; index < keys.length; index++) {
-      const key = keys[index]!;
-      if (typeof key === "symbol" && key !== Symbol.iterator && key !== Symbol.toStringTag) {
-        snapshots[snapshots.length] = snapshotProperty(target, owner, key);
+      if (keys[index] === key) return true;
+    }
+    return false;
+  };
+  /** Every internal symbol any prototype in `chain` carries, each listed once. */
+  const internalSymbols = (chain: readonly object[]): readonly symbol[] => {
+    const symbols: symbol[] = [];
+    for (let index = 0; index < chain.length; index++) {
+      const keys = ReflectOwnKeys(chain[index]!);
+      for (let key = 0; key < keys.length; key++) {
+        const candidate = keys[key]!;
+        if (typeof candidate !== "symbol") continue;
+        if (candidate === SymbolIterator || candidate === SymbolToStringTag) continue;
+        if (!includesSymbol(symbols, candidate)) symbols[symbols.length] = candidate;
       }
     }
+    return symbols;
   };
   const addChain = (prototype: object, owner: CheckedOwner, keys: readonly string[]) => {
     const chain = primordialPrototypeChain(prototype);
+    const symbols = internalSymbols(chain);
     for (let index = 0; index < chain.length; index++) {
       const target = chain[index]!;
-      addInternals(target, owner);
+      for (let key = 0; key < symbols.length; key++) {
+        snapshots[snapshots.length] = snapshotProperty(target, owner, symbols[key]!);
+      }
       for (let key = 0; key < keys.length; key++) {
         snapshots[snapshots.length] = snapshotProperty(target, owner, keys[key]!);
       }

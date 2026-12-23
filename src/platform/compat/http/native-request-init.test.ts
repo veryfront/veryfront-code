@@ -360,6 +360,40 @@ describe("platform/compat/http/native-request-init", () => {
     isolated.assertNativeRequestProcessing();
   });
 
+  it("catches an internal symbol shadowed on the subclass prototype", async () => {
+    // `lockNativeRequestInternals` locks the native descriptors, which does
+    // not stop a shadow one hop down. The subclass owns no internals at load,
+    // so snapshotting only what each prototype already owns would leave every
+    // snapshot unchanged when one is added, and the guard would still pass
+    // while a replacement reached a credential-bearing request.
+    class SubclassedRequest extends Request {}
+    const internals = Reflect.ownKeys(Request.prototype).filter((key): key is symbol =>
+      typeof key === "symbol" && key !== Symbol.iterator && key !== Symbol.toStringTag
+    );
+    // Deno keeps the request's header list behind these; another runtime may not.
+    if (internals.length === 0) return;
+
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./native-request-init.ts?request-subclass-internal-shadow"),
+    );
+    isolated.assertNativeRequestProcessing();
+
+    // The hostile case: an exact copy of the native descriptor, so nothing
+    // about the member's shape changed — only which prototype answers for it.
+    const shadowed = internals[0]!;
+    Object.defineProperty(SubclassedRequest.prototype, shadowed, {
+      ...Object.getOwnPropertyDescriptor(Request.prototype, shadowed)!,
+      configurable: true,
+    });
+    try {
+      assertThrows(() => isolated.assertNativeRequestProcessing(), TypeError, "Request.prototype");
+    } finally {
+      delete (SubclassedRequest.prototype as Record<symbol, unknown>)[shadowed];
+    }
+    isolated.assertNativeRequestProcessing();
+  });
+
   it("refuses only the set-cookie path without a headers accessor", async () => {
     // A polyfill that exposes `headers` as an instance field leaves no getter
     // on any prototype to capture.
