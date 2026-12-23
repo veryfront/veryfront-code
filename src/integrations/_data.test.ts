@@ -1619,7 +1619,9 @@ describe("integration endpoint specs", () => {
       ["list_sales_orders", "/API_SALES_ORDER_SRV/A_SalesOrder"],
       ["get_sales_order", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')"],
       ["list_sales_order_items", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Item"],
-      ["list_material_stock", "/API_MATERIAL_STOCK_SRV/A_MaterialStock"],
+      // Plant and the stock quantity live on A_MatlStkInAcctMod, not on the
+      // A_MaterialStock header, which only carries Material and its base unit.
+      ["list_material_stock", "/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod"],
       ["list_products", "/API_PRODUCT_SRV/A_Product"],
       ["get_product", "/API_PRODUCT_SRV/A_Product('{product}')"],
       [

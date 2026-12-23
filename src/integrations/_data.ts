@@ -60719,11 +60719,12 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "sap__list_material_stock",
       "name": "List Material Stock",
-      "description": "List material stock",
+      "description": "List stock quantities by plant",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
-        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_MATERIAL_STOCK_SRV/A_MaterialStock",
+        "url":
+          "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod",
         "params": {
           "$filter": {
             "type": "string",

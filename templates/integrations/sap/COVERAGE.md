@@ -18,7 +18,7 @@ tenant. A tool whose service is not enabled answers 403; nothing else breaks.
 | `API_PURCHASEORDER_PROCESS_SRV` | list/get purchase orders, list purchase order items |
 | `API_SALES_ORDER_SRV` | list/get sales orders, list sales order items |
 | `API_PRODUCT_SRV` | list/get products |
-| `API_MATERIAL_STOCK_SRV` | list material stock |
+| `API_MATERIAL_STOCK_SRV` | list stock quantities by plant (`A_MatlStkInAcctMod`, the entity that carries `Plant` and the quantity; the `A_MaterialStock` header holds only the material and its base unit) |
 | `API_OPLACCTGDOCITEMCUBE_SRV` | list accounting document items |
 
 Every read takes `$filter`, `$select`, `$expand`, `$top`, `$skip`, `$orderby`
