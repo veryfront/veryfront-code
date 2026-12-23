@@ -1620,6 +1620,11 @@ describe("integration endpoint specs", () => {
       ["expense_report_by_project", "GET", "/reports/expenses/projects", false, []],
       ["expense_report_by_category", "GET", "/reports/expenses/categories", false, []],
       ["expense_report_by_team", "GET", "/reports/expenses/team", false, []],
+      ["list_approvals", "GET", "/approvals", false, []],
+      ["submit_timesheet_for_approval", "POST", "/approvals/submit", true, [
+        "period_start",
+        "period_end",
+      ]],
     ];
 
     for (const [toolId, method, path, requiresWrite, requiredBody] of cases) {
@@ -1647,6 +1652,19 @@ describe("integration endpoint specs", () => {
     const reportRange = getTool("harvest", "uninvoiced_report").endpoint?.params;
     assertEquals(reportRange?.from?.required, true);
     assertEquals(reportRange?.to?.required, true);
+    const approvalPeriod = getTool("harvest", "list_approvals").endpoint?.params;
+    assertEquals(approvalPeriod?.period_start?.required, true);
+    assertEquals(approvalPeriod?.period_end?.required, true);
+
+    // Harvest wants units or total_cost on an expense; the schema cannot say "one of", so the
+    // descriptions do. A project budget in hours is refused with budget_by task (422).
+    const expenseBody = getTool("harvest", "create_expense").endpoint?.body;
+    assertStringIncludes(expenseBody?.units?.description ?? "", "units or total_cost");
+    assertStringIncludes(expenseBody?.total_cost?.description ?? "", "units or total_cost");
+    assertStringIncludes(
+      getTool("harvest", "create_project").endpoint?.body?.budget?.description ?? "",
+      "not accepted with task",
+    );
   });
 
   it("replies in a Figma comment thread through the post_comment write tool", () => {

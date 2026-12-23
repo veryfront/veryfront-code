@@ -26743,6 +26743,111 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__list_approvals",
+      "name": "List Approvals",
+      "description": "List timesheet approvals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/approvals",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "period_start": {
+            "type": "string",
+            "in": "query",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "in": "query",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Bucket to report: submitted (default) or approved",
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return approvals for this user",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50,
+          },
+        },
+        "response": {
+          "transform": "approvals",
+          "historicalSummary": {
+            "collectionKeys": ["approvals", "data"],
+            "collectionName": "approvals",
+            "itemFields": [
+              { "name": "user_id" },
+              { "name": "user_name" },
+              { "name": "total_hours" },
+              { "name": "billable_hours" },
+              { "name": "has_running_timer" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page" },
+              { "name": "next" },
+              { "name": "offset" },
+              { "name": "total" },
+              { "name": "per_page" },
+              { "name": "page" },
+            ],
+            "omitted": "expense totals and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__submit_timesheet_for_approval",
+      "name": "Submit Timesheet for Approval",
+      "description": "Submit timesheet for approval",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/approvals/submit",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+        },
+        "body": {
+          "period_start": {
+            "type": "string",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "period_end": {
+            "type": "string",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true,
+          },
+          "user_id": {
+            "type": "number",
+            "description": "User to submit for (defaults to the authenticated user)",
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_projects",
       "name": "List Projects",
       "description": "List projects",
@@ -26871,7 +26976,11 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "description": "Rate when billing by project hourly rate",
           },
-          "budget": { "type": "number", "description": "Budget in hours or money, per budget_by" },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)",
+          },
           "budget_by": {
             "type": "string",
             "description": "Budget by: project, project_cost, task, task_fees, person or none",
@@ -26895,7 +27004,7 @@ export const connectors: IntegrationConfig[] = [
           },
           "cost_budget": {
             "type": "number",
-            "description": "Monetary budget when budget_by is project_cost",
+            "description": "Monetary budget when budgeting by money (project_cost)",
           },
           "cost_budget_include_expenses": {
             "type": "boolean",
@@ -26948,7 +27057,11 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "description": "Rate when billing by project hourly rate",
           },
-          "budget": { "type": "number", "description": "Budget in hours or money, per budget_by" },
+          "budget": {
+            "type": "number",
+            "description":
+              "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)",
+          },
           "budget_by": {
             "type": "string",
             "description": "Budget by: project, project_cost, task, task_fees, person or none",
@@ -26971,7 +27084,7 @@ export const connectors: IntegrationConfig[] = [
           },
           "cost_budget": {
             "type": "number",
-            "description": "Monetary budget when budget_by is project_cost",
+            "description": "Monetary budget when budgeting by money (project_cost)",
           },
           "cost_budget_include_expenses": {
             "type": "boolean",
@@ -27133,7 +27246,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -27198,7 +27311,10 @@ export const connectors: IntegrationConfig[] = [
           },
           "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
           "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
-          "budget": { "type": "number", "description": "Budget when the project budgets by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
         },
       },
     }, {
@@ -27238,7 +27354,10 @@ export const connectors: IntegrationConfig[] = [
           },
           "billable": { "type": "boolean", "description": "Whether time on this task is billable" },
           "hourly_rate": { "type": "number", "description": "Rate when the project bills by task" },
-          "budget": { "type": "number", "description": "Budget when the project budgets by task" },
+          "budget": {
+            "type": "number",
+            "description": "Budget when the project budgets by task or task_fees",
+          },
         },
       },
     }, {
@@ -27276,7 +27395,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -27347,7 +27466,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -27940,7 +28059,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28033,11 +28152,13 @@ export const connectors: IntegrationConfig[] = [
           },
           "units": {
             "type": "number",
-            "description": "Units, for a unit-priced category such as mileage",
+            "description":
+              "Units for a unit-priced category such as mileage; give units or total_cost",
           },
           "total_cost": {
             "type": "number",
-            "description": "Total amount, for a category without a unit price",
+            "description":
+              "Total amount for a category without a unit price; give units or total_cost",
           },
           "notes": { "type": "string", "description": "Expense notes" },
           "billable": { "type": "boolean", "description": "Whether the expense is billable" },
@@ -28075,11 +28196,13 @@ export const connectors: IntegrationConfig[] = [
           "spent_date": { "type": "string", "description": "Date of the expense (YYYY-MM-DD)" },
           "units": {
             "type": "number",
-            "description": "Units, for a unit-priced category such as mileage",
+            "description":
+              "Units for a unit-priced category such as mileage; give units or total_cost",
           },
           "total_cost": {
             "type": "number",
-            "description": "Total amount, for a category without a unit price",
+            "description":
+              "Total amount for a category without a unit price; give units or total_cost",
           },
           "notes": { "type": "string", "description": "Expense notes" },
           "billable": { "type": "boolean", "description": "Whether the expense is billable" },
@@ -28115,7 +28238,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28444,7 +28567,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28502,7 +28625,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28566,7 +28689,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28627,7 +28750,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28690,7 +28813,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },
@@ -28751,7 +28874,7 @@ export const connectors: IntegrationConfig[] = [
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50,
           },
         },

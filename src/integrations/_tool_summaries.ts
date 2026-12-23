@@ -1532,6 +1532,23 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "product" }],
     "omitted": "account auth policy and provider-specific fields",
   },
+  "harvest__list_approvals": {
+    "collectionKeys": ["approvals", "data"],
+    "collectionName": "approvals",
+    "itemFields": [{ "name": "user_id" }, { "name": "user_name" }, { "name": "total_hours" }, {
+      "name": "billable_hours",
+    }, { "name": "has_running_timer" }],
+    "outputFields": [
+      { "name": "nextPageToken" },
+      { "name": "next_page" },
+      { "name": "next" },
+      { "name": "offset" },
+      { "name": "total" },
+      { "name": "per_page" },
+      { "name": "page" },
+    ],
+    "omitted": "expense totals and provider-specific payload fields",
+  },
   "harvest__list_clients": {
     "collectionKeys": ["clients", "data"],
     "collectionName": "clients",

@@ -574,6 +574,145 @@
       }
     },
     {
+      "id": "harvest__list_approvals",
+      "name": "List Approvals",
+      "description": "List timesheet approvals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.harvestapp.com/v2/approvals",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "period_start": {
+            "type": "string",
+            "in": "query",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true
+          },
+          "period_end": {
+            "type": "string",
+            "in": "query",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true
+          },
+          "approval_status": {
+            "type": "string",
+            "in": "query",
+            "description": "Bucket to report: submitted (default) or approved"
+          },
+          "user_id": {
+            "type": "number",
+            "in": "query",
+            "description": "Only return approvals for this user"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Results per page (max 2000)",
+            "default": 50
+          }
+        },
+        "response": {
+          "transform": "approvals",
+          "historicalSummary": {
+            "collectionKeys": [
+              "approvals",
+              "data"
+            ],
+            "collectionName": "approvals",
+            "itemFields": [
+              {
+                "name": "user_id"
+              },
+              {
+                "name": "user_name"
+              },
+              {
+                "name": "total_hours"
+              },
+              {
+                "name": "billable_hours"
+              },
+              {
+                "name": "has_running_timer"
+              }
+            ],
+            "omitted": "expense totals and provider-specific payload fields",
+            "outputFields": [
+              {
+                "name": "nextPageToken"
+              },
+              {
+                "name": "next_page"
+              },
+              {
+                "name": "next"
+              },
+              {
+                "name": "offset"
+              },
+              {
+                "name": "total"
+              },
+              {
+                "name": "per_page"
+              },
+              {
+                "name": "page"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__submit_timesheet_for_approval",
+      "name": "Submit Timesheet for Approval",
+      "description": "Submit timesheet for approval",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/approvals/submit",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          }
+        },
+        "body": {
+          "period_start": {
+            "type": "string",
+            "description": "First day of the period, inclusive (YYYY-MM-DD)",
+            "required": true
+          },
+          "period_end": {
+            "type": "string",
+            "description": "Last day of the period, inclusive (YYYY-MM-DD)",
+            "required": true
+          },
+          "user_id": {
+            "type": "number",
+            "description": "User to submit for (defaults to the authenticated user)"
+          }
+        }
+      }
+    },
+    {
       "id": "harvest__list_projects",
       "name": "List Projects",
       "description": "List projects",
@@ -755,7 +894,7 @@
           },
           "budget": {
             "type": "number",
-            "description": "Budget in hours or money, per budget_by"
+            "description": "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)"
           },
           "budget_by": {
             "type": "string",
@@ -780,7 +919,7 @@
           },
           "cost_budget": {
             "type": "number",
-            "description": "Monetary budget when budget_by is project_cost"
+            "description": "Monetary budget when budgeting by money (project_cost)"
           },
           "cost_budget_include_expenses": {
             "type": "boolean",
@@ -863,7 +1002,7 @@
           },
           "budget": {
             "type": "number",
-            "description": "Budget in hours or money, per budget_by"
+            "description": "Budget in hours when budget_by is project or person; not accepted with task (set task budgets on the task assignments)"
           },
           "budget_by": {
             "type": "string",
@@ -887,7 +1026,7 @@
           },
           "cost_budget": {
             "type": "number",
-            "description": "Monetary budget when budget_by is project_cost"
+            "description": "Monetary budget when budgeting by money (project_cost)"
           },
           "cost_budget_include_expenses": {
             "type": "boolean",
@@ -1139,7 +1278,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -1244,7 +1383,7 @@
           },
           "budget": {
             "type": "number",
-            "description": "Budget when the project budgets by task"
+            "description": "Budget when the project budgets by task or task_fees"
           }
         }
       }
@@ -1293,7 +1432,7 @@
           },
           "budget": {
             "type": "number",
-            "description": "Budget when the project budgets by task"
+            "description": "Budget when the project budgets by task or task_fees"
           }
         }
       }
@@ -1338,7 +1477,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -1446,7 +1585,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -2258,7 +2397,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -2398,11 +2537,11 @@
           },
           "units": {
             "type": "number",
-            "description": "Units, for a unit-priced category such as mileage"
+            "description": "Units for a unit-priced category such as mileage; give units or total_cost"
           },
           "total_cost": {
             "type": "number",
-            "description": "Total amount, for a category without a unit price"
+            "description": "Total amount for a category without a unit price; give units or total_cost"
           },
           "notes": {
             "type": "string",
@@ -2453,11 +2592,11 @@
           },
           "units": {
             "type": "number",
-            "description": "Units, for a unit-priced category such as mileage"
+            "description": "Units for a unit-priced category such as mileage; give units or total_cost"
           },
           "total_cost": {
             "type": "number",
-            "description": "Total amount, for a category without a unit price"
+            "description": "Total amount for a category without a unit price; give units or total_cost"
           },
           "notes": {
             "type": "string",
@@ -2505,7 +2644,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3063,7 +3202,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3162,7 +3301,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3265,7 +3404,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3359,7 +3498,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3459,7 +3598,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
@@ -3553,7 +3692,7 @@
           "per_page": {
             "type": "number",
             "in": "query",
-            "description": "Results per page (max 100)",
+            "description": "Results per page (max 2000)",
             "default": 50
           }
         },
