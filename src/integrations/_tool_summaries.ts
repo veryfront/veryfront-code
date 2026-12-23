@@ -4473,6 +4473,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, { "name": "value" }, {
       "name": "ttl",
     }],
+    "outputFields": [{ "name": "pagination", "kind": "object" }],
     "omitted": "creator, comments, and provider-specific fields",
   },
   "vercel__list_project_domains": {

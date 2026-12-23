@@ -351,7 +351,7 @@
           "until": {
             "type": "number",
             "in": "query",
-            "description": "Only records created before this JavaScript timestamp (ms)"
+            "description": "Only records created before this JavaScript timestamp (ms). Pass pagination.next for the next page."
           },
           "teamId": {
             "type": "string",
@@ -375,6 +375,7 @@
               { "name": "value" },
               { "name": "ttl" }
             ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
             "omitted": "creator, comments, and provider-specific fields"
           }
         }

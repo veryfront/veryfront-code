@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { connectors } from "#veryfront/integrations/_data.ts";
+import { historicalToolSummaries } from "#veryfront/integrations/_tool_summaries.ts";
 import { toolDefinition } from "../../../src/integrations/local-tool-source.ts";
 import { executeLocalIntegrationEndpoint } from "../../../src/integrations/local-endpoint-executor.ts";
 
@@ -75,6 +76,11 @@ const reads: ReadCase[] = [
     "vercel__list_dns_records",
     { domain: "example.com" },
     "https://api.vercel.com/v5/domains/example.com/records?limit=20",
+  ],
+  [
+    "vercel__list_dns_records",
+    { domain: "example.com", until: 1612264332000 },
+    "https://api.vercel.com/v5/domains/example.com/records?limit=20&until=1612264332000",
   ],
   [
     "stackit__list_volumes",
@@ -161,7 +167,8 @@ const domainResponses: Record<string, unknown> = {
 
 describe("Infrastructure and data reads", () => {
   for (const [id, args, expectedUrl, header] of reads) {
-    it(`sends a read-only request for ${id}`, async () => {
+    const page = args.until ? " (next page)" : "";
+    it(`sends a read-only request for ${id}${page}`, async () => {
       const endpoint = readEndpoint(id);
       // The local tool source binds environment hosts before calling the REST executor.
       const url = endpoint.url.replace("{{env.DATABRICKS_HOST}}", "workspace.example.com")
@@ -185,6 +192,20 @@ describe("Infrastructure and data reads", () => {
       assertEquals(result, response);
     });
   }
+
+  it("keeps the next page cursor in Vercel domain and DNS summaries", () => {
+    for (const id of ["vercel__list_project_domains", "vercel__list_dns_records"]) {
+      assertEquals(historicalToolSummaries[id]?.outputFields, [
+        { name: "pagination", kind: "object" },
+      ]);
+      assert(readEndpoint(id).params?.until?.description?.includes("pagination.next"));
+    }
+  });
+
+  it("describes the STACKIT label selector for volumes", () => {
+    const endpoint = readEndpoint("stackit__list_volumes");
+    assert(endpoint.params?.label_selector?.description?.includes("volumes"));
+  });
 
   it("binds the Railway service ID to a hosted GraphQL query", () => {
     const endpoint = readEndpoint("railway__get_service");

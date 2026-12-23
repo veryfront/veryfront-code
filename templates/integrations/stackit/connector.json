@@ -327,7 +327,7 @@
           "label_selector": {
             "type": "string",
             "in": "query",
-            "description": "Filter servers by labels"
+            "description": "Filter volumes by labels"
           }
         }
       }

@@ -65917,7 +65917,7 @@ export const connectors: IntegrationConfig[] = [
           "label_selector": {
             "type": "string",
             "in": "query",
-            "description": "Filter servers by labels",
+            "description": "Filter volumes by labels",
           },
         },
       },
@@ -69760,7 +69760,8 @@ export const connectors: IntegrationConfig[] = [
           "until": {
             "type": "number",
             "in": "query",
-            "description": "Only records created before this JavaScript timestamp (ms)",
+            "description":
+              "Only records created before this JavaScript timestamp (ms). Pass pagination.next for the next page.",
           },
           "teamId": {
             "type": "string",
@@ -69780,6 +69781,7 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
               "name": "value",
             }, { "name": "ttl" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
             "omitted": "creator, comments, and provider-specific fields",
           },
         },
