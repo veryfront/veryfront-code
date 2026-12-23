@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import { FakeTime } from "#std/testing/time";
@@ -95,13 +96,18 @@ describe("idle proxy routing refresh", () => {
     assertEquals(routingLookups, 3, "close must cancel scheduled refreshes");
   });
 
-  function createMetadataFetch(options: { delayMs?: () => number } = {}) {
+  function createMetadataFetch(options: { delayMs?: () => number; issueTokens?: boolean } = {}) {
     const calls = { routing: 0, access: 0, token: 0, authorizations: [] as string[] };
     const fakeFetch = (async (input, init) => {
       const path = new URL(input instanceof Request ? input.url : input).pathname;
       if (path === "/auth/token") {
         calls.token++;
-        return new Response(null, { status: 401 });
+        if (!options.issueTokens) return new Response(null, { status: 401 });
+        return Response.json({
+          access_token: serviceToken(calls.token),
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
       }
       calls.authorizations.push(new Headers(init?.headers).get("authorization") ?? "");
       const isRouting = path.includes("/proxy-routing/");
@@ -158,6 +164,71 @@ describe("idle proxy routing refresh", () => {
     } finally {
       await handler.close();
     }
+  });
+
+  async function idleAfterSignedLookup(withServiceCredentials: boolean) {
+    using time = new FakeTime();
+    const requestPath = "/api/control-plane/runs/run-1/execute";
+    const { jws, publicKeyPem } = await createControlPlaneSignature("", {
+      audience: "my-project",
+      projectId: "proj-123",
+      requestPath,
+    });
+    const { calls, fakeFetch } = createMetadataFetch({ issueTokens: true });
+    const handler = createProxyHandler({
+      metadataFetch: fakeFetch,
+      tokenFetch: fakeFetch,
+      config: {
+        apiBaseUrl: "https://api.example.test",
+        apiClientId: withServiceCredentials ? "test-client" : "",
+        apiClientSecret: withServiceCredentials ? "test-secret" : "",
+        previewApiClientId: "",
+        previewApiClientSecret: "",
+        apiToken: "static-token",
+      },
+    });
+    const key = "CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY";
+    const previousKey = Deno.env.get(key);
+    try {
+      Deno.env.set(key, publicKeyPem);
+      const request = new Request(`https://example.com${requestPath}`, {
+        method: "POST",
+        headers: { "x-token": "internal-token", "x-veryfront-control-plane-jws": jws },
+      });
+      const result = await handler.processRequest(request);
+      assertEquals(result.error, undefined);
+      assertEquals(result.runId, "run-1");
+      assertEquals(calls.token, 0);
+      assertEquals(calls.routing, 1);
+      assertEquals(calls.access, 1);
+      assertEquals(calls.authorizations, ["Bearer internal-token", "Bearer internal-token"]);
+      for (let elapsed = 0; elapsed < 61_000; elapsed += 1_000) await time.tickAsync(1_000);
+      await time.runMicrotasks();
+      return calls;
+    } finally {
+      if (previousKey === undefined) Deno.env.delete(key);
+      else Deno.env.set(key, previousKey);
+      await handler.close();
+    }
+  }
+
+  it("leaves a signed-internal lookup idle without service credentials", async () => {
+    const calls = await idleAfterSignedLookup(false);
+    assertEquals(calls.token, 0);
+    assertEquals(calls.routing, 1);
+    assertEquals(calls.access, 1);
+    assertEquals(calls.authorizations.length, 2);
+  });
+
+  it("refreshes a signed-internal lookup with the service token", async () => {
+    const calls = await idleAfterSignedLookup(true);
+    assertEquals(calls.token, 1);
+    assertEquals(calls.routing >= 2, true, "routing must refresh while idle");
+    assertEquals(calls.access >= 2, true, "refresh must warm access");
+    assertEquals(
+      calls.authorizations.slice(2).every((value) => value === `Bearer ${serviceToken(1)}`),
+      true,
+    );
   });
 
   function createPreviewMetadataFetch(options: { issueTokens?: boolean } = {}) {
