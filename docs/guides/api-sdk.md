@@ -79,11 +79,12 @@ uses the canonical decoder.
 
 ## Handle a failed call
 
-A failed call rejects with one error whose status is the response status. The
-problem the API itself reported travels on that error:
-`readVeryfrontApiProblem` reads back its slug, title, detail and status, so a
-caller can branch on the server's own classification instead of the status alone.
-Nothing is logged for a failure the caller receives.
+When the API returns an error response, the transport from `createApiConfig`
+throws an error without logging the response. Pass the error to
+`readVeryfrontApiProblem` to get the server's slug, title, detail and status.
+It returns `undefined` if the response has no recognized problem.
+
+This example returns `undefined` for a missing agent and rethrows other errors.
 
 ```ts
 import type { ApiConfig } from "veryfront/api/client";

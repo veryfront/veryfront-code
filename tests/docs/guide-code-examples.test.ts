@@ -10,6 +10,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   agent,
   ConversationRunEventEncoder,
@@ -2090,10 +2091,10 @@ describe("Guide: evals.md", () => {
 });
 
 describe("Guide: api-sdk.md", () => {
-  it("executes both published project reads through the supplied transport", async () => {
+  it("executes both project reads and handles only the documented missing agent problem", async () => {
     const guide = await readGuide("api-sdk.md");
     const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
-    assertEquals(fences.length, 2);
+    assertEquals(fences.length, 3);
     const calls: { path: string; init?: Record<string, unknown> }[] = [];
     const project = { id: "example" };
     const config = {
@@ -2109,6 +2110,10 @@ describe("Guide: api-sdk.md", () => {
         .replaceAll(
           "veryfront/api/client",
           new URL("../../src/api/client.ts", import.meta.url).href,
+        )
+        .replaceAll(
+          "veryfront/api/agents",
+          new URL("../../src/api/agents.generated.ts", import.meta.url).href,
         )
         .replaceAll(
           "veryfront/api/projects",
@@ -2128,5 +2133,17 @@ describe("Guide: api-sdk.md", () => {
     assertEquals(await second.readProjectWithCancellation(config, "example", signal), project);
     assertEquals(calls[1]?.init?.signal, signal);
     assertEquals(calls[1]?.init?.maxResponseBytes, 1024 * 1024);
+
+    const third = await load(fences[2]![1]!);
+    const lookup = () => third.findAgentSource(configured, "example", "agent-7");
+    for (const slug of ["resource-not-found", "route-not-found"]) {
+      await withMockFetch(
+        () => Promise.resolve(Response.json({ slug }, { status: 404 })),
+        async () => {
+          if (slug === "resource-not-found") assertEquals(await lookup(), undefined);
+          else await assertRejects(lookup, Error, "404");
+        },
+      );
+    }
   });
 });
