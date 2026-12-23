@@ -3,6 +3,7 @@ import {
   assert,
   assertEquals,
   assertExists,
+  assertMatch,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -3126,6 +3127,47 @@ describe("integration endpoint specs", () => {
       const tool = getTool("linear", toolId);
       assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
       assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    // Linear ignores includeComments for document searches.
+    const searchDocuments = getTool("linear", "search_documents");
+    assert(!("includeComments" in (searchDocuments.endpoint?.params ?? {})));
+    assert(!(searchDocuments.endpoint?.query ?? "").includes("includeComments"));
+    // A string param cannot carry null, so the tool must not promise "mark unread".
+    const readAt = getTool("linear", "update_notification").endpoint?.params?.readAt;
+    assert(!/unread/i.test(readAt?.description ?? ""));
+    // Agents pick arguments from descriptions, so side effects must be stated.
+    const sideEffects: [string, RegExp][] = [
+      ["archive_issue", /sub-issues/],
+      ["complete_release", /latest started/],
+      ["set_issue_reminder", /^Replace/],
+    ];
+    for (const [toolId, pattern] of sideEffects) {
+      assertMatch(getTool("linear", toolId).description, pattern, toolId);
+    }
+    for (const toolId of ["create_release", "update_release"]) {
+      const version = getTool("linear", toolId).endpoint?.params?.version;
+      assertMatch(version?.description ?? "", /permanently deletes/, toolId);
+    }
+    assertMatch(
+      getTool("linear", "create_release").endpoint?.params?.stageId?.description ?? "",
+      /first completed stage.*first started stage/,
+    );
+    // Nested lists capped at 50 report truncation.
+    for (
+      const toolId of [
+        "get_project_milestone",
+        "get_project_update",
+        "get_release",
+        "get_user",
+        "get_viewer",
+      ]
+    ) {
+      assertStringIncludes(
+        getTool("linear", toolId).endpoint?.query ?? "",
+        "pageInfo { hasNextPage }",
+        toolId,
+      );
     }
 
     // Trashing and access changes wait for the destructive kind (#5528).

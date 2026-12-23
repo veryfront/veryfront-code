@@ -37092,7 +37092,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($id: String!) { projectMilestone(id: $id) { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt issues(first: 50) { nodes { id identifier title state { id name type } assignee { id name } } } } }",
+          "query($id: String!) { projectMilestone(id: $id) { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt issues(first: 50) { nodes { id identifier title state { id name type } assignee { id name } } pageInfo { hasNextPage } } } }",
         "params": {
           "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
         },
@@ -37269,7 +37269,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($id: String!) { projectUpdate(id: $id) { id body health url createdAt updatedAt editedAt user { id name email } project { id name } diffMarkdown comments(first: 50) { nodes { id body createdAt user { id name } } } } }",
+          "query($id: String!) { projectUpdate(id: $id) { id body health url createdAt updatedAt editedAt user { id name email } project { id name } diffMarkdown comments(first: 50) { nodes { id body createdAt user { id name } } pageInfo { hasNextPage } } } }",
         "params": {
           "id": {
             "type": "string",
@@ -37438,7 +37438,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($term: String!, $teamId: String, $includeComments: Boolean, $first: Int, $after: String, $includeArchived: Boolean) { searchDocuments(term: $term, teamId: $teamId, includeComments: $includeComments, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
+          "query($term: String!, $teamId: String, $first: Int, $after: String, $includeArchived: Boolean) { searchDocuments(term: $term, teamId: $teamId, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
         "params": {
           "term": {
             "type": "string",
@@ -37450,11 +37450,6 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "body",
             "description": "Boost results from this team",
-          },
-          "includeComments": {
-            "type": "boolean",
-            "in": "body",
-            "description": "Also match comment text",
           },
           "includeArchived": {
             "type": "boolean",
@@ -37512,22 +37507,26 @@ export const connectors: IntegrationConfig[] = [
           "projectId": {
             "type": "string",
             "in": "body",
-            "description": "Project to attach the document to",
+            "description":
+              "Project to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
           },
           "teamId": {
             "type": "string",
             "in": "body",
-            "description": "Team to attach the document to",
+            "description":
+              "Team to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
           },
           "issueId": {
             "type": "string",
             "in": "body",
-            "description": "Issue to attach the document to",
+            "description":
+              "Issue to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
           },
           "cycleId": {
             "type": "string",
             "in": "body",
-            "description": "Cycle to attach the document to",
+            "description":
+              "Cycle to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
           },
           "parentDocumentId": {
             "type": "string",
@@ -37682,7 +37681,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($id: String!) { release(id: $id) { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } issues(first: 50) { nodes { id identifier title url state { id name type } } } releaseNotes { id title url } } }",
+          "query($id: String!) { release(id: $id) { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } issues(first: 50) { nodes { id identifier title url state { id name type } } pageInfo { hasNextPage } } releaseNotes { id title url } } }",
         "params": {
           "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
         },
@@ -37755,7 +37754,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Release name",
             "required": true,
           },
-          "version": { "type": "string", "in": "body", "description": "Version, e.g. 1.4.0" },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Version, e.g. 1.4.0. Reusing the version of a trashed release permanently deletes that release",
+          },
           "description": {
             "type": "string",
             "in": "body",
@@ -37769,7 +37773,8 @@ export const connectors: IntegrationConfig[] = [
           "stageId": {
             "type": "string",
             "in": "body",
-            "description": "Stage ID (defaults to the pipeline's first stage)",
+            "description":
+              "Stage ID. If omitted, Linear uses the first completed stage for continuous pipelines and the first started stage for scheduled ones, so pass a planned stage ID to create a planned release",
           },
           "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
           "targetDate": {
@@ -37794,7 +37799,12 @@ export const connectors: IntegrationConfig[] = [
         "params": {
           "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
           "name": { "type": "string", "in": "body", "description": "New name" },
-          "version": { "type": "string", "in": "body", "description": "New version" },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "New version. Reusing the version of a trashed release permanently deletes that release",
+          },
           "description": {
             "type": "string",
             "in": "body",
@@ -37814,7 +37824,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "linear__complete_release",
       "name": "Complete Release",
-      "description": "Complete pipeline's current release",
+      "description": "Complete release (default: latest started)",
       "requiresWrite": true,
       "endpoint": {
         "type": "graphql",
@@ -37826,13 +37836,15 @@ export const connectors: IntegrationConfig[] = [
           "pipelineId": {
             "type": "string",
             "in": "body",
-            "description": "Release pipeline ID",
+            "description":
+              "Release pipeline ID. Open issues of the completed release may roll into the next release",
             "required": true,
           },
           "version": {
             "type": "string",
             "in": "body",
-            "description": "Version of the release to complete",
+            "description":
+              "Version of the release to complete (default: the latest started release)",
           },
           "name": { "type": "string", "in": "body", "description": "Release name" },
           "description": {
@@ -37950,7 +37962,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($id: String!) { user(id: $id) { id name displayName email active admin guest timezone url lastSeen teams(first: 50) { nodes { id key name } } } }",
+          "query($id: String!) { user(id: $id) { id name displayName email active admin guest timezone url lastSeen teams(first: 50) { nodes { id key name } pageInfo { hasNextPage } } } }",
         "params": {
           "id": { "type": "string", "in": "body", "description": "User ID", "required": true },
         },
@@ -37966,7 +37978,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query { viewer { id name displayName email active admin guest timezone url organization { id name urlKey } teams(first: 50) { nodes { id key name } } } }",
+          "query { viewer { id name displayName email active admin guest timezone url organization { id name urlKey } teams(first: 50) { nodes { id key name } pageInfo { hasNextPage } } } }",
         "params": {},
         "response": { "transform": "viewer" },
       },
@@ -38044,7 +38056,7 @@ export const connectors: IntegrationConfig[] = [
           "readAt": {
             "type": "string",
             "in": "body",
-            "description": "ISO timestamp to mark it read (usually now); null marks it unread",
+            "description": "ISO timestamp to mark it read (usually now)",
           },
           "snoozedUntilAt": {
             "type": "string",
@@ -38078,14 +38090,14 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "linear__mark_notifications_read",
       "name": "Mark Notifications Read",
-      "description": "Mark entity notifications read",
+      "description": "Mark issue or update notifications read",
       "requiresWrite": true,
       "endpoint": {
         "type": "graphql",
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($readAt: DateTime!, $issueId: String, $projectId: String, $projectUpdateId: String) { notificationMarkReadAll(readAt: $readAt, input: { issueId: $issueId, projectId: $projectId, projectUpdateId: $projectUpdateId }) { success notifications { id readAt } } }",
+          "mutation($readAt: DateTime!, $issueId: String, $projectUpdateId: String) { notificationMarkReadAll(readAt: $readAt, input: { issueId: $issueId, projectUpdateId: $projectUpdateId }) { success notifications { id readAt } } }",
         "params": {
           "readAt": {
             "type": "string",
@@ -38096,17 +38108,12 @@ export const connectors: IntegrationConfig[] = [
           "issueId": {
             "type": "string",
             "in": "body",
-            "description": "Issue whose notifications to mark read",
-          },
-          "projectId": {
-            "type": "string",
-            "in": "body",
-            "description": "Project whose notifications to mark read",
+            "description": "Issue whose notifications to mark read (set this or projectUpdateId)",
           },
           "projectUpdateId": {
             "type": "string",
             "in": "body",
-            "description": "Project update whose notifications to mark read",
+            "description": "Project update whose notifications to mark read (set this or issueId)",
           },
         },
         "response": { "transform": "notificationMarkReadAll" },
@@ -38166,14 +38173,14 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "linear__set_issue_reminder",
       "name": "Set Issue Reminder",
-      "description": "Set issue reminder",
+      "description": "Replace issue reminder",
       "requiresWrite": true,
       "endpoint": {
         "type": "graphql",
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($id: String!, $reminderAt: DateTime!) { issueReminder(id: $id, reminderAt: $reminderAt) { success issue { id identifier title url } } }",
+          "mutation($id: String!, $reminderAt: DateTime!) { issueReminder(id: $id, reminderAt: $reminderAt) { success } }",
         "params": {
           "id": {
             "type": "string",
@@ -38184,7 +38191,8 @@ export const connectors: IntegrationConfig[] = [
           "reminderAt": {
             "type": "string",
             "in": "body",
-            "description": "ISO timestamp for the reminder",
+            "description":
+              "ISO timestamp for the reminder. Replaces any existing reminder on the issue",
             "required": true,
           },
         },
@@ -38235,7 +38243,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "linear__archive_issue",
       "name": "Archive Issue",
-      "description": "Archive issue",
+      "description": "Archive issue and sub-issues",
       "requiresWrite": true,
       "endpoint": {
         "type": "graphql",
@@ -38247,7 +38255,7 @@ export const connectors: IntegrationConfig[] = [
           "id": {
             "type": "string",
             "in": "body",
-            "description": "Issue ID or identifier",
+            "description": "Issue ID or identifier. Its sub-issues are archived too",
             "required": true,
           },
         },
@@ -38268,7 +38276,7 @@ export const connectors: IntegrationConfig[] = [
           "id": {
             "type": "string",
             "in": "body",
-            "description": "Issue ID or identifier",
+            "description": "Issue ID or identifier. The issue may come back without its project",
             "required": true,
           },
         },
