@@ -553,8 +553,11 @@ describe("WebSocketManager", () => {
         "poke_received",
         "poke_accepted",
         "poke_received",
+        "poke_skipped",
       ]);
       assertEquals(records[0].pokeId, records[1].pokeId);
+      assertEquals(records[3].reason, "other_branch");
+      assertEquals(records[2].pokeId, records[3].pokeId);
       assertEquals(typeof records[0].replicaId, "string");
       assertEquals(typeof records[0].sourceId, "string");
       assertEquals(JSON.stringify(records).includes("private.tsx"), false);
@@ -563,6 +566,67 @@ describe("WebSocketManager", () => {
       unsubscribe();
     }
   });
+
+  it("records a receipt with a reason when a retired credential drops the poke", () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+    });
+    try {
+      const manager = createWebSocketManager({
+        invalidationCallbacks: { isCredentialExpired: () => true, evictCurrentAdapter: () => {} },
+      });
+      manager.connect("project-1");
+      deliverPoke(MockWebSocket.instances[0], { branchName: "main", timestamp: 1 });
+      assertEquals(records.map((record) => [record.previewFreshnessEvent, record.reason]), [
+        ["poke_received", undefined],
+        ["poke_skipped", "credential_unusable"],
+      ]);
+      assertEquals(records[0].pokeId, records[1].pokeId);
+      manager.dispose();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  for (
+    const [mode, data] of [
+      ["selective", { changedPaths: ["app/page.tsx"], branchName: "main" }],
+      ["full", { branchName: "main" }],
+    ] as const
+  ) {
+    it(`records invalidation completion for the ${mode} path`, async () => {
+      const records: Record<string, unknown>[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+      });
+      try {
+        const manager = createWebSocketManager();
+        manager.connect("project-1");
+        deliverPoke(MockWebSocket.instances[0], data);
+        assertEquals(runOnlyScheduledTimer(), 100);
+        for (
+          let attempt = 0;
+          attempt < 20 &&
+          !records.some((record) => record.previewFreshnessEvent === "invalidation_complete");
+          attempt++
+        ) {
+          await flushMicrotasks();
+        }
+        const accepted = records.find((record) => record.previewFreshnessEvent === "poke_accepted");
+        const completed = records.find((record) =>
+          record.previewFreshnessEvent === "invalidation_complete"
+        );
+        assertExists(accepted);
+        assertExists(completed);
+        assertEquals(completed.sourceId, accepted.sourceId);
+        assertEquals(completed.replicaId, accepted.replicaId);
+        manager.dispose();
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
 
   it("does not log fields from valid WebSocket poke payloads", () => {
     const sentinel = "VF_WS_PAYLOAD_MUST_NOT_REACH_LOGS_38c1";

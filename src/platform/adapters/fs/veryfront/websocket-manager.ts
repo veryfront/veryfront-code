@@ -743,6 +743,18 @@ export class WebSocketManager {
       if (this.retireIfCredentialUnusable()) {
         // The domain cache is process-wide and needs no API credential.
         this.deps.invalidationCallbacks.clearDomainCache?.();
+        // The replica did receive this poke; record why it never invalidated.
+        const retiredContext = this.getActiveContentContext();
+        if (retiredContext?.sourceType === "branch") {
+          const pokeId = previewPokeId(message.type, message.payload);
+          for (const event of ["poke_received", "poke_skipped"] as const) {
+            recordPreviewFreshness(event, this.deps.projectSlug, retiredContext.branch, {
+              pokeId,
+              connectionId: this.wsConnectionId,
+              ...(event === "poke_skipped" ? { reason: "credential_unusable" as const } : {}),
+            });
+          }
+        }
         return;
       }
       const payload = message.payload;
@@ -830,8 +842,18 @@ export class WebSocketManager {
         );
       }
 
+      const recordSkip = (
+        reason: "other_branch" | "branch_id_on_default" | "unscoped_on_named",
+      ): void =>
+        recordPreviewFreshness("poke_skipped", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          reason,
+        });
+
       if (!isProductionMode) {
         if (normalizedBranchName && normalizedBranchName !== currentBranch) {
+          recordSkip("other_branch");
           this.clearPersistentBranchCache(normalizedBranchName);
           logger.debug(
             "[WebSocketManager] POKE SKIPPED - different branch name in preview mode",
@@ -842,6 +864,7 @@ export class WebSocketManager {
 
         if (!normalizedBranchName && normalizedBranchId) {
           if (currentBranch === null) {
+            recordSkip("branch_id_on_default");
             logger.debug(
               "[WebSocketManager] POKE SKIPPED - branchId-only poke for main preview",
               { hasBranchId: true },
@@ -863,6 +886,7 @@ export class WebSocketManager {
           // Skip only if we're previewing a different named branch.
           // `defaultBranchName` defaults to "main"; set it in deps for projects
           // using a different default branch (e.g., "master", "develop").
+          recordSkip("unscoped_on_named");
           logger.debug(
             "[WebSocketManager] POKE SKIPPED - unscoped poke for named branch preview",
             { hasCurrentBranch: true },

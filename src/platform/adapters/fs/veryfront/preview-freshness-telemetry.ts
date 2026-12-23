@@ -7,6 +7,7 @@ const logger = getBaseLogger("SERVER").component("preview-freshness");
 
 export type PreviewFreshnessEvent =
   | "poke_received"
+  | "poke_skipped"
   | "poke_accepted"
   | "invalidation_complete"
   | "snapshot_observed"
@@ -14,7 +15,9 @@ export type PreviewFreshnessEvent =
 
 /** Digests are correlation keys only; never emit payloads, paths or credentials. */
 export function previewPokeId(type: string, payload: Record<string, unknown>): string {
-  const sorted = Object.fromEntries(Object.keys(payload).sort().map((key) => [key, payload[key]]));
+  const sorted = Object.fromEntries(
+    Object.keys(payload).sort((a, b) => a.localeCompare(b)).map((key) => [key, payload[key]]),
+  );
   return createHash("sha256").update(JSON.stringify([type, sorted])).digest("hex");
 }
 
@@ -25,6 +28,8 @@ export function recordPreviewFreshness(
   branch: string | null | undefined,
   state: {
     pokeId?: string;
+    /** Why a received poke was not accepted, so a receipt never reads as a missed delivery. */
+    reason?: "credential_unusable" | "other_branch" | "branch_id_on_default" | "unscoped_on_named";
     connectionId?: string | null;
     snapshotVersion?: number;
     sourceSnapshot?: string;
