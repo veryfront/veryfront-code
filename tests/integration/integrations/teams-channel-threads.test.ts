@@ -109,6 +109,63 @@ describe("Teams channel reading, threaded replies and user lookup", () => {
     assert(JSON.stringify(thread.result).includes("1616990171266"));
   });
 
+  const channel = { teamId: TEAM_ID, channelId: CHANNEL_ID };
+  const messages =
+    `https://graph.microsoft.com/v1.0/teams/${TEAM_ID}/channels/${ENCODED_CHANNEL_ID}/messages`;
+  const replies = `${messages}/${MESSAGE_ID}/replies`;
+  for (
+    const [toolId, args, url] of [
+      ["teams__get_channel_messages", { ...channel, $expand: "replies" }, messages],
+      ["teams__get_channel_message_replies", { ...channel, messageId: MESSAGE_ID }, replies],
+      [
+        "teams__find_users",
+        { query: "displayName:jane" },
+        "https://graph.microsoft.com/v1.0/users",
+      ],
+    ] as const
+  ) {
+    it(`keeps the next page link and accepts its encoded token for ${toolId}`, async () => {
+      const token = "page%2B2%2F%3D";
+      const page = { value: [{ id: "first" }], "@odata.nextLink": `${url}?$skiptoken=${token}` };
+      const first = await send(toolId, args, page);
+      assertEquals(first.result, page);
+
+      const last = await send(toolId, { ...args, $skiptoken: token }, { value: [] });
+      assertEquals(last.result, { value: [] });
+      const request = last.requests[0]!;
+      assertEquals(request.url.searchParams.getAll("$skiptoken"), ["page+2/="]);
+      assertEquals(request.url.pathname, first.requests[0]!.url.pathname);
+      request.url.searchParams.delete("$skiptoken");
+      assertEquals(request.url.href, first.requests[0]!.url.href);
+      assertEquals(
+        request.headers.get("ConsistencyLevel"),
+        first.requests[0]!.headers.get("ConsistencyLevel"),
+      );
+    });
+  }
+
+  it("continues an expanded thread using the reply link on its root message", async () => {
+    const root = {
+      id: MESSAGE_ID,
+      replies: [{ id: "first" }],
+      "replies@odata.nextLink": `${replies}?$skiptoken=more`,
+    };
+    const { result } = await send(
+      "teams__get_channel_messages",
+      { ...channel, $expand: "replies" },
+      { value: [root] },
+    );
+    assertEquals(result, { value: [root] });
+    const next = await send(
+      "teams__get_channel_message_replies",
+      { ...channel, messageId: root.id, $skiptoken: "more" },
+      { value: [{ id: "second" }] },
+    );
+    assertEquals(next.requests[0]!.url.pathname, new URL(replies).pathname);
+    assertEquals(next.requests[0]!.url.searchParams.get("$skiptoken"), "more");
+    assertEquals(next.result, { value: [{ id: "second" }] });
+  });
+
   it("answers in the thread instead of opening a new post, as a write tool", async () => {
     const tool = teamsTool("teams__reply_to_channel_message");
     assert(tool, "teams__reply_to_channel_message is missing");

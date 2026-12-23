@@ -3,6 +3,7 @@ import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { connectors } from "#veryfront/integrations/_data.ts";
 import { executeLocalIntegrationEndpoint } from "../../../src/integrations/local-endpoint-executor.ts";
+import { toolDefinition } from "../../../src/integrations/local-tool-source.ts";
 
 const REQUEST_ID = "123e4567-e89b-12d3-a456-426614174111";
 
@@ -59,6 +60,22 @@ describe("Tavily research tasks", () => {
     assert(JSON.stringify(result).includes(REQUEST_ID));
   });
 
+  it("sends only the inputs given, so Tavily applies its own defaults", async () => {
+    const outputSchema = {
+      properties: { regulator: { type: "string", description: "Who regulates it" } },
+      required: ["regulator"],
+    };
+    const { requests } = await send(
+      "tavily__create_research",
+      { input: "Who regulates stablecoins in the EU?", output_schema: outputSchema },
+      { request_id: REQUEST_ID, status: "pending" },
+    );
+    assertEquals(JSON.parse(requests[0]!.body), {
+      input: "Who regulates stablecoins in the EU?",
+      output_schema: outputSchema,
+    });
+  });
+
   it("refuses a stream argument before sending, since an SSE reply is not a tool result", async () => {
     const endpoint = tavilyTool("tavily__create_research")?.endpoint;
     assert(endpoint);
@@ -95,5 +112,15 @@ describe("Tavily research tasks", () => {
     assertEquals(requests[0]!.method, "GET");
     assertEquals(requests[0]!.url.pathname, `/research/${REQUEST_ID}`);
     assert(JSON.stringify(result).includes("completed"));
+  });
+
+  it("gives the model string items for both domain lists, so providers accept the tool", () => {
+    const tool = tavilyTool("tavily__create_research");
+    assert(tool?.endpoint);
+    const definition = toolDefinition({ ...tool, id: "tavily__create_research" }, tool.endpoint, []);
+    const properties = (definition.parameters as { properties: Record<string, unknown> }).properties;
+    for (const input of ["include_domains", "exclude_domains"]) {
+      assertEquals((properties[input] as { items?: unknown }).items, { type: "string" }, input);
+    }
   });
 });

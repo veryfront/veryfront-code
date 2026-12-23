@@ -19,6 +19,8 @@ import {
   toolRegistry,
 } from "#veryfront/tool";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import type { ToolApprovalRequest } from "#veryfront/tool/approval.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
@@ -2553,4 +2555,92 @@ it("keeps narrowing platform tools to what a trusted platform source authorizes"
     })).map((def) => def.name),
     ["veryfront__get_file"],
   );
+});
+
+describe("approval titles for tools gated by agent approval rules", () => {
+  it("sends the argument titles of an integration tool's discovered input schema", async () => {
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    const requests: ToolApprovalRequest[] = [];
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
+      await withMockFetch((input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        if (request.method === "GET") {
+          return Promise.resolve(Response.json({
+            tools: [{
+              name: "gmail__send_email",
+              description: "Send an email",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  to: { type: "string", title: "Recipient" },
+                  body: { type: "string" },
+                },
+              },
+            }],
+          }));
+        }
+        return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+      }, () =>
+        executeConfiguredTool(
+          "gmail__send_email",
+          { to: "a@example.com", body: "hi" },
+          { gmail__send_email: true },
+          {
+            toolCallId: "integration-call-1",
+            requestToolApproval: (request: ToolApprovalRequest) => {
+              requests.push(request);
+              return Promise.resolve({ approved: true, outcome: "approved" as const });
+            },
+          },
+          ["gmail__send_email"],
+          undefined,
+          undefined,
+          { toolApprovalRules: [{ tools: ["gmail__send_email"], policy: { quorum: 1 } }] },
+        ));
+      assertEquals(requests.map((request) => request.argumentTitles), [{ to: "Recipient" }]);
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+    }
+  });
+
+  it("sends the declared title of a hosted project tool gated by an agent rule", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const tools = createToolsFromHostDefinitions({
+      send_report: {
+        description: "Send the weekly report",
+        title: "Send weekly report",
+        inputSchemaJson: {
+          type: "object",
+          properties: { audience: { type: "string", title: "Audience" } },
+        },
+        execute: () => ({ sent: true }),
+      },
+    });
+    await executeConfiguredTool(
+      "send_report",
+      { audience: "team" },
+      { send_report: tools.send_report! },
+      {
+        toolCallId: "host-call-1",
+        requestToolApproval: (request: ToolApprovalRequest) => {
+          requests.push(request);
+          return Promise.resolve({ approved: true, outcome: "approved" as const });
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: [{ tools: ["send_report"], policy: { quorum: 1 } }] },
+    );
+    assertEquals(
+      requests.map(({ toolTitle, argumentTitles }) => ({ toolTitle, argumentTitles })),
+      [{ toolTitle: "Send weekly report", argumentTitles: { audience: "Audience" } }],
+    );
+  });
 });

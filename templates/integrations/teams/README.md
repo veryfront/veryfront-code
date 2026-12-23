@@ -10,6 +10,17 @@ This integration enables AI agents to interact with Microsoft Teams, allowing th
 - **List Teams**: Get all teams the user is a member of
 - **List Channels**: List channels within a specific team
 
+## Read channel threads and find users
+
+Use `get_channel_messages` to list root posts and `get_channel_message` to read one post.
+Use `get_channel_message_replies` to read a thread and `reply_to_channel_message` to send a reply.
+Use `find_users` with a query such as `displayName:jane` to look up a chat member.
+
+The three list tools return results in `value`. If you see `@odata.nextLink`, repeat the same
+arguments and pass the encoded `$skiptoken` value from the link as `$skiptoken`.
+When you expand replies on a root post, pass the token from its `replies@odata.nextLink`
+to `get_channel_message_replies` with that post's ID.
+
 ## Setup
 
 ### 1. Register an Azure Application

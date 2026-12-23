@@ -265,11 +265,14 @@
             "type": "string",
             "in": "query",
             "pattern": "^replies$",
-            "description": "Set to replies to return each root message with its replies instead of the root messages alone"
+            "description": "Set to replies to include up to 200 replies per root message. Continue each thread with get_channel_message_replies using replies@odata.nextLink."
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+            "description": "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it."
           }
-        },
-        "response": {
-          "transform": "value"
         }
       }
     },
@@ -335,10 +338,13 @@
             "in": "query",
             "description": "Maximum replies to return",
             "default": 50
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+            "description": "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it. For an expanded thread, use the token from the root message's replies@odata.nextLink."
           }
-        },
-        "response": {
-          "transform": "value"
         }
       }
     },
@@ -442,10 +448,13 @@
             "pattern": "^eventual$",
             "description": "Graph requires ConsistencyLevel eventual for $search on directory objects; the connector sends it on every call",
             "default": "eventual"
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "queryValueFormat": "microsoft-graph-skiptoken",
+            "description": "To read the next page, repeat the same arguments and copy the encoded $skiptoken value from @odata.nextLink without decoding it."
           }
-        },
-        "response": {
-          "transform": "value"
         }
       }
     }

@@ -399,6 +399,51 @@ it("project approval delivers the tool's approval summary to the host gate", asy
   }
 });
 
+it("project approval delivers the tool's title and argument titles to the host gate", async () => {
+  const f = fixture();
+  const notices: unknown[] = [];
+  const call = f.receiver.forCall("project-transfer", {
+    toolCallId: "call-1",
+    publishDataEvent: async (event) => {
+      notices.push(event);
+      await handleProjectToolApproval(event, {
+        toolName: "project-transfer",
+        toolCallId: "call-1",
+        channel: {
+          request: async (operation, value, options) => {
+            const context = {
+              ...operationContext(),
+              ...(options?.signal ? { signal: options.signal } : {}),
+            };
+            return await (operation === PROJECT_TOOL_APPROVAL_REQUEST
+              ? f.read(value, context)
+              : f.reply(value, context));
+          },
+        },
+        gate: (input) => {
+          assertEquals(input.toolTitle, "Transfer funds");
+          assertEquals(input.argumentTitles, { amount: "Amount" });
+          return Promise.resolve(approved);
+        },
+      });
+    },
+  });
+  try {
+    assertEquals(
+      await call.gate({
+        ...request,
+        toolTitle: "Transfer funds",
+        argumentTitles: { amount: "Amount" },
+      }),
+      approved,
+    );
+  } finally {
+    call.close();
+  }
+  // The progress frame stays small: the titles travel with the arguments, through the nonce.
+  assertEquals(JSON.stringify(notices).includes("Transfer funds"), false);
+});
+
 it("project approval asks again when a wrapper's inner gate names other approvers", async () => {
   const A = "3f2c8a4e-1b7d-4c0e-9a6f-2d5e8b1c7a90";
   const B = "8d1e6b2a-5c3f-4a7d-b0e9-6f4c2a1d8e53";

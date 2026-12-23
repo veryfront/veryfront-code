@@ -637,6 +637,7 @@ already admitted.
 | `src/server/isolated-http/application-runtime.ts`      | Application handler inside the isolated HTTP executor                   | Isolated executor                   | 1      |
 | `src/trigger/local-runner.ts`                          | Local trigger runner for a developer's own project                      | Trusted local execution             | 1      |
 | `src/workflow/worker/dynamic-run-entrypoint.ts`        | Workflow run process for one tenant                                     | Single-project process              | 1      |
+| `cli/commands/chat/command.ts`                         | `veryfront chat` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/eval/command.ts`                         | `veryfront eval` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/schedule/handler.ts`                     | `veryfront schedule` on a local project                                 | Trusted local execution             | 2      |
 | `cli/commands/schedules/handler.ts`                    | `veryfront schedules` on a local project                                | Trusted local execution             | 1      |
