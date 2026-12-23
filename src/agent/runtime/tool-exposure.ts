@@ -592,6 +592,8 @@ function stemSearchTerm(term: string): string | null {
     // `replied` and `copies` are forms of a -y word: `reply`, `copy`.
     stem = `${privateTextSlice(term, 0, yEnd)}y`;
   } else {
+    // A double consonant stays: `pressing` is `press`, not `pres`, even though
+    // `planned` then misses `plan`. A miss is better than a false hit.
     for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
       const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
       const end = stem.length - suffix.length;
@@ -599,15 +601,6 @@ function stemSearchTerm(term: string): string | null {
       if (privateTextSlice(stem, end) !== suffix) continue;
       stem = privateTextSlice(stem, 0, end);
       break;
-    }
-    // `planned` leaves `plann`, which undoubles to `plan`. `running` leaves
-    // `runn`, and `run` would be too short a stem to undouble into.
-    const last = privateTextCharCodeAt(stem, stem.length - 1);
-    if (
-      stem.length > TOOL_SEARCH_STEM_MINIMUM && stem !== term &&
-      last === privateTextCharCodeAt(stem, stem.length - 2) && !isAsciiVowel(last)
-    ) {
-      stem = privateTextSlice(stem, 0, stem.length - 1);
     }
   }
   // A final silent `e` or consonant `y` is where `invite`/`invitation` and

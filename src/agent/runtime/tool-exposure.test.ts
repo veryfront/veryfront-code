@@ -726,6 +726,17 @@ it("an -ied or -ies word finds its -y verb, and a short -y stem keeps its y", ()
   assertEquals(searchCatalog(verbCatalog, "policies"), ["get_policy"]);
 });
 
+it("a double consonant of the base word stays in the stem", () => {
+  const keyCatalog = [
+    definition("press_key", "Press a key"),
+    definition("create_presentation", "Create a presentation"),
+    definition("get_release", "Read one release"),
+  ];
+  // Undoubling `press` to `pres` also started `presentation`.
+  assertEquals(searchCatalog(keyCatalog, "pressing"), ["press_key"]);
+  assertEquals(searchCatalog(keyCatalog.slice(1), "pressing"), []);
+});
+
 it("a stem matches the start of a word, never its middle or a short stem", () => {
   const reportCatalog = [
     definition("export_report", "Export a report"),
