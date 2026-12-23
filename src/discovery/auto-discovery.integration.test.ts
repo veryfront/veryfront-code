@@ -507,12 +507,12 @@ describe(
       try {
         await Deno.mkdir(`${tempDir}/evals`, { recursive: true });
         await Deno.writeTextFile(
-          `${tempDir}/evals/research.eval.ts`,
+          `${tempDir}/evals/research.ts`,
           [
             'import { datasets, evalAgent } from "veryfront/eval";',
             "",
             "export const first = evalAgent({",
-            '  id: "custom-research",',
+            '  id: "research",',
             '  target: "agent:researcher",',
             '  dataset: datasets.inline([{ id: "q1", input: "capital" }]),',
             "});",
@@ -526,7 +526,7 @@ describe(
         const result = await discoverAll({ baseDir: tempDir, verbose: false });
 
         assertEquals(result.errors, []);
-        assertEquals(result.evals.has("custom-research"), true);
+        assertEquals(result.evals.has("research"), true);
         assertEquals(result.evals.has("first"), false);
         assertEquals(result.evals.get("custom-research")?.source?.exportName, "first");
         assertEquals(result.evals.has("eval:research"), true);
@@ -775,13 +775,75 @@ describe(
         await Deno.remove(tempDir, { recursive: true });
       }
     });
+    it("registers a workflow under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-workflow-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/workflows`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/workflows/onboarding.ts`,
+          [
+            'import { step, workflow } from "veryfront/workflow";',
+            "",
+            "export const main = workflow({",
+            '  id: "onboarding",',
+            '  steps: [step("start", { tool: "noop", input: {} })],',
+            "});",
+            "export const other = workflow({",
+            '  id: "offboarding",',
+            '  steps: [step("start", { tool: "noop", input: {} })],',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.workflows.keys()).sort(), ["offboarding", "onboarding"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
+    it("registers a schedule under its declared id in a multi-export file", async () => {
+      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-schedule-id-" });
+
+      try {
+        await Deno.mkdir(`${tempDir}/schedules`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/schedules/nightly.ts`,
+          [
+            'import { schedule } from "veryfront/schedule";',
+            "",
+            "export const main = schedule({",
+            '  id: "nightly",',
+            '  schedule: "0 2 * * *",',
+            '  target: { kind: "workflow", id: "escalate-ticket" },',
+            "});",
+            "export const other = schedule({",
+            '  id: "hourly",',
+            '  schedule: "0 * * * *",',
+            '  target: { kind: "workflow", id: "escalate-ticket" },',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.schedules.keys()).sort(), ["hourly", "nightly"]);
+      } finally {
+        await Deno.remove(tempDir, { recursive: true });
+      }
+    });
+
     it("registers an agent under its declared id in a multi-export file", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-agent-id-" });
 
       try {
         await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
         await Deno.writeTextFile(
-          `${tempDir}/agents/team.ts`,
+          `${tempDir}/agents/support.ts`,
           [
             'import { agent } from "veryfront/agent";',
             "",
