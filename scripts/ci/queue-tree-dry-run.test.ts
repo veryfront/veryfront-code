@@ -1,6 +1,14 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { formatQueueTreeNotice, measureQueueTree } from "./queue-tree-dry-run.ts";
+import { auditQueueTrees } from "./queue-tree-audit.ts";
+import {
+  formatQueueTreeNotice,
+  measureQueueTree,
+} from "./queue-tree-dry-run.ts";
 
 const TREE = "a".repeat(40);
 const HEAD = "b".repeat(40);
@@ -143,13 +151,163 @@ describe("queue tree dry run", () => {
   });
   it("does not echo an unvalidated tree into the miss line", async () => {
     const { options } = fixture();
-    const message = await measureQueueTree({ ...options, tree: "bad\n::error::forged" });
-    assertEquals(message, "would not reuse: unsupported queue identity; full pipeline retained");
+    const message = await measureQueueTree({
+      ...options,
+      tree: "bad\n::error::forged",
+    });
+    assertEquals(
+      message,
+      "would not reuse: unsupported queue identity; full pipeline retained",
+    );
   });
   it("escapes the notice so a message cannot start another workflow command", () => {
     assertEquals(
       formatQueueTreeNotice("50% done\r\n::error::forged"),
       "::notice title=Queue tree dry run::50%25 done%0D%0A::error::forged",
     );
+  });
+});
+
+const hit =
+  `would reuse run 51054946669 (tree ${TREE}); dry run, full pipeline retained`;
+const miss =
+  `would not reuse (tree ${TREE}): tree differs; full pipeline retained`;
+
+function run(id: number, conclusion = "success") {
+  return { id, check_suite_node_id: `suite-${id}`, conclusion, run_attempt: 1 };
+}
+
+function suite(id: number, messages: string[], failed = false) {
+  return {
+    id: `suite-${id}`,
+    observation: {
+      nodes: [{
+        conclusion: "SUCCESS",
+        annotations: {
+          nodes: messages.map((message) => ({
+            title: "Queue tree dry run",
+            message,
+          })),
+          pageInfo: { hasNextPage: false },
+        },
+      }],
+    },
+    failures: { nodes: failed ? [{ databaseId: 157649715798 }] : [] },
+  };
+}
+
+function weekFixture(
+  runs: ReturnType<typeof run>[],
+  suites: ReturnType<typeof suite>[],
+  total = runs.length,
+) {
+  return (args: string[]) => {
+    if (args[0] === "graphql") {
+      assertStringIncludes(args.join(" "), "conclusions: [FAILURE, TIMED_OUT");
+      for (const r of runs) {
+        assertEquals(args.includes(`ids[]=${r.check_suite_node_id}`), true);
+      }
+      return Promise.resolve({ data: { nodes: suites } });
+    }
+    assertStringIncludes(
+      args.join(" "),
+      "/actions/workflows/cicd.yml/runs?event=merge_group&created=2026-12-16..2026-12-22",
+    );
+    assertEquals(args.includes("--paginate"), true);
+    return Promise.resolve([{ total_count: total, workflow_runs: runs }]);
+  };
+}
+
+const day = new Date("2026-12-23T09:30:00Z");
+describe("weekly queue tree audit", () => {
+  it("counts failed checks even when fail-fast cancelled the run, but only on hits", async () => {
+    const report = await auditQueueTrees(
+      day,
+      weekFixture(
+        [run(1), run(2, "failure"), run(3, "cancelled"), run(4, "failure")],
+        [
+          suite(4, [miss], true),
+          suite(1, [hit]),
+          suite(3, [hit], true),
+          suite(2, [hit]),
+        ],
+      ),
+    );
+    assertEquals(report.hitRatePercent, 75);
+    assertEquals(report.passedHits, 1);
+    assertEquals(report.failedHits.map((entry) => entry.run), [2, 3]);
+    assertEquals(report.failedHits[1]?.job, 157649715798);
+    assertEquals(report.verdict, "blocked");
+  });
+
+  it("requires a completed matching run and unambiguous evidence", async () => {
+    for (
+      const [entry, messages] of [
+        [run(1, "cancelled"), [hit]],
+        [run(1, "in_progress"), [hit]],
+        [{ ...run(1), run_attempt: 2 }, [hit]],
+        [run(1), []],
+        [run(1), [hit, miss]],
+        [run(1), ["would reuse run 42"]],
+        [run(1), [miss]],
+      ] as const
+    ) {
+      const report = await auditQueueTrees(
+        day,
+        weekFixture([entry], [suite(1, [...messages])]),
+      );
+      assertEquals(report.verdict, "inconclusive");
+    }
+  });
+
+  it("keeps a failed hit on a later page and in a later check suite batch", async () => {
+    const runs = Array.from({ length: 101 }, (_, i) => run(i + 1));
+    const report = await auditQueueTrees(day, (args) => {
+      if (args[0] !== "graphql") {
+        return Promise.resolve(
+          [runs.slice(0, 100), runs.slice(100)].map((page) => ({
+            total_count: runs.length,
+            workflow_runs: page,
+          })),
+        );
+      }
+      const nodes = runs.filter((r) =>
+        args.includes(`ids[]=${r.check_suite_node_id}`)
+      )
+        .map((r) => suite(r.id, [hit], r.id === 101));
+      return Promise.resolve({ data: { nodes } });
+    });
+    assertEquals(report.passedHits, 100);
+    assertEquals(report.failedHits.map((entry) => entry.run), [101]);
+    assertEquals(report.verdict, "blocked");
+  });
+
+  it("rejects partial, duplicated or mismatched results", async () => {
+    await assertRejects(() =>
+      auditQueueTrees(day, weekFixture([run(1)], [suite(1, [hit])], 2))
+    );
+    await assertRejects(() =>
+      auditQueueTrees(day, weekFixture([run(1), run(1)], [suite(1, [hit])]))
+    );
+    await assertRejects(() =>
+      auditQueueTrees(day, weekFixture([run(1)], [suite(2, [hit])]))
+    );
+  });
+
+  it("accepts a week with only green hits and keeps mismatches in the denominator", async () => {
+    const matching = await measureQueueTree(fixture().options);
+    const differing = await measureQueueTree(
+      fixture({ tree: "c".repeat(40) }).options,
+    );
+    const report = await auditQueueTrees(
+      day,
+      weekFixture(
+        [run(1), run(2, "failure")],
+        [suite(1, [matching]), suite(2, [differing], true)],
+      ),
+    );
+    assertEquals(report.verdict, "clean");
+    assertEquals(report.hitRatePercent, 50);
+    assertEquals(report.failedHits, []);
   });
 });
