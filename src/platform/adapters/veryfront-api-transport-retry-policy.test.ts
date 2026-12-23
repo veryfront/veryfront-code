@@ -1,4 +1,10 @@
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
@@ -62,6 +68,57 @@ describe("Veryfront API transport default retry policy", () => {
     const headers = { "idempotency-key": "run-1:patch" };
     assertEquals(await countRequests(unavailable, { method: "PATCH", headers }), 2);
     assertEquals(await countRequests(connectionReset, { method: "POST", headers }), 2);
+  });
+
+  it("treats an Idempotency-Key from the default headers as protection", async () => {
+    let requests = 0;
+    const transport = createVeryfrontApiTransport<unknown>({
+      baseUrl: BASE_URL,
+      getToken: () => "token",
+      retry: ONE_RETRY,
+      defaultHeaders: { "Idempotency-Key": "run-1" },
+    });
+    await withMockFetch(
+      () => {
+        requests += 1;
+        return Promise.resolve(requests === 1 ? unavailable() : Response.json({}));
+      },
+      () => transport.request("/runs/run-1", { method: "POST" }),
+    );
+    assertEquals(requests, 2);
+  });
+
+  it("keeps the transport error shape when it declines to resend", async () => {
+    const transport = createVeryfrontApiTransport<unknown>({
+      baseUrl: BASE_URL,
+      getToken: () => "token",
+      retry: { maxRetries: 2, initialDelay: 0, maxDelay: 0 },
+    });
+    const error = await withMockFetch(
+      () => Promise.reject(new TypeError("connection reset")),
+      () => assertRejects(() => transport.request("/runs/run-1", { method: "POST" })),
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "api-client-error");
+    assertStringIncludes(error.message, "after 0 retries");
+
+    const attempts: number[] = [];
+    const wrapped = createVeryfrontApiTransport<unknown>({
+      baseUrl: BASE_URL,
+      getToken: () => "token",
+      retry: ONE_RETRY,
+      wrapFinalError: (lastError, lastAttempt) => {
+        attempts.push(lastAttempt);
+        return new Error(`host:${lastError.message}`);
+      },
+    });
+    const hostError = await withMockFetch(
+      () => Promise.resolve(unavailable()),
+      () => assertRejects(() => wrapped.request("/runs/run-1", { method: "PATCH" })),
+    );
+    assertInstanceOf(hostError, Error);
+    assertStringIncludes(hostError.message, "host:");
+    assertEquals(attempts, [0]);
   });
 
   it("never retries a protected mutation on a 4xx other than 429", async () => {

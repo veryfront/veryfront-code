@@ -170,11 +170,12 @@ function createValidatedVeryfrontApiTransport<T>(
   const { maxRetries, initialDelay, maxDelay } = retry;
   const onResponse = config.onResponse ??
     (readVeryfrontApiResponse as (r: Response, i: TransportRequestInit, u: string) => Promise<T>);
+  const shouldRetry = config.shouldRetry ?? defaultShouldRetry;
   const customWrapFinalError = config.wrapFinalError;
   const wrapFinalError = customWrapFinalError ??
-    ((err: Error) =>
+    ((err: Error, lastAttempt: number) =>
       API_CLIENT_ERROR.create({
-        detail: `API request failed after ${maxRetries} retries: ${err.message}`,
+        detail: `API request failed after ${lastAttempt} retries: ${err.message}`,
         cause: err,
         context: { details: { originalError: err } },
       }));
@@ -199,10 +200,12 @@ function createValidatedVeryfrontApiTransport<T>(
       const requestHeaders = new NativeHeaders(init.headers);
       const body = init.body;
       const redirect = requireRedirectPolicy(init.redirect);
-      const replaySafe = IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
-        hasHeader(requestHeaders, "Idempotency-Key");
-      const shouldRetry = config.shouldRetry ??
-        ((error: unknown) => defaultShouldRetry(error, replaySafe));
+      // A host predicate decides alone. Otherwise a mutation without an
+      // idempotency guarantee is sent again only when the server refused it.
+      const replaySafe = config.shouldRetry !== undefined ||
+        IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
+        hasHeader(requestHeaders, "Idempotency-Key") ||
+        hasHeader(defaultHeaderSnapshot, "Idempotency-Key");
       const responseInit: TransportRequestInit = Object.freeze({
         onResponse: init.onResponse,
         method,
@@ -296,6 +299,9 @@ function createValidatedVeryfrontApiTransport<T>(
           timeoutMs,
           shouldRetry(error, attempt) {
             return callerSignal?.aborted !== true && shouldRetry(error, attempt);
+          },
+          mayResend(error) {
+            return replaySafe || isRateLimited(error);
           },
           onRetry: onRetry
             ? ({ error, attempt, delay, isTimeout }) =>
@@ -630,11 +636,13 @@ const IDEMPOTENT_METHODS: ReadonlySet<string> = new Set([
   "DELETE",
 ]);
 
-/**
- * `replaySafe` is false for a mutation with no idempotency guarantee. Such a
- * request is retried only on 429, which the server sends before it does the work.
- */
-function defaultShouldRetry(error: unknown, replaySafe: boolean): boolean {
+/** A 429 is sent before the server does the work, so any request may be sent again. */
+function isRateLimited(error: unknown): boolean {
+  return error instanceof VeryfrontError && error.slug === "api-client-error" &&
+    error.status === 429;
+}
+
+function defaultShouldRetry(error: unknown): boolean {
   if (
     typeof error === "object" &&
     error !== null &&
@@ -642,8 +650,7 @@ function defaultShouldRetry(error: unknown, replaySafe: boolean): boolean {
   ) {
     return false;
   }
-  if (!(error instanceof VeryfrontError) || error.slug !== "api-client-error") return replaySafe;
+  if (!(error instanceof VeryfrontError) || error.slug !== "api-client-error") return true;
   const { status } = error as VeryfrontError;
-  if (status === 429) return true;
-  return replaySafe && (!status || status < 400 || status >= 500);
+  return !status || status < 400 || status >= 500 || status === 429;
 }
