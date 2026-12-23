@@ -443,7 +443,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("lists models from the neutral model list and names the project for account keys", async () => {
+  it("lists models from the neutral model list and names the project for personal keys", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const models = section(guide, "## Choose a model");
 
@@ -462,7 +462,22 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("gives every request snippet an account-key form", async () => {
+  it("distinguishes gateway credentials from account resource keys", async () => {
+    const guide = await readGuide("ai-gateway-quickstart.md");
+    const keys = section(guide, "## Base URLs and key types");
+    assertStringIncludes(keys, "Project key");
+    assertStringIncludes(keys, "Personal key");
+    assertStringIncludes(keys, "Account resource API keys");
+    assertStringIncludes(keys, "403");
+    assertStringIncludes(keys, "account_key_gateway_not_supported");
+    assertStringIncludes(
+      section(guide, "## Verify it worked"),
+      "account_key_gateway_not_supported",
+    );
+    assertEquals(/account(?:\s+api)?\s+key/i.test(guide), false);
+  });
+
+  it("gives every request snippet a personal-key form", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const header = "x-veryfront-project-slug";
 
@@ -483,7 +498,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
       );
       assert(
         forms.some((curl) => curl.includes(`-H "${header}: <PROJECT_SLUG>"`)),
-        `${url} has an account-key form`,
+        `${url} has a personal-key form`,
       );
     }
 
@@ -494,6 +509,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
     assertEquals(snippets.length, 7);
     for (const snippet of snippets) {
+      assertStringIncludes(snippet, "personal key");
       assertStringIncludes(snippet, `"${header}": "<PROJECT_SLUG>"`);
     }
 
