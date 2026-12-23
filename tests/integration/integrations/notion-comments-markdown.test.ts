@@ -1,5 +1,6 @@
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { VeryfrontError } from "#veryfront/errors";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { getCatalogToolDefinition } from "#veryfront/integrations/catalog-tool-definition.ts";
 import { toolMayBeDestructive } from "#veryfront/agent/tool-approval-rules.ts";
@@ -171,6 +172,32 @@ describe("Notion data sources, comments and markdown", () => {
     assertEquals(request.headers.get("Notion-Version"), "2026-03-11");
     assertEquals(await request.json(), body);
     assertEquals(result, response);
+  });
+
+  it("supports repeated markdown matches in the packaged scaffold and catalog", async () => {
+    const manifest = JSON.parse(
+      await Deno.readTextFile(new URL("../../../templates/manifest.json", import.meta.url)),
+    );
+    const files = manifest.templates["integration:notion"].files;
+    const scaffold = files["tools/update-page-markdown.ts"];
+    assert(scaffold.includes("replace_all_matches: v.boolean().optional()"));
+
+    const edit = { old_str: "draft", new_str: "published", replace_all_matches: true };
+    const body = { type: "update_content", update_content: { content_updates: [edit] } };
+    const { request } = await call("notion__update_page_markdown", { pageId: "p", ...body });
+    assertEquals(await request.json(), body);
+  });
+
+  it("rejects the unsupported replace_all flag before sending a markdown edit", async () => {
+    const edit = { old_str: "draft", new_str: "published", replace_all: true };
+    const error = await assertRejects(() =>
+      call("notion__update_page_markdown", {
+        pageId: "p",
+        type: "update_content",
+        update_content: { content_updates: [edit] },
+      }), VeryfrontError);
+    assert(error instanceof VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
   });
 
   const rich_text = [{ text: { content: "Note" } }];

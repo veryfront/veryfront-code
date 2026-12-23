@@ -17,7 +17,7 @@ export default tool({
           v.object({
             old_str: v.string(),
             new_str: v.string(),
-            replace_all: v.boolean().optional(),
+            replace_all_matches: v.boolean().optional(),
           }),
         ).min(1).max(100),
       }).optional(),

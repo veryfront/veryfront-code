@@ -867,7 +867,39 @@
           },
           "update_content": {
             "type": "object",
-            "description": "Set content_updates to up to 100 edits, each with old_str and new_str."
+            "description": "Provide 1 to 100 edits in content_updates. Set replace_all_matches to true on an edit to replace every occurrence of old_str.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "content_updates": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "old_str": {
+                        "type": "string"
+                      },
+                      "new_str": {
+                        "type": "string"
+                      },
+                      "replace_all_matches": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "old_str",
+                      "new_str"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "content_updates"
+              ]
+            }
           },
           "replace_content": {
             "type": "object",
