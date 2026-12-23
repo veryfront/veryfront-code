@@ -109,10 +109,16 @@ veryfront eval deep-research \
 
 Policy metrics can reference `passRate`, `failed`, `gateFailures`,
 `groundednessScore`, `totalTokens`, `costUsd`, `costCredits`, and `p95Ms`.
-`costUsd` remains a backward-compatible cost objective and prefers gateway
-Veryfront charge when it is available. Use `min`, `max`, and
-`maxRegressionPct` for constraints. Use `weight` with `direction` set to
-`"minimize"` or `"maximize"` for objectives.
+Use `min`, `max`, and `maxRegressionPct` for constraints. For objectives,
+use `weight` with `direction` set to `"minimize"` or `"maximize"`.
+
+Use `costCredits` for credits-only gateway runs. When you migrate a policy
+from `costUsd`, change the metric key and set thresholds in credits. Recalculate
+each limit from your credit budget before you compare models.
+
+`costUsd` reads historical USD measurements only. Without a USD measurement,
+a `costUsd` constraint fails with `costUsd was not measured` and a `costUsd`
+objective cannot score the report.
 
 Each report includes provenance metadata. Local runs record git SHA, branch,
 dirty state, and a dirty hash. Cloud runs prefer release, deployment, or preview
