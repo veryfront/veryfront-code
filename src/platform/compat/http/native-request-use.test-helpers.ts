@@ -107,3 +107,26 @@ export function replaceRequestSignalGetter(): () => void {
   });
   return () => Object.defineProperty(Request.prototype, "signal", original);
 }
+
+/**
+ * Run `load` with `replacement` installed as the global `Request`, the way a
+ * host that wraps the runtime's constructor does before the framework's
+ * modules are first imported.
+ */
+export async function withGlobalRequest<T>(
+  replacement: unknown,
+  load: () => Promise<T>,
+): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "Request")!;
+  Object.defineProperty(globalThis, "Request", {
+    configurable: true,
+    enumerable: original.enumerable === true,
+    writable: true,
+    value: replacement,
+  });
+  try {
+    return await load();
+  } finally {
+    Object.defineProperty(globalThis, "Request", original);
+  }
+}

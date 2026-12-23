@@ -10,6 +10,7 @@
  */
 
 import { isNativePromiseWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { primordialPromiseThen } from "#veryfront/platform/compat/primordials/promise.ts";
 
 export type RequestPeerRuntime = "node" | "deno" | "bun";
@@ -30,7 +31,11 @@ const WeakMapHas = WeakMap.prototype.has;
 const WeakMapSet = WeakMap.prototype.set;
 const WeakSetAdd = WeakSet.prototype.add;
 const WeakSetHas = WeakSet.prototype.has;
-const RequestSignalGetter = Object.getOwnPropertyDescriptor(Request.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as an own property: a host that
+// installs `class extends Request {}` as the global (what @hono/node-server's
+// serve() does) leaves the native accessor one hop up, and capturing it as an
+// own descriptor threw at this module's load.
+const RequestSignalGetter = resolveInheritedGetter(Request.prototype, "signal");
 const ObjectFreeze = Object.freeze;
 
 interface RequestTransportLifetime {
@@ -45,6 +50,16 @@ export function recordRequestTransportLifetime(
   completed?: Promise<unknown>,
 ): void {
   if (getRequestTransportLifetime(request)) return;
+  if (RequestSignalGetter === undefined) {
+    // Refused here, not at load: reading `signal` by name would run whatever
+    // project code put in its place, with the inbound request, credential
+    // headers and all, as `this`.
+    throw new TypeError(
+      "Refused to record transport lifetime: the global Request has no signal accessor on its " +
+        "prototype chain, so the native abort signal cannot be read without going through a " +
+        "member project code can replace.",
+    );
+  }
   const lifetime: RequestTransportLifetime = ObjectFreeze({
     signal: IntrinsicReflectApply(RequestSignalGetter, request, []) as AbortSignal,
     completed,

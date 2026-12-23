@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
 import {
@@ -3103,10 +3104,21 @@ interface RuntimeApiClient {
 }
 
 const IntrinsicReflectApply = Reflect.apply;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
-const RequestUrlGetter = Object.getOwnPropertyDescriptor(Request.prototype, "url")!.get!;
-const RequestMethodGetter = Object.getOwnPropertyDescriptor(Request.prototype, "method")!.get!;
-const RequestSignalGetter = Object.getOwnPropertyDescriptor(Request.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  Request.prototype,
+  "headers",
+  "Request",
+);
+const readRequestUrl = captureInheritedGetter<string>(Request.prototype, "url", "Request");
+const readRequestMethod = captureInheritedGetter<string>(Request.prototype, "method", "Request");
+const readRequestSignal = captureInheritedGetter<AbortSignal>(
+  Request.prototype,
+  "signal",
+  "Request",
+);
 const HeadersAppend = Headers.prototype.append;
 const HeadersSet = Headers.prototype.set;
 const HeadersEntries = Headers.prototype.entries;
@@ -3127,7 +3139,7 @@ function withoutProjectRunInferenceToken(req: Request, signal?: AbortSignal): Re
   // Copied entry by entry with iteration primitives captured at load, and the
   // credential is skipped rather than deleted afterwards: handing the original
   // Headers to a constructor would run a patchable `Symbol.iterator` over it.
-  const source = IntrinsicReflectApply(RequestHeadersGetter, req, []) as Headers;
+  const source = readRequestHeaders(req);
   const iterator = IntrinsicReflectApply(HeadersEntries, source, []) as IterableIterator<
     [string, string]
   >;
@@ -3146,11 +3158,11 @@ function withoutProjectRunInferenceToken(req: Request, signal?: AbortSignal): Re
     ) continue;
     IntrinsicReflectApply(HeadersAppend, headers, [name, step.value[1]]);
   }
-  const copy = new NativeRequest(IntrinsicReflectApply(RequestUrlGetter, req, []) as string, {
-    method: IntrinsicReflectApply(RequestMethodGetter, req, []) as string,
+  const copy = new NativeRequest(readRequestUrl(req), {
+    method: readRequestMethod(req),
     headers,
     // The run is cancelled through this signal; the copy must keep it.
-    signal: signal ?? IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
+    signal: signal ?? readRequestSignal(req),
   });
   // The run still reads its `x-token` from the ingress credentials.
   return inheritIngressCredentials(req, copy);
@@ -4174,7 +4186,7 @@ function createRunStopAcknowledger(
   };
   const lifetime = getRequestTransportLifetime(req);
   const signal = executionSignal ?? lifetime?.signal ??
-    IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal;
+    readRequestSignal(req);
   let stopped = false;
   let cancellationObserved = isAbortSignalAborted(signal);
   let acknowledgement: Promise<void> | undefined;
@@ -4344,7 +4356,7 @@ function createRunPauseAcknowledger(
   }
   // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
   // throw from or forge the acknowledgement.
-  const signal = IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal;
+  const signal = readRequestSignal(req);
   return async (decisionStopped) => {
     const requestStopped = decisionStopped
       ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, decisionStopped]]) as AbortSignal
@@ -7136,7 +7148,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           shouldObserveProjectRunRuntime(request);
         const stopController = new TaskAbortController();
         const executionSignal = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-          IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
+          readRequestSignal(req),
           stopController.signal,
         ]]) as AbortSignal;
         const captureSchemas = request.schema_snapshot_protocol === 1

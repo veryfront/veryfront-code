@@ -10,6 +10,7 @@ import {
   isCheckedNativeRequestProperty,
   recordNativePrototypeUse,
   replaceRequestSignalGetter,
+  withGlobalRequest,
 } from "./native-request-use.test-helpers.ts";
 import {
   assertArrayWritesUnobserved,
@@ -398,19 +399,3 @@ describe("platform/compat/http/native-request-init", () => {
     );
   });
 });
-
-/** Run `load` with `replacement` installed as the global `Request`. */
-async function withGlobalRequest<T>(replacement: unknown, load: () => Promise<T>): Promise<T> {
-  const original = Object.getOwnPropertyDescriptor(globalThis, "Request")!;
-  Object.defineProperty(globalThis, "Request", {
-    configurable: true,
-    enumerable: original.enumerable === true,
-    writable: true,
-    value: replacement,
-  });
-  try {
-    return await load();
-  } finally {
-    Object.defineProperty(globalThis, "Request", original);
-  }
-}

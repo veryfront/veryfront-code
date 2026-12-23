@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { INVALID_ARGUMENT, VeryfrontError } from "#veryfront/errors";
 import {
   isRequestBodyTooLargeError,
@@ -12,7 +13,14 @@ import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts
 const IntrinsicReflectApply = Reflect.apply;
 const JsonParse = JSON.parse;
 const NativeRequest = Request;
-const RequestBodyGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestBody = captureInheritedGetter<ReadableStream | null>(
+  NativeRequest.prototype,
+  "body",
+  "Request",
+);
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const FatalUtf8Decode = (bytes: Uint8Array): string => fatalUtf8Decoder.decode(bytes);
 
@@ -35,7 +43,7 @@ export async function boundAgUiRequestBody(
   requireUtf8Body = false,
 ): Promise<Request | Response> {
   return await parseAgUiJsonRequestOrError(async () => {
-    if (allowEmptyBody && IntrinsicReflectApply(RequestBodyGet, request, []) === null) {
+    if (allowEmptyBody && readRequestBody(request) === null) {
       return request;
     }
     const body = await readBodyBytesWithLimit(request, AG_UI_MAX_REQUEST_BODY_BYTES);

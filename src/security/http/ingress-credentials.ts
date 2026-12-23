@@ -14,6 +14,10 @@
  */
 
 import { inheritRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import {
+  captureInheritedGetter,
+  resolveInheritedGetter,
+} from "#veryfront/platform/compat/primordials/accessor.ts";
 import { lockNativeRequestInternals } from "#veryfront/platform/compat/http/native-request-internals.ts";
 import { assertNativeHeaderProcessing } from "./native-header-processing.ts";
 import { assertNativeRequestDefaults } from "./native-request-processing.ts";
@@ -32,17 +36,29 @@ const HeadersEntries = NativeHeaders.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new NativeHeaders().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!
-  .get!;
+// Resolved along the prototype chain rather than read as own properties: a
+// host that installs `class extends Request {}` as the global leaves the
+// native accessors one hop up, and an own-descriptor capture threw while this
+// module loaded.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  NativeRequest.prototype,
+  "headers",
+  "Request",
+);
+// The same getter as a value, for the upgrade tamper check below.
+const CapturedRequestHeadersGetter = resolveInheritedGetter(NativeRequest.prototype, "headers");
 const StringToLowerCase = String.prototype.toLowerCase;
 const StringStartsWith = String.prototype.startsWith;
 const StringIndexOf = String.prototype.indexOf;
 const StringSlice = String.prototype.slice;
 const StringToUpperCase = String.prototype.toUpperCase;
-const RequestMethodGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")!
-  .get!;
+const readRequestMethod = captureInheritedGetter<string>(
+  NativeRequest.prototype,
+  "method",
+  "Request",
+);
 const NativeURL = URL;
-const RequestUrlGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")!.get!;
+const readRequestUrl = captureInheritedGetter<string>(NativeRequest.prototype, "url", "Request");
 const URLPathnameGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pathname")!.get!;
 const WeakMapDelete = NativeWeakMap.prototype.delete;
 const WeakMapGet = NativeWeakMap.prototype.get;
@@ -105,7 +121,7 @@ const upgradeSources = new NativeWeakMap<Request, Request>();
 lockNativeRequestInternals();
 
 function readNativeHeader(request: Request, name: string): string | null {
-  const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
+  const headers = readRequestHeaders(request);
   return IntrinsicReflectApply(HeadersGet, headers, [name]) as string | null;
 }
 
@@ -153,9 +169,9 @@ export function isControlPlaneRunRoute(method: string, pathname: string): boolea
 }
 
 function isRunRoute(request: Request): boolean {
-  const url = new NativeURL(IntrinsicReflectApply(RequestUrlGetter, request, []) as string);
+  const url = new NativeURL(readRequestUrl(request));
   return isControlPlaneRunRoute(
-    IntrinsicReflectApply(RequestMethodGetter, request, []) as string,
+    readRequestMethod(request),
     IntrinsicReflectApply(URLPathnameGetter, url, []) as string,
   );
 }
@@ -166,7 +182,7 @@ function toHeaderRecordWithoutCredentials(
 ): HeadersWithoutCredentials {
   const record = ObjectCreate(null) as Record<string, string>;
   const setCookies: string[] = [];
-  const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
+  const headers = readRequestHeaders(request);
   const iterator = IntrinsicReflectApply(HeadersEntries, headers, []) as IterableIterator<
     [string, string]
   >;
@@ -280,7 +296,7 @@ function sealWith(request: Request, credentials: IngressCredentials): Request {
   const sealed = new NativeRequest(request, init);
   // Bun can retain the source headers when the override record is empty.
   // Scrub only the private copy, through captured methods, before publishing it.
-  const sealedHeaders = IntrinsicReflectApply(RequestHeadersGetter, sealed, []) as Headers;
+  const sealedHeaders = readRequestHeaders(sealed);
   deleteCredentialHeaders(sealedHeaders, withoutAuthorization);
   // Clear any cookies retained by the constructor before replaying each field.
   IntrinsicReflectApply(HeadersDelete, sealedHeaders, ["set-cookie"]);
@@ -318,8 +334,8 @@ export function requestForWebSocketUpgrade(request: Request): Request {
     | undefined;
   if (source === undefined) return request;
   if (
-    ObjectGetOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get !==
-      RequestHeadersGetter ||
+    resolveInheritedGetter(NativeRequest.prototype, "headers") !==
+      CapturedRequestHeadersGetter ||
     ObjectGetOwnPropertyDescriptor(NativeHeaders.prototype, "get")?.value !== HeadersGet
   ) {
     throw new TypeError("Cannot upgrade a credential-bearing request with modified headers");
@@ -356,7 +372,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
     // runtime-created request) cannot have been written by the interceptor.
     try {
       deleteCredentialHeaders(
-        IntrinsicReflectApply(RequestHeadersGetter, intercepted, []) as Headers,
+        readRequestHeaders(intercepted),
         written[INGRESS_AUTHORIZATION_HEADER] !== null,
       );
     } catch (error) {

@@ -20,6 +20,7 @@
  * @module platform/compat/http/native-request-init
  */
 
+import { primordialPrototypeChain, resolveInheritedGetter } from "../primordials/accessor.ts";
 import { lockNativeRequestInternals } from "./native-request-internals.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
@@ -54,45 +55,12 @@ const ArrayConstructorDescriptor = GetOwnPropertyDescriptor(ArrayPrototype, "con
 const SymbolSpecies: symbol = Symbol.species;
 const ArraySpeciesDescriptor = GetOwnPropertyDescriptor(Array, SymbolSpecies);
 
-/**
- * The prototypes `prototype` inherits from, itself first and `Object.prototype`
- * excluded. The global `Request` is not always the runtime's own constructor:
- * a polyfill or a subclass installed over it keeps the native prototype
- * further up the chain, where both the `headers` accessor this module captures
- * and the internals a native call reaches then live. Walking that chain
- * instead of reading only own properties is what keeps those reachable.
- * `Object.prototype` is left out because nothing native defines request
- * members there, and {@link assertObjectPrototypeUnchanged} already covers it.
- */
-function prototypeChain(prototype: object): readonly object[] {
-  const chain: object[] = [];
-  let current: object | null = prototype;
-  while (current !== null && current !== ObjectPrototype) {
-    chain[chain.length] = current;
-    current = ObjectGetPrototypeOf(current) as object | null;
-  }
-  return chain;
-}
-
-/**
- * The getter of the first accessor named `key` in `prototype`'s chain, or
- * `undefined` when no prototype there has one. A data property shadowing the
- * accessor stops the walk: the value below it is not what a read would reach.
- */
-function resolveInheritedGetter(
-  prototype: object,
-  key: PropertyKey,
-): ((this: unknown) => unknown) | undefined {
-  const chain = prototypeChain(prototype);
-  for (let index = 0; index < chain.length; index++) {
-    const descriptor = ObjectGetOwnPropertyDescriptor(chain[index]!, key);
-    if (descriptor === undefined) continue;
-    const getter = descriptorField(descriptor, "get");
-    return typeof getter === "function" ? getter as (this: unknown) => unknown : undefined;
-  }
-  return undefined;
-}
-
+// The global `Request` is not always the runtime's own constructor: a polyfill
+// or a subclass installed over it keeps the native prototype further up the
+// chain, where both the `headers` accessor this module captures and the
+// internals a native call reaches then live. Walking that chain instead of
+// reading only own properties is what keeps those reachable.
+//
 // Resolved, not asserted: a runtime or polyfill without a reachable `headers`
 // accessor must not fail this module's load, because every outbound request
 // goes through it. Only the paths that need the getter refuse, in
@@ -105,13 +73,15 @@ lockNativeRequestInternals();
 /**
  * A native request's own `Headers`, read through the getter captured at load.
  *
- * Only the set-cookie paths need it, so an absent accessor refuses those
- * rather than the module: a `Request` polyfill that exposes `headers` as an
- * instance field has no getter to capture, and reading the property by name
- * would run whatever project code put in its place, with the request, and its
- * `Authorization` value, as `this`.
+ * Only the few paths that read a built request's headers need it (the
+ * set-cookie paths here, the multipart content type in `pinned-fetch.ts`), so
+ * an absent accessor refuses those rather than the module: a `Request`
+ * polyfill that exposes `headers` as an instance field has no getter to
+ * capture, and reading the property by name would run whatever project code
+ * put in its place, with the request, and its `Authorization` value, as
+ * `this`.
  */
-function readNativeRequestHeaders(request: Request): Headers {
+export function readNativeRequestHeaders(request: Request): Headers {
   if (RequestHeadersGetter === undefined) {
     throw new NativeTypeError(
       "Refused a credential-bearing request to protect its token: the global Request has no " +
@@ -167,7 +137,7 @@ const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
     }
   };
   const addChain = (prototype: object, owner: CheckedOwner, keys: readonly string[]) => {
-    const chain = prototypeChain(prototype);
+    const chain = primordialPrototypeChain(prototype);
     for (let index = 0; index < chain.length; index++) {
       const target = chain[index]!;
       addInternals(target, owner);

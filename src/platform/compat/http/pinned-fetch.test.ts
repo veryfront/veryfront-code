@@ -12,6 +12,7 @@ import {
   planPinnedConnectAttempts,
 } from "./pinned-fetch.ts";
 import { copyNativeHeaders } from "./native-request-init.ts";
+import { withGlobalRequest } from "./native-request-use.test-helpers.ts";
 import {
   installArrayWriteProbe,
   installCredentialProbes,
@@ -1325,5 +1326,74 @@ describe("pinned connect attempts", () => {
       isReplayableRequestBody(new Blob(["x"]).stream() as unknown as BodyInit),
       false,
     );
+  });
+});
+
+describe("pinned fetch behind a replaced global Request", () => {
+  // Ungated on purpose, like the Host header test above: node:http runs under
+  // Deno too, and the Node lane does not run in CI.
+  it("loads and still reads the multipart content type off the built request", async () => {
+    // What @hono/node-server's serve() installs: a subclass that owns no
+    // prototype members, so the native `headers` accessor is one hop further
+    // up. Capturing it as an own descriptor threw at module load, which took
+    // down every `veryfront/*` entry that reaches this transport.
+    class SubclassedRequest extends Request {}
+    assertEquals(
+      Object.getOwnPropertyDescriptor(SubclassedRequest.prototype, "headers"),
+      undefined,
+    );
+
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./pinned-fetch.ts?request-subclass-without-own-headers"),
+    );
+
+    const { createServer } = await import("node:http");
+    let seenContentType: string | string[] | undefined;
+    let seenBody = "";
+    const server = createServer((request, response) => {
+      seenContentType = request.headers["content-type"];
+      request.on("data", (chunk: Buffer) => {
+        seenBody += chunk.toString("utf8");
+      });
+      request.on("end", () => {
+        response.writeHead(200);
+        response.end("multipart fixture");
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Node test server did not expose a TCP address");
+      }
+      const body = new FormData();
+      body.append("field", "value");
+      const response = await isolated.fetchWithPinnedAddresses(
+        new URL(`http://pinned-multipart.test:${address.port}/upload`),
+        ["127.0.0.1"],
+        { method: "POST", body },
+      );
+
+      assertEquals(await response.text(), "multipart fixture");
+      // The boundary only exists on the request the transport built, so it
+      // proves the inherited `headers` accessor was reached.
+      assertEquals(
+        typeof seenContentType === "string" &&
+          seenContentType.startsWith("multipart/form-data; boundary="),
+        true,
+        `expected a multipart content type with a boundary, saw ${String(seenContentType)}`,
+      );
+      assertEquals(seenBody.includes('name="field"'), true);
+      assertEquals(seenBody.includes("value"), true);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
+    }
   });
 });
