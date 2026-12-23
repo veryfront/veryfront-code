@@ -49531,8 +49531,9 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "header",
             "description":
-              "Set to wait=60 to hold the request open up to 60 seconds for the prediction to finish",
-            "default": "wait=60",
+              "wait=N holds the request open up to N seconds (1-25) for the prediction to finish; longer waits would outlast the tool's 30-second timeout and lose the prediction ID",
+            "default": "wait=25",
+            "pattern": "^wait=([1-9]|1[0-9]|2[0-5])$",
             "headerName": "Prefer",
           },
         },
@@ -49624,7 +49625,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "Predictions are billed per second of compute — costs vary widely by model and hardware",
-        "Create Prediction sends Prefer: wait=60 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
+        "Create Prediction sends Prefer: wait=25 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
         "Use the version ID from Get Model's latest_version.id field when creating predictions",
       ],
       "documentation": "https://replicate.com/docs/reference/http",
