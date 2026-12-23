@@ -212,6 +212,30 @@
           }
         }
       }
+    },
+    {
+      "id": "render__list_postgres",
+      "name": "List Postgres Databases",
+      "description": "List managed Postgres databases",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.render.com/v1/postgres",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Databases per page (1-100)",
+            "default": 20
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from a previous response"
+          }
+        }
+      }
     }
   ],
   "prompts": [

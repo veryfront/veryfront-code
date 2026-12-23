@@ -5,6 +5,11 @@ import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
 import { executeConfiguredTool, getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { createHostedProjectRemoteToolSources } from "#veryfront/agent/hosted/project-remote-tool-source.ts";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
+import { createDefaultHostedChatRuntime } from "#veryfront/agent/hosted/default-chat-runtime.ts";
+import { registerHostedToolRunAuthorization } from "#veryfront/agent/hosted/tool-run-authorization.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 
 const MCP_URL = "https://93.184.216.34/mcp";
 const RUN_TOOL = "veryfront__get_run";
@@ -145,6 +150,65 @@ function callRunTool(
 }
 
 describe("hosted remote tool catalog per-run cache", () => {
+  for (const admitted of [true, false]) {
+    it(`reuses startup discovery through the first hosted call (admitted: ${admitted})`, async () => {
+      using _catalog = useServedCatalogForTests();
+      const server = createFakeServer();
+      const options = {
+        projectId: "project-1",
+        branchId: "branch-1",
+        runId: "run-1",
+        agentId: "catalog-agent",
+        authToken: "test-run-token",
+        instructions: "Check the run.",
+        model: "test/hosted-catalog",
+        allowedTools: [RUN_TOOL],
+      };
+      if (admitted) {
+        registerHostedToolRunAuthorization(options, {
+          projectId: options.projectId,
+          runId: options.runId,
+        });
+      }
+      const model = scriptedModel([
+        { toolCalls: [{ id: "run-call", name: RUN_TOOL, input: { run_id: options.runId } }] },
+        { text: "done" },
+      ], { provider: "test", modelId: options.model });
+      clearModelProviders();
+      registerModelProvider("test", () => model);
+      try {
+        await withMockFetch(fakeFetch(server), async () => {
+          const runtime = await createDefaultHostedChatRuntime({
+            sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+            options,
+            config: {
+              apiUrl: "https://93.184.216.34",
+              apiMcpUrl: MCP_URL,
+              mcpServers: [{ kind: "veryfront-api" }],
+            },
+            buildLocalTools: () => ({}),
+            preloadLatestConversationUserText: false,
+          });
+          try {
+            assertEquals(server.count("tools/list"), 1);
+            const stream = await runtime.agent.stream({
+              messages: [],
+              abortSignal: new AbortController().signal,
+            });
+            for await (const _chunk of stream.toUIMessageStream()) { /* drain both steps */ }
+            assertEquals(server.count(`tools/call ${RUN_TOOL}`), 1);
+            assertEquals(server.count("tools/list"), 1);
+            assertEquals(server.count(`tools/call ${PROFILE_TOOL}`), 1);
+          } finally {
+            await runtime.cleanup();
+          }
+        });
+      } finally {
+        clearModelProviders();
+      }
+    });
+  }
+
   it("lists the catalog once across the steps and tool calls of one run", async () => {
     const server = createFakeServer();
     const scope = { projectId: "project-1", branchId: "branch-1" };

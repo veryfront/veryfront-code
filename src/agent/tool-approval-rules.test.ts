@@ -57,7 +57,7 @@ describe("agent tool approval rules", () => {
             "payments",
           ),
         Error,
-        'Agent "payments" toolApproval[1] names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+        'Agent "payments" toolApproval[1] names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
       );
     }
   });

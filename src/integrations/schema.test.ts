@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { getIntegrationEndpointParamSchema } from "./schema.ts";
+import { getIntegrationEndpointParamSchema, getIntegrationToolSchema } from "./schema.ts";
 
 describe("IntegrationEndpointParamSchema", () => {
   it("preserves an explicit model-facing default opt-in", () => {
@@ -14,5 +14,25 @@ describe("IntegrationEndpointParamSchema", () => {
     });
 
     assertEquals(parsed.exposeDefault, true);
+  });
+});
+
+describe("IntegrationToolSchema kind", () => {
+  it("preserves each declared tool effect", () => {
+    for (const kind of ["read", "write", "payment", "payment_adjacent"]) {
+      const tool = getIntegrationToolSchema().parse({
+        name: "Example",
+        description: "Example tool",
+        requiresWrite: true,
+        kind,
+      });
+      assertEquals(tool.kind, kind);
+    }
+  });
+
+  it("keeps kind optional and rejects unknown effects", () => {
+    const tool = { name: "Example", description: "Example tool" };
+    assertEquals(getIntegrationToolSchema().parse(tool).kind, undefined);
+    assertEquals(getIntegrationToolSchema().safeParse({ ...tool, kind: "unknown" }).success, false);
   });
 });

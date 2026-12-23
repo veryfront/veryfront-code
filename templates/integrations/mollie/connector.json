@@ -87,6 +87,7 @@
       "name": "Create Payment",
       "description": "Create payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payments",
@@ -186,6 +187,7 @@
       "name": "Create Payment Link",
       "description": "Create payment link",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payment-links",
@@ -255,6 +257,7 @@
       "name": "Create Refund",
       "description": "Create refund",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.mollie.com/v2/payments/{paymentId}/refunds",

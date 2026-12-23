@@ -197,7 +197,7 @@ describe("a tool's approval without approvers", () => {
       assertThrows(
         define(approval),
         Error,
-        'Tool "transfer" approval names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+        'Tool "transfer" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
       );
     }
   });

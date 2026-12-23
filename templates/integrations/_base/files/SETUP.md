@@ -107,12 +107,15 @@ MICROSOFT_CLIENT_SECRET=your-client-secret
 
 ### Required Scopes by Service
 
-| Service    | Scopes                                                        |
-| ---------- | ------------------------------------------------------------- |
-| Outlook    | `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`               |
-| Teams      | `Team.ReadBasic.All`, `Chat.ReadWrite`, `ChannelMessage.Send` |
-| SharePoint | `Sites.Read.All`, `Files.ReadWrite.All`                       |
-| OneDrive   | `Files.Read`, `Files.ReadWrite`                               |
+| Service    | Scopes                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Outlook    | `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`                                                                                                |
+| Teams      | `Chat.Read`, `Chat.ReadWrite`, `ChannelMessage.Send`, `ChannelMessage.Read.All`, `Channel.ReadBasic.All`, `Team.ReadBasic.All`, `User.ReadBasic.All` |
+| SharePoint | `Sites.Read.All`, `Files.ReadWrite.All`                                                                                                        |
+| OneDrive   | `Files.Read`, `Files.ReadWrite`                                                                                                                |
+
+Microsoft Teams needs an administrator to grant `ChannelMessage.Read.All` for the
+organization; without it the channel read tools fail even though chat still works.
 
 ---
 

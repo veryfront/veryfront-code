@@ -62,6 +62,7 @@
       "name": "Capture Order",
       "description": "Capture fulfilled order",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/captures",
@@ -95,6 +96,7 @@
       "name": "Refund Order",
       "description": "Refund captured order amount",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/refunds",
@@ -124,6 +126,7 @@
       "name": "Cancel Order",
       "description": "Cancel uncaptured order",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/cancel",
@@ -142,6 +145,7 @@
       "name": "Release Remaining Authorization",
       "description": "Release remaining authorization",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.KLARNA_API_HOST}}/ordermanagement/v1/orders/{orderId}/release-remaining-authorization",

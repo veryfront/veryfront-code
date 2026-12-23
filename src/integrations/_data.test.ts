@@ -975,6 +975,7 @@ describe("integration endpoint specs", () => {
       "salesflare",
       "salesforce",
       "sap",
+      "sap-sandbox",
       "segment",
       "sendcloud",
       "sendgrid",
@@ -1196,12 +1197,45 @@ describe("integration endpoint specs", () => {
         "Type",
       ],
     );
+  });
 
+  // ServiceNow's any-table tools were withdrawn with the tool-supplied-host
+  // remediation (#4205, #4224), where the old endpoints read the instance from a
+  // `{instanceHost}` argument. veryfront-issue-inbox#5552 asks for them back, so
+  // what they must hold is the host binding, not the absence of the tools: the
+  // instance comes from SERVICENOW_INSTANCE, the table name cannot leave its path
+  // segment, and every mutation needs write authority.
+  it("binds the ServiceNow any-table tools to the configured instance", () => {
     const servicenow = getConnector("servicenow");
-    const servicenowToolIds = getLocalToolIds("servicenow", servicenow.tools);
-    assertEquals(servicenowToolIds.includes("query_table"), false);
-    assertEquals(servicenowToolIds.includes("create_table_record"), false);
-    assertEquals(servicenowToolIds.includes("update_table_record"), false);
+    const toolIds = getLocalToolIds("servicenow", servicenow.tools);
+    assertEquals(toolIds.includes("query_table"), false);
+
+    for (
+      const id of [
+        "list_table_records",
+        "get_table_record",
+        "get_table_stats",
+        "create_table_record",
+        "update_table_record",
+        "delete_table_record",
+      ]
+    ) {
+      const tool = getTool("servicenow", id);
+      assert(
+        tool.endpoint?.url.startsWith("https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/"),
+        `${id} must read its instance host from SERVICENOW_INSTANCE`,
+      );
+      // Only [a-z0-9_] reaches the path, so no argument can add a segment.
+      assertEquals(tool.endpoint?.params?.tableName?.pattern, "^[a-z0-9_]+$");
+      assertEquals(
+        tool.requiresWrite,
+        tool.endpoint?.method !== "GET",
+        `${id} write authority must follow its method`,
+      );
+    }
+
+    assertEquals(getTool("servicenow", "create_table_record").endpoint?.bodyMode, "passthrough");
+    assertEquals(getTool("servicenow", "update_table_record").endpoint?.bodyMode, "passthrough");
     assertEquals(getTool("servicenow", "create_incident").requiresWrite, true);
     assertEquals(getTool("servicenow", "update_incident").endpoint?.method, "PATCH");
   });
@@ -1512,6 +1546,20 @@ describe("integration endpoint specs", () => {
 
     assert(inspectedTemplates > 0, "expected at least one connector template to be inspected");
     assert(checkedToolIds > 0, "expected at least one template tool id to be checked");
+  });
+
+  it("limits the SAP sandbox to read-only supplier invoice tools on SAP's sandbox host", () => {
+    const sandbox = getConnector("sap-sandbox");
+    assertEquals(isDeclaredIntegration(sandbox.name), true);
+    assertEquals(getLocalToolIds(sandbox.name, sandbox.tools), [
+      "list_supplier_invoices",
+      "get_supplier_invoice",
+    ]);
+    for (const tool of sandbox.tools) {
+      assertEquals(tool.requiresWrite, false);
+      assertEquals(tool.endpoint?.method, "GET");
+      assertEquals(new URL(tool.endpoint!.url).origin, "https://sandbox.api.sap.com");
+    }
   });
 
   it("uses the documented SAP supplier invoice release function import", () => {
@@ -1862,7 +1910,7 @@ describe("integration endpoint specs", () => {
       ["jira", 12],
       ["confluence", 14],
       ["outlook", 67],
-      ["teams", 7],
+      ["teams", 12],
     ]);
 
     for (

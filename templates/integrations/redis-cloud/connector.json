@@ -140,6 +140,25 @@
           }
         }
       }
+    },
+    {
+      "id": "redis-cloud__get_task",
+      "name": "Get Task",
+      "description": "Check asynchronous task status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.redislabs.com/v1/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Task ID returned by an asynchronous operation",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [
