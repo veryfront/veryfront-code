@@ -134,6 +134,61 @@ describe("local integration endpoint executor", () => {
     }
   });
 
+  it("reads Link cursors with extra parameters on templated URLs and stops at results=false", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://api.example.test/orgs/{org}/items/",
+      params: {
+        org: { type: "string", in: "path", description: "Org", required: true },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const base = "https://api.example.test/orgs/acme/items/";
+    for (
+      const [link, expected] of [
+        [`<${base}?&cursor=1:0>; rel="next"; results="true"; cursor="1:0"`, "1:0"],
+        [
+          `<${base}?&cursor=0:0>; rel="previous"; results="false", <${base}?&cursor=1:0>; rel="next"; results="true"`,
+          "1:0",
+        ],
+        [`<${base}?&cursor=1:0>; rel="next"; results="false"; cursor="1:0"`, undefined],
+        [`<${base}?&cursor=1:0>; rel="next"; rel="next"`, undefined],
+        [`<https://api.example.test/orgs/other/items/?cursor=1:0>; rel="next"`, undefined],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint,
+        args: { org: "acme" },
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, expected ? { data: [{ id: 1 }], cursor: expected } : [{ id: 1 }], link);
+    }
+  });
+
+  it("adds a declared Link cursor to object responses unless the key is taken", async () => {
+    const url = "https://api.example.test/items/";
+    const link = `<${url}?cursor=next>; rel="next"`;
+    for (
+      const [body, expected] of [
+        [{ data: [1], meta: { n: 1 } }, { data: [1], meta: { n: 1 }, cursor: "next" }],
+        [{ data: [1], cursor: "own" }, { data: [1], cursor: "own" }],
+        [null, null],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: { linkCursor: "cursor" } },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json(body, { headers: { Link: link } })),
+      });
+      assertEquals(result, expected);
+    }
+  });
+
   it("preserves a declared Link cursor and follows it without first-page filters", async () => {
     const endpoint = {
       method: "GET",
@@ -267,6 +322,46 @@ describe("local integration endpoint executor", () => {
       assertEquals(requests[0]?.init.body, '{"count":2,"note":"catalog-default"}');
     },
   );
+
+  it("returns the result ID of an accepted operation from Operation-Location", async () => {
+    const execute = (operationLocation: string) =>
+      executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://docs.example.test/documentModels/prebuilt-invoice:analyze",
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://docs.example.test",
+        transport: () =>
+          Promise.resolve(
+            new Response(null, {
+              status: 202,
+              headers: { "Operation-Location": operationLocation },
+            }),
+          ),
+      });
+
+    assertEquals(
+      await execute(
+        "https://docs.example.test/documentintelligence/documentModels/prebuilt-invoice/analyzeResults/3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b?api-version=2024-11-30",
+      ),
+      { status: "accepted", result_id: "3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b" },
+    );
+    // A header without a usable final path segment leaves the plain accepted result.
+    for (
+      const header of [
+        "",
+        "not a url",
+        "https://docs.example.test/",
+        `https://docs.example.test/${"x".repeat(200)}`,
+        "https://docs.example.test/analyzeResults/..",
+        "https://docs.example.test/analyzeResults/.",
+      ]
+    ) {
+      assertEquals(await execute(header), null);
+    }
+  });
 
   it("returns null for a successful response with no representation", async () => {
     const execute = (status: number, requiresWrite?: boolean) =>

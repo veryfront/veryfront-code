@@ -1007,4 +1007,45 @@ describe("tool/host-tools", () => {
       );
     });
   });
+
+  describe("approval titles", () => {
+    function titledTool(title: string, mcpTitle?: string) {
+      return {
+        title,
+        description: "Send a message",
+        inputSchema: defineSchema((v) => v.object({ to: v.string() }))(),
+        approval: { approvers: [role("admin")] },
+        ...(mcpTitle === undefined ? {} : { mcp: { title: mcpTitle } }),
+        execute: () => ({ ok: true }),
+      };
+    }
+
+    it("shows the MCP title first, on the tool and in its own approval", async () => {
+      const asked: ToolApprovalRequest[] = [];
+      const send = createToolsFromHostDefinitions({ send: titledTool("Top", "Send message") })
+        .send!;
+      assertEquals(send.mcp?.title, "Send message");
+      await send.execute({ to: "a@example.com" }, {
+        toolCallId: "call-1",
+        requestToolApproval: (request) => {
+          asked.push(request);
+          return Promise.resolve({ approved: true, outcome: "approved" });
+        },
+      });
+      assertEquals(asked[0]?.toolTitle, "Send message");
+    });
+
+    it("keeps a top-level title on the tool, and leaves out one an approval cannot show", () => {
+      const tools = createToolsFromHostDefinitions({
+        titled: titledTool("Send message"),
+        blank: titledTool(" "),
+        long: titledTool("x".repeat(2000)),
+      });
+      assertEquals(tools.titled?.mcp?.title, "Send message");
+      assertEquals(tools.blank?.mcp?.title, undefined);
+      assertEquals(tools.long?.mcp?.title, undefined);
+      // The tool still lists.
+      assertEquals(toolToProviderDefinition(tools.long!).name, "long");
+    });
+  });
 });

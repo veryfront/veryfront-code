@@ -330,7 +330,7 @@ export interface ProjectWorkerOptions {
    * takes one when there is one, and starts its own when there is not.
    */
   runnerSpares?: {
-    take(permissions: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null;
+    take(permissions?: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null;
   };
 }
 
@@ -722,15 +722,26 @@ export class ProjectWorker {
 
     const allowInternalEgress = this.allowInternalEgress;
     let workerPermissions: Readonly<ScopedWorkerPermissions> = this.permissions;
+    // A runner process is taken first: its broker sockets live in the runner's
+    // own socket directory, the one place a sandboxed runner can reach.
+    const runnerProcess = this.runner === "process"
+      ? this.runnerSpares?.take() ?? new ProjectRunnerProcess({})
+      : undefined;
     if (this.permissions.net === true) {
       // A runner process reaches the broker through socket files, so it needs
       // no internet socket of its own. Deno asks for read and write permission
       // on a socket file it connects to.
-      this.egressBroker = startWorkerEgressBroker(
-        { allowInternalEgress, resolveHost: this.egressResolveHost },
-        undefined,
-        this.runner === "process" ? "unix" : "tcp",
-      );
+      try {
+        this.egressBroker = startWorkerEgressBroker(
+          { allowInternalEgress, resolveHost: this.egressResolveHost },
+          undefined,
+          runnerProcess ? "unix" : "tcp",
+          runnerProcess?.reserveSocketDirectory(),
+        );
+      } catch (error) {
+        runnerProcess?.terminate();
+        throw error;
+      }
       const { netAllowlist, socketPaths } = this.egressBroker.config;
       workerPermissions = freezeObject({
         ...this.permissions,
@@ -752,10 +763,8 @@ export class ProjectWorker {
         deno: { permissions: workerPermissions },
       };
 
-      this.worker = this.runner === "process"
-        ? this.runnerSpares?.take(workerPermissions) ??
-          new ProjectRunnerProcess({ permissions: workerPermissions })
-        : new Worker(workerUrl, workerOptions);
+      if (runnerProcess) runnerProcess.adopt(workerPermissions);
+      this.worker = runnerProcess ?? new Worker(workerUrl, workerOptions);
       this.workerGeneration = crypto.randomUUID();
       const startedWorker = this.worker;
       this._status = "idle";
@@ -817,6 +826,8 @@ export class ProjectWorker {
         this.failWorker("crashed", "Worker crashed");
       };
     } catch (error) {
+      // A runner that never became this worker's still holds its directory.
+      runnerProcess?.terminate();
       void this.beginShutdown("terminated", "Worker startup failed");
       throw error;
     }

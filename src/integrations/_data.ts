@@ -3504,6 +3504,26 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "assemblyai__upload_file",
+      "name": "Upload File",
+      "description": "Upload audio file",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/upload",
+        "body": {
+          "content": {
+            "type": "string",
+            "description":
+              "Base64-encoded audio or video file; the decoded bytes are sent as the request body. Returns an upload_url to pass as audio_url to Submit Transcript",
+            "required": true,
+            "encoding": "base64",
+          },
+        },
+        "bodyMode": "raw",
+        "contentType": "application/octet-stream",
+      },
     }],
     "prompts": [{
       "id": "transcribe_audio",
@@ -3546,6 +3566,7 @@ export const connectors: IntegrationConfig[] = [
         "Authentication sends the raw API key in the Authorization header — no Bearer prefix",
         "Transcription is asynchronous: Submit Transcript returns an id with status 'queued'; poll Get Transcript until status is 'completed'",
         "Transcription is billed per hour of audio once free credits are exhausted; EU data residency uses api.eu.assemblyai.com instead",
+        "For a file that is not on a public URL, Upload File first and pass its upload_url as audio_url; the transcript must use a key from the same project as the upload",
       ],
       "documentation": "https://www.assemblyai.com/docs/api-reference/overview",
     },
@@ -4894,7 +4915,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4928,7 +4949,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4962,7 +4983,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4992,7 +5013,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Result ID (GUID) from the Operation-Location header returned by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
+              "Result ID (GUID) returned as result_id by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
             "required": true,
           },
         },
@@ -5022,7 +5043,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -5083,7 +5104,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Run an analysis",
         "description":
-          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The API replies 202 Accepted; copy the result ID (GUID) from the Operation-Location response header.",
+          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The tool returns status accepted and the result ID (GUID) as result_id.",
       }, {
         "step": 4,
         "title": "Fetch the result",
@@ -5091,7 +5112,7 @@ export const connectors: IntegrationConfig[] = [
           "Call Get Analyze Result with the same modelId (prebuilt-invoice) and the result ID. Poll until status is 'succeeded', then read the extracted fields from analyzeResult.documents.",
       }],
       "notes": [
-        "Analysis is asynchronous: analyze calls return 202 with no body; the result ID must be read from the Operation-Location response header",
+        "Analysis is asynchronous: analyze calls return status accepted and the result ID as result_id, read from the Operation-Location response header",
         "Analyze results are retained for 24 hours, after which the result ID expires",
         "All tools pin api-version 2024-11-30 (GA v4.0); region availability and model versions are listed in the Azure docs",
         "Either urlSource or base64Source must be set on analyze calls, never both",
@@ -7788,6 +7809,66 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "brave-search__get_llm_context",
+      "name": "Get LLM Context",
+      "description": "Get page text for query",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.search.brave.com/res/v1/llm/context",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Search query (max 600 characters, 75 words)",
+            "required": true,
+          },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Search results considered when picking content (1-50, default 20)",
+          },
+          "maximum_number_of_urls": {
+            "type": "number",
+            "in": "query",
+            "description": "Most distinct URLs in the context (1-50, default 20)",
+          },
+          "maximum_number_of_tokens": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Approximate token budget for the whole context (1024-32768, default 8192)",
+          },
+          "maximum_number_of_tokens_per_url": {
+            "type": "number",
+            "in": "query",
+            "description": "Token budget per URL (512-8192, default 4096)",
+          },
+          "context_threshold_mode": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "How closely content must match the query: strict, balanced, lenient (default), or disabled",
+          },
+          "country": {
+            "type": "string",
+            "in": "query",
+            "description": "2-letter country code for result localization, e.g. US, DE",
+          },
+          "search_lang": {
+            "type": "string",
+            "in": "query",
+            "description": "Language code for results, e.g. en",
+          },
+          "freshness": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Filter by page age: pd (24h), pw (7d), pm (31d), py (365d), or a YYYY-MM-DDtoYYYY-MM-DD range",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "web_lookup",
@@ -7845,6 +7926,7 @@ export const connectors: IntegrationConfig[] = [
         "The API key goes in the X-Subscription-Token header; Authorization: Bearer will be rejected",
         "Some endpoints (e.g. Local/POI details) are only available on higher-tier (Pro) plans",
         "Web Search pagination is limited: count max 20 per request, offset max 9",
+        "Get LLM Context returns extracted page text sized for a prompt; it needs the llm_context plan option, and a 400 OPTION_NOT_IN_PLAN means the plan lacks it",
       ],
       "documentation": "https://api-dashboard.search.brave.com/app/documentation",
     },
@@ -8229,6 +8311,82 @@ export const connectors: IntegrationConfig[] = [
       "description": "List projects",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.browserbase.com/v1/projects" },
+    }, {
+      "id": "browserbase__fetch_page",
+      "name": "Fetch Page",
+      "description": "Fetch page without browser session",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/fetch",
+        "body": {
+          "url": { "type": "string", "description": "URL to fetch", "required": true },
+          "format": {
+            "type": "string",
+            "description":
+              "Content format: markdown, raw (the body unchanged), or json (needs schema)",
+            "default": "markdown",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema for the data to return when format is json",
+          },
+          "allowRedirects": {
+            "type": "boolean",
+            "description": "Follow HTTP redirects (default false)",
+          },
+          "proxies": {
+            "type": "boolean",
+            "description": "Route the request through Browserbase proxies (default false)",
+          },
+          "allowedDomains": {
+            "type": "array",
+            "description":
+              "Hosts the fetch and its redirects may reach, including subdomains (max 1000); empty allows any host",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "allowInsecureSsl": {
+            "type": "boolean",
+            "description": "TLS certificate checks stay on",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "browserbase__search_web",
+      "name": "Search Web",
+      "description": "Search web",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.browserbase.com/v1/search",
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Search query (max 200 characters)",
+            "required": true,
+          },
+          "numResults": { "type": "number", "description": "Results to return (1-25, default 10)" },
+          "includeDomains": {
+            "type": "array",
+            "description":
+              "Only return results from these domains, e.g. example.com, example.com/docs or *.example.com",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "excludeDomains": {
+            "type": "array",
+            "description":
+              "Never return results from these domains (same formats as includeDomains)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "startPublishedDate": {
+            "type": "string",
+            "description":
+              "Only results published after this RFC 3339 date-time, e.g. 2026-01-01T00:00:00Z",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "active_sessions",
@@ -8272,6 +8430,7 @@ export const connectors: IntegrationConfig[] = [
         "Sessions are billed by browser minutes — release sessions you are done with via the Release Session tool",
         "Driving the browser (navigation, clicks) happens over the session's CDP connectUrl with Playwright/Puppeteer/Stagehand, not through this REST API",
         "keepAlive sessions are only available on paid plans",
+        "Fetch Page and Search Web need no session: use them to read a page or find sources before paying for browser minutes",
       ],
       "documentation": "https://docs.browserbase.com/reference/api/create-a-session",
     },
@@ -17241,6 +17400,91 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "fal__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Free-text search over model name, description and category",
+          },
+          "category": {
+            "type": "string",
+            "in": "query",
+            "description": "Category filter, e.g. text-to-image, image-to-video, training",
+          },
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Endpoint ID to look up, e.g. fal-ai/flux/dev",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "active or deprecated; omit for both",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum models to return" },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fal__get_model_pricing",
+      "name": "Get Model Pricing",
+      "description": "Get model pricing",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models/pricing",
+        "params": {
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Endpoint ID, or up to 50 comma-separated, e.g. fal-ai/flux/dev,fal-ai/kling-video/v2/master/text-to-video",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fal__estimate_cost",
+      "name": "Estimate Cost",
+      "description": "Estimate run cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fal.ai/v1/models/pricing/estimate",
+        "body": {
+          "items": {
+            "type": "array",
+            "description":
+              "1-20 requests to price, each {endpoint_id, input} with the input you would send; nothing runs and nothing is billed",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "endpoint_id": { "type": "string" },
+                  "input": { "type": "object" },
+                },
+                "required": ["endpoint_id", "input"],
+              },
+            },
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "run_flux",
@@ -17285,7 +17529,7 @@ export const connectors: IntegrationConfig[] = [
         "Each model has its own input schema — check the model's API tab on fal.ai/models for required fields",
         "Use the queue tools (submit → status → result) for slow models like video generation; synchronous fal.run requests can time out",
         "Queue status/result/cancel URLs use the base app ID without the variant segment (fal returns ready-made status_url and response_url in the submit response)",
-        "Model runs are billed per inference — check the model page for pricing",
+        "Model runs are billed per inference: Get Model Pricing shows unit prices and Estimate Cost prices a planned request before Run Model or Queue Submit spends anything",
       ],
       "documentation": "https://fal.ai/docs",
     },
@@ -18072,6 +18316,47 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "firecrawl__cancel_crawl",
+      "name": "Cancel Crawl",
+      "description": "Cancel crawl",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Crawl job ID to stop. Active crawls can belong to anyone on the team, so confirm the crawl is yours first; pages already scraped stay readable with Get Crawl Status",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_crawl_errors",
+      "name": "Get Crawl Errors",
+      "description": "Get crawl errors",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}/errors",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Crawl job ID returned by Start Crawl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__list_active_crawls",
+      "name": "List Active Crawls",
+      "description": "List active crawls",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18112,7 +18397,8 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
-        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is 'completed'",
+        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
+        "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
@@ -50663,6 +50949,98 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "replicate__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "What the model should do, e.g. upscale an image or transcribe audio",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum models to return (1-50, default 20)",
+          },
+        },
+      },
+    }, {
+      "id": "replicate__list_model_versions",
+      "name": "List Model Versions",
+      "description": "List model versions",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/versions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of the model, e.g. stability-ai",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description": "Name of the model, e.g. sdxl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "replicate__create_model_prediction",
+      "name": "Create Model Prediction",
+      "description": "Run official model",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/predictions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of an official model, e.g. black-forest-labs",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Name of the official model, e.g. flux-schnell; runs its latest version without a version ID",
+            "required": true,
+          },
+          "wait": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "wait=N holds the request open up to N seconds (1-25) for the prediction to finish; longer waits would outlast the tool's 30-second timeout and lose the prediction ID",
+            "default": "wait=25",
+            "pattern": "^wait=([1-9]|1[0-9]|2[0-5])$",
+            "headerName": "Prefer",
+          },
+          "cancelAfter": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Most time the prediction may run before Replicate cancels it, e.g. 5m or 300s; caps its compute cost",
+            "headerName": "Cancel-After",
+          },
+        },
+        "body": {
+          "input": {
+            "type": "object",
+            "description": 'Model-specific input object, e.g. {"prompt":"a photo of an astronaut"}',
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_model",
@@ -50705,7 +51083,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Predictions are billed per second of compute — costs vary widely by model and hardware",
         "Create Prediction sends Prefer: wait=25 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
-        "Use the version ID from Get Model's latest_version.id field when creating predictions",
+        "Official models run by name with Create Model Prediction; other models need the version ID from Get Model's latest_version.id or List Model Versions for Create Prediction. Search Models finds a model by task",
       ],
       "documentation": "https://replicate.com/docs/reference/http",
     },
@@ -52756,6 +53134,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Organizations",
       "description": "List organizations",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/",
@@ -52779,6 +53158,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Projects",
       "description": "List projects",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/projects/",
@@ -52797,6 +53177,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Issues",
       "description": "List issues",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/projects/{organizationSlug}/{projectSlug}/issues/",
@@ -52836,6 +53217,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Issue",
       "description": "Get issue",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
@@ -52864,6 +53246,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Resolve Issue",
       "description": "Resolve issue",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PUT",
         "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
@@ -52891,6 +53274,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Latest Event",
       "description": "Get latest event",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url":
@@ -52909,6 +53293,418 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
           },
         },
+      },
+    }, {
+      "id": "sentry__update_issue",
+      "name": "Update Issue",
+      "description": "Update Issue in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "assignedTo": {
+            "type": "string",
+            "description": "Assignee as user:<id>, team:<id> or email",
+          },
+          "priority": {
+            "type": "string",
+            "description": "Issue priority",
+            "inputSchema": { "type": "string", "enum": ["low", "medium", "high"] },
+          },
+          "status": {
+            "type": "string",
+            "description": "Issue status",
+            "inputSchema": {
+              "type": "string",
+              "enum": ["resolved", "unresolved", "ignored", "resolvedInNextRelease", "muted"],
+            },
+          },
+          "substatus": {
+            "type": "string",
+            "description": "Archive or escalation substatus",
+            "inputSchema": {
+              "type": "string",
+              "enum": [
+                "archived_until_escalating",
+                "archived_until_condition_met",
+                "archived_forever",
+                "escalating",
+                "ongoing",
+                "regressed",
+                "new",
+              ],
+            },
+          },
+          "statusDetails": {
+            "type": "object",
+            "description": "Resolution or ignore conditions, such as ignoreDuration in minutes",
+          },
+          "snoozeDuration": { "type": "number", "description": "Snooze duration in minutes" },
+          "hasSeen": { "type": "boolean", "description": "Mark as seen or unseen" },
+          "isBookmarked": { "type": "boolean", "description": "Bookmark or remove bookmark" },
+          "isSubscribed": { "type": "boolean", "description": "Subscribe or unsubscribe" },
+        },
+      },
+    }, {
+      "id": "sentry__add_comment",
+      "name": "Add Comment",
+      "description": "Add Comment in Sentry.",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "text": { "type": "string", "description": "Comment text in Markdown", "required": true },
+          "mentions": {
+            "type": "array",
+            "description": "Users or teams to mention, as user:<id> or team:<id>",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_comments",
+      "name": "List Comments",
+      "description": "List Comments in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/notes/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__list_activity",
+      "name": "List Activity",
+      "description": "List Activity in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/activities/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_events",
+      "name": "List Events",
+      "description": "List Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Sentry search query" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+          "full": { "type": "boolean", "in": "query", "description": "Include full event details" },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__get_event",
+      "name": "Get Event",
+      "description": "Get Event in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/events/{eventId}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Event ID, latest, oldest or recommended",
+            "required": true,
+          },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+        },
+      },
+    }, {
+      "id": "sentry__list_suspect_commits",
+      "name": "List Suspect Commits",
+      "description": "List Suspect Commits in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/projects/{organizationSlug}/{projectSlug}/events/{eventId}/committers/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "projectSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry project slug",
+            "required": true,
+          },
+          "eventId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry event ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__list_tag_values",
+      "name": "List Tag Values",
+      "description": "List Tag Values in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://sentry.io/api/0/organizations/{organizationSlug}/issues/{issueId}/tags/{key}/values/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry issue ID",
+            "required": true,
+          },
+          "key": {
+            "type": "string",
+            "in": "path",
+            "description": "Tag key, for example browser, release, user or environment",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__list_releases",
+      "name": "List Releases",
+      "description": "List Releases in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Release search query" },
+          "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+        },
+        "response": { "linkCursor": "cursor" },
+      },
+    }, {
+      "id": "sentry__get_release",
+      "name": "Get Release",
+      "description": "Get Release in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/releases/{version}/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "version": {
+            "type": "string",
+            "in": "path",
+            "description": "Release version",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sentry__search_events",
+      "name": "Search Events",
+      "description": "Search Events in Sentry.",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sentry.io/api/0/organizations/{organizationSlug}/events/",
+        "params": {
+          "organizationSlug": {
+            "type": "string",
+            "in": "path",
+            "description": "Sentry organization slug",
+            "required": true,
+          },
+          "dataset": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sentry dataset to query: errors (default), logs, profile_functions, spans, tracemetrics or uptime_results",
+            "default": "errors",
+            "exposeDefault": true,
+            "pattern": "^(errors|logs|profile_functions|spans|tracemetrics|uptime_results)$",
+          },
+          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results per page (Sentry per_page, at most 100)",
+            "queryName": "per_page",
+          },
+          "query": { "type": "string", "in": "query", "description": "Sentry search query" },
+          "environment": { "type": "string[]", "in": "query", "description": "Environment names" },
+          "statsPeriod": {
+            "type": "string",
+            "in": "query",
+            "description": "Relative time range, for example 24h",
+          },
+          "start": { "type": "string", "in": "query", "description": "Start timestamp (ISO 8601)" },
+          "end": { "type": "string", "in": "query", "description": "End timestamp (ISO 8601)" },
+          "field": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Columns or aggregates, for example title and count()",
+            "required": true,
+          },
+          "project": { "type": "string[]", "in": "query", "description": "Numeric project IDs" },
+          "sort": { "type": "string[]", "in": "query", "description": "Columns to sort by" },
+        },
+        "response": { "linkCursor": "cursor" },
       },
     }],
     "prompts": [{
@@ -52963,6 +53759,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests org:read, project:read, event:read and event:write. event:write is only needed by the tools that update issues.",
         "Set SENTRY_ORG to default the organization slug the tools use.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
+        "Incident response tools read events, comments, activity, tag values, suspect commits and releases. Update Issue and Add Comment use event:write. Release creation and deletion are not included.",
       ],
       "documentation": "https://docs.sentry.io/api/auth/",
     },
@@ -59149,8 +59946,7 @@ export const connectors: IntegrationConfig[] = [
           "model": {
             "type": "string",
             "description":
-              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto",
-            "default": "auto",
+              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto (Tavily's default)",
           },
           "output_schema": {
             "type": "object",
@@ -59159,28 +59955,28 @@ export const connectors: IntegrationConfig[] = [
           },
           "citation_format": {
             "type": "string",
-            "description": "Citation style: numbered, mla, apa, or chicago",
-            "default": "numbered",
+            "description": "Citation style: numbered (Tavily's default), mla, apa, or chicago",
           },
           "output_length": {
             "type": "string",
-            "description": "Report length target: short, standard, or long",
-            "default": "standard",
+            "description": "Report length target: short, standard (Tavily's default), or long",
           },
           "include_domains": {
             "type": "array",
             "description": "Domains to prefer as sources (max 20); other domains can still appear",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
           "exclude_domains": {
             "type": "array",
             "description": "Domains never to cite, including their subdomains (max 20)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
         },
       },
     }, {
       "id": "tavily__get_research",
       "name": "Get Research",
-      "description": "Get research task",
+      "description": "Poll research task status and report",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -59189,7 +59985,8 @@ export const connectors: IntegrationConfig[] = [
           "request_id": {
             "type": "string",
             "in": "path",
-            "description": "Research task ID returned by Create Research",
+            "description":
+              "Research task ID returned by Create Research; call again until status is completed or failed",
             "required": true,
           },
           "include_usage": {

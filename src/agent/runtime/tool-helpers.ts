@@ -53,6 +53,7 @@ import {
   coverToolApprovalGate,
   grantToolCallApproval,
   isPerCallToolApprovalPolicy,
+  ownToolTitle,
   readSourceToolApproval,
   readToolApprovalMetadata,
   requireToolApproval,
@@ -151,7 +152,10 @@ async function executeLocalWrapper(
       own = resolved.kind === "ask" ? resolved.policy : undefined;
     }
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
-    const refusal = await requireToolApproval(toolName, policy, args, context);
+    const refusal = await requireToolApproval(toolName, policy, args, context, {
+      title: ownToolTitle(localTool.mcp),
+      inputSchema: localTool.inputSchemaJson,
+    });
     if (refusal) return refusal;
     throwIfRunCancelled(context);
     approved = { policy, input: args };
@@ -1091,7 +1095,11 @@ async function executeConfiguredToolImplementation(
       policy,
       args,
       context,
-      registration ? { mcpServerId: registration.id } : undefined,
+      {
+        ...(registration ? { mcpServerId: registration.id } : {}),
+        title: ownToolTitle(definition),
+        inputSchema: definition?.parameters,
+      },
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
