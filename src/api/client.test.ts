@@ -311,6 +311,29 @@ describe("generated API failures", () => {
     assertEquals(lines, [], "a handled API failure must not log");
   });
 
+  it("keeps the problem when a retryable response ends a JSON or binary call", async () => {
+    for (const status of [429, 503]) {
+      const problem = { slug: "service-unavailable", status, detail: "Service unavailable" };
+      await withMockFetch(
+        () => Promise.resolve(Response.json(problem, { status })),
+        async () => {
+          const projects = createProjectsApi(
+            createApiConfig({ baseUrl: "https://api.example.com", getToken: () => "token" }),
+          );
+          const path = { project_reference: "example" };
+          const json = await assertRejects(() => projects.getProject({ path }));
+          const binary = await assertRejects(() =>
+            projects.getFile({ path: { ...path, file_path: "file.txt" } })
+          );
+          for (const error of [json, binary]) {
+            assertEquals(readVeryfrontApiProblem(error)?.slug, problem.slug);
+            assertEquals(readVeryfrontApiProblem(error)?.status, status);
+          }
+        },
+      );
+    }
+  });
+
   it("tells the transport that the caller receives every error", async () => {
     const { config, calls } = recorder();
     await createProjectsApi(config).getProject({ path: { project_reference: "example" } });

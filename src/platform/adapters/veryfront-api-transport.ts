@@ -1,7 +1,7 @@
 import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { retryWithBackoff } from "#veryfront/errors/error-handlers.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors/error-registry.ts";
-import { snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { injectContext, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { SpanNames } from "#veryfront/observability/tracing/span-names.ts";
 import {
@@ -308,7 +308,9 @@ function createValidatedVeryfrontApiTransport<T>(
                 signal,
               ) as T;
             } catch (error) {
-              if (responseInit.onResponse) responseError = error;
+              // The retry wrapper otherwise replaces a 429 or 5xx with a generic
+              // failure, even when the SDK makes only one attempt.
+              if (responseInit.onResponse || readVeryfrontApiProblem(error)) responseError = error;
               throw error;
             }
           };
@@ -423,6 +425,8 @@ export interface VeryfrontApiProblem {
 }
 
 const PROBLEM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
+// Keep the validated snapshot independent of mutable, caller-owned error context.
+const responseProblems = new WeakMap<object, VeryfrontApiProblem>();
 
 function problemText(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0
@@ -491,18 +495,7 @@ function parseVeryfrontApiProblem(
  * ```
  */
 export function readVeryfrontApiProblem(error: unknown): VeryfrontApiProblem | undefined {
-  const snapshot = snapshotVeryfrontError(error);
-  if (!snapshot || snapshot.slug !== API_CLIENT_ERROR.slug) return undefined;
-  const context = snapshot.context;
-  if (typeof context !== "object" || context === null) return undefined;
-  const details = (context as { details?: unknown }).details;
-  if (typeof details !== "object" || details === null) return undefined;
-  const problem = (details as { problem?: unknown }).problem;
-  if (typeof problem !== "object" || problem === null) return undefined;
-  const slug = (problem as { slug?: unknown }).slug;
-  return typeof slug === "string" && PROBLEM_SLUG_PATTERN.test(slug)
-    ? problem as VeryfrontApiProblem
-    : undefined;
+  return typeof error === "object" && error !== null ? responseProblems.get(error) : undefined;
 }
 
 function logTimeout(url: string, timeoutMs: number, attempt: number): void {
@@ -550,7 +543,7 @@ export async function readVeryfrontApiResponse(
     // The server names the failure; without this the caller sees only the
     // status line and has to re-parse the body to learn which problem it was.
     if (problem) details.problem = problem;
-    throw API_CLIENT_ERROR.create({
+    const error = API_CLIENT_ERROR.create({
       detail: `API request failed: ${response.status} ${response.statusText}` +
         (problem?.detail === undefined ? "" : `: ${problem.detail}`),
       status: response.status,
@@ -559,6 +552,8 @@ export async function readVeryfrontApiResponse(
         details,
       },
     });
+    if (problem) responseProblems.set(error, problem);
+    throw error;
   }
 
   if (response.status === 204) return undefined;
