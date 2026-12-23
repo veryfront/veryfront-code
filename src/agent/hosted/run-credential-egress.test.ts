@@ -1,7 +1,16 @@
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
-import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
+import {
+  createRunCredentialEgressOperation,
+  RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES,
+} from "./run-credential-egress.ts";
+import {
+  encodeExecutorFrame,
+  EXECUTOR_MAX_FRAME_BYTES,
+  EXECUTOR_MAX_TIMEOUT_MS,
+  EXECUTOR_PROTOCOL_VERSION,
+} from "../executor/protocol.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 
 const binding = { allocationId: "allocation-a", invocationId: "invocation-a", generation: 1 };
@@ -78,6 +87,63 @@ describe("host run credential egress", () => {
     ];
     for (const value of invalid) await assertRejects(() => collect(operation, value, context));
     assertEquals(requests.length, 0);
+  });
+  it("budgets request bodies by encoded channel-frame bytes, not UTF-16 units", async () => {
+    // Worst-case envelope: binding strings at their length limit that JSON-escape to six
+    // bytes per character, maximal numeric identities and the longest operation name.
+    const worstFrame = (value: JsonValue) =>
+      encodeExecutorFrame({
+        version: EXECUTOR_PROTOCOL_VERSION,
+        binding: {
+          allocationId: "\u0001".repeat(128),
+          invocationId: "\u0001".repeat(128),
+          generation: Number.MAX_SAFE_INTEGER,
+        },
+        sequence: Number.MAX_SAFE_INTEGER,
+        message: {
+          type: "request",
+          id: Number.MAX_SAFE_INTEGER,
+          operation: "o".repeat(128),
+          mode: "stream",
+          timeoutMs: EXECUTOR_MAX_TIMEOUT_MS,
+          value,
+        },
+      });
+    const requestBytes = (value: JsonValue) =>
+      new TextEncoder().encode(JSON.stringify(value)).length;
+    const { operation, context, requests } = setup();
+    // Within the former 1_048_576-unit schema limit, but none fits in one request frame.
+    for (const body of ["a".repeat(1_048_576), '"'.repeat(600_000), "\u4e2d".repeat(400_000)]) {
+      assertThrows(() => worstFrame({ routeId: "events", body }));
+      await assertRejects(() => collect(operation, { routeId: "events", body }, context));
+    }
+    assertEquals(requests.length, 0);
+    assert(RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES < EXECUTOR_MAX_FRAME_BYTES);
+    const routeId = "r".repeat(128);
+    const fixed = requestBytes({ routeId, body: "" });
+    for (const unit of ["a", '"', "\u4e2d", "\u0001"]) {
+      const unitBytes = requestBytes(unit) - 2;
+      const count = Math.floor((RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES - fixed) / unitBytes);
+      const largest = { routeId, body: unit.repeat(count) };
+      assert(requestBytes(largest) <= RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES);
+      assert(worstFrame(largest).byteLength <= EXECUTOR_MAX_FRAME_BYTES);
+    }
+    const atLimit = "a".repeat(
+      RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES - requestBytes({ routeId: "events", body: "" }),
+    );
+    assertEquals(
+      requestBytes({ routeId: "events", body: atLimit }),
+      RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES,
+    );
+    await collect(operation, { routeId: "events", body: atLimit }, context);
+    assertEquals(requests.length, 1);
+    await assertRejects(() =>
+      collect(operation, { routeId: "events", body: `${atLimit}a` }, context)
+    );
+    await assertRejects(() =>
+      collect(operation, { routeId: "events", body: `${atLimit.slice(1)}"` }, context)
+    );
+    assertEquals(requests.length, 1);
   });
   it("validates exact HTTPS origins at host admission", () => {
     const { vault, owner } = setup();

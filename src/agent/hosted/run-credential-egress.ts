@@ -3,14 +3,31 @@ import { encodeBase64Bytes } from "#veryfront/utils/base64url.ts";
 import type { ExecutorOperationContext } from "../executor/channel.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { RunCredentialVault } from "./run-credential-vault.ts";
+import { EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
+
+/**
+ * Largest request value, in encoded JSON bytes, that fits one executor request frame.
+ * Reserves the worst-case protocol envelope the same way as the other executor payload
+ * budgets: two 128-character binding strings at six JSON bytes per character, numeric
+ * identities, request metadata and the four-byte frame prefix. Bodies are JSON-escaped
+ * inside the frame, so a UTF-16 length limit is not a wire limit.
+ */
+export const RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES = EXECUTOR_MAX_FRAME_BYTES - 2048;
 
 const hostFetch = globalThis.fetch;
+// Every UTF-16 unit encodes to at least one JSON byte, so the unit bound is only a cheap
+// pre-check; the encoded byte budget below is the binding limit.
 const requestSchema = defineSchema((v) =>
   v.object({
     routeId: v.string().min(1).max(128),
-    body: v.string().max(1_048_576).optional(),
+    body: v.string().max(RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES).optional(),
   }).strict()
 );
+const exceedsFrameBudget = (request: { routeId: string; body?: string }) =>
+  utf8ByteLength(privateJsonStringify(request), RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES) >
+    RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES;
 type Credential = "invocationToken" | "eventToken" | "inferenceToken" | "stopToken";
 interface HostRoute {
   id: string;
@@ -57,7 +74,7 @@ export function createRunCredentialEgressOperation(options: {
     async *handle(value: JsonValue, context: ExecutorOperationContext): AsyncIterable<JsonValue> {
       const request = requestSchema().safeParse(value);
       const route = request.success ? routes.get(request.data.routeId) : undefined;
-      if (!request.success || !route) throw unavailable();
+      if (!request.success || !route || exceedsFrameBudget(request.data)) throw unavailable();
       const remaining = context.deadline - Date.now();
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 86_400_000) {
         throw unavailable();
