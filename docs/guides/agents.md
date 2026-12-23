@@ -261,12 +261,18 @@ Authorized optional schemas are exposed initially when the model's tool limit
 has room; required `eagerTools` schemas and discovery capacity take precedence.
 This setting never grants access. Per-step restrictions still apply.
 
+In Veryfront Cloud, use the canonical names of the platform tools. This
+example requires project read access and loads the file creation schema
+only when the run can create files.
+
 ```ts
+import { agent } from "veryfront/agent";
+
 export default agent({
   system: "Use the available project tools.",
   tools: true,
-  eagerTools: ["read_project"],
-  optionalEagerTools: ["create_file"],
+  eagerTools: ["veryfront__get_project"],
+  optionalEagerTools: ["veryfront__create_file"],
 });
 ```
 
