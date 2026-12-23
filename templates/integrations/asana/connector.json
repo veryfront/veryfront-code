@@ -202,7 +202,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -440,7 +441,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -570,7 +572,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -655,7 +658,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -797,7 +801,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -914,7 +919,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "next"
@@ -1095,7 +1101,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1242,7 +1249,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1397,7 +1405,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1585,7 +1594,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1717,7 +1727,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1841,7 +1852,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"
@@ -1898,47 +1910,25 @@
                 "name": "gid"
               },
               {
-                "name": "name"
+                "name": "custom_field_gid",
+                "path": [
+                  "custom_field",
+                  "gid"
+                ]
               },
               {
-                "name": "resource_type"
+                "name": "custom_field_name",
+                "path": [
+                  "custom_field",
+                  "name"
+                ]
               },
               {
-                "name": "resource_subtype"
-              },
-              {
-                "name": "created_at"
-              },
-              {
-                "name": "modified_at"
-              },
-              {
-                "name": "due_on"
-              },
-              {
-                "name": "completed"
-              },
-              {
-                "name": "status_type"
-              },
-              {
-                "name": "title"
-              },
-              {
-                "name": "text",
-                "maxLength": 300
-              },
-              {
-                "name": "assignee",
-                "kind": "contact"
-              },
-              {
-                "name": "author",
-                "kind": "contact"
-              },
-              {
-                "name": "created_by",
-                "kind": "contact"
+                "name": "custom_field_type",
+                "path": [
+                  "custom_field",
+                  "resource_subtype"
+                ]
               }
             ],
             "outputFields": [
@@ -1946,7 +1936,8 @@
                 "name": "nextPageToken"
               },
               {
-                "name": "next_page"
+                "name": "next_page",
+                "kind": "object"
               },
               {
                 "name": "offset"

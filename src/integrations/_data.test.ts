@@ -1862,6 +1862,31 @@ describe("integration endpoint specs", () => {
     }
   });
 
+  it("keeps Asana pagination cursors and custom field identities in historical summaries", () => {
+    const summaries = Object.entries(historicalToolSummaries).filter(([id]) =>
+      id.startsWith("asana__")
+    );
+    const paginated = summaries.filter(([, summary]) =>
+      summary.outputFields?.some((f) => f.name === "next_page")
+    );
+    assertEquals(paginated.length > 10, true);
+    for (const [id, summary] of paginated) {
+      const nextPage = summary.outputFields?.find((f) => f.name === "next_page");
+      assertEquals(nextPage?.kind, "object", id);
+    }
+
+    const itemFields = historicalToolSummaries["asana__list_project_custom_field_settings"]
+      ?.itemFields ?? [];
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_gid")?.path,
+      ["custom_field", "gid"],
+    );
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_name")?.path,
+      ["custom_field", "name"],
+    );
+  });
+
   it("keeps remaining OAuth provider endpoints executor-compatible", () => {
     const asanaListTasks = getTool("asana", "list_tasks");
     assertEquals(

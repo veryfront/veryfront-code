@@ -89,21 +89,13 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "collectionName": "project_custom_field_settings",
     "itemFields": [
       { "name": "gid" },
-      { "name": "name" },
-      { "name": "resource_type" },
-      { "name": "resource_subtype" },
-      { "name": "created_at" },
-      { "name": "modified_at" },
-      { "name": "due_on" },
-      { "name": "completed" },
-      { "name": "status_type" },
-      { "name": "title" },
-      { "name": "text", "maxLength": 300 },
-      { "name": "assignee", "kind": "contact" },
-      { "name": "author", "kind": "contact" },
-      { "name": "created_by", "kind": "contact" },
+      { "name": "custom_field_gid", "path": ["custom_field", "gid"] },
+      { "name": "custom_field_name", "path": ["custom_field", "name"] },
+      { "name": "custom_field_type", "path": ["custom_field", "resource_subtype"] },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_projects": {
@@ -135,7 +127,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -163,7 +155,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_sections": {
@@ -185,7 +179,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_status_updates": {
@@ -207,7 +203,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_subtasks": {
@@ -229,7 +227,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_task_comments": {
@@ -240,7 +240,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     }, { "name": "created_by", "kind": "contact" }],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -278,7 +278,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -316,7 +316,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -331,7 +331,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "gid" }, { "name": "name" }, { "name": "email" }],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -359,7 +359,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "asana__list_workspaces": {
@@ -391,7 +393,7 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     ],
     "outputFields": [
       { "name": "nextPageToken" },
-      { "name": "next_page" },
+      { "name": "next_page", "kind": "object" },
       { "name": "next" },
       { "name": "offset" },
       { "name": "total" },
@@ -419,7 +421,9 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
       { "name": "author", "kind": "contact" },
       { "name": "created_by", "kind": "contact" },
     ],
-    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page" }, { "name": "offset" }],
+    "outputFields": [{ "name": "nextPageToken" }, { "name": "next_page", "kind": "object" }, {
+      "name": "offset",
+    }],
     "omitted": "full task, section and field payloads and provider-specific fields",
   },
   "ashby__list_candidates": {
