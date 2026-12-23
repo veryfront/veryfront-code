@@ -545,6 +545,32 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     return value;
   };
 
+  const resolveDynamicApproval = (
+    toolName: string,
+    args: Record<string, unknown>,
+    context?: ToolExecutionContext,
+  ) =>
+    decide
+      ? resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
+      : Promise.resolve({ kind: "ask" as const, policy: approval! });
+
+  /** Asks for one gated call: the refusal to return in its place, or undefined when it may run. */
+  const approveDynamicCall = async (
+    self: { id?: unknown } | undefined,
+    toolName: string,
+    args: Record<string, unknown>,
+    handed: ReturnType<typeof takeHandedToolCall>,
+    context?: ToolExecutionContext,
+  ) => {
+    const resolved = handed?.resolved ?? await resolveDynamicApproval(toolName, args, context);
+    if (resolved.kind === "refuse") return resolved.refusal;
+    if (resolved.kind !== "ask") return undefined;
+    return await askToolCallApproval(self, toolName, resolved.policy, args, context, {
+      title: ownToolTitle(mcp),
+      inputSchema: inputSchemaJson,
+    });
+  };
+
   const createdTool: Tool<unknown, unknown> = {
     id,
     type: "dynamic" as const,
@@ -576,18 +602,8 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
         : snapshotToolApprovalArguments(id, input === undefined ? {} : input);
       const validated = handed ? handed.parsed : parseDynamicInput(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      const resolved = handed?.resolved ??
-        (decide
-          ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
-          : { kind: "ask" as const, policy: approval });
-      if (resolved.kind === "refuse") return resolved.refusal;
-      if (resolved.kind === "ask") {
-        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context, {
-          title: ownToolTitle(mcp),
-          inputSchema: inputSchemaJson,
-        });
-        if (refusal) return refusal;
-      }
+      const refusal = await approveDynamicCall(this, toolName, args, handed, context);
+      if (refusal) return refusal;
       throwIfRunCancelled(context);
       const result = await execute(validated, context);
       return toModelOutput ? toModelOutput(result) : result;
