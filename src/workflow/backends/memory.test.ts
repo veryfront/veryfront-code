@@ -110,6 +110,14 @@ describe("MemoryBackend", () => {
   }
 
   describe("Run Management", () => {
+    it("persists who started the run, and reads a run stored without it as unknown", async () => {
+      await backend.createRun(createTestRun("run-started-by", { startedBy: "alice@example.com" }));
+      await backend.createRun(createTestRun("run-no-starter"));
+
+      assertEquals((await backend.getRun("run-started-by"))?.startedBy, "alice@example.com");
+      assertEquals((await backend.getRun("run-no-starter"))?.startedBy, undefined);
+    });
+
     it("observes exact cross-client run transitions in revision order", async () => {
       const run = createTestRun("run-observed");
       await backend.createRun(run);

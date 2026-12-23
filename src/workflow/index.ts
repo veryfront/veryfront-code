@@ -197,6 +197,7 @@ export {
   WorkflowExecutor,
   type WorkflowExecutorConfig,
   type WorkflowHandle,
+  type WorkflowStartOptions,
 } from "./executor/workflow-executor.ts";
 export { getWorkflowTenant } from "./executor/step-executor.ts";
 
