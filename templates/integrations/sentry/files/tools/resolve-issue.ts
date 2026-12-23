@@ -6,7 +6,7 @@ export default tool({
   id: "sentry-resolve-issue",
   description:
     "Mark a Sentry issue as resolved. Use this after you've fixed a bug or determined an issue is no longer relevant.",
-  mcp: { annotations: { readOnlyHint: false, destructiveHint: false } },
+  mcp: { annotations: { readOnlyHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       issueId: v.string().describe("The ID of the issue to resolve"),

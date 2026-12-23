@@ -5,7 +5,7 @@ import { defaultOrganization, incidentRequest } from "../lib/sentry-client.ts";
 export default tool({
   id: "sentry-update-issue",
   description: "Update Issue in Sentry.",
-  mcp: { annotations: { readOnlyHint: false, destructiveHint: false } },
+  mcp: { annotations: { readOnlyHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       organizationSlug: v.string().optional().describe(

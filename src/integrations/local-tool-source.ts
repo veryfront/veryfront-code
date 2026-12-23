@@ -922,8 +922,16 @@ export function toolDefinition(
   const definition = freeze({
     name: tool.id,
     description: removeCredentialNames(tool.description, credentialNames),
+    // A write omits destructiveHint, so MCP's conservative default applies and
+    // `destructive: true` approval rules still cover it.
     ...(tool.kind
-      ? { annotations: freeze({ readOnlyHint: tool.kind === "read", destructiveHint: false }) }
+      ? {
+        annotations: freeze(
+          tool.kind === "read"
+            ? { readOnlyHint: true, destructiveHint: false }
+            : { readOnlyHint: false },
+        ),
+      }
       : {}),
     parameters: freeze({
       type: "object",

@@ -112,6 +112,33 @@ describe("Sentry scaffold incident transport", () => {
     assertEquals(nextPageCursor(null), undefined);
   });
 
+  it("rejects empty and relative path segments before any request", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({}));
+    }, async () => {
+      for (const issueId of ["", ".", ".."]) {
+        await assertRejects(
+          () => incidentRequest(["organizations", "example", "issues", issueId], {}, "PUT", {}),
+          Error,
+          "single path segment",
+        );
+      }
+    });
+    assertEquals(calls, 0);
+  });
+
+  it("leaves write tools under destructive approval rules", async () => {
+    for (const name of ["add-comment", "resolve-issue", "update-issue"]) {
+      const source = await Deno.readTextFile(
+        new URL(`../../../templates/integrations/sentry/files/tools/${name}.ts`, import.meta.url),
+      );
+      assertEquals(source.includes("destructiveHint"), false, name);
+      assertEquals(source.includes("readOnlyHint: false"), true, name);
+    }
+  });
+
   it("adds the next cursor to object-shaped search results", async () => {
     const previous = Deno.env.get("SENTRY_AUTH_TOKEN");
     Deno.env.set("SENTRY_AUTH_TOKEN", "fixture-only-token");

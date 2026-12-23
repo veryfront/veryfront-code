@@ -5,7 +5,7 @@ import { defaultOrganization, incidentRequest } from "../lib/sentry-client.ts";
 export default tool({
   id: "sentry-add-comment",
   description: "Add Comment in Sentry.",
-  mcp: { annotations: { readOnlyHint: false, destructiveHint: false } },
+  mcp: { annotations: { readOnlyHint: false } },
   inputSchema: defineSchema((v) =>
     v.object({
       organizationSlug: v.string().optional().describe(

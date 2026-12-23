@@ -286,7 +286,12 @@ export async function incidentRequest<T>(
       params.append(key, String(item));
     }
   }
-  const endpoint = "/" + path.map(encodeURIComponent).join("/") + "/";
+  const segments = path.map(encodeURIComponent);
+  // "." and ".." survive encoding and would let URL normalization move the request.
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new Error("Sentry path arguments must name a single path segment");
+  }
+  const endpoint = "/" + segments.join("/") + "/";
   const response = await sentryResponse(endpoint + (params.size ? `?${params}` : ""), {
     method,
     ...(body ? { body: JSON.stringify(body) } : {}),
