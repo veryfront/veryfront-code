@@ -300,6 +300,8 @@ describe("local integration endpoint executor", () => {
         "not a url",
         "https://docs.example.test/",
         `https://docs.example.test/${"x".repeat(200)}`,
+        "https://docs.example.test/analyzeResults/..",
+        "https://docs.example.test/analyzeResults/.",
       ]
     ) {
       assertEquals(await execute(header), null);

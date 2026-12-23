@@ -871,7 +871,10 @@ function acceptedOperation(response: Response): { status: "accepted"; result_id:
   const match = apply(regexpExec, /^https:\/\/[^?#\s]*\/([A-Za-z0-9._~-]{1,128})(?:[?#]\S*)?$/, [
     location,
   ]) as RegExpExecArray | null;
-  return match ? freeze({ status: "accepted", result_id: match[1]! }) : null;
+  const resultId = match?.[1];
+  // A dot segment could never be sent back as the poll call's path parameter.
+  if (!resultId || resultId === "." || resultId === "..") return null;
+  return freeze({ status: "accepted", result_id: resultId });
 }
 
 /**
