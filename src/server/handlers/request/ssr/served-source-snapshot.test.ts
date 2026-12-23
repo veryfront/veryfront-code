@@ -1,5 +1,5 @@
 import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { HandlerContext } from "../../types.ts";
 import { readServedSourceSnapshot, recordServedPreviewSnapshot } from "./served-source-snapshot.ts";
@@ -91,8 +91,10 @@ describe("Preview served response evidence", () => {
       prod.projectSlug = "test-project";
       recordServedPreviewSnapshot(prod, "veryfront-source-snapshot-multiset-v1:abc123");
       assertEquals(records.length, 1);
-      assertEquals(records[0].previewFreshnessEvent, "response_served");
-      assertEquals(records[0].sourceSnapshot, "veryfront-source-snapshot-multiset-v1:abc123");
+      const [served] = records;
+      assertExists(served);
+      assertEquals(served.previewFreshnessEvent, "response_served");
+      assertEquals(served.sourceSnapshot, "veryfront-source-snapshot-multiset-v1:abc123");
     } finally {
       unsubscribe();
     }

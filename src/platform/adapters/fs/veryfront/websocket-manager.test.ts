@@ -546,6 +546,7 @@ describe("WebSocketManager", () => {
       const manager = createWebSocketManager();
       manager.connect("project-1");
       const socket = MockWebSocket.instances[0];
+      assertExists(socket);
       const payload = { branchName: "main", changedPaths: ["pages/private.tsx"], timestamp: 1234 };
       deliverPoke(socket, payload);
       deliverPoke(socket, { ...payload, branchName: "other" });
@@ -555,11 +556,16 @@ describe("WebSocketManager", () => {
         "poke_received",
         "poke_skipped",
       ]);
-      assertEquals(records[0].pokeId, records[1].pokeId);
-      assertEquals(records[3].reason, "other_branch");
-      assertEquals(records[2].pokeId, records[3].pokeId);
-      assertEquals(typeof records[0].replicaId, "string");
-      assertEquals(typeof records[0].sourceId, "string");
+      const [received, accepted, skippedReceived, skipped] = records;
+      assertExists(received);
+      assertExists(accepted);
+      assertExists(skippedReceived);
+      assertExists(skipped);
+      assertEquals(received.pokeId, accepted.pokeId);
+      assertEquals(skipped.reason, "other_branch");
+      assertEquals(skippedReceived.pokeId, skipped.pokeId);
+      assertEquals(typeof received.replicaId, "string");
+      assertEquals(typeof received.sourceId, "string");
       assertEquals(JSON.stringify(records).includes("private.tsx"), false);
       manager.dispose();
     } finally {
@@ -577,12 +583,17 @@ describe("WebSocketManager", () => {
         invalidationCallbacks: { isCredentialExpired: () => true, evictCurrentAdapter: () => {} },
       });
       manager.connect("project-1");
-      deliverPoke(MockWebSocket.instances[0], { branchName: "main", timestamp: 1 });
+      const socket = MockWebSocket.instances[0];
+      assertExists(socket);
+      deliverPoke(socket, { branchName: "main", timestamp: 1 });
       assertEquals(records.map((record) => [record.previewFreshnessEvent, record.reason]), [
         ["poke_received", undefined],
         ["poke_skipped", "credential_unusable"],
       ]);
-      assertEquals(records[0].pokeId, records[1].pokeId);
+      const [received, skipped] = records;
+      assertExists(received);
+      assertExists(skipped);
+      assertEquals(received.pokeId, skipped.pokeId);
       manager.dispose();
     } finally {
       unsubscribe();
@@ -603,7 +614,9 @@ describe("WebSocketManager", () => {
       try {
         const manager = createWebSocketManager();
         manager.connect("project-1");
-        deliverPoke(MockWebSocket.instances[0], data);
+        const socket = MockWebSocket.instances[0];
+        assertExists(socket);
+        deliverPoke(socket, data);
         assertEquals(runOnlyScheduledTimer(), 100);
         for (
           let attempt = 0;
