@@ -650,6 +650,27 @@ export function createProjectsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getBranchPolicy: (
+      ...args: ApiArgs<"getBranchPolicy">
+    ): Promise<ApiResult<"getBranchPolicy", false>> =>
+      callOperation<"getBranchPolicy", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/branch-policies/{policy_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "policy_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getEnvironmentFile: (
       ...args: ApiArgs<"getEnvironmentFile">
     ): Promise<ApiResult<"getEnvironmentFile", false>> =>
@@ -1683,6 +1704,27 @@ export function createProjectsApi(config: ApiConfig) {
             "required": true,
           }, { "name": "file_path", "in": "path", "required": true }],
           "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateBranchPolicy: (
+      ...args: ApiArgs<"updateBranchPolicy">
+    ): Promise<ApiResult<"updateBranchPolicy", false>> =>
+      callOperation<"updateBranchPolicy", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/branch-policies/{policy_id}",
+          "method": "PATCH",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "policy_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],

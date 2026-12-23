@@ -12,6 +12,12 @@
     "module": "identity-access"
   },
   {
+    "operationId": "acceptSsoLink",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "addAccountApproverGroupMember",
     "domain": "identity-access",
     "internal": false,
@@ -168,6 +174,12 @@
     "excluded": "The provider redirects the browser here, and it redirects the browser back to the app (RFC 6749 section 4.1.2)."
   },
   {
+    "operationId": "completeProjectMcpServerOAuthConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "The authorization server redirects the browser here, and it redirects the browser back to the app (RFC 6749 section 4.1.2)."
+  },
+  {
     "operationId": "completeSlackAgentAppAuthorization",
     "domain": "integrations",
     "internal": false,
@@ -217,6 +229,12 @@
   },
   {
     "operationId": "createAccountApproverGroup",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "createAccountDelegatedAudience",
     "domain": "identity-access",
     "internal": false,
     "module": "identity-access"
@@ -378,6 +396,12 @@
     "module": "deployments"
   },
   {
+    "operationId": "createDeviceAuthorization",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "CLI sign-in exchange using the device authorization flow (RFC 8628)."
+  },
+  {
     "operationId": "createDomain",
     "domain": "runtime",
     "internal": false,
@@ -469,6 +493,12 @@
   },
   {
     "operationId": "createProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "createProjectMcpServerOAuthConnectSession",
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
@@ -636,6 +666,12 @@
     "module": "identity-access"
   },
   {
+    "operationId": "declineSsoLink",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "deleteAccountAgentChat",
     "domain": "agents",
     "internal": false,
@@ -673,6 +709,12 @@
   },
   {
     "operationId": "deleteAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "deleteAccountInvitationAccess",
     "domain": "identity-access",
     "internal": false,
     "module": "identity-access"
@@ -1038,6 +1080,18 @@
     "module": "agents"
   },
   {
+    "operationId": "disconnectProjectMcpServerOAuth",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "discoverProjectMcpServerOAuth",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
     "operationId": "dismissAccessNotification",
     "domain": "identity-access",
     "internal": false,
@@ -1122,12 +1176,6 @@
     "module": "agents"
   },
   {
-    "operationId": "getAccountAgentAudiencePeople",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
     "operationId": "getAccountAgentChat",
     "domain": "agents",
     "internal": false,
@@ -1164,6 +1212,18 @@
     "module": "ai-gateway"
   },
   {
+    "operationId": "getAccountInvitation",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
+    "operationId": "getAccountMember",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "getAccountMemberAiUsageAnalytics",
     "domain": "identity-access",
     "internal": false,
@@ -1174,18 +1234,6 @@
     "domain": "ai-gateway",
     "internal": false,
     "module": "ai-gateway"
-  },
-  {
-    "operationId": "getAccountPublishedAgent",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
-    "operationId": "getAccountPublishedAgentAvatar",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
   },
   {
     "operationId": "getAccountRunAnalytics",
@@ -1308,6 +1356,12 @@
     "module": "projects"
   },
   {
+    "operationId": "getBranchPolicy",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
     "operationId": "getBudget",
     "domain": "billing-usage",
     "internal": false,
@@ -1392,7 +1446,25 @@
     "module": "deployments"
   },
   {
+    "operationId": "getDeviceApproval",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "Answers a device approval HTML page for a browser."
+  },
+  {
+    "operationId": "getDeviceAuthorizationResult",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "CLI sign-in exchange using the device authorization flow (RFC 8628)."
+  },
+  {
     "operationId": "getDomain",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
+    "operationId": "getDomainOwnershipChallenge",
     "domain": "runtime",
     "internal": false,
     "module": "runtime"
@@ -1554,6 +1626,12 @@
     "excluded": "OAuth 2.0 Protected Resource Metadata (RFC 9728) that MCP clients read from the well-known path."
   },
   {
+    "operationId": "getMcpServerOAuthClientMetadata",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "A Client ID Metadata Document that OAuth authorization servers fetch by URL."
+  },
+  {
     "operationId": "getModelProviderIcon",
     "domain": "ai-gateway",
     "internal": false,
@@ -1621,6 +1699,12 @@
   },
   {
     "operationId": "getProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "getProjectMcpServerPolicy",
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
@@ -1714,6 +1798,12 @@
     "domain": "deployments",
     "internal": false,
     "module": "deployments"
+  },
+  {
+    "operationId": "getRetrievalDocument",
+    "domain": "knowledge",
+    "internal": false,
+    "module": "knowledge"
   },
   {
     "operationId": "getRun",
@@ -1830,6 +1920,18 @@
     "module": "runtime"
   },
   {
+    "operationId": "getSharedAccountAgent",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
+    "operationId": "getSharedAccountAgentAvatar",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "getSkill",
     "domain": "agents",
     "internal": false,
@@ -1840,6 +1942,12 @@
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
+  },
+  {
+    "operationId": "getSsoLink",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
   },
   {
     "operationId": "getStyleArtifact",
@@ -1903,6 +2011,12 @@
   },
   {
     "operationId": "getWebhook",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "getWebhookEvent",
     "domain": "execution",
     "internal": false,
     "module": "execution"
@@ -1986,6 +2100,12 @@
     "module": "agents"
   },
   {
+    "operationId": "listAccountAgentAudiencePeople",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "listAccountAgentChats",
     "domain": "agents",
     "internal": false,
@@ -2034,6 +2154,12 @@
     "module": "billing-usage"
   },
   {
+    "operationId": "listAccountDelegatedAudiences",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "listAccountEmailDomains",
     "domain": "identity-access",
     "internal": false,
@@ -2076,12 +2202,6 @@
     "module": "identity-access"
   },
   {
-    "operationId": "listAccountMyAgents",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
     "operationId": "listAccountProjectAgentPublications",
     "domain": "agents",
     "internal": false,
@@ -2098,12 +2218,6 @@
     "domain": "projects",
     "internal": false,
     "module": "projects"
-  },
-  {
-    "operationId": "listAccountPublishedAgents",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
   },
   {
     "operationId": "listAccounts",
@@ -2124,6 +2238,12 @@
     "module": "identity-access"
   },
   {
+    "operationId": "listAgentAvatarPreviews",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "listAgentCards",
     "domain": "agents",
     "internal": false,
@@ -2134,6 +2254,12 @@
     "domain": "agents",
     "internal": false,
     "module": "agents"
+  },
+  {
+    "operationId": "listAgentRuntimes",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
   },
   {
     "operationId": "listAgents",
@@ -2170,6 +2296,12 @@
     "domain": "billing-usage",
     "internal": false,
     "module": "billing-usage"
+  },
+  {
+    "operationId": "listAssignableTools",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
   },
   {
     "operationId": "listBranchApprovals",
@@ -2436,6 +2568,12 @@
     "module": "knowledge"
   },
   {
+    "operationId": "listMarketplaceAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "listMcpAuthorizationGrants",
     "domain": "identity-access",
     "internal": false,
@@ -2446,6 +2584,12 @@
     "domain": "ai-gateway",
     "internal": false,
     "module": "ai-gateway"
+  },
+  {
+    "operationId": "listMyAccountAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
   },
   {
     "operationId": "listMyConnectedAgents",
@@ -2488,6 +2632,12 @@
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
+  },
+  {
+    "operationId": "listProjectDefinitions",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
   },
   {
     "operationId": "listProjectFavorites",
@@ -2742,6 +2892,12 @@
     "module": "runtime"
   },
   {
+    "operationId": "listSharedAccountAgents",
+    "domain": "agents",
+    "internal": false,
+    "module": "agents"
+  },
+  {
     "operationId": "listSkills",
     "domain": "agents",
     "internal": false,
@@ -2952,6 +3108,12 @@
     "module": "execution"
   },
   {
+    "operationId": "previewAccountApproval",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "previewAccountInferenceProvider",
     "domain": "ai-gateway",
     "internal": false,
@@ -2968,12 +3130,6 @@
     "domain": "identity-access",
     "internal": false,
     "module": "identity-access"
-  },
-  {
-    "operationId": "previewAgentAvatars",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
   },
   {
     "operationId": "previewSubscriptionChange",
@@ -3228,6 +3384,12 @@
     "module": "ai-gateway"
   },
   {
+    "operationId": "revokeAccountMemberSessions",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "revokeMcpAuthorizationGrant",
     "domain": "identity-access",
     "internal": false,
@@ -3288,12 +3450,6 @@
     "module": "knowledge"
   },
   {
-    "operationId": "searchProjectDefinitions",
-    "domain": "agents",
-    "internal": false,
-    "module": "agents"
-  },
-  {
     "operationId": "searchProjectTemplates",
     "domain": "projects",
     "internal": false,
@@ -3318,6 +3474,12 @@
     "module": "agents"
   },
   {
+    "operationId": "setAccountMemberStatus",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "startAccountAgentChat",
     "domain": "agents",
     "internal": false,
@@ -3328,6 +3490,12 @@
     "domain": "integrations",
     "internal": false,
     "excluded": "Redirects the browser to the provider authorization endpoint (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "startProjectMcpServerOAuthConnection",
+    "domain": "integrations",
+    "internal": false,
+    "excluded": "Redirects the browser to the authorization endpoint of the MCP server (RFC 6749 section 4.1.1)."
   },
   {
     "operationId": "startReleaseAssetManifestBuild",
@@ -3358,6 +3526,12 @@
     "domain": "integrations",
     "internal": false,
     "excluded": "Redirects the browser to the provider authorization endpoint (RFC 6749 section 4.1.1)."
+  },
+  {
+    "operationId": "startSsoSignIn",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "Redirects the browser to the account's identity provider."
   },
   {
     "operationId": "startStyleArtifactBuild",
@@ -3400,6 +3574,12 @@
     "domain": "runtime",
     "internal": false,
     "module": "runtime"
+  },
+  {
+    "operationId": "submitDeviceApproval",
+    "domain": "identity-access",
+    "internal": false,
+    "excluded": "Answers a device approval HTML page for a browser."
   },
   {
     "operationId": "succeedRun",
@@ -3460,6 +3640,12 @@
     "domain": "billing-usage",
     "internal": false,
     "module": "billing-usage"
+  },
+  {
+    "operationId": "updateAccountDelegatedAudience",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
   },
   {
     "operationId": "updateAccountInferencePolicy",
@@ -3540,6 +3726,12 @@
     "module": "projects"
   },
   {
+    "operationId": "updateBranchPolicy",
+    "domain": "projects",
+    "internal": false,
+    "module": "projects"
+  },
+  {
     "operationId": "updateBranchStatusCheck",
     "domain": "projects",
     "internal": false,
@@ -3571,6 +3763,12 @@
   },
   {
     "operationId": "updateConversationMessage",
+    "domain": "execution",
+    "internal": false,
+    "module": "execution"
+  },
+  {
+    "operationId": "updateConversationParticipant",
     "domain": "execution",
     "internal": false,
     "module": "execution"
@@ -3649,6 +3847,12 @@
   },
   {
     "operationId": "updateProjectMcpServer",
+    "domain": "integrations",
+    "internal": false,
+    "module": "integrations"
+  },
+  {
+    "operationId": "updateProjectMcpServerPolicy",
     "domain": "integrations",
     "internal": false,
     "module": "integrations"
