@@ -1603,7 +1603,7 @@ describe("integration endpoint specs", () => {
     const expectedEndpointCounts = new Map([
       ["drive", 9],
       ["docs-google", 6],
-      ["sheets", 17],
+      ["sheets", 19],
       ["onedrive", 7],
       ["sharepoint", 7],
     ]);
@@ -2714,9 +2714,11 @@ describe("integration endpoint specs", () => {
       "read_range",
       "batch_get_values",
       "write_range",
+      "batch_update_values",
       "create_spreadsheet",
       "append_rows",
       "clear_range",
+      "batch_clear_values",
       "batch_update",
       "add_sheet",
       "delete_sheet",
