@@ -3560,7 +3560,7 @@ describe("integration endpoint specs", () => {
     // Destructive and send kinds stay out until the kind gating in #5528 lands.
     const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
     for (const tool of getConnector("activecampaign").tools) {
-      assert(tool.endpoint?.method !== "DELETE" || tool.id.endsWith("remove_tag_from_contact"));
+      assert(tool.endpoint?.method !== "DELETE" || tool.id?.endsWith("remove_tag_from_contact"));
     }
     for (const withheld of ["/contactLists", "/contactAutomations", "/enable", "/test-send"]) {
       assert(
