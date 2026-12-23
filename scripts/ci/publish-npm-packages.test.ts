@@ -4663,11 +4663,19 @@ describe("Verify release asset attestations", () => {
 
   // A fake gh records each call and holds it until eight run at once, so a
   // serial loop times out instead of passing. It refuses the assets named in
-  // UNATTESTED.
+  // UNATTESTED, and, like a cold runner racing on the TUF cache, any verify
+  // that is not handed the trusted root fetched once up front.
   const fakeGh = `#!/usr/bin/env bash
 set -euo pipefail
-asset="$3"
 printf '%s\\n' "$*" >> "$STATE_DIR/calls"
+if [ "$2" = trusted-root ]; then
+  [ -z "\${TRUSTED_ROOT_FAILS:-}" ] || { echo "tuf refresh failed" >&2; exit 1; }
+  echo '{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}'
+  exit 0
+fi
+asset="$3"
+[ "$4" = --custom-trusted-root ] && grep -q trustedroot "$5" ||
+  { echo "no valid Sigstore verifiers could be initialized" >&2; exit 1; }
 touch "$STATE_DIR/running.\${asset##*/}"
 for _ in $(seq 1 200); do
   [ "$(ls "$STATE_DIR" | grep -c '^running\\.')" -ge 8 ] && break
@@ -4683,11 +4691,13 @@ echo "verified"
   async function runVerify(
     assets: string[],
     unattested: string[],
+    extraEnv: Record<string, string> = {},
   ): Promise<{ output: Deno.CommandOutput; calls: string[] }> {
     return await withTempDir(async (dir) => {
       await Deno.mkdir(`${dir}/bin`);
       await Deno.mkdir(`${dir}/state`);
       await Deno.mkdir(`${dir}/public-release-assets`);
+      await Deno.mkdir(`${dir}/tmp`);
       await Deno.writeTextFile(`${dir}/bin/gh`, fakeGh, { mode: 0o755 });
       for (const asset of assets) {
         await Deno.writeTextFile(
@@ -4704,12 +4714,15 @@ echo "verified"
           UNATTESTED: unattested.join(" "),
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           SOURCE_DIGEST: "abc123",
+          RUNNER_TEMP: `${dir}/tmp`,
+          ...extraEnv,
         },
       );
       const calls = (await Deno.readTextFile(`${dir}/state/calls`).catch(() =>
         ""
       ))
-        .split("\n").filter(Boolean).sort();
+        .split("\n").filter(Boolean).sort()
+        .map((call) => call.replaceAll(dir, "$DIR"));
       return { output, calls };
     });
   }
@@ -4719,25 +4732,39 @@ echo "verified"
     (_, i) => `veryfront-ext-${i}-0.1.0.tgz`,
   );
 
-  it("verifies every asset concurrently with the same flags", async () => {
+  it("verifies every asset concurrently against one trusted root", async () => {
     const { output, calls } = await runVerify(assets, []);
     assertEquals(output.code, 0, decoder.decode(output.stderr));
     assertEquals(
       calls,
-      assets.map((asset) =>
-        `attestation verify public-release-assets/${asset} --repo veryfront/veryfront-code` +
-        " --signer-workflow veryfront/veryfront-code/.github/workflows/cicd.yml" +
-        " --source-digest abc123 --deny-self-hosted-runners"
-      ).sort(),
+      [
+        "attestation trusted-root",
+        ...assets.map((asset) =>
+          `attestation verify public-release-assets/${asset}` +
+          " --custom-trusted-root $DIR/tmp/attestation-trusted-root.jsonl" +
+          " --repo veryfront/veryfront-code" +
+          " --signer-workflow veryfront/veryfront-code/.github/workflows/cicd.yml" +
+          " --source-digest abc123 --deny-self-hosted-runners"
+        ),
+      ].sort(),
     );
     assertEquals(decoder.decode(output.stdout), "");
+  });
+
+  it("fails before verifying when the trusted root cannot be fetched", async () => {
+    const { output, calls } = await runVerify(assets, [], {
+      TRUSTED_ROOT_FAILS: "1",
+    });
+    assertNotEquals(output.code, 0);
+    assertEquals(calls, ["attestation trusted-root"]);
+    assertStringIncludes(decoder.decode(output.stderr), "tuf refresh failed");
   });
 
   it("fails, names each unattested asset and still verifies the rest", async () => {
     const tampered = [assets[3]!, assets[10]!];
     const { output, calls } = await runVerify(assets, tampered);
     assertNotEquals(output.code, 0);
-    assertEquals(calls.length, assets.length);
+    assertEquals(calls.length, assets.length + 1);
     const stderr = decoder.decode(output.stderr);
     for (const asset of tampered) {
       assertStringIncludes(
