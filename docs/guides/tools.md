@@ -676,7 +676,7 @@ While `veryfront dev` runs, you test gated tools in your local chat: the waiting
 Every `approval` names its approvers. There is no default approver: only the people the tool names decide the call, and the account's Owners and Admins approve only when the list names them, for example with `role("owner")` or `role("admin")`. A tool whose `approval` names no approvers fails when it is defined, so the build, `veryfront dev` and the sync report it:
 
 ```text
-Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]
+Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
 ```
 
 ```ts
@@ -695,7 +695,8 @@ export default tool({
 });
 ```
 
-- `user(id)` names one person by Veryfront user ID, a UUID. A value that is not a UUID fails when the tool is defined. `role(name)` names everyone holding an account role: `owner`, `admin`, `developer` or `member`. `list(name)` names an approver list; the platform does not support lists yet and refuses the call.
+- `user(id)` names one person by Veryfront user ID, a UUID. A value that is not a UUID fails when the tool is defined. `role(name)` names everyone holding an account role: `owner`, `admin`, `developer` or `member`.
+- `list(name)` requires approver groups to be enabled. A missing group contributes no approvers. The examples below use account roles so you can run them without setting up a group.
 - Name 1 to 20 approvers. Duplicates are dropped, and the person who started the run can never approve.
 - When nobody named may approve (for example nobody holds the role), the platform opens no request and the model gets a refusal with the reason.
 - Only the platform's approval channel enforces the named approvers. A host that supplies its own `requestToolApproval` gets them in `request.policy.approvers` and must check them itself.
@@ -718,14 +719,14 @@ Pass a function instead of a policy to decide for each call whether it needs app
 
 ```ts
 import { defineSchema } from "veryfront/schemas";
-import { list, tool } from "veryfront/tool";
+import { role, tool } from "veryfront/tool";
 
 export default tool({
   description: "Transfer funds",
   approval: ({ input }) =>
     Number(input.amount) < 10_000
       ? "not-required"
-      : { approvers: [list("finance")], summary: "Transfer {amount} EUR" },
+      : { approvers: [role("admin")], summary: "Transfer {amount} EUR" },
   inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
   execute: async ({ amount }) => ({ sent: amount }),
 });
@@ -745,14 +746,14 @@ defined, as a tool's `approval` does:
 
 ```ts
 import { agent } from "veryfront/agent";
-import { list, role } from "veryfront/tool";
+import { role } from "veryfront/tool";
 
 export default agent({
   id: "treasury",
   toolApproval: [
-    { tools: ["transfer_*", "payments__*"], approvers: [list("finance")] },
-    // Shares list("finance") with the rule above, so a destructive transfer still has an approver.
-    { destructive: true, approvers: [list("finance"), role("admin")] },
+    { tools: ["transfer_*", "payments__*"], approvers: [role("admin")] },
+    // Only admins can approve a destructive transfer because both rules name them.
+    { destructive: true, approvers: [role("admin"), role("owner")] },
   ],
 });
 ```

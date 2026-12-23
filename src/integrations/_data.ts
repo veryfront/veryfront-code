@@ -14596,6 +14596,31 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "result" },
       },
+    }, {
+      "id": "clickhouse__list_backups",
+      "name": "List Backups",
+      "description": "List service backups",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/backups",
+        "params": {
+          "organizationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Organization UUID",
+            "required": true,
+          },
+          "serviceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Service UUID (from List Services)",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "service_overview",
@@ -15402,6 +15427,25 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "result" },
+      },
+    }, {
+      "id": "cloudflare__get_dns_record",
+      "name": "Get DNS Record",
+      "description": "Get DNS record by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.cloudflare.com/client/v4/zones/{zoneId}/dns_records/{recordId}",
+        "params": {
+          "zoneId": { "type": "string", "in": "path", "description": "Zone ID", "required": true },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "DNS record ID",
+            "required": true,
+          },
+        },
       },
     }],
     "prompts": [{
@@ -17285,6 +17329,24 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "databricks__get_sql_warehouse",
+      "name": "Get SQL Warehouse",
+      "description": "Get SQL warehouse status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.DATABRICKS_HOST}}/api/2.0/sql/warehouses/{warehouseId}",
+        "params": {
+          "warehouseId": {
+            "type": "string",
+            "in": "path",
+            "description": "SQL warehouse ID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "query_warehouse",
@@ -18079,6 +18141,13 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "items" },
       },
+    }, {
+      "id": "daytona__list_volumes",
+      "name": "List Volumes",
+      "description": "List persistent sandbox volumes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://app.daytona.io/api/volumes" },
     }],
     "prompts": [{
       "id": "sandbox_overview",
@@ -18981,6 +19050,31 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.digitalocean.com/v2/account",
         "response": { "transform": "account" },
+      },
+    }, {
+      "id": "digitalocean__list_droplet_snapshots",
+      "name": "List Droplet Snapshots",
+      "description": "List Droplet snapshots",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.digitalocean.com/v2/droplets/{dropletId}/snapshots",
+        "params": {
+          "dropletId": {
+            "type": "string",
+            "in": "path",
+            "description": "Droplet ID",
+            "required": true,
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Snapshots per page (max 200)",
+            "default": 20,
+          },
+        },
       },
     }],
     "prompts": [{
@@ -20572,6 +20666,34 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "description": "Seconds from now until the sandbox expires",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "e2b__get_sandbox_metrics",
+      "name": "Get Sandbox Metrics",
+      "description": "Get sandbox CPU and memory usage",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.e2b.app/sandboxes/{sandboxID}/metrics",
+        "params": {
+          "sandboxID": {
+            "type": "string",
+            "in": "path",
+            "description": "Identifier of the sandbox",
+            "required": true,
+          },
+          "start": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the interval in Unix seconds",
+          },
+          "end": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the interval in Unix seconds",
           },
         },
       },
@@ -23069,6 +23191,24 @@ export const connectors: IntegrationConfig[] = [
           "timeout": {
             "type": "string",
             "description": "Grace period before force-stop, e.g. 30s",
+          },
+        },
+      },
+    }, {
+      "id": "fly-io__list_volumes",
+      "name": "List Volumes",
+      "description": "List app volumes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.machines.dev/v1/apps/{appName}/volumes",
+        "params": {
+          "appName": {
+            "type": "string",
+            "in": "path",
+            "description": "Fly app name",
+            "required": true,
           },
         },
       },
@@ -34637,6 +34777,38 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "heroku__list_formation",
+      "name": "List Formation",
+      "description": "List dyno sizes and quantities",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.heroku.com/apps/{appIdOrName}/formation",
+        "params": {
+          "appIdOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "App name or UUID",
+            "required": true,
+          },
+          "accept": {
+            "type": "string",
+            "in": "header",
+            "description": "Heroku API version header",
+            "default": "application/vnd.heroku+json; version=3",
+            "headerName": "Accept",
+          },
+          "range": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Pagination/sort range, e.g. 'name ..; order=asc; max=200;' (use the Next-Range response header to continue)",
+            "headerName": "Range",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "dyno_health",
@@ -35012,6 +35184,30 @@ export const connectors: IntegrationConfig[] = [
             }],
             "outputFields": [{ "name": "meta", "kind": "object" }],
             "omitted": "public key material and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "hetzner__list_volumes",
+      "name": "List Volumes",
+      "description": "List block storage volumes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hetzner.cloud/v1/volumes",
+        "params": {
+          "label_selector": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by label selector, e.g. env=prod",
+          },
+          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (max 50)",
+            "default": 25,
           },
         },
       },
@@ -37323,6 +37519,42 @@ export const connectors: IntegrationConfig[] = [
             "description":
               "Request UUID from the Location header of an asynchronous write response",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "ionos__list_volumes",
+      "name": "List Volumes",
+      "description": "List data center volumes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ionos.com/cloudapi/v6/datacenters/{datacenterId}/volumes",
+        "params": {
+          "datacenterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Virtual data center UUID",
+            "required": true,
+          },
+          "depth": {
+            "type": "number",
+            "in": "query",
+            "description": "Detail level from 0 to 10. Use 1 to include volume properties.",
+            "default": 1,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of elements to return",
+            "default": 25,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "First element to include (pagination offset)",
+            "default": 0,
           },
         },
       },
@@ -45600,6 +45832,43 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "mongodb-atlas__list_processes",
+      "name": "List Processes",
+      "description": "List MongoDB processes and status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://cloud.mongodb.com/api/atlas/v2/groups/{groupId}/processes",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlas project (group) ID, a 24-character hex string from List Projects",
+            "required": true,
+          },
+          "accept": {
+            "type": "string",
+            "in": "header",
+            "description": "Atlas versioned media type",
+            "default": "application/vnd.atlas.2025-03-12+json",
+            "headerName": "Accept",
+          },
+          "itemsPerPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Processes per page (max 500)",
+            "default": 100,
+          },
+          "pageNum": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)",
+            "default": 1,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "cluster_overview",
@@ -46337,6 +46606,30 @@ export const connectors: IntegrationConfig[] = [
       "name": "Describe Table",
       "description": "Describe table",
       "requiresWrite": false,
+    }, {
+      "id": "neon__get_operation",
+      "name": "Get Operation",
+      "description": "Check project operation status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://console.neon.tech/api/v2/projects/{projectId}/operations/{operationId}",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "path",
+            "description": "Neon project ID",
+            "required": true,
+          },
+          "operationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Operation ID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "check_db_status",
@@ -46582,6 +46875,36 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "page" }, { "name": "per_page" }],
             "omitted": "full submission body fields and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "netlify__list_builds",
+      "name": "List Builds",
+      "description": "List site builds and status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.netlify.com/api/v1/sites/{siteId}/builds",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Site ID (UUID) or site domain",
+            "required": true,
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)",
+            "default": 1,
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Builds per page",
+            "default": 20,
           },
         },
       },
@@ -52992,6 +53315,43 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "pinecone__fetch_vectors",
+      "name": "Fetch Vectors",
+      "description": "Fetch vectors by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{indexHostPrefix}.pinecone.io/vectors/fetch",
+        "params": {
+          "indexHostPrefix": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Index data-plane host without the trailing '.pinecone.io': for a Describe Index host of 'my-index-abc1234.svc.aped-4627-b74a.pinecone.io' pass 'my-index-abc1234.svc.aped-4627-b74a'. Requests can only reach '<indexHostPrefix>.pinecone.io', so each call may target a different index while credentials stay confined to Pinecone-owned hosts.",
+            "required": true,
+          },
+          "api_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Pinecone API version date",
+            "default": "2025-10",
+            "headerName": "X-Pinecone-API-Version",
+          },
+          "ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Vector IDs to fetch (1 to 1000)",
+            "required": true,
+          },
+          "namespace": {
+            "type": "string",
+            "in": "query",
+            "description": "Index namespace. Omit for the default namespace.",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "index_overview",
@@ -53559,6 +53919,37 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [{ "name": "current_page" }, { "name": "next_page" }],
             "omitted": "deployment operation details and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "planetscale__get_branch_schema",
+      "name": "Get Branch Schema",
+      "description": "Get database branch schema",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.planetscale.com/v1/organizations/{organization}/databases/{database}/branches/{branch}/schema",
+        "params": {
+          "organization": {
+            "type": "string",
+            "in": "path",
+            "description": "Organization name",
+            "required": true,
+          },
+          "database": {
+            "type": "string",
+            "in": "path",
+            "description": "Database name",
+            "required": true,
+          },
+          "branch": {
+            "type": "string",
+            "in": "path",
+            "description": "Branch name",
+            "required": true,
           },
         },
       },
@@ -55238,6 +55629,30 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "result" },
       },
+    }, {
+      "id": "qdrant__get_point",
+      "name": "Get Point",
+      "description": "Get point by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.QDRANT_CLUSTER_HOST}}:6333/collections/{collection_name}/points/{id}",
+        "params": {
+          "collection_name": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection name",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Point ID as a decimal integer string or UUID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "collections_overview",
@@ -56366,6 +56781,22 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "deploymentRedeploy" },
       },
+    }, {
+      "id": "railway__get_service",
+      "name": "Get Service",
+      "description": "Get service and project ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://backboard.railway.com/graphql/v2",
+        "query": "query($id: String!) { service(id: $id) { id name icon createdAt projectId } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Service ID", "required": true },
+        },
+        "response": { "transform": "service" },
+      },
     }],
     "prompts": [{
       "id": "deployment_health",
@@ -57198,6 +57629,24 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "redis-cloud__get_task",
+      "name": "Get Task",
+      "description": "Check asynchronous task status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.redislabs.com/v1/tasks/{taskId}",
+        "params": {
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Task ID returned by an asynchronous operation",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "database_inventory",
@@ -57413,6 +57862,29 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum env vars to return (1-100)",
             "default": 50,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from a previous response",
+          },
+        },
+      },
+    }, {
+      "id": "render__list_postgres",
+      "name": "List Postgres Databases",
+      "description": "List managed Postgres databases",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.render.com/v1/postgres",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Databases per page (1-100)",
+            "default": 20,
           },
           "cursor": {
             "type": "string",
@@ -65095,6 +65567,43 @@ export const connectors: IntegrationConfig[] = [
       "name": "Describe Table",
       "description": "Describe table",
       "requiresWrite": false,
+    }, {
+      "id": "snowflake__get_statement",
+      "name": "Get Statement",
+      "description": "Get statement status and results",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.snowflakecomputing.com/api/v2/statements/{statementHandle}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Snowflake account identifier, e.g. xy12345.us-east-1 (the same value as SNOWFLAKE_ACCOUNT)",
+            "required": true,
+          },
+          "token_type": {
+            "type": "string",
+            "in": "header",
+            "description": "Snowflake authorization token type",
+            "default": "PROGRAMMATIC_ACCESS_TOKEN",
+            "headerName": "X-Snowflake-Authorization-Token-Type",
+          },
+          "statementHandle": {
+            "type": "string",
+            "in": "path",
+            "description": "Statement handle returned by the SQL API",
+            "required": true,
+          },
+          "partition": {
+            "type": "number",
+            "in": "query",
+            "description": "Zero-based result partition number",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "query_data",
@@ -65591,6 +66100,24 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description":
               "Checkpoint ID from List Checkpoints, e.g. v7. Restoring replaces the current filesystem with the checkpoint; changes made after that checkpoint are lost. The response contains streaming NDJSON progress; wait for completion.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "sprites__get_network_policy",
+      "name": "Get Network Policy",
+      "description": "Get sprite network policy",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.sprites.dev/v1/sprites/{name}/policy/network",
+        "params": {
+          "name": {
+            "type": "string",
+            "in": "path",
+            "description": "Unique name of the sprite",
             "required": true,
           },
         },
@@ -66312,6 +66839,35 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "stackit__list_volumes",
+      "name": "List Volumes",
+      "description": "List regional project volumes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://iaas.api.stackit.cloud/v2/projects/{projectId}/regions/{region}/volumes",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "path",
+            "description": "STACKIT project ID (UUID)",
+            "required": true,
+          },
+          "region": {
+            "type": "string",
+            "in": "path",
+            "description": "STACKIT region, e.g. eu01",
+            "required": true,
+          },
+          "label_selector": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter volumes by labels",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "project_overview",
@@ -66812,6 +67368,24 @@ export const connectors: IntegrationConfig[] = [
           "query": {
             "type": "string",
             "description": "SQL statement to execute, e.g. select * from public.users limit 10",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "supabase__list_functions",
+      "name": "List Edge Functions",
+      "description": "List deployed Edge Functions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.supabase.com/v1/projects/{ref}/functions",
+        "params": {
+          "ref": {
+            "type": "string",
+            "in": "path",
+            "description": "Project reference ID (the xxxxx in https://xxxxx.supabase.co)",
             "required": true,
           },
         },
@@ -70014,7 +70588,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "vercel",
     "displayName": "Vercel",
     "icon": "vercel.svg",
-    "description": "Inspect Vercel projects, deployments, and environment variables",
+    "description":
+      "Inspect Vercel projects, deployments, domains, DNS records, and environment variables",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -70204,6 +70779,173 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Team slug, alternative to teamId",
+          },
+        },
+      },
+    }, {
+      "id": "vercel__list_project_domains",
+      "name": "List Project Domains",
+      "description": "List project domains",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v9/projects/{idOrName}/domains",
+        "params": {
+          "idOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID (prj_...) or project name",
+            "required": true,
+          },
+          "production": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to 'true' to list only production domains",
+          },
+          "target": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by target: production or preview",
+          },
+          "verified": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Set to 'false' to list domains still awaiting verification, 'true' for verified ones",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum domains to return (max 100)",
+            "default": 20,
+          },
+          "since": {
+            "type": "number",
+            "in": "query",
+            "description": "Only domains created after this JavaScript timestamp (ms)",
+          },
+          "until": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only domains created before this JavaScript timestamp (ms); pass pagination.next for the next page",
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of",
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["domains"],
+            "collectionName": "domains",
+            "itemFields": [
+              { "name": "name" },
+              { "name": "apexName" },
+              { "name": "verified" },
+              { "name": "gitBranch" },
+              { "name": "redirect" },
+              { "name": "createdAt" },
+            ],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "verification challenges and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "vercel__get_project_domain",
+      "name": "Get Project Domain",
+      "description": "Get project domain",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v9/projects/{idOrName}/domains/{domain}",
+        "params": {
+          "idOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID (prj_...) or project name",
+            "required": true,
+          },
+          "domain": {
+            "type": "string",
+            "in": "path",
+            "description": "Domain name, e.g. shop.example.com",
+            "required": true,
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of",
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId",
+          },
+        },
+      },
+    }, {
+      "id": "vercel__list_dns_records",
+      "name": "List DNS Records",
+      "description": "List domain DNS records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v5/domains/{domain}/records",
+        "params": {
+          "domain": {
+            "type": "string",
+            "in": "path",
+            "description": "Domain managed by Vercel DNS, e.g. example.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 20,
+          },
+          "since": {
+            "type": "number",
+            "in": "query",
+            "description": "Only records created after this JavaScript timestamp (ms)",
+          },
+          "until": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Only records created before this JavaScript timestamp (ms). Pass pagination.next for the next page.",
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of",
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["records"],
+            "collectionName": "records",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
+              "name": "value",
+            }, { "name": "ttl" }],
+            "outputFields": [{ "name": "pagination", "kind": "object" }],
+            "omitted": "creator, comments, and provider-specific fields",
           },
         },
       },
@@ -70654,6 +71396,24 @@ export const connectors: IntegrationConfig[] = [
             "type": "array",
             "description":
               "Optional vector values (omit when the collection has a vectorizer configured)",
+          },
+        },
+      },
+    }, {
+      "id": "weaviate__list_tenants",
+      "name": "List Tenants",
+      "description": "List collection tenants and status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WEAVIATE_CLUSTER_HOST}}/v1/schema/{className}/tenants",
+        "params": {
+          "className": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection (class) name, e.g. Article",
+            "required": true,
           },
         },
       },

@@ -144,6 +144,43 @@
       "name": "Describe Table",
       "description": "Describe table",
       "requiresWrite": false
+    },
+    {
+      "id": "snowflake__get_statement",
+      "name": "Get Statement",
+      "description": "Get statement status and results",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.snowflakecomputing.com/api/v2/statements/{statementHandle}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "Snowflake account identifier, e.g. xy12345.us-east-1 (the same value as SNOWFLAKE_ACCOUNT)",
+            "required": true
+          },
+          "token_type": {
+            "type": "string",
+            "in": "header",
+            "description": "Snowflake authorization token type",
+            "default": "PROGRAMMATIC_ACCESS_TOKEN",
+            "headerName": "X-Snowflake-Authorization-Token-Type"
+          },
+          "statementHandle": {
+            "type": "string",
+            "in": "path",
+            "description": "Statement handle returned by the SQL API",
+            "required": true
+          },
+          "partition": {
+            "type": "number",
+            "in": "query",
+            "description": "Zero-based result partition number"
+          }
+        }
+      }
     }
   ],
   "prompts": [

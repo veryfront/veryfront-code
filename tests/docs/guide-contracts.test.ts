@@ -1146,7 +1146,14 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/tools.md": {
     references: ["../api-reference/veryfront/tool.md"],
-    snippets: ["tool", "inputSchema", "toolRegistry"],
+    snippets: [
+      "tool",
+      "inputSchema",
+      "toolRegistry",
+      'approvers: [role("admin")], summary: "Transfer {amount} EUR"',
+      'tools: ["transfer_*", "payments__*"], approvers: [role("admin")]',
+      'destructive: true, approvers: [role("admin"), role("owner")]',
+    ],
   },
   "guides/workflows.md": {
     references: ["../api-reference/veryfront/workflow.md"],

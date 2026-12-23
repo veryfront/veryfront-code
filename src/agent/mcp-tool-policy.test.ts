@@ -659,7 +659,7 @@ describe("agent/mcp-tool-policy approval", () => {
       assertEquals((error as VeryfrontError).slug, "config-invalid");
       assertEquals(
         (error as VeryfrontError).detail,
-        'MCP server "crm" toolPolicy.approvalPolicy names no approvers. There is no default approver: name who may approve, for example approvers: [list("finance")]',
+        'MCP server "crm" toolPolicy.approvalPolicy names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
       );
     }
   });

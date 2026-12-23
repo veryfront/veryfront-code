@@ -146,6 +146,25 @@
           }
         }
       }
+    },
+    {
+      "id": "supabase__list_functions",
+      "name": "List Edge Functions",
+      "description": "List deployed Edge Functions",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.supabase.com/v1/projects/{ref}/functions",
+        "params": {
+          "ref": {
+            "type": "string",
+            "in": "path",
+            "description": "Project reference ID (the xxxxx in https://xxxxx.supabase.co)",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

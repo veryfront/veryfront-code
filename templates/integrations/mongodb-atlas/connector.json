@@ -215,6 +215,44 @@
           }
         }
       }
+    },
+    {
+      "id": "mongodb-atlas__list_processes",
+      "name": "List Processes",
+      "description": "List MongoDB processes and status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://cloud.mongodb.com/api/atlas/v2/groups/{groupId}/processes",
+        "params": {
+          "groupId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlas project (group) ID, a 24-character hex string from List Projects",
+            "required": true
+          },
+          "accept": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Accept",
+            "description": "Atlas versioned media type",
+            "default": "application/vnd.atlas.2025-03-12+json"
+          },
+          "itemsPerPage": {
+            "type": "number",
+            "in": "query",
+            "description": "Processes per page (max 500)",
+            "default": 100
+          },
+          "pageNum": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)",
+            "default": 1
+          }
+        }
+      }
     }
   ],
   "prompts": [

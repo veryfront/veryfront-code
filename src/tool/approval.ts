@@ -33,7 +33,7 @@ export const MAX_TOOL_APPROVERS = 20;
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
   /**
-   * Who may approve the call, named in code: `[list("finance")]`, `[user("<user-uuid>"), role("admin")]`.
+   * Who may approve the call, named in code: `[role("admin")]`, `[user("<user-uuid>"), role("admin")]`.
    * Required: there is no default approver, so a tool whose `approval` names nobody fails when it is
    * defined. Only those named decide the call; the account's Owners and Admins approve only when named,
    * as `role("admin")`. From 1 to 20 targets; duplicates are dropped. A tool's `approval` must name them
@@ -91,7 +91,7 @@ export interface ToolApprovalContext {
 
 /**
  * Decides per call whether it needs approval and from whom: `({ input }) => Number(input.amount) < 10_000 ?
- * "not-required" : { approvers: [list("finance")] }`. A function that throws, rejects or answers
+ * "not-required" : { approvers: [role("admin")] }`. A function that throws, rejects or answers
  * anything else refuses the call.
  */
 export type ToolApprovalFunction = (
@@ -440,7 +440,7 @@ export function snapshotToolApprovalPolicy(
 }
 
 /** The fix every "names no approvers" error shows. */
-const NAME_APPROVERS_FIX = 'approvers: [list("finance")]';
+const NAME_APPROVERS_FIX = 'approvers: [role("admin")]';
 
 /**
  * @internal Refuse a policy that names nobody. There is no default approver: neither the project's

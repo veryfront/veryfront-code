@@ -315,6 +315,37 @@
           }
         }
       }
+    },
+    {
+      "id": "netlify__list_builds",
+      "name": "List Builds",
+      "description": "List site builds and status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.netlify.com/api/v1/sites/{siteId}/builds",
+        "params": {
+          "siteId": {
+            "type": "string",
+            "in": "path",
+            "description": "Site ID (UUID) or site domain",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number (1-based)",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Builds per page",
+            "default": 20
+          }
+        }
+      }
     }
   ],
   "prompts": [

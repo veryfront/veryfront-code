@@ -164,6 +164,25 @@
           }
         }
       }
+    },
+    {
+      "id": "weaviate__list_tenants",
+      "name": "List Tenants",
+      "description": "List collection tenants and status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.WEAVIATE_CLUSTER_HOST}}/v1/schema/{className}/tenants",
+        "params": {
+          "className": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection (class) name, e.g. Article",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [
