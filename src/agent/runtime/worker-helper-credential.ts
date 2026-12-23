@@ -3,6 +3,8 @@ import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-asyn
 type WorkerHelper = {
   baseUrl: string;
   runToken: string;
+  /** A delegated tool or request context can still hold the admitting run's token. */
+  inheritedToken?: string;
   token: string;
 };
 
@@ -19,19 +21,25 @@ export function runWithWorkerHelper<T>(
 /** Read the current lease at dispatch, including when a child shadows a parent without a helper. */
 function resolveWorkerHelper(runToken: string | undefined) {
   const helper = execution.getStore()?.();
-  if (!helper || (runToken !== undefined && runToken !== helper.runToken)) return undefined;
+  if (!helper) return undefined;
+  if (
+    runToken !== undefined && runToken !== helper.runToken && runToken !== helper.inheritedToken
+  ) {
+    return undefined;
+  }
   return { baseUrl: helper.baseUrl, token: helper.token };
 }
 
 // Give each framework module its reader once at load time. Project imports cannot
 // retrieve an ambient credential, even from inside a running worker.
-let knowledgeClaimed = false;
-let integrationsClaimed = false;
-export function claimWorkerHelperReader(consumer: "knowledge" | "integrations") {
-  if (consumer === "knowledge" ? knowledgeClaimed : integrationsClaimed) {
+const claimed = { knowledge: false, hostedKnowledge: false, integrations: false };
+export function claimWorkerHelperReader(consumer: keyof typeof claimed) {
+  if (
+    (consumer !== "knowledge" && consumer !== "hostedKnowledge" && consumer !== "integrations") ||
+    claimed[consumer]
+  ) {
     throw new Error("Worker helper reader already claimed");
   }
-  if (consumer === "knowledge") knowledgeClaimed = true;
-  else integrationsClaimed = true;
+  claimed[consumer] = true;
   return resolveWorkerHelper;
 }

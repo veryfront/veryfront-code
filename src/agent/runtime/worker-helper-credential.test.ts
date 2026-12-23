@@ -17,6 +17,7 @@ it("keeps the worker helper private and shadows it in a child with no helper", a
   }, () =>
     runWithWorkerHelper(() => parent, async () => {
       assertThrows(() => claimWorkerHelperReader("knowledge"), Error, "already claimed");
+      assertThrows(() => claimWorkerHelperReader("hostedKnowledge"), Error, "already claimed");
       assertThrows(() => claimWorkerHelperReader("integrations"), Error, "already claimed");
       await runWithWorkerHelper(() => undefined, () => discover("child"));
       await discover("parent");

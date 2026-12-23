@@ -714,6 +714,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
               signal: AbortSignal.any([controller.signal, timeoutSignal(15_000)]),
             });
             const delegated = await acceptWorkflowInheritedRunAdmission(response, {
+              inheritedToken: authority.auth_token,
               projectId: options.projectId,
               parentRunId: accepted.id,
               agentId: invocation.agentId,

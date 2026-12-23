@@ -1291,11 +1291,11 @@ function getHostedKnowledgeContext(
   frameworkOwned: boolean,
 ): HostedKnowledgeContext | null {
   const requestContext = getRuntimeRequestContext();
-  const runToken = typeof context?.authToken === "string" && context.authToken
+  const authToken = typeof context?.authToken === "string" && context.authToken
     ? context.authToken
     : requestContext?.token;
-  const helper = frameworkOwned ? resolveWorkerHelper(runToken) : undefined;
-  const authToken = helper?.token ?? runToken;
+  const helper = frameworkOwned ? resolveWorkerHelper(authToken) : undefined;
+  const requestToken = helper?.token ?? authToken;
   const projectSlug = typeof context?.projectSlug === "string" && context.projectSlug
     ? context.projectSlug
     : requestContext?.projectSlug;
@@ -1304,7 +1304,7 @@ function getHostedKnowledgeContext(
     : requestContext?.projectId;
   const projectRef = projectSlug ?? projectId;
 
-  if (!authToken || !projectRef) return null;
+  if (!requestToken || !projectRef) return null;
 
   const productionMode = typeof context?.productionMode === "boolean"
     ? context.productionMode
@@ -1328,7 +1328,7 @@ function getHostedKnowledgeContext(
     projectRef,
     projectSlug,
     projectId,
-    authToken,
+    authToken: requestToken,
     apiUrl: helper?.baseUrl ?? apiUrl,
     productionMode,
     releaseId,

@@ -116,6 +116,7 @@ const credentials = createPrivateWeakStore<
     agentId?: string;
     authToken?: string;
     helperToken?: string;
+    inheritedToken?: string;
     apiUrl?: string;
     fetch?: typeof globalThis.fetch;
     eventWriters?: HostedRunEventWriterCapability[];
@@ -432,6 +433,8 @@ export function hostedInheritedRunAdmitter(
       projectId: childProjectId,
       conversationId: input.conversationId,
       parentRunId: parentId,
+      // Nested delegates keep the original request and tool contexts.
+      inheritedToken: parent.inheritedToken ?? parent.authToken,
       agentId: input.agentId,
       apiUrl: transport.apiUrl,
       fetch: send,
@@ -553,6 +556,7 @@ async function verifyInheritedTaskInputBinding(
 export async function acceptWorkflowInheritedRunAdmission(
   response: Response,
   binding: {
+    inheritedToken?: string;
     projectId: string;
     parentRunId: string;
     agentId: string;
@@ -690,6 +694,7 @@ async function inheritedAdmissionRefusal(response: Response, agentId?: string): 
 export async function acceptInheritedRunAdmission(
   response: Response,
   binding: {
+    inheritedToken?: string;
     projectId: string;
     conversationId?: string;
     parentRunId?: string;
@@ -757,6 +762,7 @@ export async function acceptInheritedRunAdmission(
     ...(taskInput ? { taskInput } : {}),
     authToken,
     helperToken,
+    inheritedToken: binding.inheritedToken,
     renewalToken,
     eventToken,
     ...(inferenceToken ? { inferenceToken } : {}),
@@ -1048,15 +1054,17 @@ export async function withHostedInheritedLease<T>(
       Promise.resolve().then(() => {
         signal.throwIfAborted();
         return runWithWorkerHelper(() => {
-          if (
-            signal.aborted || !authority.helperToken || !authority.authToken || !authority.apiUrl
-          ) {
-            return undefined;
+          signal.throwIfAborted();
+          if (!authority.authToken || !authority.apiUrl) {
+            throw new Error("Inherited child invocation authority is required");
           }
+          // The fallback belongs to this lease too. Falling through to the
+          // signed request would select the parent's verified helper.
           return {
             baseUrl: authority.apiUrl,
             runToken: authority.authToken,
-            token: authority.helperToken,
+            inheritedToken: authority.inheritedToken,
+            token: authority.helperToken ?? authority.authToken,
           };
         }, () => operation(signal));
       }),
