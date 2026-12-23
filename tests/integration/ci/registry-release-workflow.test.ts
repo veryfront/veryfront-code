@@ -1376,8 +1376,9 @@ printf '%064d  %s\n' 0 "$1"
       const run = String(verify.run);
       for (
         const fragment of [
-          "for asset in public-release-assets/*; do",
-          'gh attestation verify "$asset"',
+          "assets=(public-release-assets/*)",
+          "printf '%s\\0' \"${assets[@]}\" | xargs -0 -n 1 -P 8 bash -c",
+          'gh attestation verify "$1"',
           '--repo "$GITHUB_REPOSITORY"',
           '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml"',
           '--source-digest "$SOURCE_DIGEST"',
