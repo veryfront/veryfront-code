@@ -3258,6 +3258,18 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [],
     "omitted": "match scores and provider-specific payload fields",
   },
+  "notion__list_comments": {
+    "collectionKeys": ["results"],
+    "collectionName": "comments",
+    "itemFields": [{ "name": "id" }, { "name": "discussion_id" }, { "name": "created_time" }, {
+      "name": "rich_text",
+    }],
+    "outputFields": [{ "name": "next_cursor", "kind": "scalar" }, {
+      "name": "has_more",
+      "kind": "scalar",
+    }],
+    "omitted": "comment attachments, parent and author details",
+  },
   "openai__list_files": {
     "collectionKeys": ["data", "files"],
     "collectionName": "files",

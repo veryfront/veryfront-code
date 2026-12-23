@@ -47428,7 +47428,8 @@ export const connectors: IntegrationConfig[] = [
           "block_id": {
             "type": "string",
             "in": "query",
-            "description": "Page or block ID to read comments from",
+            "description":
+              "Page or block ID to read comments from. Needs the Read comments capability",
             "required": true,
           },
           "page_size": {
@@ -47437,9 +47438,28 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum comments to return",
             "default": 100,
           },
-          "start_cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
+          "start_cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Pagination cursor: pass next_cursor from the previous response while has_more is true",
+          },
         },
-        "response": { "transform": "results" },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results"],
+            "collectionName": "comments",
+            "itemFields": [{ "name": "id" }, { "name": "discussion_id" }, {
+              "name": "created_time",
+            }, { "name": "rich_text" }],
+            "outputFields": [{ "name": "next_cursor", "kind": "scalar" }, {
+              "name": "has_more",
+              "kind": "scalar",
+            }],
+            "omitted": "comment attachments, parent and author details",
+          },
+        },
       },
     }, {
       "id": "notion__get_page_markdown",
@@ -47499,7 +47519,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 2,
         "title": "Create a public integration",
         "description":
-          "In Notion's integration settings, create a public integration and choose the content capabilities the tools need (read, update and insert content).",
+          "In Notion's integration settings, create a public integration and choose the content capabilities the tools need (read, update and insert content, plus read comments for the comment tools).",
         "url": "https://www.notion.so/my-integrations",
       }, {
         "step": 3,
