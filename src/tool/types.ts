@@ -115,7 +115,11 @@ export interface ToolExecutionContext {
   userId?: string;
   /** Project slug/reference for project-local platform API tools */
   projectSlug?: string;
-  /** Request-scoped Veryfront auth token for project-local platform API tools */
+  /**
+   * Request-scoped Veryfront auth token for project-local platform API tools.
+   * @deprecated Declare `delegatedPlatformTools` on the tool and call
+   * `executePlatformTool` from its execution context instead.
+   */
   authToken?: string;
   /** Host approval channel for tools declared with `approval`. */
   requestToolApproval?: ToolApprovalGate;

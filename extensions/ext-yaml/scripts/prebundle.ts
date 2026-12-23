@@ -1,6 +1,7 @@
 #!/usr/bin/env -S deno run --frozen -A
 /** Embed the dependency's official browser entry so parsing never reads host env. */
 import { fileURLToPath } from "node:url";
+import { build, stop } from "npm:esbuild@0.28.1";
 import sourceIntegrity from "./yaml-source-integrity.json" with { type: "json" };
 const checkOnly = Deno.args.length === 1 && Deno.args[0] === "--check";
 if (Deno.args.length !== (checkOnly ? 1 : 0)) throw new TypeError("Usage: prebundle.ts [--check]");
@@ -76,33 +77,30 @@ if (integrity !== sourceIntegrity.integrity) {
   throw new Error("YAML repository lock does not match the qualified package integrity");
 }
 const entry = new URL("browser/index.js", packageRoot);
-const result = await new Deno.Command(Deno.execPath(), {
-  args: [
-    "bundle",
-    "--quiet",
-    "--minify",
-    "--platform=browser",
-    "--no-config",
-    "--no-lock",
-    "--no-remote",
-    "--no-npm",
-    fileURLToPath(entry),
-  ],
-  cwd: root,
-  stdout: "piped",
-  stderr: "piped",
-}).output();
-if (!result.success) {
-  throw new Error(new TextDecoder().decode(result.stderr).trim() || "YAML browser bundle failed");
+let bundle: string;
+try {
+  const result = await build({
+    entryPoints: [fileURLToPath(entry)],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    minify: true,
+    write: false,
+    legalComments: "inline",
+  });
+  if (result.outputFiles.length !== 1) throw new Error("Expected one YAML runtime bundle");
+  bundle = result.outputFiles[0]!.text;
+} finally {
+  await stop();
 }
-const bundle = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout);
-if (bundle.trim().length === 0 || result.stdout.length > 256 * 1024) {
+const bundleBytes = new TextEncoder().encode(bundle);
+if (bundle.trim().length === 0 || bundleBytes.length > 256 * 1024) {
   throw new RangeError("YAML browser bundle must be nonempty and at most 256 KiB");
 }
 if (/node:process|process\.env|Deno\.env/.test(bundle)) {
   throw new Error("YAML browser bundle must not access host environment variables");
 }
-const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", result.stdout)).toHex();
+const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bundleBytes)).toHex();
 if ((await captureSourceGraph()).digest !== source.digest) {
   throw new Error("YAML source changed during bundling");
 }
@@ -137,5 +135,5 @@ if (checkOnly) {
     }
     throw error;
   }
-  console.log(`YAML browser runtime ${identity}: ${result.stdout.length} bytes, sha256:${digest}`);
+  console.log(`YAML browser runtime ${identity}: ${bundleBytes.length} bytes, sha256:${digest}`);
 }

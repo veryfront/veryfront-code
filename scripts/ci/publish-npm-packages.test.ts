@@ -4644,3 +4644,118 @@ describe("stable version endpoint metadata", () => {
     }
   }
 });
+
+describe("Verify release asset attestations", () => {
+  async function verifyStep(): Promise<string> {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: {
+        "publish-public-release": { steps: { name?: string; run?: string }[] };
+      };
+    };
+    return workflow.jobs["publish-public-release"].steps.find((step) =>
+      step.name === "Verify release asset attestations"
+    )!.run!;
+  }
+
+  // A fake gh records each call and holds it until eight run at once, so a
+  // serial loop times out instead of passing. It refuses the assets named in
+  // UNATTESTED.
+  const fakeGh = `#!/usr/bin/env bash
+set -euo pipefail
+asset="$3"
+printf '%s\\n' "$*" >> "$STATE_DIR/calls"
+touch "$STATE_DIR/running.\${asset##*/}"
+for _ in $(seq 1 200); do
+  [ "$(ls "$STATE_DIR" | grep -c '^running\\.')" -ge 8 ] && break
+  sleep 0.05
+done
+[ "$(ls "$STATE_DIR" | grep -c '^running\\.')" -ge 8 ] || { echo "ran alone" >&2; exit 2; }
+case " $UNATTESTED " in
+  *" \${asset##*/} "*) echo "no attestations found for \${asset##*/}" >&2; exit 1 ;;
+esac
+echo "verified"
+`;
+
+  async function runVerify(
+    assets: string[],
+    unattested: string[],
+  ): Promise<{ output: Deno.CommandOutput; calls: string[] }> {
+    return await withTempDir(async (dir) => {
+      await Deno.mkdir(`${dir}/bin`);
+      await Deno.mkdir(`${dir}/state`);
+      await Deno.mkdir(`${dir}/public-release-assets`);
+      await Deno.writeTextFile(`${dir}/bin/gh`, fakeGh, { mode: 0o755 });
+      for (const asset of assets) {
+        await Deno.writeTextFile(
+          `${dir}/public-release-assets/${asset}`,
+          asset,
+        );
+      }
+      const output = await runBash(
+        ['cd "$WORK_DIR"', await verifyStep()].join("\n"),
+        {
+          WORK_DIR: dir,
+          STATE_DIR: `${dir}/state`,
+          PATH: `${dir}/bin:${Deno.env.get("PATH")}`,
+          UNATTESTED: unattested.join(" "),
+          GITHUB_REPOSITORY: "veryfront/veryfront-code",
+          SOURCE_DIGEST: "abc123",
+        },
+      );
+      const calls = (await Deno.readTextFile(`${dir}/state/calls`).catch(() =>
+        ""
+      ))
+        .split("\n").filter(Boolean).sort();
+      return { output, calls };
+    });
+  }
+
+  const assets = Array.from(
+    { length: 12 },
+    (_, i) => `veryfront-ext-${i}-0.1.0.tgz`,
+  );
+
+  it("verifies every asset concurrently with the same flags", async () => {
+    const { output, calls } = await runVerify(assets, []);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(
+      calls,
+      assets.map((asset) =>
+        `attestation verify public-release-assets/${asset} --repo veryfront/veryfront-code` +
+        " --signer-workflow veryfront/veryfront-code/.github/workflows/cicd.yml" +
+        " --source-digest abc123 --deny-self-hosted-runners"
+      ).sort(),
+    );
+    assertEquals(decoder.decode(output.stdout), "");
+  });
+
+  it("fails, names each unattested asset and still verifies the rest", async () => {
+    const tampered = [assets[3]!, assets[10]!];
+    const { output, calls } = await runVerify(assets, tampered);
+    assertNotEquals(output.code, 0);
+    assertEquals(calls.length, assets.length);
+    const stderr = decoder.decode(output.stderr);
+    for (const asset of tampered) {
+      assertStringIncludes(
+        stderr,
+        `::error::Release asset ${asset} failed attestation verification`,
+      );
+      assertStringIncludes(stderr, `no attestations found for ${asset}`);
+    }
+    assert(!stderr.includes(`Release asset ${assets[0]} failed`), stderr);
+  });
+
+  it("fails when there is no asset to verify", async () => {
+    const { output, calls } = await runVerify([], []);
+    assertNotEquals(output.code, 0);
+    assertEquals(calls, []);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "No release assets to verify",
+    );
+  });
+});

@@ -2402,19 +2402,36 @@ jobs:
           done < <(jq -r '.packages[]' "$index")
 
       # Every asset must carry the build provenance this run signed for it.
+      # Eight verifications run at once: one at a time held the framework pins
+      # for 400-600 s over ~100 assets. Every asset is still verified, and each
+      # failing one is named.
       - name: Verify release asset attestations
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_DIGEST: ${{ github.sha }}
         run: |
           set -euo pipefail
-          for asset in public-release-assets/*; do
-            gh attestation verify "$asset" \
+          shopt -s nullglob
+          assets=(public-release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets to verify" >&2
+            exit 1
+          fi
+          verify_status=0
+          printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 8 bash -c '
+            if ! log="$(gh attestation verify "$1" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
               --source-digest "$SOURCE_DIGEST" \
-              --deny-self-hosted-runners > /dev/null
-          done
+              --deny-self-hosted-runners 2>&1 > /dev/null)"; then
+              printf "::error::Release asset %s failed attestation verification\n%s\n" "${1##*/}" "$log" >&2
+              exit 1
+            fi
+          ' verify-attestation || verify_status=$?
+          if [ "$verify_status" -ne 0 ]; then
+            echo "::error::Release asset attestation verification failed (xargs status ${verify_status})" >&2
+            exit 1
+          fi
 
       - name: Create release GitHub App token
         id: release-app-token
