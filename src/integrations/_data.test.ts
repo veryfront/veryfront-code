@@ -3065,6 +3065,15 @@ describe("integration endpoint specs", () => {
     for (const field of ["title", "description", "addedLabelIds", "removedLabelIds"]) {
       assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
     }
+    assertStringIncludes(
+      getTool("linear", "search_issues").endpoint?.query ?? "",
+      "description } pageInfo",
+    );
+    assertEquals(getTool("linear", "list_issues").endpoint?.params?.orderBy?.default, "updatedAt");
+    assertStringIncludes(
+      getTool("linear", "get_issue_relations").endpoint?.query ?? "",
+      "inverseRelations(first: $first, after: $inverseAfter) { nodes",
+    );
     // Moving an issue to the trash stays with delete_issue, which is marked as such.
     assert(!(updateIssue.endpoint?.query ?? "").includes("trashed"));
   });

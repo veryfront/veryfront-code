@@ -35509,7 +35509,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($query: String!, $teamId: String, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) { searchIssues(term: $query, teamId: $teamId, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
+          "query($query: String!, $teamId: String, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) { searchIssues(term: $query, teamId: $teamId, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels { nodes { id name } } createdAt updatedAt description } pageInfo { hasNextPage endCursor } } }",
         "params": {
           "query": {
             "type": "string",
@@ -36076,6 +36076,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "body",
             "description": "Sort order: updatedAt (default) or createdAt",
+            "default": "updatedAt",
           },
           "first": {
             "type": "number",
@@ -36351,7 +36352,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($issueId: String!, $first: Int, $after: String) { issue(id: $issueId) { id identifier relations(first: $first, after: $after) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } pageInfo { hasNextPage endCursor } } inverseRelations(first: $first) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } } } }",
+          "query($issueId: String!, $first: Int, $after: String, $inverseAfter: String) { issue(id: $issueId) { id identifier relations(first: $first, after: $after) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } pageInfo { hasNextPage endCursor } } inverseRelations(first: $first, after: $inverseAfter) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }",
         "params": {
           "issueId": {
             "type": "string",
@@ -36369,7 +36370,12 @@ export const connectors: IntegrationConfig[] = [
           "after": {
             "type": "string",
             "in": "body",
-            "description": "Cursor from the previous page's pageInfo.endCursor",
+            "description": "Cursor from relations.pageInfo.endCursor",
+          },
+          "inverseAfter": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from inverseRelations.pageInfo.endCursor",
           },
         },
         "response": { "transform": "issue" },
