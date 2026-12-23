@@ -103,14 +103,11 @@ export interface TransportRequestInit {
    */
   replaySafe?: boolean;
   /**
-   * Log an error response at the transport. Defaults to true.
-   *
-   * Callers that always hand the thrown error back, such as the generated API
-   * SDK, set this false. The server's problem details travel on the error
-   * itself, so logging them again is console noise for a caller that handles
-   * the failure, for example an existence check that expects a 404.
+   * In problem mode the caller handles response failures. Suppress the response
+   * log and preserve the API problem on the thrown error, even after retries.
+   * The default keeps the transport's logging and final error wrapper.
    */
-  logErrorResponse?: boolean;
+  errorResponseMode?: "default" | "problem";
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -241,7 +238,7 @@ function createValidatedVeryfrontApiTransport<T>(
         signal: callerSignal,
         redirect,
         includeErrorBodyInDiagnostics: init.includeErrorBodyInDiagnostics !== false,
-        logErrorResponse: init.logErrorResponse !== false,
+        errorResponseMode: init.errorResponseMode ?? "default",
       });
       // Capture the token once per request: retries of this request must not
       // pick up mid-flight token mutations (setRequestToken/clearRequestToken),
@@ -310,7 +307,12 @@ function createValidatedVeryfrontApiTransport<T>(
             } catch (error) {
               // The retry wrapper otherwise replaces a 429 or 5xx with a generic
               // failure, even when the SDK makes only one attempt.
-              if (responseInit.onResponse || readVeryfrontApiProblem(error)) responseError = error;
+              if (
+                responseInit.onResponse ||
+                (responseInit.errorResponseMode === "problem" && readVeryfrontApiProblem(error))
+              ) {
+                responseError = error;
+              }
               throw error;
             }
           };
@@ -434,6 +436,12 @@ function problemText(value: unknown): string | undefined {
     : undefined;
 }
 
+function problemSlug(fields: Record<string, unknown>): string | undefined {
+  if (typeof fields.slug === "string") return fields.slug;
+  if (typeof fields.type === "string") return fields.type.split(/[#/]/).pop();
+  return undefined;
+}
+
 /**
  * Read an RFC 9457 problem document out of a bounded error body.
  *
@@ -456,13 +464,8 @@ function parseVeryfrontApiProblem(
     return undefined;
   }
   const fields = document as Record<string, unknown>;
-  const type = fields.type;
-  const named = typeof fields.slug === "string"
-    ? fields.slug
-    : typeof type === "string"
-    ? type.split(/[#/]/).pop() ?? ""
-    : "";
-  if (!PROBLEM_SLUG_PATTERN.test(named)) return undefined;
+  const named = problemSlug(fields);
+  if (!named || !PROBLEM_SLUG_PATTERN.test(named)) return undefined;
   const reported = fields.status;
   return Object.freeze({
     slug: named,
@@ -519,14 +522,18 @@ export async function readVeryfrontApiResponse(
       MAX_VERYFRONT_API_ERROR_BODY_BYTES,
       signal,
     );
-    const isExpected404 = init.expected404 === true && response.status === 404;
-    const level = isExpected404 ? "debug" : response.status >= 500 ? "error" : "warn";
     const redactedUrl = sanitizeUrlCredentials(url);
     const includeErrorBody = init.includeErrorBodyInDiagnostics !== false;
     // The problem is read out of the upstream body, so a caller that keeps that
     // body out of diagnostics keeps the problem out of them too.
-    const problem = includeErrorBody ? parseVeryfrontApiProblem(text, response.status) : undefined;
-    if (init.logErrorResponse !== false) {
+    const problemMode = init.errorResponseMode === "problem";
+    const problem = problemMode && includeErrorBody
+      ? parseVeryfrontApiProblem(text, response.status)
+      : undefined;
+    if (!problemMode) {
+      const isExpected404 = init.expected404 === true && response.status === 404;
+      const failureLevel = response.status >= 500 ? "error" : "warn";
+      const level = isExpected404 ? "debug" : failureLevel;
       apiClientLog[level]("Request failed", {
         url: redactedUrl,
         status: response.status,

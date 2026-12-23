@@ -337,7 +337,7 @@ describe("generated API failures", () => {
   it("tells the transport that the caller receives every error", async () => {
     const { config, calls } = recorder();
     await createProjectsApi(config).getProject({ path: { project_reference: "example" } });
-    assertEquals(calls[0]?.init?.logErrorResponse, false);
+    assertEquals(calls[0]?.init?.errorResponseMode, "problem");
   });
 });
 

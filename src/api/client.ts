@@ -238,9 +238,7 @@ export async function callOperation<K extends keyof operations, Raw extends bool
     signal: options?.signal,
     timeoutMs: options?.timeoutMs,
     maxResponseBytes: options?.maxResponseBytes,
-    // Every failure reaches the caller with the server's problem on it, so the
-    // transport must not also warn about an error the caller is handling.
-    logErrorResponse: false,
+    errorResponseMode: "problem",
     onResponse: responseDecoder(descriptor, options),
     method: descriptor.method,
     headers,
