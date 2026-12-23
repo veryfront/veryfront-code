@@ -12,8 +12,6 @@ export default tool({
         "Sentry organization slug",
       ),
       issueId: v.string().describe("Sentry issue ID"),
-      cursor: v.string().optional().describe("Pagination cursor"),
-      limit: v.number().optional().describe("Maximum results per page (at most 100)"),
     })
   )(),
   execute(input) {
@@ -25,7 +23,7 @@ export default tool({
         input.issueId,
         "activities",
       ],
-      { cursor: input.cursor, per_page: input.limit },
+      {},
       "GET",
     );
   },

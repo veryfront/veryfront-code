@@ -468,21 +468,7 @@
             "description": "Sentry issue ID",
             "in": "path",
             "required": true
-          },
-          "cursor": {
-            "type": "string",
-            "description": "Pagination cursor",
-            "in": "query"
-          },
-          "limit": {
-            "type": "number",
-            "description": "Maximum results per page (Sentry per_page, at most 100)",
-            "in": "query",
-            "queryName": "per_page"
           }
-        },
-        "response": {
-          "linkCursor": "cursor"
         }
       }
     },

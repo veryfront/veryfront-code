@@ -169,6 +169,13 @@ describe("Sentry incident response coverage", () => {
     });
   });
 
+  it("offers no pagination on issue activity, which Sentry does not page", () => {
+    const endpoint = connector.tools.find((t) => t.id === "sentry__list_activity")?.endpoint;
+    assert(endpoint, "Missing issue activity");
+    assertEquals(Object.keys(endpoint.params ?? {}).sort(), ["issueId", "organizationSlug"]);
+    assertEquals(endpoint.response?.linkCursor, undefined);
+  });
+
   it("declares per_page and Link cursors on every paginated read", () => {
     for (const tool of connector.tools) {
       const params = tool.endpoint?.params ?? {};

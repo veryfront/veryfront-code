@@ -178,7 +178,6 @@ describe("Sentry scaffold incident transport", () => {
   it("sends the page size as per_page from every paginated tool", async () => {
     for (
       const id of [
-        "list-activity",
         "list-comments",
         "list-events",
         "list-releases",
@@ -192,5 +191,13 @@ describe("Sentry scaffold incident transport", () => {
       assertEquals(source.includes("per_page: input.limit"), true, id);
       assertEquals(source.includes(" limit: input.limit"), false, id);
     }
+    // Sentry returns issue activity in one unpaged response.
+    const activity = await Deno.readTextFile(
+      new URL(
+        "../../../templates/integrations/sentry/files/tools/list-activity.ts",
+        import.meta.url,
+      ),
+    );
+    assertEquals(/cursor|limit|per_page/.test(activity), false);
   });
 });

@@ -50303,15 +50303,7 @@ export const connectors: IntegrationConfig[] = [
             "description": "Sentry issue ID",
             "required": true,
           },
-          "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
-          "limit": {
-            "type": "number",
-            "in": "query",
-            "description": "Maximum results per page (Sentry per_page, at most 100)",
-            "queryName": "per_page",
-          },
         },
-        "response": { "linkCursor": "cursor" },
       },
     }, {
       "id": "sentry__list_events",
