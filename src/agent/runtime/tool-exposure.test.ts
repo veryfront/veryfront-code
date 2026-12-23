@@ -692,6 +692,37 @@ it("a pair is not selective in a catalog a pair is most of", () => {
   ]);
 });
 
+it("an inflected word finds the tool named by its stem", () => {
+  // Substring matching cannot see `invite` in "invited" or `navigate` in
+  // "navigating", so a model asking in ordinary English missed both tools.
+  assertEquals(chatSearch("who was invited").sort(), [
+    "invite_account_member",
+    "list_account_invitations",
+  ]);
+  assertEquals(chatSearch("navigating"), ["studio_navigate"]);
+  // `update_values` names the action the model asked for, so it outranks the
+  // sibling that only shares `spreadsheet` and `values`.
+  assertEquals(connectedSearch("updating spreadsheet values")[0], "sheets__update_values");
+});
+
+it("a stem matches the start of a word, never its middle or a short stem", () => {
+  const reportCatalog = [
+    definition("export_report", "Export a report"),
+    definition("get_user", "Read one user"),
+    definition("get_release", "Read one release"),
+    definition("get_transport", "Read one transport schedule from Łódźport"),
+  ];
+  // `port` is the stem of "ported" but sits inside `export` and `report`, and a
+  // non-ASCII letter such as the `ź` of `Łódźport` is part of the word too.
+  assertEquals(searchCatalog(reportCatalog, "ported"), []);
+  // `us` is too short a stem to mean `user`.
+  assertEquals(searchCatalog(reportCatalog, "used"), []);
+  // The counterweights from term scoring hold with stems too.
+  assertEquals(chatSearch("list emails"), []);
+  assertEquals(connectedSearch("how to email"), []);
+  assertEquals(connectedSearch("the weather"), []);
+});
+
 it("veryfront__tool_search parameters are authored without root combinators", () => {
   // OpenAI rejects root combinators; the definition itself must not rely on a
   // provider sanitizer to remove them.
