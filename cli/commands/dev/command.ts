@@ -11,6 +11,7 @@ import { captureHostApiEnvironment, setEnv } from "#cli/process-env";
 import { getEnv } from "veryfront/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
+import { createLocalIntegrationConnect } from "./integration-connect.ts";
 import { startDevServer } from "veryfront/server";
 import { clearAllLocalCaches } from "veryfront/transforms/mdx-cache";
 import { isPersistentLocalCacheEnabled } from "veryfront/cache";
@@ -69,7 +70,7 @@ import {
   guardSyncShortcuts,
 } from "./no-sync.ts";
 import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
-import { chooseCloudProject } from "../../shared/cloud-project.ts";
+import { chooseCloudProject, useExistingProviderKey } from "../../shared/cloud-project.ts";
 import { createCloudOnboardingTransport } from "../../shared/cloud-onboarding-transport.ts";
 import { isInteractive } from "../../shared/interactive.ts";
 import {
@@ -370,7 +371,12 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
           "Link a project with veryfront init --cloud before using --cloud with sync disabled.",
         );
       }
-      if (!linkedProjectSlug && !connectedDisabled && (cloud || (isTTY() && isInteractive()))) {
+      const existingProvider = !linkedProjectSlug && !cloud && useExistingProviderKey();
+      if (
+        !linkedProjectSlug && !connectedDisabled &&
+        (cloud || (!existingProvider &&
+          isTTY() && isInteractive()))
+      ) {
         await chooseCloudProject(projectDir, undefined, { create: cloud });
         linkedProjectSlug = await resolveLinkedProjectSlug(projectDir);
       }
@@ -501,6 +507,7 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
             enableHMR,
             enableFastRefresh: true,
             signal: shutdownController.signal,
+            onIntegrationConnect: createLocalIntegrationConnect({ isProxyMode }, () => runtimeAuth),
             onConfigResolved: (effectiveConfig) => {
               integrationDiagnostics = snapshotIntegrationDiagnostics(effectiveConfig, {
                 authToken: runtimeAuth.apiToken,

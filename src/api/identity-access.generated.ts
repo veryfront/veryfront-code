@@ -38,6 +38,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    acceptSsoLink: (
+      ...args: ApiArgs<"acceptSsoLink">
+    ): Promise<ApiResult<"acceptSsoLink", false>> =>
+      callOperation<"acceptSsoLink", false>(
+        config,
+        {
+          "route": "/me/sso-link/accept",
+          "method": "POST",
+          "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     addAccountApproverGroupMember: (
       ...args: ApiArgs<"addAccountApproverGroupMember">
     ): Promise<ApiResult<"addAccountApproverGroupMember", false>> =>
@@ -134,6 +151,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
         config,
         {
           "route": "/accounts/{account_id}/approver-groups",
+          "method": "POST",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    createAccountDelegatedAudience: (
+      ...args: ApiArgs<"createAccountDelegatedAudience">
+    ): Promise<ApiResult<"createAccountDelegatedAudience", false>> =>
+      callOperation<"createAccountDelegatedAudience", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/delegated-audiences",
           "method": "POST",
           "parameters": [{ "name": "account_id", "in": "path", "required": true }],
           "bodyRequired": true,
@@ -341,6 +375,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    declineSsoLink: (
+      ...args: ApiArgs<"declineSsoLink">
+    ): Promise<ApiResult<"declineSsoLink", false>> =>
+      callOperation<"declineSsoLink", false>(
+        config,
+        {
+          "route": "/me/sso-link/decline",
+          "method": "POST",
+          "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     deleteAccountApiKey: (
       ...args: ApiArgs<"deleteAccountApiKey">
     ): Promise<ApiResult<"deleteAccountApiKey", false>> =>
@@ -417,6 +468,28 @@ export function createIdentityAccessApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    deleteAccountInvitationAccess: (
+      ...args: ApiArgs<"deleteAccountInvitationAccess">
+    ): Promise<ApiResult<"deleteAccountInvitationAccess", false>> =>
+      callOperation<"deleteAccountInvitationAccess", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/invitations/{invitation_id}/access/{kind}/{target_id}",
+          "method": "DELETE",
+          "parameters": [
+            { "name": "account_id", "in": "path", "required": true },
+            { "name": "invitation_id", "in": "path", "required": true },
+            { "name": "kind", "in": "path", "required": true },
+            { "name": "target_id", "in": "path", "required": true },
+          ],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -731,6 +804,48 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getAccountInvitation: (
+      ...args: ApiArgs<"getAccountInvitation">
+    ): Promise<ApiResult<"getAccountInvitation", false>> =>
+      callOperation<"getAccountInvitation", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/invitations/{invitation_id}",
+          "method": "GET",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "invitation_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getAccountMember: (
+      ...args: ApiArgs<"getAccountMember">
+    ): Promise<ApiResult<"getAccountMember", false>> =>
+      callOperation<"getAccountMember", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/members/{user_id}",
+          "method": "GET",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getAccountMemberAiUsageAnalytics: (
       ...args: ApiArgs<"getAccountMemberAiUsageAnalytics">
     ): Promise<ApiResult<"getAccountMemberAiUsageAnalytics", false>> =>
@@ -905,6 +1020,21 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getSsoLink: (...args: ApiArgs<"getSsoLink">): Promise<ApiResult<"getSsoLink", false>> =>
+      callOperation<"getSsoLink", false>(
+        config,
+        {
+          "route": "/me/sso-link",
+          "method": "GET",
+          "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getUserAvatar: (...args: ApiArgs<"getUserAvatar">): Promise<ApiResult<"getUserAvatar", true>> =>
       callOperation<"getUserAvatar", true>(
         config,
@@ -1019,6 +1149,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
             { "name": "limit", "in": "query", "required": false },
             { "name": "cursor", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listAccountDelegatedAudiences: (
+      ...args: ApiArgs<"listAccountDelegatedAudiences">
+    ): Promise<ApiResult<"listAccountDelegatedAudiences", false>> =>
+      callOperation<"listAccountDelegatedAudiences", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/delegated-audiences",
+          "method": "GET",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1409,6 +1556,23 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    previewAccountApproval: (
+      ...args: ApiArgs<"previewAccountApproval">
+    ): Promise<ApiResult<"previewAccountApproval", false>> =>
+      callOperation<"previewAccountApproval", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/approval-preview",
+          "method": "POST",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     previewAccountInvitation: (
       ...args: ApiArgs<"previewAccountInvitation">
     ): Promise<ApiResult<"previewAccountInvitation", false>> =>
@@ -1608,6 +1772,27 @@ export function createIdentityAccessApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    revokeAccountMemberSessions: (
+      ...args: ApiArgs<"revokeAccountMemberSessions">
+    ): Promise<ApiResult<"revokeAccountMemberSessions", false>> =>
+      callOperation<"revokeAccountMemberSessions", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/members/{user_id}/sessions/revoke",
+          "method": "POST",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     revokeMcpAuthorizationGrant: (
       ...args: ApiArgs<"revokeMcpAuthorizationGrant">
     ): Promise<ApiResult<"revokeMcpAuthorizationGrant", false>> =>
@@ -1619,6 +1804,27 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "parameters": [{ "name": "id", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    setAccountMemberStatus: (
+      ...args: ApiArgs<"setAccountMemberStatus">
+    ): Promise<ApiResult<"setAccountMemberStatus", false>> =>
+      callOperation<"setAccountMemberStatus", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/members/{user_id}/status",
+          "method": "PUT",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
           "raw": false,
           "emptyStatuses": [],
         },
@@ -1708,6 +1914,27 @@ export function createIdentityAccessApi(config: ApiConfig) {
           "method": "PATCH",
           "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
             "name": "approver_group_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateAccountDelegatedAudience: (
+      ...args: ApiArgs<"updateAccountDelegatedAudience">
+    ): Promise<ApiResult<"updateAccountDelegatedAudience", false>> =>
+      callOperation<"updateAccountDelegatedAudience", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/delegated-audiences/{delegated_audience_id}",
+          "method": "PATCH",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "delegated_audience_id",
             "in": "path",
             "required": true,
           }],

@@ -450,28 +450,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    getAccountAgentAudiencePeople: (
-      ...args: ApiArgs<"getAccountAgentAudiencePeople">
-    ): Promise<ApiResult<"getAccountAgentAudiencePeople", false>> =>
-      callOperation<"getAccountAgentAudiencePeople", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agent-publications/{publication_id}/audience/people",
-          "method": "GET",
-          "parameters": [
-            { "name": "account_id", "in": "path", "required": true },
-            { "name": "publication_id", "in": "path", "required": true },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     getAccountAgentChat: (
       ...args: ApiArgs<"getAccountAgentChat">
     ): Promise<ApiResult<"getAccountAgentChat", false>> =>
@@ -554,56 +532,6 @@ export function createAgentsApi(config: ApiConfig) {
           "media": [],
           "raw": false,
           "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    getAccountPublishedAgent: (
-      ...args: ApiArgs<"getAccountPublishedAgent">
-    ): Promise<ApiResult<"getAccountPublishedAgent", false>> =>
-      callOperation<"getAccountPublishedAgent", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agents/{publication_id}",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "publication_id",
-            "in": "path",
-            "required": true,
-          }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    getAccountPublishedAgentAvatar: (
-      ...args: ApiArgs<"getAccountPublishedAgentAvatar">
-    ): Promise<ApiResult<"getAccountPublishedAgentAvatar", true>> =>
-      callOperation<"getAccountPublishedAgentAvatar", true>(
-        config,
-        {
-          "route": "/accounts/{account_id}/agents/{publication_id}/avatar",
-          "method": "GET",
-          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
-            "name": "publication_id",
-            "in": "path",
-            "required": true,
-          }],
-          "bodyRequired": false,
-          "media": [],
-          "raw": true,
-          "emptyStatuses": [],
-          "responseMedia": [
-            "image/avif",
-            "image/gif",
-            "image/jpeg",
-            "image/png",
-            "image/svg+xml",
-            "image/webp",
-          ],
         },
         args[0],
         args[1],
@@ -762,6 +690,56 @@ export function createAgentsApi(config: ApiConfig) {
           "media": [],
           "raw": false,
           "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getSharedAccountAgent: (
+      ...args: ApiArgs<"getSharedAccountAgent">
+    ): Promise<ApiResult<"getSharedAccountAgent", false>> =>
+      callOperation<"getSharedAccountAgent", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/agents/{publication_id}",
+          "method": "GET",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "publication_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getSharedAccountAgentAvatar: (
+      ...args: ApiArgs<"getSharedAccountAgentAvatar">
+    ): Promise<ApiResult<"getSharedAccountAgentAvatar", true>> =>
+      callOperation<"getSharedAccountAgentAvatar", true>(
+        config,
+        {
+          "route": "/accounts/{account_id}/agents/{publication_id}/avatar",
+          "method": "GET",
+          "parameters": [{ "name": "account_id", "in": "path", "required": true }, {
+            "name": "publication_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": true,
+          "emptyStatuses": [],
+          "responseMedia": [
+            "image/avif",
+            "image/gif",
+            "image/jpeg",
+            "image/png",
+            "image/svg+xml",
+            "image/webp",
+          ],
         },
         args[0],
         args[1],
@@ -967,6 +945,28 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listAccountAgentAudiencePeople: (
+      ...args: ApiArgs<"listAccountAgentAudiencePeople">
+    ): Promise<ApiResult<"listAccountAgentAudiencePeople", false>> =>
+      callOperation<"listAccountAgentAudiencePeople", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/agent-publications/{publication_id}/audience/people",
+          "method": "GET",
+          "parameters": [
+            { "name": "account_id", "in": "path", "required": true },
+            { "name": "publication_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listAccountAgentChats: (
       ...args: ApiArgs<"listAccountAgentChats">
     ): Promise<ApiResult<"listAccountAgentChats", false>> =>
@@ -1043,28 +1043,6 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listAccountMyAgents: (
-      ...args: ApiArgs<"listAccountMyAgents">
-    ): Promise<ApiResult<"listAccountMyAgents", false>> =>
-      callOperation<"listAccountMyAgents", false>(
-        config,
-        {
-          "route": "/accounts/{account_id}/my-agents",
-          "method": "GET",
-          "parameters": [
-            { "name": "account_id", "in": "path", "required": true },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
     listAccountProjectAgentPublications: (
       ...args: ApiArgs<"listAccountProjectAgentPublications">
     ): Promise<ApiResult<"listAccountProjectAgentPublications", false>> =>
@@ -1087,20 +1065,19 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
-    listAccountPublishedAgents: (
-      ...args: ApiArgs<"listAccountPublishedAgents">
-    ): Promise<ApiResult<"listAccountPublishedAgents", false>> =>
-      callOperation<"listAccountPublishedAgents", false>(
+    listAgentAvatarPreviews: (
+      ...args: ApiArgs<"listAgentAvatarPreviews">
+    ): Promise<ApiResult<"listAgentAvatarPreviews", false>> =>
+      callOperation<"listAgentAvatarPreviews", false>(
         config,
         {
-          "route": "/accounts/{account_id}/agents",
+          "route": "/projects/{project_reference}/agent-avatar-previews",
           "method": "GET",
-          "parameters": [
-            { "name": "account_id", "in": "path", "required": true },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-            { "name": "q", "in": "query", "required": false },
-          ],
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "count",
+            "in": "query",
+            "required": false,
+          }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1226,6 +1203,78 @@ export function createAgentsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    listAssignableTools: (
+      ...args: ApiArgs<"listAssignableTools">
+    ): Promise<ApiResult<"listAssignableTools", false>> =>
+      callOperation<"listAssignableTools", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/assignable-tools",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "query", "in": "query", "required": false },
+            { "name": "names", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listMarketplaceAgents: (
+      ...args: ApiArgs<"listMarketplaceAgents">
+    ): Promise<ApiResult<"listMarketplaceAgents", false>> =>
+      callOperation<"listMarketplaceAgents", false>(
+        config,
+        {
+          "route": "/marketplace-agents",
+          "method": "GET",
+          "parameters": [
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "search", "in": "query", "required": false },
+            { "name": "category", "in": "query", "required": false },
+            { "name": "origin", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listMyAccountAgents: (
+      ...args: ApiArgs<"listMyAccountAgents">
+    ): Promise<ApiResult<"listMyAccountAgents", false>> =>
+      callOperation<"listMyAccountAgents", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/my-agents",
+          "method": "GET",
+          "parameters": [
+            { "name": "account_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "q", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     listMyConnectedAgents: (
       ...args: ApiArgs<"listMyConnectedAgents">
     ): Promise<ApiResult<"listMyConnectedAgents", false>> =>
@@ -1235,6 +1284,33 @@ export function createAgentsApi(config: ApiConfig) {
           "route": "/me/connected-agents",
           "method": "GET",
           "parameters": [],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listProjectDefinitions: (
+      ...args: ApiArgs<"listProjectDefinitions">
+    ): Promise<ApiResult<"listProjectDefinitions", false>> =>
+      callOperation<"listProjectDefinitions", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/definitions",
+          "method": "GET",
+          "parameters": [
+            { "name": "project_reference", "in": "path", "required": true },
+            { "name": "runtime_target_kind", "in": "query", "required": false },
+            { "name": "target_environment_id", "in": "query", "required": false },
+            { "name": "target_branch_id", "in": "query", "required": false },
+            { "name": "source_target_kind", "in": "query", "required": false },
+            { "name": "identity", "in": "query", "required": false },
+            { "name": "kinds", "in": "query", "required": false },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+          ],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1278,6 +1354,31 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "runtime_target_kind", "in": "query", "required": false },
             { "name": "target_environment_id", "in": "query", "required": false },
             { "name": "target_branch_id", "in": "query", "required": false },
+          ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listSharedAccountAgents: (
+      ...args: ApiArgs<"listSharedAccountAgents">
+    ): Promise<ApiResult<"listSharedAccountAgents", false>> =>
+      callOperation<"listSharedAccountAgents", false>(
+        config,
+        {
+          "route": "/accounts/{account_id}/agents",
+          "method": "GET",
+          "parameters": [
+            { "name": "account_id", "in": "path", "required": true },
+            { "name": "limit", "in": "query", "required": false },
+            { "name": "cursor", "in": "query", "required": false },
+            { "name": "q", "in": "query", "required": false },
+            { "name": "sort_by", "in": "query", "required": false },
+            { "name": "sort_order", "in": "query", "required": false },
+            { "name": "sort", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],
@@ -1365,27 +1466,6 @@ export function createAgentsApi(config: ApiConfig) {
             { "name": "target_branch_id", "in": "query", "required": false },
             { "name": "source_target_kind", "in": "query", "required": false },
           ],
-          "bodyRequired": false,
-          "media": [],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    previewAgentAvatars: (
-      ...args: ApiArgs<"previewAgentAvatars">
-    ): Promise<ApiResult<"previewAgentAvatars", false>> =>
-      callOperation<"previewAgentAvatars", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/agent-avatar-previews",
-          "method": "GET",
-          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
-            "name": "count",
-            "in": "query",
-            "required": false,
-          }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1609,33 +1689,6 @@ export function createAgentsApi(config: ApiConfig) {
           }, { "name": "message_id", "in": "path", "required": true }],
           "bodyRequired": true,
           "media": ["application/json"],
-          "raw": false,
-          "emptyStatuses": [],
-        },
-        args[0],
-        args[1],
-      ),
-    searchProjectDefinitions: (
-      ...args: ApiArgs<"searchProjectDefinitions">
-    ): Promise<ApiResult<"searchProjectDefinitions", false>> =>
-      callOperation<"searchProjectDefinitions", false>(
-        config,
-        {
-          "route": "/projects/{project_reference}/definitions",
-          "method": "GET",
-          "parameters": [
-            { "name": "project_reference", "in": "path", "required": true },
-            { "name": "runtime_target_kind", "in": "query", "required": false },
-            { "name": "target_environment_id", "in": "query", "required": false },
-            { "name": "target_branch_id", "in": "query", "required": false },
-            { "name": "source_target_kind", "in": "query", "required": false },
-            { "name": "identity", "in": "query", "required": false },
-            { "name": "kinds", "in": "query", "required": false },
-            { "name": "limit", "in": "query", "required": false },
-            { "name": "cursor", "in": "query", "required": false },
-          ],
-          "bodyRequired": false,
-          "media": [],
           "raw": false,
           "emptyStatuses": [],
         },

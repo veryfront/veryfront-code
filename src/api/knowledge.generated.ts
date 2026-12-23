@@ -174,6 +174,28 @@ export function createKnowledgeApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getRetrievalDocument: (
+      ...args: ApiArgs<"getRetrievalDocument">
+    ): Promise<ApiResult<"getRetrievalDocument", false>> =>
+      callOperation<"getRetrievalDocument", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/knowledge/retrieval-documents/{retrieval_document_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "retrieval_document_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "branch", "in": "query", "required": false }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     ingestKnowledge: (
       ...args: ApiArgs<"ingestKnowledge">
     ): Promise<ApiResult<"ingestKnowledge", false>> =>

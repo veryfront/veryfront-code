@@ -5,7 +5,7 @@ import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 
 const binding = { allocationId: "allocation-a", invocationId: "invocation-a", generation: 1 };
-function setup(transport?: typeof fetch) {
+function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
   const owner = new AbortController();
   const vault = createRunCredentialVault({
     binding,
@@ -14,7 +14,7 @@ function setup(transport?: typeof fetch) {
       invocationToken: "test-invocation",
       eventToken: "test-event",
     },
-    expiresAtMs: Date.now() + 60_000,
+    expiresAtMs,
     signal: owner.signal,
   });
   const context = { binding, signal: new AbortController().signal, deadline: Date.now() + 30_000 };
@@ -188,6 +188,93 @@ describe("host run credential egress", () => {
     });
     for await (const _part of operation.handle({ routeId: "events" }, context)) break;
     assertEquals(signal?.aborted, true);
+  });
+  it("aborts a pending fetch when the vault closes", async () => {
+    let started!: () => void;
+    const ready = new Promise<void>((resolve) => started = resolve);
+    let signal!: AbortSignal;
+    const { operation, context, vault, owner } = setup((request) => {
+      signal = (request as Request).signal;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new Error("private abort detail")), {
+          once: true,
+        });
+        started();
+      });
+    });
+    const result = assertRejects(() => collect(operation, { routeId: "events" }, context));
+    try {
+      await ready;
+      vault.close();
+      assertEquals(signal.aborted, true);
+      await result;
+    } finally {
+      owner.abort();
+      await result;
+    }
+  });
+  it("cancels a pending response read when the vault closes", async () => {
+    let cancelled = false;
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let pulling!: () => void;
+    const ready = new Promise<void>((resolve) => pulling = resolve);
+    const { operation, context, vault, owner } = setup(() =>
+      Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(value) {
+              controller = value;
+            },
+            pull() {
+              pulling();
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      )
+    );
+    const stream = operation.handle({ routeId: "events" }, context)[Symbol.asyncIterator]();
+    await stream.next();
+    const pending = stream.next();
+    const result = assertRejects(() => pending, Error, "Run credential egress unavailable");
+    try {
+      await ready;
+      vault.close();
+      await Promise.resolve();
+      assertEquals(cancelled, true);
+      await result;
+    } finally {
+      owner.abort();
+      if (!cancelled) controller.close();
+      await result;
+    }
+  });
+  it("cancels a pending response read when credentials expire", async () => {
+    let cancelled = false;
+    const { operation, context, vault, owner } = setup(
+      () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              cancel() {
+                cancelled = true;
+              },
+            }),
+          ),
+        ),
+      Date.now() + 100,
+    );
+    try {
+      const stream = operation.handle({ routeId: "events" }, context)[Symbol.asyncIterator]();
+      await stream.next();
+      await assertRejects(() => stream.next(), Error, "Run credential egress unavailable");
+      assertEquals(cancelled, true);
+    } finally {
+      vault.close();
+      owner.abort();
+    }
   });
   it("does not return sensitive transport errors", async () => {
     const { operation, context } = setup(() => {

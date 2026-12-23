@@ -2785,6 +2785,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         timeout-minutes: 5
         env:
@@ -2815,7 +2821,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -2934,6 +2940,13 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         timeout-minutes: 5
@@ -2965,7 +2978,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:
@@ -3085,6 +3098,13 @@ jobs:
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.version-check.outputs.is_stable == 'true' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         timeout-minutes: 5
@@ -3116,7 +3136,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         env:

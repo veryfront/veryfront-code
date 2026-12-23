@@ -107,7 +107,7 @@ export function createRuntimeApi(config: ApiConfig) {
             "name": "environment_id",
             "in": "path",
             "required": true,
-          }],
+          }, { "name": "max_purchase_quantity", "in": "query", "required": false }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
@@ -145,7 +145,7 @@ export function createRuntimeApi(config: ApiConfig) {
         {
           "route": "/sandboxes",
           "method": "POST",
-          "parameters": [],
+          "parameters": [{ "name": "max_purchase_quantity", "in": "query", "required": false }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
@@ -160,7 +160,11 @@ export function createRuntimeApi(config: ApiConfig) {
         {
           "route": "/servers",
           "method": "POST",
-          "parameters": [{ "name": "project_reference", "in": "query", "required": false }],
+          "parameters": [{ "name": "project_reference", "in": "query", "required": false }, {
+            "name": "max_purchase_quantity",
+            "in": "query",
+            "required": false,
+          }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,
@@ -384,6 +388,28 @@ export function createRuntimeApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }, { "name": "environment_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    getDomainOwnershipChallenge: (
+      ...args: ApiArgs<"getDomainOwnershipChallenge">
+    ): Promise<ApiResult<"getDomainOwnershipChallenge", false>> =>
+      callOperation<"getDomainOwnershipChallenge", false>(
+        config,
+        {
+          "route":
+            "/projects/{project_reference}/environments/{environment_id}/domains/ownership-challenge",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "domain", "in": "query", "required": true }],
           "bodyRequired": false,
           "media": [],
           "raw": false,

@@ -266,3 +266,12 @@ The extension surfaces typed provider errors:
 If the extension is not installed and an `openai/*` model is requested, the error message is:
 
 > OpenAI provider not installed. Add @veryfront/ext-llm-openai to use openai/* models.
+
+### File input
+
+Inline user file parts reach the provider for format validation. Unsupported
+remote uploads remain references for tools. Native OpenAI with
+`openAITransport: "chat-completions"` accepts base64 PDF data URLs as `file`
+content parts, for both generation and streaming. Remote PDF URLs still require
+Responses. Auto transport continues to prefer Responses for documents.
+OpenAI-compatible endpoints retain their existing file input restrictions.

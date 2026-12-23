@@ -878,7 +878,7 @@ export function createExecutionApi(config: ApiConfig) {
             "name": "boundary",
             "in": "query",
             "required": false,
-          }],
+          }, { "name": "pause_request", "in": "query", "required": false }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -1008,6 +1008,27 @@ export function createExecutionApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getWebhookEvent: (
+      ...args: ApiArgs<"getWebhookEvent">
+    ): Promise<ApiResult<"getWebhookEvent", false>> =>
+      callOperation<"getWebhookEvent", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/webhooks/{webhook_id}/events/{webhook_event_id}",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "webhook_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "webhook_event_id", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     heartbeatAgentWorker: (
       ...args: ApiArgs<"heartbeatAgentWorker">
     ): Promise<ApiResult<"heartbeatAgentWorker", false>> =>
@@ -1044,6 +1065,27 @@ export function createExecutionApi(config: ApiConfig) {
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
           ],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    listAgentRuntimes: (
+      ...args: ApiArgs<"listAgentRuntimes">
+    ): Promise<ApiResult<"listAgentRuntimes", false>> =>
+      callOperation<"listAgentRuntimes", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/agent-runtimes",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+          }, { "name": "limit", "in": "query", "required": false }],
           "bodyRequired": false,
           "media": [],
           "raw": false,
@@ -2047,6 +2089,27 @@ export function createExecutionApi(config: ApiConfig) {
           "method": "PATCH",
           "parameters": [{ "name": "conversation_id", "in": "path", "required": true }, {
             "name": "message_id",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateConversationParticipant: (
+      ...args: ApiArgs<"updateConversationParticipant">
+    ): Promise<ApiResult<"updateConversationParticipant", false>> =>
+      callOperation<"updateConversationParticipant", false>(
+        config,
+        {
+          "route": "/conversations/{conversation_id}/participants/{user_id}",
+          "method": "PATCH",
+          "parameters": [{ "name": "conversation_id", "in": "path", "required": true }, {
+            "name": "user_id",
             "in": "path",
             "required": true,
           }],

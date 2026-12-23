@@ -160,6 +160,27 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    createProjectMcpServerOAuthConnectSession: (
+      ...args: ApiArgs<"createProjectMcpServerOAuthConnectSession">
+    ): Promise<ApiResult<"createProjectMcpServerOAuthConnectSession", false>> =>
+      callOperation<"createProjectMcpServerOAuthConnectSession", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/mcp-servers/{slug}/oauth/connect-sessions",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     createSlackAgentApp: (
       ...args: ApiArgs<"createSlackAgentApp">
     ): Promise<ApiResult<"createSlackAgentApp", false>> =>
@@ -397,6 +418,48 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    disconnectProjectMcpServerOAuth: (
+      ...args: ApiArgs<"disconnectProjectMcpServerOAuth">
+    ): Promise<ApiResult<"disconnectProjectMcpServerOAuth", false>> =>
+      callOperation<"disconnectProjectMcpServerOAuth", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/mcp-servers/{slug}/oauth/connection",
+          "method": "DELETE",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    discoverProjectMcpServerOAuth: (
+      ...args: ApiArgs<"discoverProjectMcpServerOAuth">
+    ): Promise<ApiResult<"discoverProjectMcpServerOAuth", false>> =>
+      callOperation<"discoverProjectMcpServerOAuth", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/mcp-servers/{slug}/oauth/discover",
+          "method": "POST",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+          }],
+          "bodyRequired": false,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getChannel: (...args: ApiArgs<"getChannel">): Promise<ApiResult<"getChannel", false>> =>
       callOperation<"getChannel", false>(
         config,
@@ -556,6 +619,23 @@ export function createIntegrationsApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    getProjectMcpServerPolicy: (
+      ...args: ApiArgs<"getProjectMcpServerPolicy">
+    ): Promise<ApiResult<"getProjectMcpServerPolicy", false>> =>
+      callOperation<"getProjectMcpServerPolicy", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/mcp-server-policy",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     getSlackOwnAppManifest: (
       ...args: ApiArgs<"getSlackOwnAppManifest">
     ): Promise<ApiResult<"getSlackOwnAppManifest", false>> =>
@@ -698,6 +778,7 @@ export function createIntegrationsApi(config: ApiConfig) {
           "route": "/integrations",
           "method": "GET",
           "parameters": [
+            { "name": "account_id", "in": "query", "required": false },
             { "name": "search", "in": "query", "required": false },
             { "name": "availability", "in": "query", "required": false },
             { "name": "auth_type", "in": "query", "required": false },
@@ -1109,6 +1190,23 @@ export function createIntegrationsApi(config: ApiConfig) {
             "in": "path",
             "required": true,
           }],
+          "bodyRequired": true,
+          "media": ["application/json"],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
+    updateProjectMcpServerPolicy: (
+      ...args: ApiArgs<"updateProjectMcpServerPolicy">
+    ): Promise<ApiResult<"updateProjectMcpServerPolicy", false>> =>
+      callOperation<"updateProjectMcpServerPolicy", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/mcp-server-policy",
+          "method": "PATCH",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }],
           "bodyRequired": true,
           "media": ["application/json"],
           "raw": false,

@@ -40,6 +40,29 @@ an admitted identifier is rejected before compilation; prepared adapters do not
 fall back to host evaluation or fetch unknown source. Ordinary local adapters
 continue to support inline snippets without `filePath`.
 
+## Prepared generation grant admission
+
+The internal `renderWithGenerationGrant` helper verifies an API-signed renderer
+grant before entering the existing `RenderGenerationPool`. It derives the pool
+identity with `resolveRenderGenerationIdentity` from the host-captured binding.
+It requires the renderer purpose, audience and token type, the exact project,
+environment and generation digests, and an unexpired lifetime of at most five
+minutes. Invalid grants cannot construct an owner or reserve pool capacity.
+The executor factory receives the pool identity, without the grant or issuer key.
+
+This opt-in helper belongs in a trusted supervisor outside project execution.
+The host must capture and verify the actual immutable source, configuration,
+dependencies and runtime policy before calling it. It must install trusted auth
+and schema providers before evaluating project code. The helper adds no HTTP
+issuance client, workload credential provisioning, sandbox launcher or default
+renderer selection. Live supervisor composition, native rendering and replica
+lifecycle qualification remain prerequisites for activation.
+
+Each call verifies the grant before admission. A host that uses this helper for
+every request must obtain a current grant; an expired bootstrap grant cannot
+authorize later requests through this helper. Existing pool owners retain their
+normal drain, confirmed shutdown and artifact release behavior.
+
 ## Change checks
 
 - Add tests for page resolution, layout ordering, RSC route behavior, and SSR

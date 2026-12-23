@@ -54,6 +54,7 @@ const getRunWaitingDependencySchema = defineSchema((v) =>
 export const getRunSchema = defineSchema((v) =>
   v.object({
     run_id: v.string(),
+    title: v.string().nullable().optional(),
     kind: getRunKindSchema(),
     status: getRunStatusSchema(),
     owner: getRunOwnerSchema(),

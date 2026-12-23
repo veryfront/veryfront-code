@@ -367,6 +367,13 @@ function parseEnvLine(
   record(key, value);
 }
 
+/** Parse project env content with the same syntax and expansion rules as startup. */
+export function parseProjectEnv(content: string): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(parseEnvFile(content)).map(([key, entry]) => [key, entry.value]),
+  );
+}
+
 function parseEnvFile(
   content: string,
   priorVars: Readonly<Record<string, string>> = {},

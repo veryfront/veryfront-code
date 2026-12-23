@@ -9,7 +9,7 @@ export interface paths {
     };
     /**
      * List project favorites
-     * @description Lists the caller's favorite records as one page, newest first, each with the project it points to or null when the caller can no longer read it.
+     * @description List the caller's favorite records as one page, newest first, each with the project it points to or null when the caller can no longer read it.
      */
     get: operations["listProjectFavorites"];
     put?: never;
@@ -29,18 +29,18 @@ export interface paths {
     };
     /**
      * Check project favorite status
-     * @description Returns whether the caller has favorited the project, as is_favorite. Requires project.read.
+     * @description Check whether the caller has favorited the project; returns is_favorite. Requires project.read.
      */
     get: operations["checkProjectFavorite"];
     put?: never;
     /**
      * Create project favorite
-     * @description Adds the project to the caller's favorites and returns the favorite record; a repeat call returns the existing record. Requires project.read.
+     * @description Add the project to the caller's favorites and returns the favorite record; a repeat call returns the existing record. Requires project.read.
      */
     post: operations["createProjectFavorite"];
     /**
      * Delete project favorite
-     * @description Removes the project from the caller's favorites; an absent favorite answers not_found. Requires project.read; API keys also need delete scope.
+     * @description Remove the project from the caller's favorites; an absent favorite answers not_found. Requires project.read; API keys also need delete scope.
      */
     delete: operations["deleteProjectFavorite"];
     options?: never;
@@ -766,7 +766,7 @@ export interface paths {
     };
     /**
      * List release files
-     * @description List the files frozen in one release, filtered by a path pattern and sorted, to see what that release serves; returns one page and a cursor. Requires project.read.
+     * @description List the files frozen in one release, filtered by a path pattern and sorted, to see what that release serves (list_files with ref release:<version> lists the same snapshot by version); returns one page and a cursor. Requires project.read.
      */
     get: operations["listReleaseFiles"];
     put?: never;
@@ -786,7 +786,7 @@ export interface paths {
     };
     /**
      * Get release file
-     * @description Read one file as it is frozen in a release, by its path or ID, to see what that release serves; returns the file. Requires project.read.
+     * @description Read one file as it is frozen in a release, by its path or ID, to see what that release serves (get_file with ref release:<version> reads the same snapshot by version); returns the file. Requires project.read.
      */
     get: operations["getReleaseFile"];
     put?: never;
@@ -980,7 +980,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /**
+     * Get branch policy
+     * @description Get one merge policy of a project by ID, with the branches it matches and the approvals and reviewers it requires; returns the policy. Requires project.read.
+     */
+    get: operations["getBranchPolicy"];
     put?: never;
     post?: never;
     /**
@@ -990,7 +994,11 @@ export interface paths {
     delete: operations["deleteBranchPolicy"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update branch policy
+     * @description Change the settings of a merge policy in place, so it keeps blocking merges while it changes; omitted settings and approvals already given stay as they are, and it returns the policy. Requires project.settings.manage.
+     */
+    patch: operations["updateBranchPolicy"];
     trace?: never;
   };
   "/projects/{project_reference}/branches/{branch_id}/approvals": {
@@ -1206,12 +1214,12 @@ export interface paths {
     };
     /**
      * List upload grants
-     * @description List every user grant on the upload or folder that governs a path as one page, with the target that was resolved. Requires project.uploads.admin.
+     * @description List the users granted access to an upload, or to the folder whose setting governs a path, as one page with the target that was resolved; grants give named users access beyond the visibility, and on a private path only they and project admins get in. Requires project.uploads.admin.
      */
     get: operations["listUploadGrants"];
     /**
      * Update upload grants
-     * @description Replace the complete list of user grants on an upload or folder; an empty list revokes every grant. Requires project.uploads.admin.
+     * @description Replace the complete list of user grants on an upload or folder, where an empty list revokes every grant; to change one user's grant, update or delete that grant instead. Requires project.uploads.admin.
      */
     put: operations["updateUploadGrants"];
     post?: never;
@@ -1231,7 +1239,7 @@ export interface paths {
     get?: never;
     /**
      * Update upload grant
-     * @description Grant one user read, write or admin access to an upload or folder, or change that grant, and leave the other grants unchanged. Requires project.uploads.admin.
+     * @description Grant one user read, write or admin access to an upload or folder, or change that grant, and leave the other grants unchanged; on a private path, grants decide who besides project admins can open it. Requires project.uploads.admin.
      */
     put: operations["updateUploadGrant"];
     post?: never;
@@ -1255,13 +1263,13 @@ export interface paths {
     get?: never;
     /**
      * Update upload visibility
-     * @description Set an upload's or folder's visibility to project, public or private. Requires project.uploads.admin.
+     * @description Set who can open an upload or folder by default: project members (project), anyone (public) or only project admins and users with a grant (private); get_upload shows the visibility in effect. Requires project.uploads.admin.
      */
     put: operations["updateUploadVisibility"];
     post?: never;
     /**
      * Delete upload visibility
-     * @description Remove the explicit visibility on an upload path or folder so it inherits from its parent folder or the project default again. Requires project.uploads.admin; API keys also need delete scope.
+     * @description Remove the visibility set on an upload or folder so it inherits from its parent folder or the project default again. Requires project.uploads.admin; API keys also need delete scope.
      */
     delete: operations["deleteUploadVisibility"];
     options?: never;
@@ -1406,7 +1414,7 @@ export interface paths {
     };
     /**
      * List agents
-     * @description List the agents defined in the source of a project, a branch or an environment to find one to run or edit; returns every agent card as one page. Requires project.agents.read.
+     * @description List the agents defined in the source of a project, a branch or an environment to find one to run or edit (to find agents across projects, including installed ones, use list_accessible_agents); returns every agent card as one page. Requires project.agents.read.
      */
     get: operations["listAgents"];
     put?: never;
@@ -1430,7 +1438,10 @@ export interface paths {
     };
     /**
      * List agent cards
+     * @deprecated
      * @description List executable agent protocol cards. Requires project.agents.read.
+     *
+     *     **Deprecated.** The same list as listAgents under a second path. Use List agents (`listAgents`) instead.
      */
     get: operations["listAgentCards"];
     put?: never;
@@ -1450,7 +1461,7 @@ export interface paths {
     };
     /**
      * List agents across projects
-     * @description List the agents the caller can reach across projects, filtered by account, project, access, kind, runtime status or label; returns one page and a cursor.
+     * @description List the agents the caller can reach across projects, filtered by account, project, access, kind, runtime status or label (to edit the agents defined in one project, use list_agents); returns one page and a cursor.
      */
     get: operations["listAccessibleAgents"];
     put?: never;
@@ -1470,7 +1481,7 @@ export interface paths {
     };
     /**
      * Get agent
-     * @description Read the card of one agent by its ID to see its model, tools, skills and whether it can run; returns the agent card. Requires project.agents.read.
+     * @description Read the card of one agent by its ID to see its model, tools, skills and whether it can run; returns the agent card, which leaves out the instructions (Get agent source returns those). Requires project.agents.read.
      */
     get: operations["getAgent"];
     put?: never;
@@ -1544,7 +1555,7 @@ export interface paths {
     put?: never;
     /**
      * Create agent label
-     * @description Add a key and value label to an agent so it can be grouped and filtered in lists; returns the created label. Requires project.agents.write.
+     * @description Add a key and value label to an agent, separate from the project's own labels, so it can be grouped and filtered in lists; returns the created label. Requires project.agents.write.
      */
     post: operations["createAgentLabel"];
     delete?: never;
@@ -1562,7 +1573,10 @@ export interface paths {
     };
     /**
      * List account agent labels
+     * @deprecated
      * @description List the distinct labels on the agents the caller can list in an account.
+     *
+     *     **Deprecated.** No caller lists labels across an account; it is removed once usage logs show no calls. Use List agent labels (`listAgentLabels`) instead.
      */
     get: operations["listAccountAgentLabels"];
     put?: never;
@@ -1583,7 +1597,7 @@ export interface paths {
     get?: never;
     /**
      * Update agent label
-     * @description Change the key, value or color of one label of an agent, where an omitted field keeps its value; returns the updated label. Requires project.agents.write.
+     * @description Replace the key, value and color of one label of an agent: the key is required, and an omitted value or color is cleared; returns the updated label. Requires project.agents.write.
      */
     put: operations["updateAgentLabel"];
     post?: never;
@@ -1609,6 +1623,29 @@ export interface paths {
      * @description List the agent templates that can be forked or installed, filtered by search text, category, kind or origin; returns one page and a cursor.
      */
     get: operations["listAgentTemplates"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/marketplace-agents": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List marketplace agents
+     * @deprecated
+     * @description List the marketplace agents that can be installed in a project, filtered by search text, category or origin; returns one page and a cursor, or a feature-not-available error while marketplace agents are off.
+     *
+     *     **Deprecated.** Marketplace agents are the agent templates of kind installable_agent. Use List agent templates (`listAgentTemplates`) instead.
+     */
+    get: operations["listMarketplaceAgents"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1661,6 +1698,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/projects/{project_reference}/assignable-tools": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List assignable tools
+     * @description Search every tool an agent can be given (platform, project, integration and MCP-server tools) as compact metadata without schemas; use exact returned names in tool_ids, never provider_tool_ids. Requires project.agents.read.
+     */
+    get: operations["listAssignableTools"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/projects/{project_reference}/agent-tool-references": {
     parameters: {
       query?: never;
@@ -1670,7 +1727,10 @@ export interface paths {
     };
     /**
      * Search attachable agent tools
-     * @description Returns compact schema-free metadata; use exact returned names in tool_ids, never provider_tool_ids. Requires project.agents.write.
+     * @deprecated
+     * @description Search every tool an agent can be given (platform, project, integration and MCP-server tools) as compact metadata without schemas; use exact returned names in tool_ids, never provider_tool_ids. Requires project.agents.read.
+     *
+     *     **Deprecated.** Renamed by the agents domain contract. Use List assignable tools (`listAssignableTools`) instead.
      */
     get: operations["listAgentToolReferences"];
     put?: never;
@@ -1690,7 +1750,7 @@ export interface paths {
     };
     /**
      * Get agent capabilities
-     * @description Read the skills, tools, integrations, prompts, workflows and tasks one agent selects in a project source; returns the agent card and its resolved capabilities. Requires project.agents.read.
+     * @description Read the skills, tools, integrations, prompts, workflows and tasks one agent selects in a project source, not everything available (get_project_capabilities); returns the agent card and its resolved capabilities. Requires project.agents.read.
      */
     get: operations["getAgentCapabilities"];
     put?: never;
@@ -1710,7 +1770,7 @@ export interface paths {
     };
     /**
      * Get agent avatar
-     * @description Get agent avatar.
+     * @description Get the agent's avatar as an SVG image.
      */
     get: operations["getAgentAvatar"];
     put?: never;
@@ -1729,10 +1789,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Preview agent avatars
+     * List agent avatar previews
      * @description Draw avatar previews without storing them. Requires project.agents.read.
      */
-    get: operations["previewAgentAvatars"];
+    get: operations["listAgentAvatarPreviews"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1749,10 +1809,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Search project definitions
+     * List project definitions
      * @description Search the agents, workflows, tasks and other definitions in a project source by ID or display name to resolve a reference; returns one page of matches.
      */
-    get: operations["searchProjectDefinitions"];
+    get: operations["listProjectDefinitions"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1770,7 +1830,7 @@ export interface paths {
     };
     /**
      * Get capabilities
-     * @description Read the agents, skills, tools, integrations, prompts, workflows and tasks available in a project source; returns the resolved capabilities. Requires project.agents.read.
+     * @description Read the agents, skills, tools, integrations, prompts, workflows and tasks available in a project source, not what one agent selects (get_agent_capabilities); returns the resolved capabilities. Requires project.agents.read.
      */
     get: operations["getProjectCapabilities"];
     put?: never;
@@ -1812,7 +1872,7 @@ export interface paths {
      * List my account agents
      * @description List the current member's own agents (projects where they hold an editing role, at the latest save on main, most recently saved first), then the agents shared with them; an agent that is both is listed once, as theirs. Requires account.read.
      */
-    get: operations["listAccountMyAgents"];
+    get: operations["listMyAccountAgents"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1832,7 +1892,7 @@ export interface paths {
      * Get shared account agent avatar
      * @description Get the generated or uploaded avatar of an agent shared with the current account member, from the release Production serves. Requires account.read.
      */
-    get: operations["getAccountPublishedAgentAvatar"];
+    get: operations["getSharedAccountAgentAvatar"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1852,7 +1912,7 @@ export interface paths {
      * List shared account agents
      * @description List agents shared with the current account member, naming the source project only to members of that project who can read it. Requires account.read.
      */
-    get: operations["listAccountPublishedAgents"];
+    get: operations["listSharedAccountAgents"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1872,7 +1932,7 @@ export interface paths {
      * Get shared account agent
      * @description Read one agent shared with the current account member, naming the source project only to members of that project who can read it. Requires account.read.
      */
-    get: operations["getAccountPublishedAgent"];
+    get: operations["getSharedAccountAgent"];
     put?: never;
     post?: never;
     delete?: never;
@@ -1997,10 +2057,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get agent audience people
+     * List agent audience people
      * @description Read paged audience identities and implicit role access without account-wide roster permission. Requires account.read.
      */
-    get: operations["getAccountAgentAudiencePeople"];
+    get: operations["listAccountAgentAudiencePeople"];
     put?: never;
     post?: never;
     delete?: never;
@@ -2390,7 +2450,7 @@ export interface paths {
     };
     /**
      * List tools
-     * @description List the tools defined in the source of a project, a branch or an environment to find one to read or attach to an agent; returns one page of tools and the source files that could not be read. Requires project.agents.read.
+     * @description List the tools defined as source files in a project, a branch or an environment, to read or edit one (to find names for an agent's tool_ids, use list_assignable_tools); returns one page of tools and the source files that could not be read. Requires project.agents.read.
      */
     get: operations["listTools"];
     put?: never;
@@ -2930,7 +2990,11 @@ export interface paths {
     delete: operations["deleteConversationParticipant"];
     options?: never;
     head?: never;
-    patch?: never;
+    /**
+     * Update conversation participant
+     * @description Change a user in a conversation between member and viewer to give or take back write access to the thread; the operation needs the admin relation.
+     */
+    patch: operations["updateConversationParticipant"];
     trace?: never;
   };
   "/participants": {
@@ -3153,6 +3217,26 @@ export interface paths {
      * @description List the events a webhook received, newest first, to check deliveries, manual runs and replays; returns one page of webhook events, each with the run it started, if any, and an event that the filter stopped has the status ignored. Requires project.agents.read.
      */
     get: operations["listWebhookEvents"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/webhooks/{webhook_id}/events/{webhook_event_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get webhook event
+     * @description Get one event a webhook received, by the id the event list returns, to check its payload, status and error or the run it started; returns the webhook event. Requires project.agents.read.
+     */
+    get: operations["getWebhookEvent"];
     put?: never;
     post?: never;
     delete?: never;
@@ -3450,7 +3534,7 @@ export interface paths {
     };
     /**
      * List scheduled agent run summaries
-     * @description Page exact agent summaries owned by a schedule in the selected project. Requires project.runs.read.
+     * @description List agent-run summaries, with event positions, of the runs one schedule started. Requires project.runs.read.
      */
     get: operations["listScheduleAgentRunSummaries"];
     put?: never;
@@ -3470,7 +3554,7 @@ export interface paths {
     };
     /**
      * List child runs
-     * @description List the runs one run started directly, one page at a time, to follow delegated work.
+     * @description List the runs one run started directly, as run records, one page at a time.
      */
     get: operations["listRunChildRuns"];
     put?: never;
@@ -3490,7 +3574,7 @@ export interface paths {
     };
     /**
      * List child agent run summaries
-     * @description Page summaries of the agent runs a conversation's runs started, optionally for one parent run.
+     * @description Page agent-run summaries of the runs a conversation's runs started, optionally for one parent.
      */
     get: operations["listConversationChildAgentRunSummaries"];
     put?: never;
@@ -3510,7 +3594,7 @@ export interface paths {
     };
     /**
      * List all child agent run summaries for a parent
-     * @description List summaries of every agent run one parent run of a conversation started, as one page.
+     * @description List every agent-run summary one parent run of a conversation started, as one page.
      */
     get: operations["listAllConversationChildAgentRunSummaries"];
     put?: never;
@@ -3530,7 +3614,7 @@ export interface paths {
     };
     /**
      * List conversation child runs
-     * @description List the child runs started from the runs of one conversation to follow delegated work. Requires project.runs.read.
+     * @description List run records of the child runs a conversation's runs started, optionally for one tool call. Requires project.runs.read.
      */
     get: operations["listConversationChildRuns"];
     put?: never;
@@ -3790,13 +3874,13 @@ export interface paths {
     };
     /**
      * List run events
-     * @description Read run event details: errors, steps, model calls and tool results, paginated by canonical UUID; MODEL_CALL_COMPLETED reports per-call usage.
+     * @description Read run event details (the default reader): errors, steps, model calls and tool results, paginated by canonical UUID; MODEL_CALL_COMPLETED reports usage.
      */
     get: operations["listRunEvents"];
     put?: never;
     /**
      * Append run events
-     * @description Append events to a run as its runtime to record steps, model calls and tool results.
+     * @description Append steps, model calls and tool results to a run as its runtime.
      */
     post: operations["appendRunEvents"];
     delete?: never;
@@ -3814,13 +3898,13 @@ export interface paths {
     };
     /**
      * List exact run events
-     * @description List a run's stored events with exact decimal event IDs, for clients that resume or compare by ID.
+     * @description List a run's events with exact decimal IDs, for clients that resume or compare by ID.
      */
     get: operations["listExactRunEvents"];
     put?: never;
     /**
      * Append run events with exact IDs
-     * @description Append events to a run as its runtime, addressing them by exact decimal event IDs.
+     * @description Append events with exact decimal IDs to a run, for runtimes that compare or resume by ID.
      */
     post: operations["appendExactRunEvents"];
     delete?: never;
@@ -3838,7 +3922,7 @@ export interface paths {
     };
     /**
      * Get exact run event
-     * @description Read one authorized persisted CloudEvent by its exact decimal PostgreSQL event ID.
+     * @description Read one run event by the exact decimal ID that list_exact_run_events returns.
      */
     get: operations["getExactRunEvent"];
     put?: never;
@@ -3918,7 +4002,7 @@ export interface paths {
     };
     /**
      * Get run event
-     * @description Read one recorded event by canonical run UUID and numeric event_id.
+     * @description Read one event by run UUID and the numeric event_id that list_run_events returns.
      */
     get: operations["getRunEvent"];
     put?: never;
@@ -4229,6 +4313,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/projects/{project_reference}/agent-runtimes": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List agent runtimes
+     * @description List the push runtime services and pull workers that run a project's agents outside Veryfront, to check that they are connected; returns one page and a cursor. Requires project.runtime.manage.
+     */
+    get: operations["listAgentRuntimes"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/projects/{project_reference}/connected-agents": {
     parameters: {
       query?: never;
@@ -4238,7 +4342,10 @@ export interface paths {
     };
     /**
      * List connected agents
+     * @deprecated
      * @description List a project's connected agents as one page: every push runtime service first, then at most the 50 most recently updated pull workers, with no continuation for the rest. Requires project.runtime.manage.
+     *
+     *     **Deprecated.** Renamed by the agents domain contract. Use List agent runtimes (`listAgentRuntimes`) instead.
      */
     get: operations["listConnectedAgents"];
     put?: never;
@@ -4340,7 +4447,7 @@ export interface paths {
     put?: never;
     /**
      * Heartbeat worker
-     * @description Heartbeat a worker.
+     * @description Report that a worker is still alive so the platform keeps offering it runs.
      */
     post: operations["heartbeatAgentWorker"];
     delete?: never;
@@ -4359,7 +4466,7 @@ export interface paths {
     get?: never;
     /**
      * Update worker run session
-     * @description Record worker session state.
+     * @description Record the session key, status and metadata of a run the worker holds.
      */
     put: operations["updateAgentWorkerRunSession"];
     post?: never;
@@ -4400,7 +4507,7 @@ export interface paths {
     put?: never;
     /**
      * Renew run lease
-     * @description Renew a run lease.
+     * @description Extend the lease on a run the worker holds, so no other worker can claim the run.
      */
     post: operations["renewAgentWorkerRunLease"];
     delete?: never;
@@ -4490,7 +4597,7 @@ export interface paths {
     };
     /**
      * List evaluation runs
-     * @description List the platform run records of one eval, newest first by default; returns one page of runs. Requires project.runs.read.
+     * @description List platform runs behind an eval's runs, for get_run; eval results: list_eval_run_summaries. Requires project.runs.read.
      */
     get: operations["listEvalRuns"];
     put?: never;
@@ -4511,6 +4618,36 @@ export interface paths {
     /**
      * List models
      * @description List model deployments, routing details and access status for the supplied credentials and account or project context.
+     *
+     *     Inspect `deployments`: one entry per place a model runs, in routing order, including disabled entries. Read `model.id` (canonical `vendor/model`) and `model.aliases` for accepted IDs. Choose entries with `enabled=true`; `disabled_by` identifies account, project or API-key policy restrictions. `routing.surface` names the protocol and `routing.operations` its supported operations. `routing.transport` can further constrain the OpenAI API to use. The response also includes `default_model` (or null).
+     *
+     *     Deployments describe the model provider, inference provider, region, residency and prices. OpenAI SDKs expect the different list shape at `/ai/v1/models`; fetch this detailed catalog with a normal HTTP client. An account selector `x-veryfront-account-id` inspects that account's policy and cannot be combined with a project selector. A project-scoped credential uses its project context. This discovery response can include disabled entries and does not by itself grant inference access.
+     *
+     *     Create a project API key in Studio and set VERYFRONT_API_KEY in your environment. A project key needs no selector header and uses its project's policy; account and API-key restrictions still apply. Inference requires credits and an allowed deployment. Account resource API keys are refused by the gateway with 403 and `account_key_gateway_not_supported`; use a project key for these examples. A personal key or sign-in token needs an explicit project selector such as `x-veryfront-project-slug`.
+     *
+     *     Install the OpenAI Python SDK with `python -m pip install openai`. These examples default to staging (`https://api.veryfront.org`); set VERYFRONT_API_BASE_URL to use another API deployment. The SDK base URL includes `/ai/v1`.
+     *
+     *     ```python
+     *     import json
+     *     import os
+     *     from urllib.request import Request, urlopen
+     *
+     *     base_url = os.environ.get("VERYFRONT_API_BASE_URL", "https://api.veryfront.org").rstrip("/")
+     *     request = Request(base_url + "/ai/models", headers={
+     *         "Authorization": "Bearer " + os.environ["VERYFRONT_API_KEY"],
+     *     })
+     *     with urlopen(request) as response:
+     *         catalog = json.load(response)
+     *     for deployment in catalog["deployments"]:
+     *         if deployment["enabled"]:
+     *             print(deployment["model"]["id"], deployment["routing"])
+     *     ```
+     *
+     *     Example response (selected fields; IDs and generated text vary):
+     *
+     *     ```json
+     *     {"default_model":{"id":"openai/gpt-5.4-mini","name":"GPT-5.4 Mini","provider":"openai","source":"platform"},"deployments":[{"model":{"id":"openai/gpt-5.4-mini","aliases":["gpt-5.4-mini"]},"enabled":true,"routing":{"surface":"openai","operations":["responses","chat-completions"],"provider_tools":[]}}]}
+     *     ```
      */
     get: operations["listModels"];
     put?: never;
@@ -4530,7 +4667,7 @@ export interface paths {
     };
     /**
      * Browse public models
-     * @description List public model information.
+     * @description List the publicly listed models with their capabilities, limits, pricing and deployments; needs no sign-in.
      */
     get: operations["listPublicModelCatalog"];
     put?: never;
@@ -4591,6 +4728,36 @@ export interface paths {
     /**
      * List models in OpenAI format
      * @description List models in OpenAI format.
+     *
+     *     Discover models available on the OpenAI surface without calling an upstream provider. The default response is `{object: "list", data: [...]}`. Each entry has `id`, `object`, `created`, `owned_by` and the `veryfront` extension. IDs are canonical `vendor/model` names; find accepted aliases and per-operation routing in `GET /ai/models`. Inclusion in a protocol list does not promise every operation or feature of that protocol.
+     *
+     *     The `veryfront` extension describes `processing`, `processing_label`, `model_provider` (who made the model), and `inference_providers` (who runs its eligible deployments and their regions, in routing order). Region values are open strings; tolerate new values. The list is filtered by the credential and effective policy.
+     *
+     *     Sending `anthropic-version` selects the Anthropic list and error envelope instead, with `after_id` and `before_id` cursors. Omit that header for the OpenAI SDK. Use `/ai/v1beta/models` for Gemini discovery.
+     *
+     *     Create a project API key in Studio and set VERYFRONT_API_KEY in your environment. A project key needs no selector header and uses its project's policy; account and API-key restrictions still apply. Inference requires credits and an allowed deployment. Account resource API keys are refused by the gateway with 403 and `account_key_gateway_not_supported`; use a project key for these examples. A personal key or sign-in token needs an explicit project selector such as `x-veryfront-project-slug`.
+     *
+     *     Install the OpenAI Python SDK with `python -m pip install openai`. These examples default to staging (`https://api.veryfront.org`); set VERYFRONT_API_BASE_URL to use another API deployment. The SDK base URL includes `/ai/v1`.
+     *
+     *     ```python
+     *     import os
+     *     from openai import OpenAI
+     *
+     *     client = OpenAI(
+     *         api_key=os.environ["VERYFRONT_API_KEY"],
+     *         base_url=os.environ.get("VERYFRONT_API_BASE_URL", "https://api.veryfront.org").rstrip("/") + "/ai/v1",
+     *     )
+     *
+     *     models = client.models.list()
+     *     for model in models.data:
+     *         print(model.id, model.model_extra.get("veryfront"))
+     *     ```
+     *
+     *     Example response (selected fields; IDs and generated text vary):
+     *
+     *     ```json
+     *     {"object":"list","data":[{"id":"openai/gpt-5.4-mini","object":"model","created":0,"owned_by":"openai","veryfront":{"processing":"eu","processing_label":"EU","model_provider":{"id":"openai","name":"OpenAI"},"inference_providers":[{"id":"azure","name":"Microsoft","region":"eu"}]}}]}
+     *     ```
      */
     get: operations["neutralOpenAiModelList"];
     put?: never;
@@ -4789,6 +4956,40 @@ export interface paths {
     /**
      * Create chat completion
      * @description Create chat completion.
+     *
+     *     Use a canonical `vendor/model` ID, such as `openai/gpt-5.4-mini`, or one of the model's `aliases` from `GET /ai/models`. Use discovery instead of inventing an ID. The ID selects a model; the gateway selects an eligible deployment under the caller's policy.
+     *
+     *     OpenAI-compatible models use `/ai/v1/chat/completions` or `/ai/v1/responses`, according to their routing operations. Claude models use the Anthropic surface `/ai/v1/messages`; Gemini models use `/ai/v1beta/models/{model}:generateContent`. A common base URL does not make every model accept every protocol. Check `routing.surface`, `routing.operations` and `enabled` in `/ai/models` before calling.
+     *
+     *     A missing model returns 400 with `error.code=gateway_model_required`. An unknown model or a model not served on the requested surface returns 404 with `error.code=gateway_model_not_served_on_surface`. An unsupported operation can return 404 with `gateway_operation_not_served`. Errors on these OpenAI endpoints use `{ "error": { "message": "...", "type": "...", "param": null, "code": "..." } }`. Authentication, policy, credits and capacity can also refuse a request.
+     *
+     *     Send messages as role/content pairs. Without `stream`, the response contains `choices[].message` and token `usage`; `stream=true` uses server-sent events on models that support streaming.
+     *
+     *     Create a project API key in Studio and set VERYFRONT_API_KEY in your environment. A project key needs no selector header and uses its project's policy; account and API-key restrictions still apply. Inference requires credits and an allowed deployment. Account resource API keys are refused by the gateway with 403 and `account_key_gateway_not_supported`; use a project key for these examples. A personal key or sign-in token needs an explicit project selector such as `x-veryfront-project-slug`.
+     *
+     *     Install the OpenAI Python SDK with `python -m pip install openai`. These examples default to staging (`https://api.veryfront.org`); set VERYFRONT_API_BASE_URL to use another API deployment. The SDK base URL includes `/ai/v1`.
+     *
+     *     ```python
+     *     import os
+     *     from openai import OpenAI
+     *
+     *     client = OpenAI(
+     *         api_key=os.environ["VERYFRONT_API_KEY"],
+     *         base_url=os.environ.get("VERYFRONT_API_BASE_URL", "https://api.veryfront.org").rstrip("/") + "/ai/v1",
+     *     )
+     *
+     *     completion = client.chat.completions.create(
+     *         model="openai/gpt-5.4-mini",
+     *         messages=[{"role": "user", "content": "Say hello in one short sentence."}],
+     *     )
+     *     print(completion.choices[0].message.content)
+     *     ```
+     *
+     *     Example response (selected fields; IDs and generated text vary):
+     *
+     *     ```json
+     *     {"id":"chatcmpl-example","object":"chat.completion","model":"openai/gpt-5.4-mini","choices":[{"index":0,"message":{"role":"assistant","content":"Hello!"},"finish_reason":"stop"}],"usage":{"prompt_tokens":15,"completion_tokens":3,"total_tokens":18}}
+     *     ```
      */
     post: operations["neutralChatCompletions"];
     delete?: never;
@@ -4829,6 +5030,40 @@ export interface paths {
     /**
      * Create response
      * @description Create response.
+     *
+     *     Use a canonical `vendor/model` ID, such as `openai/gpt-5.4-mini`, or one of the model's `aliases` from `GET /ai/models`. Use discovery instead of inventing an ID. The ID selects a model; the gateway selects an eligible deployment under the caller's policy.
+     *
+     *     OpenAI-compatible models use `/ai/v1/chat/completions` or `/ai/v1/responses`, according to their routing operations. Claude models use the Anthropic surface `/ai/v1/messages`; Gemini models use `/ai/v1beta/models/{model}:generateContent`. A common base URL does not make every model accept every protocol. Check `routing.surface`, `routing.operations` and `enabled` in `/ai/models` before calling.
+     *
+     *     A missing model returns 400 with `error.code=gateway_model_required`. An unknown model or a model not served on the requested surface returns 404 with `error.code=gateway_model_not_served_on_surface`. An unsupported operation can return 404 with `gateway_operation_not_served`. Errors on these OpenAI endpoints use `{ "error": { "message": "...", "type": "...", "param": null, "code": "..." } }`. Authentication, policy, credits and capacity can also refuse a request.
+     *
+     *     Send `input` as text or OpenAI input items. The response has `output` items; the Python SDK exposes text as `response.output_text`. Prefer models with a native `responses` routing operation. Where protocol translation is enabled, chat-only deployments can serve a supported subset; unsupported translated features return 400 with `gateway_operation_not_supported` rather than silently dropping them.
+     *
+     *     Create a project API key in Studio and set VERYFRONT_API_KEY in your environment. A project key needs no selector header and uses its project's policy; account and API-key restrictions still apply. Inference requires credits and an allowed deployment. Account resource API keys are refused by the gateway with 403 and `account_key_gateway_not_supported`; use a project key for these examples. A personal key or sign-in token needs an explicit project selector such as `x-veryfront-project-slug`.
+     *
+     *     Install the OpenAI Python SDK with `python -m pip install openai`. These examples default to staging (`https://api.veryfront.org`); set VERYFRONT_API_BASE_URL to use another API deployment. The SDK base URL includes `/ai/v1`.
+     *
+     *     ```python
+     *     import os
+     *     from openai import OpenAI
+     *
+     *     client = OpenAI(
+     *         api_key=os.environ["VERYFRONT_API_KEY"],
+     *         base_url=os.environ.get("VERYFRONT_API_BASE_URL", "https://api.veryfront.org").rstrip("/") + "/ai/v1",
+     *     )
+     *
+     *     response = client.responses.create(
+     *         model="openai/gpt-5.4-mini",
+     *         input="Say hello in one short sentence.",
+     *     )
+     *     print(response.output_text)
+     *     ```
+     *
+     *     Example response (selected fields; IDs and generated text vary):
+     *
+     *     ```json
+     *     {"id":"resp-example","object":"response","status":"completed","model":"openai/gpt-5.4-mini","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello!","annotations":[]}]}]}
+     *     ```
      */
     post: operations["neutralResponses"];
     delete?: never;
@@ -5286,7 +5521,7 @@ export interface paths {
     };
     /**
      * List project integrations
-     * @description List the integrations of a project with their status, optionally by search text; returns every match, or one page when a limit or cursor is sent. Requires project.integrations.read.
+     * @description List the integrations of a project with their status, optionally by search text (for the accounts connected to each, use list_project_connections); returns every match, or one page when a limit or cursor is sent. Requires project.integrations.read.
      */
     get: operations["listProjectIntegrations"];
     put?: never;
@@ -5422,7 +5657,7 @@ export interface paths {
     };
     /**
      * Get connection status
-     * @description Check whether an integration is connected in a project, for the project or for the caller alone, before using its tools; returns the connection status. Requires project.integrations.read.
+     * @description Check whether an integration is connected in a project, for the project or for the caller alone, before using its tools (whether one tool can run now, with its settings and selected connection: check_integration_readiness); returns the connection status. Requires project.integrations.read.
      */
     get: operations["getConnectionStatus"];
     put?: never;
@@ -5628,7 +5863,7 @@ export interface paths {
     put?: never;
     /**
      * Connect an agent to a Slack workspace
-     * @description Connect an agent of a project to its Slack workspace as a channel, choosing which messages it answers and the runtime target it runs on; returns the channel. Requires project.channels.write.
+     * @description Connect an agent of a project to its Slack workspace as a channel answered by the workspace's shared bot, choosing which messages it answers and the runtime target it runs on (for an agent with its own Slack app and name, use create_slack_agent_app); returns the channel. Requires project.channels.write.
      */
     post: operations["createChannel"];
     delete?: never;
@@ -5800,7 +6035,7 @@ export interface paths {
     put?: never;
     /**
      * Add an agent to a Slack workspace as its own app
-     * @description Create and install the Slack app of an agent, or continue an install. Requires project.channels.write.
+     * @description Create and install a Slack app of its own for one agent, with its own name, and the channel it answers in, or continue an install (for the shared bot, use create_channel); returns the app or the URL to authorize it. Requires project.channels.write.
      */
     post: operations["createSlackAgentApp"];
     delete?: never;
@@ -5942,7 +6177,7 @@ export interface paths {
     };
     /**
      * List external files
-     * @description List or search the files and folders in a personal OneDrive, SharePoint or Google Drive connection of the caller, from the root or one folder; returns one page of entries.
+     * @description List or search the files and folders in a OneDrive, SharePoint, Google Drive or Notion connection of the project or the caller, from the root or one folder; returns one page of entries.
      */
     get: operations["listExternalFiles"];
     put?: never;
@@ -5994,7 +6229,7 @@ export interface paths {
     };
     /**
      * Read external file content
-     * @description Read the content of one file in a personal OneDrive, SharePoint or Google Drive connection of the caller, by its ID; returns the content.
+     * @description Read the content of one file in a OneDrive, SharePoint, Google Drive or Notion connection of the project or the caller, by its ID; returns the content.
      */
     get: operations["readExternalFile"];
     put?: never;
@@ -6056,7 +6291,7 @@ export interface paths {
     put?: never;
     /**
      * Import external file
-     * @description Copy one file from a personal OneDrive, SharePoint or Google Drive connection of the caller into the uploads of a project, under the folder named or external-imports.
+     * @description Copy one file from a OneDrive, SharePoint, Google Drive or Notion connection of the project or the caller into the uploads of a project, under the folder named or external-imports.
      */
     post: operations["importExternalFile"];
     delete?: never;
@@ -6137,6 +6372,150 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/projects/{project_reference}/mcp-servers/{slug}/oauth/discover": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Discover project MCP server OAuth
+     * @description Set up OAuth for a registered MCP server whose auth_type is oauth by finding its authorization server and registering Veryfront as a client (the admin's client, a client metadata document, or dynamic registration), answering state discovery_failed with a reason when that fails. Requires project.integrations.configure.
+     */
+    post: operations["discoverProjectMcpServerOAuth"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/mcp-servers/{slug}/oauth/connect-sessions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start connecting a project MCP server with OAuth
+     * @description Create a one-time session whose connect_url, opened in a browser by a signed-in member, signs in at the authorization server of a registered OAuth MCP server, after which every run of the project acts as that member. Requires project.integrations.configure.
+     */
+    post: operations["createProjectMcpServerOAuthConnectSession"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/mcp-servers/{slug}/oauth/connection": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Disconnect project MCP server OAuth
+     * @description Remove the OAuth connection of a registered MCP server so runs stop calling it until a member connects again, keeping its client and revoking its tokens at the authorization server afterwards; a server that is not connected is left as it is. Requires project.integrations.configure; API keys also need delete scope.
+     */
+    delete: operations["disconnectProjectMcpServerOAuth"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/oauth/mcp-servers/connect": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Start signing in to a project MCP server
+     * @description Start signing in at the authorization server of a registered OAuth MCP server from a connect session.
+     */
+    get: operations["startProjectMcpServerOAuthConnection"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/oauth/mcp-servers/callback": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Complete signing in to a project MCP server
+     * @description Complete signing in to a registered OAuth MCP server and store its tokens as the project connection.
+     */
+    get: operations["completeProjectMcpServerOAuthConnection"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/oauth/mcp-servers/client-metadata": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get MCP server OAuth client metadata
+     * @description Read the public Client ID Metadata Document that authorization servers of registered MCP servers fetch by its URL, which is Veryfront’s client ID and holds no secret.
+     */
+    get: operations["getMcpServerOAuthClientMetadata"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/mcp-server-policy": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get project MCP server policy
+     * @description Read whether the project's Cloud runs may use inline MCP servers, the mcpServers an agent declares in its own code. Requires project.integrations.read.
+     */
+    get: operations["getProjectMcpServerPolicy"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Update project MCP server policy
+     * @description Allow or block inline MCP servers on the project's Cloud runs; blocked leaves registered servers and integrations as the only way agents reach external tools. Requires project.settings.manage.
+     */
+    patch: operations["updateProjectMcpServerPolicy"];
+    trace?: never;
+  };
   "/runs/{canonical_run_id}/knowledge/search": {
     parameters: {
       query?: never;
@@ -6208,7 +6587,7 @@ export interface paths {
     put?: never;
     /**
      * Search knowledge files
-     * @description Search the knowledge files of a project that the caller may read for a text query, to find the passages that answer a question; returns one page of matches.
+     * @description Search the knowledge files of a project that the caller may read for a text query, to find the passages that answer a question, the usual way to search project knowledge (search_file_chunks needs a query vector); returns one page of matches.
      */
     post: operations["searchKnowledge"];
     delete?: never;
@@ -6372,7 +6751,7 @@ export interface paths {
     put?: never;
     /**
      * Create a retrieval document
-     * @description Create a retrieval document record in a project from a title and an optional source, type and metadata; returns the record with its revision. Requires project.knowledge.write.
+     * @description Create a retrieval document record, the kind an app's ragStore() keeps, in a project from a title and an optional source, type and metadata (to add a file to project knowledge, save it under knowledge/ and use ingest_knowledge); returns the record with its revision. Requires project.knowledge.write.
      */
     post: operations["createRetrievalDocument"];
     delete?: never;
@@ -6388,7 +6767,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /**
+     * Get a retrieval document
+     * @description Get one retrieval document record of a project by its ID, to read its current revision before an update or delete; returns the record. Requires project.knowledge.read.
+     */
+    get: operations["getRetrievalDocument"];
     /**
      * Update a retrieval document
      * @description Replace the title, source, type and metadata of one retrieval document, only while it is at the revision named; returns the record with its new revision. Requires project.knowledge.write.
@@ -6625,26 +7008,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/projects/{project_reference}/releases/{release_id}/source-manifest": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Export release source
-     * @description Export release source, which requires project.files.read and server-function source access.
-     */
-    get: operations["getReleaseSourceManifest"];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   "/projects/{project_reference}/releases/{release_reference}/asset-manifest/builds": {
     parameters: {
       query?: never;
@@ -6659,6 +7022,26 @@ export interface paths {
      * @description Start building the asset manifest of a release, optionally queueing the build task; returns the build with its manifest version and state. Requires project.files.write.
      */
     post: operations["startReleaseAssetManifestBuild"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/releases/{release_id}/source-manifest": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Export release source
+     * @description Export release source, which requires project.files.read and server-function source access.
+     */
+    get: operations["getReleaseSourceManifest"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -6928,7 +7311,7 @@ export interface paths {
     head?: never;
     /**
      * Update environment
-     * @description Rename one environment of a project, change whether it is protected, or upsert its variables in one atomic step; returns the environment. Requires project.environments.manage.
+     * @description Rename one environment of a project, change whether it is protected, or upsert several of its variables in one atomic step (for one variable, use upsert_environment_variable); returns the environment. Requires project.environments.manage.
      */
     patch: operations["updateEnvironment"];
     trace?: never;
@@ -6948,9 +7331,29 @@ export interface paths {
     put?: never;
     /**
      * Create environment domain
-     * @description Add a custom domain name such as app.example.com to one environment of a project; returns the domain. Requires project.domains.write.
+     * @description Add a custom domain to a project environment after reading getDomainOwnershipChallenge (MCP: veryfront__get_domain_ownership_challenge) for that project, environment and public hostname, showing record_name and record_value, and having the user publish the TXT record before calling this operation; also configure routing to cname.veryfront.com; loopback names need no TXT; returns the domain. Requires project.domains.write.
      */
     post: operations["createDomain"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/projects/{project_reference}/environments/{environment_id}/domains/ownership-challenge": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get domain ownership challenge
+     * @description Read the TXT record to publish before adding or renaming a custom domain. Requires project.domains.write.
+     */
+    get: operations["getDomainOwnershipChallenge"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -6980,7 +7383,7 @@ export interface paths {
     head?: never;
     /**
      * Update environment domain
-     * @description Change the name of one custom domain of an environment of a project; returns the domain. Requires project.domains.write.
+     * @description Rename a custom domain after reading getDomainOwnershipChallenge (MCP: veryfront__get_domain_ownership_challenge) for the same project, environment and new public hostname, showing record_name and record_value, and having the user publish the TXT record before calling this operation; also configure routing to cname.veryfront.com; same-host updates and loopback names need no new TXT; returns the domain. Requires project.domains.write.
      */
     patch: operations["updateDomain"];
     trace?: never;
@@ -7000,7 +7403,7 @@ export interface paths {
     put?: never;
     /**
      * Create environment variable
-     * @description Create an environment variable; a key that exists already is a conflict. Requires project.env_vars.write.
+     * @description Create one variable of an environment only if its key is new, refusing an existing key as a conflict (to overwrite, use upsert_environment_variable); returns the variable with its value masked. Requires project.env_vars.write.
      */
     post: operations["createEnvironmentVariable"];
     delete?: never;
@@ -7023,7 +7426,7 @@ export interface paths {
     get: operations["getEnvironmentVariable"];
     /**
      * Write environment variable
-     * @description Set one environment variable, creating it or replacing its value. Requires project.env_vars.write.
+     * @description Set one variable of an environment, creating it or replacing its value, the usual way to set a value; returns the variable with its value masked. Requires project.env_vars.write.
      */
     put: operations["writeEnvironmentVariable"];
     post?: never;
@@ -7036,7 +7439,7 @@ export interface paths {
     head?: never;
     /**
      * Update environment variable
-     * @description Change the value, the key or both of one variable of an environment, refusing a new key that is already taken. Requires project.env_vars.write.
+     * @description Change the value, the key or both of one variable of an environment, refusing a new key that is already taken; use it to rename a key, and upsert_environment_variable to set a value. Requires project.env_vars.write.
      */
     patch: operations["updateEnvironmentVariable"];
     trace?: never;
@@ -7713,7 +8116,7 @@ export interface paths {
     };
     /**
      * List account members
-     * @description List the members of an account with their roles, oldest first. Requires account.members.read.
+     * @description List the members of an account with their roles and emails, oldest first, to manage them (to name someone without roster access, use list_account_member_directory). Requires account.members.read.
      */
     get: operations["listAccountMembers"];
     put?: never;
@@ -7722,6 +8125,34 @@ export interface paths {
     options?: never;
     head?: never;
     patch?: never;
+    trace?: never;
+  };
+  "/accounts/{account_id}/members/{user_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get account member
+     * @description Get one member of an account by user ID, to check their role and sign-in identity without paging the member list; returns the member. Requires account.members.read.
+     */
+    get: operations["getAccountMember"];
+    put?: never;
+    post?: never;
+    /**
+     * Delete account member
+     * @description Remove a member from the account, or leave it yourself; removing another member requires account.members.manage. Requires account.read; API keys also need delete scope.
+     */
+    delete: operations["deleteAccountMember"];
+    options?: never;
+    head?: never;
+    /**
+     * Update account member
+     * @description Change the role of one member of an account, where promoting to or demoting from owner needs account ownership. Requires account.members.manage.
+     */
+    patch: operations["updateAccountMember"];
     trace?: never;
   };
   "/accounts/{account_id}/member-directory": {
@@ -7784,7 +8215,27 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  "/accounts/{account_id}/members/{user_id}": {
+  "/accounts/{account_id}/members/{user_id}/status": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set account member status
+     * @description Suspend or reactivate an account member and optionally change their role in the same transaction. Requires account.members.manage.
+     */
+    put: operations["setAccountMemberStatus"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/accounts/{account_id}/members/{user_id}/sessions/revoke": {
     parameters: {
       query?: never;
       header?: never;
@@ -7793,19 +8244,15 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    post?: never;
     /**
-     * Delete account member
-     * @description Remove a member from the account, or leave it yourself; removing another member requires account.members.manage. Requires account.read; API keys also need delete scope.
+     * Revoke account member sessions
+     * @description End every existing session of a current account member, including yourself, across all accounts while preserving membership, API keys, OAuth grants and later sign-in, and record account.member.sessions_revoked in the account audit log. Requires account.members.manage.
      */
-    delete: operations["deleteAccountMember"];
+    post: operations["revokeAccountMemberSessions"];
+    delete?: never;
     options?: never;
     head?: never;
-    /**
-     * Update account member
-     * @description Change the role of one member of an account, where promoting to or demoting from owner needs account ownership. Requires account.members.manage.
-     */
-    patch: operations["updateAccountMember"];
+    patch?: never;
     trace?: never;
   };
   "/projects/{project_reference}/members": {
@@ -7817,7 +8264,7 @@ export interface paths {
     };
     /**
      * List project members
-     * @description Lists everyone with access to the project (its members and the owning account's owners and admins, each once under their higher grant) with role, source and resolved capabilities, one page at a time by user ID cursor. Requires project.members.read.
+     * @description List everyone with access to the project (its members and the owning account's owners and admins, each once under their higher grant) with role, source and resolved capabilities, one page at a time by user ID cursor. Requires project.members.read.
      */
     get: operations["listProjectMembers"];
     put?: never;
@@ -7837,7 +8284,7 @@ export interface paths {
     };
     /**
      * List project member candidates
-     * @description Lists the members of the project's account with their account and project roles for picking whom to add, searchable by name or email and paged by user ID cursor. Requires project.invites.manage.
+     * @description List the members of the project's account with their account and project roles for picking whom to add, searchable by name or email and paged by user ID cursor. Requires project.invites.manage.
      */
     get: operations["listProjectMemberCandidates"];
     put?: never;
@@ -7857,21 +8304,21 @@ export interface paths {
     };
     /**
      * Get project member
-     * @description Returns one member of the project with role, capabilities and the read-only AI budget projection. Requires project.members.read.
+     * @description Get one member of the project with role, capabilities and the read-only AI budget projection. Requires project.members.read.
      */
     get: operations["getProjectMember"];
     put?: never;
     post?: never;
     /**
      * Delete project member
-     * @description Removes a member from the project; the last owner cannot be removed, so transfer ownership first. Requires project.members.manage; API keys also need delete scope.
+     * @description Remove a member from the project; the last owner cannot be removed, so transfer ownership first. Requires project.members.manage; API keys also need delete scope.
      */
     delete: operations["deleteProjectMember"];
     options?: never;
     head?: never;
     /**
      * Update project member
-     * @description Changes a non-owner member's role to admin, editor or viewer; the owner changes only through updateProjectOwner. Requires project.members.manage.
+     * @description Change a non-owner member's role to admin, editor or viewer; the owner changes only through updateProjectOwner. Requires project.members.manage.
      */
     patch: operations["updateProjectMember"];
     trace?: never;
@@ -7891,7 +8338,7 @@ export interface paths {
     head?: never;
     /**
      * Update project owner
-     * @description Assigns an existing project member as owner when called by the current project owner or an account administrator, and demotes the previous owner to admin. Requires project.members.manage.
+     * @description Make an existing project member the owner when called by the current project owner or an account administrator, and demotes the previous owner to admin. Requires project.members.manage.
      */
     patch: operations["updateProjectOwner"];
     trace?: never;
@@ -7925,7 +8372,7 @@ export interface paths {
     };
     /**
      * Get current user
-     * @description Return the caller identity, with API-key owner access preserved during MCP session migration (CR-mcp-current-user-api-key-access).
+     * @description Return the signed-in user, or the owner of the API key the call uses, that the call acts as.
      */
     get: operations["getCurrentUser"];
     put?: never;
@@ -7942,6 +8389,66 @@ export interface paths {
      * @description Change the signed-in user's own profile; today only the display name.
      */
     patch: operations["updateCurrentUser"];
+    trace?: never;
+  };
+  "/me/sso-link": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get SSO identity link awaiting confirmation
+     * @description Get the link an account's identity provider asked for when its SSO sign-in named your email, from the browser that made that sign-in.
+     */
+    get: operations["getSsoLink"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/sso-link/accept": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Accept SSO identity link
+     * @description Let the account's identity provider sign you in from now on, after you signed in again with your existing sign-in method.
+     */
+    post: operations["acceptSsoLink"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/me/sso-link/decline": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Decline SSO identity link
+     * @description Refuse the link an account's identity provider asked for, so it can no longer be confirmed.
+     */
+    post: operations["declineSsoLink"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/me/avatar": {
@@ -8312,6 +8819,70 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/accounts/{account_id}/approval-preview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Preview approvers
+     * @description Dry-run the approvers a gated tool names: who a request would wait on in this account now, or why it would be refused. Requires account.member_directory.read.
+     */
+    post: operations["previewAccountApproval"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/accounts/{account_id}/delegated-audiences": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List delegated access audiences
+     * @description List the APIs and MCP servers of an account that agents may be given tokens for, by name. Requires account.read.
+     */
+    get: operations["listAccountDelegatedAudiences"];
+    put?: never;
+    /**
+     * Register delegated access audience
+     * @description Register an API or MCP server with the scopes agents may request for it, from a user session; API keys are refused. Requires account.identity.manage.
+     */
+    post: operations["createAccountDelegatedAudience"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/accounts/{account_id}/delegated-audiences/{delegated_audience_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    /**
+     * Update delegated access audience
+     * @description Change the name, scopes or maximum token lifetime of an audience, or disable or enable it, from a user session; API keys are refused and the audience URI never changes. Requires account.identity.manage.
+     */
+    patch: operations["updateAccountDelegatedAudience"];
+    trace?: never;
+  };
   "/accounts/{account_id}/sso-connection": {
     parameters: {
       query?: never;
@@ -8495,7 +9066,11 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    get?: never;
+    /**
+     * Get account invitation
+     * @description Get one invitation of an account by ID in any status, to check who it is for, its role and whether it is still pending; returns the invitation. Requires account.invitations.read.
+     */
+    get: operations["getAccountInvitation"];
     put?: never;
     post?: never;
     /**
@@ -8636,6 +9211,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/accounts/{account_id}/invitations/{invitation_id}/access/{kind}/{target_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Remove access from account invitation
+     * @description Take one project or agent back from a pending account invitation, which keeps its link, seat and other access without sending an email, or is revoked with its seat released when that was its last item. Requires account.invitations.manage; API keys also need delete scope.
+     */
+    delete: operations["deleteAccountInvitationAccess"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/me/invitations": {
     parameters: {
       query?: never;
@@ -8645,7 +9240,7 @@ export interface paths {
     };
     /**
      * List received account invitations
-     * @description List pending account invitations addressed to the current user session without requiring account membership.
+     * @description List the pending account invitations sent to the signed-in person, to accept or decline one; returns one page of invitations.
      */
     get: operations["listRecipientAccountInvitations"];
     put?: never;
@@ -8687,7 +9282,7 @@ export interface paths {
     put?: never;
     /**
      * Decline received account invitation
-     * @description Decline a received account invitation as its addressed user.
+     * @description Decline an account invitation sent to the signed-in person, which closes it without joining the account; returns an acknowledgement.
      */
     post: operations["declineRecipientAccountInvitation"];
     delete?: never;
@@ -9025,13 +9620,13 @@ export interface paths {
     };
     /**
      * List API keys
-     * @description List the caller's API keys, or the keys bound to one project, newest first; every surface returns active keys unless status selects expired, revoked or all.
+     * @description List the caller's own API keys, or with project_reference the keys bound to that project (for keys owned by an account, use list_account_api_keys), newest first; every surface returns active keys unless status selects expired, revoked or all.
      */
     get: operations["listApiKeys"];
     put?: never;
     /**
      * Create API key
-     * @description Create an API key for the caller with a name and an optional expiry, and return its secret once, as it cannot be read again.
+     * @description Create an API key that acts as the caller, or with project_reference one limited to that project, with a name and an optional expiry (for a key owned by an account rather than a person, use create_account_api_key), and return its secret once, as it cannot be read again.
      */
     post: operations["createApiKey"];
     delete?: never;
@@ -9068,6 +9663,70 @@ export interface paths {
     patch: operations["updateApiKey"];
     trace?: never;
   };
+  "/auth/device": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Open device approval
+     * @description Open the browser page for CLI sign-in.
+     */
+    get: operations["getDeviceApproval"];
+    put?: never;
+    /**
+     * Start device sign-in
+     * @description Issue a short code and a private polling credential for the CLI.
+     */
+    post: operations["createDeviceAuthorization"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/auth/device/approve": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Approve or deny device sign-in
+     * @description Approve or deny CLI sign-in with a browser session cookie and an Origin matching the API origin.
+     */
+    post: operations["submitDeviceApproval"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/auth/device/token": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Check device sign-in
+     * @description Collect a CLI session once after approval.
+     */
+    post: operations["getDeviceAuthorizationResult"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/auth/{provider}": {
     parameters: {
       query?: never;
@@ -9088,6 +9747,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/auth/sso/{sso_account_id}/start": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Start an account SSO sign-in
+     * @description Start sign-in at the account's identity provider.
+     */
+    get: operations["startSsoSignIn"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/auth/sso/{sso_account_id}/callback": {
     parameters: {
       query?: never;
@@ -9097,7 +9776,7 @@ export interface paths {
     };
     /**
      * Complete an account SSO sign-in
-     * @description Receive the account identity provider's redirect after an SSO test sign-in.
+     * @description Receive the account identity provider's redirect after an SSO sign-in or test sign-in.
      */
     get: operations["completeSsoSignIn"];
     put?: never;
@@ -9929,7 +10608,7 @@ export interface paths {
     };
     /**
      * Get usage
-     * @description Read what an account has used of each plan quota in the current billing period, with its tier, project count, credits spent and warnings; returns usage where a total of -1 means unlimited. Requires account.billing.read.
+     * @description Read what an account has used of each plan quota in the current billing period, with its tier, project count, credits spent and warnings (for the credits left, use get_credit_balance); returns usage where a total of -1 means unlimited. Requires account.billing.read.
      */
     get: operations["getUsage"];
     put?: never;
@@ -9949,7 +10628,7 @@ export interface paths {
     };
     /**
      * Get usage series
-     * @description Chart one usage metric of an account by day, optionally for one project; returns the daily series with a total and a per-project breakdown. Requires account.billing.read.
+     * @description Chart one usage metric of an account by day, optionally for one project (for credits by model, use get_credit_usage); returns the daily series with a total and a per-project breakdown. Requires account.billing.read.
      */
     get: operations["getUsageSeries"];
     put?: never;
@@ -9969,7 +10648,7 @@ export interface paths {
     };
     /**
      * Get credit usage
-     * @description Break the credit spend of an account down by day, project and model, optionally for one project; returns the series with token counts per model. Requires account.billing.read.
+     * @description Break the credit spend of an account down by day, project and model, optionally for one project (get_usage_series charts credits only as a daily total); returns the series with token counts per model. Requires account.billing.read.
      */
     get: operations["getCreditUsage"];
     put?: never;
@@ -10450,6 +11129,8 @@ export interface components {
     UsageQueryGranularity: "hour" | "day" | "week" | "month";
     /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. */
     UsageQueryGroupBy: ("project" | "model" | "api_key" | "member")[];
+    /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. `product` applies to the credits metric only, and reports credit spend across every product rather than AI inference alone, so it cannot be combined with another dimension or a project filter. */
+    AccountUsageSeriesGroupBy: ("project" | "model" | "api_key" | "member" | "product")[];
     /**
      * @description Compare preceding calendar months for whole-month custom ranges, local days for whole-day ranges and presets, or equal elapsed duration otherwise.
      * @enum {string}
@@ -10883,7 +11564,7 @@ export interface components {
         };
       };
       /** @description Requested series grouping dimensions; omitted for the default report. */
-      group_by?: ("project" | "model" | "api_key" | "member")[];
+      group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
       /** @description One row per model/vendor/inference-provider identity, ranked by calls. */
       models: {
         /**
@@ -11109,6 +11790,11 @@ export interface components {
               | "deleted_users"
               | "automations"
               | "unattributed";
+            /**
+             * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+             * @enum {string}
+             */
+            product?: "ai_usage" | "run_runtime" | "sandbox_runtime" | "other_usage" | "refund";
           };
         }[];
       }[];
@@ -11880,6 +12566,47 @@ export interface components {
       }[];
       page_info: components["schemas"]["PageInfo"] & unknown;
     };
+    WebhookEvent: {
+      /**
+       * Format: uuid
+       * @description The webhook event id. Every stored event has one, including events filtered before execution; pass it as webhook_event_id to replayWebhookEvent.
+       */
+      id: string;
+      /**
+       * Format: uuid
+       * @description The id of the webhook that received the event.
+       */
+      webhook_id: string;
+      /** Format: uuid */
+      project_id: string;
+      /** Format: uuid */
+      conversation_id: string | null;
+      /** Format: uuid */
+      message_id: string | null;
+      /** @description Associated execution, or null when the event started none. */
+      run_id: string | null;
+      /** Format: uuid */
+      canonical_run_id: string | null;
+      /** @description Numeric compatibility frontier, or null when unavailable or outside the safe integer range. */
+      latest_event_id: number | null;
+      /** @description Exact decimal event frontier, or null when no run frontier is available. */
+      latest_event_id_exact: string | null;
+      /**
+       * @description Webhook event status: received, queued, running, completed, failed, cancelled or ignored. A linked agent run overlays running (also while it waits for a tool), completed, failed or cancelled.
+       * @enum {string}
+       */
+      status: "received" | "queued" | "running" | "completed" | "failed" | "cancelled" | "ignored";
+      duplicate: boolean;
+      payload?: unknown;
+      error_code: string | null;
+      error_message: string | null;
+      invoked_by: string | null;
+      /** Format: uuid */
+      manual_invoked_by_user_id: string | null;
+      received_at: string | null;
+      completed_at: string | null;
+      created_at: string;
+    };
     /** @description Model capability flags */
     PublicCatalogCapabilities: {
       /** @description Whether Studio default chat can enable live web research. */
@@ -12341,6 +13068,51 @@ export interface components {
         severity?: "error" | "warning";
       }[];
     };
+    /** @description On a read: the approval rules the agent's code declares (`toolApproval`), with the tools they cover. Absent when it declares none or they can't be read from its code; the rules apply either way. */
+    AgentToolApproval: {
+      /** @description The rules, in the order the code declares them. */
+      rules: {
+        /** @description Tool names or `*` patterns the rule matches. */
+        tools?: string[];
+        /**
+         * @description The rule matches every tool that may change things: all but one annotated readOnlyHint: true or destructiveHint: false.
+         * @enum {boolean}
+         */
+        destructive?: true;
+        /** @description Who may approve a matching call. */
+        approvers: ({
+          /** @enum {string} */
+          type: "user";
+          /** @description The user ID the code names with user(). */
+          user_id: string;
+          /** @description Their name; null when they have none or aren't a member of the account. */
+          name: string | null;
+        } | {
+          /** @enum {string} */
+          type: "role";
+          /**
+           * @description Everyone holding this account role.
+           * @enum {string}
+           */
+          role: "owner" | "admin" | "developer" | "member";
+        } | {
+          /** @enum {string} */
+          type: "list";
+          /** @description The approver group the code names with list(). */
+          name: string;
+          /** @description The group's display name; null when the account has no such group. */
+          display_name: string | null;
+        })[];
+        /** @description How many different approvers must approve. */
+        quorum?: number;
+        /** @description The approver must have signed in within this many seconds. */
+        step_up_seconds?: number;
+        /** @description How long a matching call waits for a decision. */
+        expires_in_seconds?: number;
+      }[];
+      /** @description The agent's tools any rule covers. A destructive rule covers each project source tool whose annotations don't say it changes nothing; any other tool is matched by name only. Absent when the agent's tools could not be read. */
+      tool_ids?: string[];
+    };
     AgentSource: {
       id: string;
       name: string;
@@ -12516,7 +13288,7 @@ export interface components {
       /** @description Whether the agent default security guardrails are enabled. */
       security_enabled: boolean | null;
       /**
-       * @description Whether a Production deploy publishes the agent to the account (`account`) or keeps it in its project (`project`). Sharing is explicit only: once agent visibility deploys are enabled, an agent whose definition does not set `visibility: "account"` itself is `project`, so add it before they are enabled. Until then an omitted visibility reads as `account`. Saving it never publishes or deploys.
+       * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
        * @enum {string}
        */
       visibility: "account" | "project";
@@ -12537,6 +13309,7 @@ export interface components {
       /** @enum {string} */
       edit_mode: "structured" | "source_only";
       source_only_reasons: string[];
+      tool_approval?: components["schemas"]["AgentToolApproval"];
     };
     AgentProblem: components["schemas"]["Problem"] & {
       /**
@@ -13544,6 +14317,204 @@ export interface components {
         )[];
       };
     };
+    AccountPublishedAgentDetails: {
+      /**
+       * @description Shared with the current member through an account publication; it follows the Production release.
+       * @enum {string}
+       */
+      access: "shared";
+      /**
+       * Format: uuid
+       * @description Account publication identity used to start a chat.
+       */
+      id: string;
+      /**
+       * Format: uuid
+       * @description Current revision for explicit audience and withdrawal changes.
+       */
+      revision: string;
+      /**
+       * @description Only active published agents are visible in this directory.
+       * @enum {string}
+       */
+      state: "published";
+      /** @description Display facts for the Production release this agent follows, without source-project or release identifiers. */
+      shared_version: {
+        /** @description The selected Production release version; null for legacy unversioned releases. */
+        version: string | null;
+        /** Format: date-time */
+        released_at: string;
+        released_by: {
+          name: string | null;
+          avatar_url: string | null;
+        } | null;
+      };
+      /** @description Consumer-facing agent name. */
+      name: string;
+      /** @description Short description of what the agent can help with. */
+      description: string;
+      /**
+       * Format: uuid
+       * @description Project the agent is published from; present only when the current member holds a project role of their own on that project and can read it. Access inherited from an account Owner or Admin role, a group grant or a public grant does not count.
+       */
+      source_project_id?: string;
+      /** @description Agent identity within the source project; present only with source_project_id. */
+      agent_id?: string;
+      /** @description The agent's avatar as an absolute http(s) URL. A generated or uploaded avatar is the account avatar route (`/accounts/{account_id}/agents/{publication_id}/avatar`), which serves it to the agent's audience. Null when none is set or it is another source-project file. */
+      avatar_url: string | null;
+      /** @description Model identifier exposed by the agent card. Null does not mean a model is required or identify the model a run will use. Model selection and availability are checked at run admission. */
+      model: string | null;
+      model_details: {
+        /** @description Configured model identifier; aliases remain recognizable. */
+        id: string;
+        /** @description Registry display name, or the identifier when no display name is recorded. */
+        name: string;
+        /** @description Model vendor identity for display; null when it cannot be established. */
+        provider: string | null;
+      } | null;
+      /** @description The model this agent's runs use now: its own `model`, else the project's default model, else the account's, else the platform default, the first the inference policies allow and this environment serves. Resolved again at every run start. Null when no run would start on a default (every default is refused or none is served), or when the agent's runtime chooses its model itself (a source-only or installed agent that names none). A shared agent's runs start in its account's execution home, so its default is that project's; until the account's first chat creates the home, a shared agent that names no model has null here. */
+      effective_model: {
+        /** @description Model identifier the run uses, as configured. */
+        id: string;
+        /** @description Registry display name, or the identifier when no display name is recorded. */
+        name: string;
+        /** @description Model vendor identity for display; null when it cannot be established. */
+        provider: string | null;
+        /**
+         * @description Where the model comes from: `agent` (the agent's own `model`), `project` (the project's default model), `account` (the account's default model) or `platform` (the platform default), the first the inference policies allow.
+         * @enum {string}
+         */
+        source: "agent" | "project" | "account" | "platform";
+      } | null;
+      /** @description Size limit for attached files in estimated input tokens; null when the agent's model or its context window is unknown, and then no file can be attached. Larger files belong in Uploads, ingested as knowledge. */
+      attachment_limit: {
+        /** @description Most estimated input tokens one attached file may have: 50% of the model's context window. */
+        max_estimated_tokens: number;
+        /**
+         * @description Estimated tokens per page of a PDF; a PDF whose pages cannot be counted is refused.
+         * @enum {number}
+         */
+        tokens_per_pdf_page: 3000;
+        /**
+         * @description Estimated tokens per image.
+         * @enum {number}
+         */
+        tokens_per_image: 1600;
+        /**
+         * @description Bytes of a text file counted as one estimated token.
+         * @enum {number}
+         */
+        text_bytes_per_token: 4;
+      } | null;
+      /** @description Skills the published agent advertises. */
+      skills: {
+        id: string;
+        name: string;
+        description?: string;
+        tags?: string[];
+        examples?: string[];
+      }[];
+      /** @description Source-selected tools summarized by the card as exact tool IDs. An empty array does not establish that tools are disabled. Read saved configuration from the agent source document and source-selected tools and integration readiness from agent capabilities; neither verifies execution grants. */
+      tools: string[];
+      /** @description Authored tool selections resolved from the release and public catalogs; null when details are unavailable. Execution policies and approvals still apply. */
+      tool_details: {
+        id: string;
+        name: string;
+        integration: {
+          id: string;
+          name: string;
+          /** Format: uri */
+          icon_url: string;
+        } | null;
+      }[] | null;
+      /** @description Selected configuration count before the bounded display list; null when unavailable. */
+      tool_count: number | null;
+      /** @description The selected configuration contains more tools than the display list. */
+      tools_truncated: boolean;
+      /** @description Integrations the published agent selects tools from. */
+      integrations: {
+        /** @description Integration identity, such as jira. */
+        id: string;
+        /** @description Integration display name. */
+        name: string;
+        /**
+         * Format: uri
+         * @description URL of the integration icon on the REST API.
+         */
+        icon_url: string;
+        /** @description Whether the current member's account chat has a connected integration. */
+        connected: boolean;
+      }[];
+      /** @description Integrations the published agent selects tools from. */
+      integration_details: {
+        /** @description Integration identity, such as jira. */
+        id: string;
+        /** @description Integration display name. */
+        name: string;
+        /**
+         * Format: uri
+         * @description URL of the integration icon on the REST API.
+         */
+        icon_url: string;
+      }[] | null;
+      /** @description Conversation starters the published agent offers. */
+      suggestions: (string | {
+        title: string;
+        prompt: string;
+      } | {
+        /** @enum {string} */
+        type: "prompt";
+        id: string;
+        /** @description The linked prompt's name. */
+        title: string;
+        /** @description The linked prompt's suggestion, else its content. */
+        prompt: string;
+      } | {
+        /** @enum {string} */
+        type: "prompt";
+        id: string;
+      })[];
+      /**
+       * Format: date-time
+       * @description When this account publication was last updated.
+       */
+      updated_at: string;
+      knowledge: {
+        /** @description Whether the shared agent attaches knowledge. */
+        enabled: boolean;
+        /** @description Number of selected documents in the served release. */
+        document_count: number;
+        /** @description Selected document titles within the profile display limit. */
+        documents: {
+          title: string;
+        }[];
+      };
+      /** @description Selected tool IDs with an authored approval requirement. Empty when tool details are unavailable. */
+      requires_approval_tools: string[];
+      /**
+       * Format: date-time
+       * @description Latest activity in the current member's own chats with this agent; null when never used.
+       */
+      last_used_at: string | null;
+      /**
+       * @description `account`: shared with everyone in the account, so `audience_count` does not say who has it. `members`: only the named members, and the Owners and Admins whose role gives it to them.
+       * @enum {string}
+       */
+      audience: "members" | "account";
+      /** @description How many account members are named for this agent, other than the member who published it. Owners and Admins of the account or the source project are not counted: their role already gives it to them, so 0 means nobody else was named, not that nobody else can use it. Read it with `audience`. Never names them. */
+      audience_count: number;
+      /** @description The current member's actions on this agent. */
+      viewer: {
+        /** @description The current member can start a chat with this agent. */
+        can_chat: boolean;
+        /** @description The current member can change this agent's audience. */
+        can_share: boolean;
+        /** @description The current member can withdraw this account publication. */
+        can_withdraw: boolean;
+        /** @description The current member first made this agent available in the account. False for an agent published before its publisher was recorded. */
+        is_publisher: boolean;
+      };
+    };
     AccountPublishedAgent: {
       /**
        * @description Shared with the current member through an account publication; it follows the Production release. (enum property replaced by openapi-typescript)
@@ -14114,6 +15085,12 @@ export interface components {
       avatar_src: string | null;
       /** @enum {string} */
       role: "owner" | "admin" | "developer" | "member";
+      /**
+       * @description Suspended members keep their role and history but are refused every account resource until they are reactivated.
+       * @enum {string}
+       */
+      status: "active" | "suspended";
+      suspended_at?: components["schemas"]["Timestamp"] & (string | null);
       /** Format: uuid */
       invited_by_user_id: string | null;
       created_at: string;
@@ -14194,45 +15171,6 @@ export interface components {
       /** @description Raw acceptance token. Returned exactly once; the server stores only its hash. */
       token: string;
     };
-    AccountInvitationQuote: {
-      /** @description One entry per address, in the order sent. */
-      recipients: {
-        /** @description Email address as sent, trimmed. */
-        email: string;
-        /**
-         * @description `member`: already a member of the account. `invited`: already holds a live invitation. `not_allowed`: new, but inviting it would pass the limit of pending invitations; see `reason`. `new`: can be invited. updateSubscription refuses `member`, `invited` and `not_allowed` recipients.
-         * @enum {string}
-         */
-        status: "member" | "invited" | "not_allowed" | "new";
-        /**
-         * @description Where a `new` address gets its seat. `held`: it already holds one (a project collaborator or a pending project invitation). `free`: an unused seat of the account; invite it with createAccountInvitation. `buy`: a seat in `seats_to_buy`; send it as `invitations` to updateSubscription. Null for any other status. Every role takes one seat.
-         * @enum {string|null}
-         */
-        seat: "held" | "free" | "buy" | null;
-        /**
-         * @description Why a `not_allowed` address cannot be invited: `pending_invitation_cap`, the account already has as many pending invitations as it may. Null for any other status.
-         * @enum {string|null}
-         */
-        reason: "pending_invitation_cap" | null;
-      }[];
-      /** @description Seats to buy so every `free` and `buy` address can accept: seats in use (members, project collaborators, pending project invitations, live pending account invitations and the recipients of seat purchases still open) plus those addresses, less the seats the account has. An account already over capacity buys its shortfall too. 0 when no address needs a seat. */
-      seats_to_buy: number;
-      /** @description Seats the account holds after buying `seats_to_buy`: the `quantity` to send to updateSubscription. Its `invitations` are the `buy` recipients, at most `seats_to_buy` of them. */
-      quantity: number;
-      /** @description Price of one member seat per `interval`, in minor units, as the purchase would bill it: the price of the seat item the account already pays for, else the seat price of its plan cycle (monthly on Free). Send it with `currency` as `expected_seat_price` to updateSubscription. Null when no seat is sold or the purchase would be refused. */
-      seat_price: number | null;
-      /** @description `seat_price` times `seats_to_buy`, in minor units per `interval`, before proration and tax. Null without a `seat_price`. */
-      total: number | null;
-      /** @description ISO 4217 currency of `seat_price` and `total` in lower case. Null without a `seat_price`. */
-      currency: string | null;
-      /**
-       * @description Billing interval of `seat_price` and `total`. Null without a `seat_price`.
-       * @enum {string|null}
-       */
-      interval: "month" | "year" | null;
-      /** @description Why updateSubscription would refuse to buy seats now, before any charge (for example a seat subscription scheduled to cancel), in its own words; `seat_price` and `total` are then null. Null when it would not. */
-      seat_purchase_refusal: string | null;
-    };
     AccountInvitation: {
       /** Format: uuid */
       access_offer_id?: string;
@@ -14272,6 +15210,45 @@ export interface components {
       accepted_by_user_id: string | null;
       resolved_at: string | null;
       created_at: string;
+    };
+    AccountInvitationQuote: {
+      /** @description One entry per address, in the order sent. */
+      recipients: {
+        /** @description Email address as sent, trimmed. */
+        email: string;
+        /**
+         * @description `member`: already a member of the account. `invited`: already holds a live invitation. `not_allowed`: new, but inviting it would pass the limit of pending invitations; see `reason`. `new`: can be invited. updateSubscription refuses `member`, `invited` and `not_allowed` recipients.
+         * @enum {string}
+         */
+        status: "member" | "invited" | "not_allowed" | "new";
+        /**
+         * @description Where a `new` address gets its seat. `held`: it already holds one (a project collaborator or a pending project invitation). `free`: an unused seat of the account; invite it with createAccountInvitation. `buy`: a seat in `seats_to_buy`; send it as `invitations` to updateSubscription. Null for any other status. Every role takes one seat.
+         * @enum {string|null}
+         */
+        seat: "held" | "free" | "buy" | null;
+        /**
+         * @description Why a `not_allowed` address cannot be invited: `pending_invitation_cap`, the account already has as many pending invitations as it may. Null for any other status.
+         * @enum {string|null}
+         */
+        reason: "pending_invitation_cap" | null;
+      }[];
+      /** @description Seats to buy so every `free` and `buy` address can accept: seats in use (members, project collaborators, pending project invitations, live pending account invitations and the recipients of seat purchases still open) plus those addresses, less the seats the account has. An account already over capacity buys its shortfall too. 0 when no address needs a seat. */
+      seats_to_buy: number;
+      /** @description Seats the account holds after buying `seats_to_buy`: the `quantity` to send to updateSubscription. Its `invitations` are the `buy` recipients, at most `seats_to_buy` of them. */
+      quantity: number;
+      /** @description Price of one member seat per `interval`, in minor units, as the purchase would bill it: the price of the seat item the account already pays for, else the seat price of its plan cycle (monthly on Free). Send it with `currency` as `expected_seat_price` to updateSubscription. Null when no seat is sold or the purchase would be refused. */
+      seat_price: number | null;
+      /** @description `seat_price` times `seats_to_buy`, in minor units per `interval`, before proration and tax. Null without a `seat_price`. */
+      total: number | null;
+      /** @description ISO 4217 currency of `seat_price` and `total` in lower case. Null without a `seat_price`. */
+      currency: string | null;
+      /**
+       * @description Billing interval of `seat_price` and `total`. Null without a `seat_price`.
+       * @enum {string|null}
+       */
+      interval: "month" | "year" | null;
+      /** @description Why updateSubscription would refuse to buy seats now, before any charge (for example a seat subscription scheduled to cancel), in its own words; `seat_price` and `total` are then null. Null when it would not. */
+      seat_purchase_refusal: string | null;
     };
     InFlowPurchaseOutcome: {
       /**
@@ -14381,7 +15358,7 @@ export interface components {
       /** @description Display name of the skipped agent, or null when it no longer exists. */
       name: string | null;
       /**
-       * @description Why the offer was skipped. `agent-audience-full`: the agent is already shared with 200 people. Treat an unknown value as skipped for another reason.
+       * @description The `agent-audience-full` reason means the named audience was full at acceptance. Treat an unknown value as skipped for another reason.
        * @enum {string}
        */
       reason: "agent-audience-full";
@@ -14421,7 +15398,7 @@ export interface components {
           | "account.delete"
         )[];
       };
-      /** @description Offered agents that were not granted because their audience was full. Membership and every other offer were granted. Omitted when nothing was skipped. A replay repeats the agents the member still lacks. */
+      /** @description Agents skipped at the named audience limit that the member still cannot use. Both acceptance and replay omit this field when the member can use every skipped agent or no grants were skipped. */
       skipped_offers?: components["schemas"]["SkippedInvitationOffer"][];
     };
     /** @description Who performed the action. */
@@ -14549,6 +15526,21 @@ export interface components {
       /** @description Email domains of the account, oldest first. */
       data: components["schemas"]["AccountEmailDomain"][];
     };
+    AccountApproverGroupUse: {
+      /**
+       * @description `tool`: a tool's code names the group. `agent_rule`: an agent's `toolApproval` rule does.
+       * @enum {string}
+       */
+      type: "tool" | "agent_rule";
+      /** @description The project that serves it. */
+      project_slug: string;
+      /** @description The project's name. */
+      project_name: string;
+      /** @description The tool's or the agent's ID. */
+      id: string;
+      /** @description The tool's or the agent's name. */
+      name: string;
+    };
     AccountApproverGroup: {
       /**
        * Format: uuid
@@ -14566,6 +15558,8 @@ export interface components {
       display_name: string;
       /** @description The account members in the group, by name, at most 50; never their emails. Someone who leaves the account leaves every group. */
       members: components["schemas"]["AccountDirectoryMember"][];
+      /** @description On the list: the tools and agent rules whose code names the group, as each project you may read serves them in Production. A project whose source can't be read is left out, and so is a tool whose approval is decided per call. Absent when Veryfront can't say, such as for an account that serves more than 100 projects. */
+      used_by?: components["schemas"]["AccountApproverGroupUse"][];
       /**
        * Format: date-time
        * @description When the group was made.
@@ -14580,6 +15574,30 @@ export interface components {
     AccountApproverGroupList: {
       /** @description Approver groups of the account, by name. */
       data: components["schemas"]["AccountApproverGroup"][];
+    };
+    AccountApprovalPreview: {
+      /**
+       * @description opens: a request would open and wait on `approvers`. refused: it would not open, so the gated call would not run. unnamed: the code names nobody and fail-closed is off, so anyone who may decide the project's approvals would decide it.
+       * @enum {string}
+       */
+      outcome: "opens" | "refused" | "unnamed";
+      /** @description Why the request would be refused; null unless `outcome` is refused. */
+      refusal: {
+        /** @description The error code opening the request would answer, such as approval_no_eligible_approvers. */
+        code: string;
+        /** @description Why, in words. */
+        detail: string;
+      } | null;
+      /** @description The people the request would wait on, by name: account members only, each once, the makers left out. Never their emails. */
+      approvers: components["schemas"]["AccountDirectoryMember"][];
+      /** @description The makers, left out because a maker never approves their own run. */
+      excluded_makers: string[];
+      /** @description User IDs the code names who are not members of the account. A request records them and asks the rest. */
+      dropped_approvers: string[];
+      /** @description Group names the code names that the account does not have. Any one refuses the request (`approval_no_eligible_approvers`). */
+      dropped_approver_lists: string[];
+      /** @description How many different approvers must approve. */
+      quorum: number;
     };
     /** @description The last completed test of the current configuration, if any. */
     AccountSsoConnectionTest: {
@@ -14633,6 +15651,11 @@ export interface components {
       client_secret_last4: string;
       /** @description Redirect URI to register at the identity provider: <API>/auth/sso/{account_id}/callback. */
       redirect_uri: string;
+      /**
+       * Format: uri
+       * @description Shared Signals push receiver URL to register at the identity provider; accepts events only while the connection is enabled.
+       */
+      receiver_url: string;
       /** @description Whether sign-in through the connection is on. Members cannot sign in through it yet: that arrives with veryfront-issue-inbox#4129. */
       enabled: boolean;
       /** @description When the connection was created. */
@@ -14653,6 +15676,50 @@ export interface components {
       authorization_url: string;
       /** @description When the started test lapses (10 minutes). */
       expires_at: string;
+    };
+    AccountDelegatedAudience: {
+      /**
+       * Format: uuid
+       * @description Audience ID.
+       */
+      id: string;
+      /**
+       * Format: uuid
+       * @description Account the audience belongs to.
+       */
+      account_id: string;
+      /** @description What people see. */
+      name: string;
+      /** @description The `aud` URI. */
+      audience: string;
+      /** @description The scopes an agent may request for this audience. */
+      scopes: string[];
+      /** @description Longest lifetime of a token minted for this audience, in seconds. */
+      max_lifetime_seconds: number;
+      /**
+       * @description Whether token exchanges for it are allowed.
+       * @enum {string}
+       */
+      status: "active" | "disabled";
+      /**
+       * Format: uuid
+       * @description Member who registered it; null after they are deleted.
+       */
+      created_by_user_id: string | null;
+      /**
+       * Format: date-time
+       * @description When the audience was registered.
+       */
+      created_at: string;
+      /**
+       * Format: date-time
+       * @description When it last changed.
+       */
+      updated_at: string;
+    };
+    AccountDelegatedAudienceList: {
+      /** @description Audiences of the account, by name. */
+      data: components["schemas"]["AccountDelegatedAudience"][];
     };
     AccountScimToken: {
       /**
@@ -14791,6 +15858,35 @@ export interface components {
       created_at: string;
       /** @description Project last-update timestamp in ISO 8601 UTC. */
       updated_at: string;
+    };
+    /** @description The period the per-product period and forecast amounts cover: the current UTC calendar month, the month the monthly credit allowance is granted for. */
+    AccountSpendPeriod: {
+      /** Format: date-time */
+      from: string;
+      /** Format: date-time */
+      to: string;
+    };
+    AccountProductSpend: {
+      /**
+       * @description Activity category the credits were spent on, as `activity_type` names it on a credit transaction. Returned credits are the signed `refund` bucket rather than a product.
+       * @enum {string}
+       */
+      product: "ai_usage" | "run_runtime" | "sandbox_runtime" | "other_usage" | "refund";
+      /**
+       * @description Net credits spent on this product over the account’s whole ledger.
+       * @example 12.500000
+       */
+      credits_spent: string;
+      /**
+       * @description Net credits spent on this product within `spend_period`.
+       * @example 4.250000
+       */
+      period_credits_spent: string;
+      /**
+       * @description Projection of `period_credits_spent` to the end of `spend_period` at the rate spent so far in it. Equal to `period_credits_spent` once the period has elapsed.
+       * @example 8.500000
+       */
+      period_forecast_credits_spent: string;
     };
     BudgetScope: {
       /**
@@ -15289,6 +16385,15 @@ export interface components {
       /** @description Present whenever `people` is: how many people can decide it, including any beyond the first 50. */
       people_total?: number;
     };
+    InputRequestApprovedBy: {
+      /**
+       * Format: uuid
+       * @description Their user ID.
+       */
+      user_id: string;
+      /** @description Their name, or null when they have none. */
+      name: string | null;
+    };
     InputRequest: {
       /**
        * Format: uuid
@@ -15388,12 +16493,14 @@ export interface components {
        * @enum {string}
        */
       cancel_reason?: "agent_unshared" | "requester_left" | "runtime_lost";
-      /** @description On an open request that needs more than one approval: how far it has got. The approval that reaches `required` settles it as approved; a single denial settles it as denied. Someone who approved it cannot answer it again. */
+      /** @description On a request that needs more than one approval: while open, how far it has got; once approved, who approved it (`approved` equals `required`). The approval that reaches `required` settles it as approved; a single denial settles it as denied, and then `approvals` is absent. Someone who approved it cannot answer it again. */
       approvals?: {
         /** @description How many different approvers have approved it so far. */
         approved: number;
         /** @description How many must approve before the call runs (`quorum`). */
         required: number;
+        /** @description While it is open, only if you may decide it or are an Owner or Admin of its account: who has approved it so far, oldest first, on a single read and on lists alike. Someone who left the account since is left out. Missing for the person who started the run and for anyone else. Once an approval settles it, everyone who approved it, oldest first, the one who settled it last, for anyone who reads it. */
+        approved_by?: components["schemas"]["InputRequestApprovedBy"][];
       };
       /**
        * @description Where the run that opened the request executes: `preview` for a preview branch or preview deployment, `release` for a release, `production` for any other deployed environment. Label a `preview` request as a test. It changes nothing about who decides: approvers are the same in every environment. Absent when unknown, such as for a main-branch or Studio editor run.
@@ -15452,6 +16559,7 @@ export interface components {
       display_name: string | null;
       can_disconnect: boolean;
       can_reconnect: boolean;
+      /** @description The project the connection belongs to. Connection lists always return it. Null is kept for compatibility and never means an account-level connection: every connection belongs to a project, and its account is that project's account. */
       project: {
         /** Format: uuid */
         id: string;
@@ -15477,6 +16585,7 @@ export interface components {
       display_name: string | null;
       can_disconnect: boolean;
       can_reconnect: boolean;
+      /** @description The project the connection belongs to. Connection lists always return it. Null is kept for compatibility and never means an account-level connection: every connection belongs to a project, and its account is that project's account. */
       project: {
         /** Format: uuid */
         id: string;
@@ -15614,10 +16723,10 @@ export interface components {
     };
     InboxItem: {
       /**
-       * @description `approval`: a decision on an agent’s action. `question`: an agent’s question. More kinds may follow: show an unknown kind as a plain item.
-       * @enum {string}
+       * @description What the item asks of you. An open string, not a closed set: `approval` (a decision on an agent’s action) and `question` (an agent’s question) today, more later. Tolerate a value you do not know and show it as a plain item rather than dropping it.
+       * @example approval
        */
-      kind: "approval" | "question";
+      kind: string;
       account: components["schemas"]["InboxAccount"];
       project?: components["schemas"]["InboxProject"];
       input_request: components["schemas"]["InputRequest"] & unknown;
@@ -15658,6 +16767,37 @@ export interface components {
        * @description Only requests in this project (its UUID, not the slug): its Inbox. Omitted dismisses in every project.
        */
       project_id?: string;
+    };
+    /** @description An SSO identity link that awaits your confirmation. */
+    SsoIdentityLink: {
+      /**
+       * Format: uuid
+       * @description Account whose identity provider asks to sign you in.
+       */
+      account_id: string;
+      /** @description Name of that account. */
+      account_name: string;
+      /** @description OpenID Connect issuer of the identity provider that would sign you in. */
+      issuer: string;
+      /**
+       * Format: date-time
+       * @description When the SSO sign-in that asked for the link was made.
+       */
+      requested_at: string;
+      /**
+       * Format: date-time
+       * @description When the link can no longer be confirmed.
+       */
+      expires_at: string;
+      /** @description Whether this session can confirm the link now. False when you signed in before the link was requested: sign in again with your existing sign-in method first. */
+      confirmable: boolean;
+    };
+    ConfirmedSsoIdentityLink: {
+      /**
+       * Format: uuid
+       * @description Account whose identity provider signs you in from now on.
+       */
+      account_id: string;
     };
     MyConnectedAgent: {
       /**
@@ -15799,6 +16939,24 @@ export interface components {
         [key: string]: unknown;
       };
     };
+    /** @description The project connection; null when not connected. */
+    ProjectMcpServerOAuthConnection: {
+      /**
+       * @description connected; reauth_required when sign-in expired or was revoked; scope_insufficient when the server asked for more access.
+       * @enum {string}
+       */
+      status: "connected" | "reauth_required" | "scope_insufficient";
+      granted_scope: string | null;
+      /** @description The scope the server asked for when it refused as insufficient. */
+      required_scope: string | null;
+      /**
+       * Format: uuid
+       * @description User who connected; every run of the project acts as them.
+       */
+      connected_by: string | null;
+      /** Format: date-time */
+      connected_at: string;
+    } | null;
     ProjectMcpServer: {
       /**
        * Format: uuid
@@ -15812,10 +16970,10 @@ export interface components {
       /** @description HTTPS endpoint of the server. */
       url: string;
       /**
-       * @description How the API authenticates to the server: none, bearer (an Authorization: Bearer token) or headers (fixed header values).
+       * @description How the API authenticates to the server: none, bearer (an Authorization: Bearer token), headers (fixed header values) or oauth (a project connection made through the server's authorization server; see discoverProjectMcpServerOAuth).
        * @enum {string}
        */
-      auth_type: "none" | "bearer" | "headers";
+      auth_type: "none" | "bearer" | "headers" | "oauth";
       /** @description Whether a token or header values are stored. They are never returned. */
       has_secret: boolean;
       /** @description Names of the headers sent to the server, without their values; empty unless auth_type is headers. */
@@ -15861,10 +17019,109 @@ export interface components {
        * @description User who registered the server; null for an API key without a user or a deleted user.
        */
       created_by: string | null;
+      /** @description The stored OAuth setup and connection of an oauth server, as discoverProjectMcpServerOAuth answers it, read without contacting the server; null for another auth_type or until discovery stores a client. */
+      oauth: {
+        /**
+         * @description ready: a client is stored and the server can be connected; client_required: the authorization server registers no clients automatically, so send client_id; discovery_failed: see reason.
+         * @enum {string}
+         */
+        state: "ready" | "client_required" | "discovery_failed";
+        /**
+         * @description Why discovery failed; null unless state is discovery_failed.
+         * @enum {string|null}
+         */
+        reason:
+          | "metadata_not_found"
+          | "resource_mismatch"
+          | "authorization_server_unreachable"
+          | "invalid_metadata"
+          | "pkce_unsupported"
+          | "unsupported_authorization_server"
+          | "registration_refused"
+          | null;
+        /** @description Fixed text for reason. */
+        message: string | null;
+        /** @description The authorization server. */
+        issuer: string | null;
+        /** @description Host where users sign in. */
+        authorization_host: string | null;
+        /** @description The protected resource tokens are issued for. */
+        resource: string | null;
+        /** @description Scope the connect flow asks for: the override, else what discovery found. */
+        scope: string | null;
+        /**
+         * @description How Veryfront is registered as a client: the admin client, its client metadata document, or dynamic registration.
+         * @enum {string|null}
+         */
+        registration_method: "manual" | "client_id_metadata_document" | "dynamic" | null;
+        client_id: string | null;
+        has_client_secret: boolean;
+        /** @description The one redirect URI to register an admin client with. */
+        redirect_uri: string;
+        connection: components["schemas"]["ProjectMcpServerOAuthConnection"];
+      } | null;
     };
     ProjectMcpServerList: {
       /** @description Servers registered on the project, by slug, at most 50. */
       data: components["schemas"]["ProjectMcpServer"][];
+    };
+    ProjectMcpServerOAuthSetup: {
+      /**
+       * @description ready: a client is stored and the server can be connected; client_required: the authorization server registers no clients automatically, so send client_id; discovery_failed: see reason.
+       * @enum {string}
+       */
+      state: "ready" | "client_required" | "discovery_failed";
+      /**
+       * @description Why discovery failed; null unless state is discovery_failed.
+       * @enum {string|null}
+       */
+      reason:
+        | "metadata_not_found"
+        | "resource_mismatch"
+        | "authorization_server_unreachable"
+        | "invalid_metadata"
+        | "pkce_unsupported"
+        | "unsupported_authorization_server"
+        | "registration_refused"
+        | null;
+      /** @description Fixed text for reason. */
+      message: string | null;
+      /** @description The authorization server. */
+      issuer: string | null;
+      /** @description Host where users sign in. */
+      authorization_host: string | null;
+      /** @description The protected resource tokens are issued for. */
+      resource: string | null;
+      /** @description Scope the connect flow asks for: the override, else what discovery found. */
+      scope: string | null;
+      /**
+       * @description How Veryfront is registered as a client: the admin client, its client metadata document, or dynamic registration.
+       * @enum {string|null}
+       */
+      registration_method: "manual" | "client_id_metadata_document" | "dynamic" | null;
+      client_id: string | null;
+      has_client_secret: boolean;
+      /** @description The one redirect URI to register an admin client with. */
+      redirect_uri: string;
+      connection: components["schemas"]["ProjectMcpServerOAuthConnection"];
+    };
+    ProjectMcpServerOAuthConnectSession: {
+      /** @description One-time connect session token, embedded in connect_url. */
+      session_token: string;
+      /** @description URL to open in a browser. It redirects to the authorization server of the MCP server. */
+      connect_url: string;
+      /**
+       * Format: date-time
+       * @description UTC time (RFC 3339) after which connect_url no longer starts sign-in.
+       */
+      expires_at: string;
+    };
+    ProjectMcpServerPolicy: {
+      /**
+       * @description Whether Cloud runs may use an agent's inline MCP servers (mcpServers in the agent's code). allowed (the default) runs their tools; blocked refuses them, so external tools reach agents only through registered servers (<slug>__<tool>) and integrations. Standalone veryfront-code without Cloud is not affected.
+       * @enum {string}
+       */
+      inline_servers: "allowed" | "blocked";
     };
     ConnectionStatus: {
       /** @description Integration name that was checked. */
@@ -16908,7 +18165,7 @@ export interface components {
        * @description Provider that stores the item.
        * @enum {string}
        */
-      provider: "onedrive" | "sharepoint" | "drive";
+      provider: "onedrive" | "sharepoint" | "drive" | "notion";
       /** @description File or folder name. */
       name: string;
       /**
@@ -16978,10 +18235,10 @@ export interface components {
         | "not_ready"
         | "internal";
       /**
-       * @description Provider of the request.
+       * @description External file source of the request.
        * @enum {string}
        */
-      provider?: "onedrive" | "sharepoint" | "drive";
+      provider?: "onedrive" | "sharepoint" | "drive" | "notion";
       /**
        * Format: uri
        * @description With not_ready: URL that starts connecting your own provider account. A hint, not a redirect.
@@ -17073,7 +18330,7 @@ export interface components {
       };
       source: {
         /** @enum {string} */
-        provider: "onedrive" | "sharepoint" | "drive";
+        provider: "onedrive" | "sharepoint" | "drive" | "notion";
         /** @description Provider item ID that was imported. */
         file_id: string;
       };
@@ -17188,6 +18445,15 @@ export interface components {
       input_tokens: number;
     };
     VeryfrontListedModelProcessing: {
+      /** @description Native API formats supported by the served routing operations. Streaming uses the same format; protocol translations are not included. */
+      api_formats: (
+        | "chat_completions"
+        | "responses"
+        | "messages"
+        | "generate_content"
+        | "embeddings"
+        | "embed_content"
+      )[];
       /**
        * @description Where inference is processed: `eu`, `us`, `worldwide` or `unknown` (not recorded). An open string.
        * @example eu
@@ -22120,6 +23386,10 @@ export interface components {
       /** @description Optional display title for the accepted run. */
       title?: string;
       labels?: components["schemas"]["RunLabels"];
+      /** @description Caller metadata for agent targets. agentRunInternal and schema_violation are reserved. */
+      metadata?: {
+        [key: string]: unknown;
+      };
       target: components["schemas"]["RunTarget"];
       /** @description Business input passed to the definition unchanged; omitted input resolves to null. */
       input?: unknown;
@@ -22516,8 +23786,23 @@ export interface components {
         cache_read_input_tokens: number;
         reasoning_tokens: number;
         total_tokens: number;
-        model_calls: number;
         cost_credits: string | null;
+        model_calls: number;
+      } | null;
+      /** @description Usage summed over every run below the run that produced this assistant message, excluding that run. `run_usage` covers the message's own run only, so a turn that delegated through `invoke_agent` costs the two added together. Absent when no descendant recorded usage. */
+      descendants_usage?: {
+        /** @enum {string} */
+        funding?: "managed" | "customer" | "mixed";
+        /** @enum {string} */
+        scope: "descendants";
+        input_tokens: number;
+        output_tokens: number;
+        cache_creation_input_tokens: number;
+        cache_read_input_tokens: number;
+        reasoning_tokens: number;
+        total_tokens: number;
+        cost_credits: string | null;
+        model_calls: number | null;
       } | null;
       token_usage?: {
         input?: number;
@@ -22573,6 +23858,21 @@ export interface components {
       error: string;
       /** @description RFC 6749 section 4.1.2.1 error description; repeats detail. */
       error_description: string;
+    };
+    McpServerOAuthClientMetadata: {
+      /** @description The URL of this document, used as the client ID. */
+      client_id: string;
+      client_name: string;
+      client_uri?: string;
+      /** @description The one callback URI. */
+      redirect_uris: string[];
+      grant_types: string[];
+      response_types: string[];
+      /**
+       * @description A public client: the document holds no secret.
+       * @enum {string}
+       */
+      token_endpoint_auth_method: "none";
     };
     MagicLinkCreateResponse: {
       /** @description Success status */
@@ -23903,6 +25203,8 @@ export interface components {
     UsageQueryGranularity: components["schemas"]["UsageQueryGranularity"];
     /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. */
     UsageQueryGroupBy: components["schemas"]["UsageQueryGroupBy"];
+    /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. `product` applies to the credits metric only, and reports credit spend across every product rather than AI inference alone, so it cannot be combined with another dimension or a project filter. */
+    AccountUsageSeriesGroupBy: components["schemas"]["AccountUsageSeriesGroupBy"];
     /** @description Compare preceding calendar months for whole-month custom ranges, local days for whole-day ranges and presets, or equal elapsed duration otherwise. */
     UsageQueryCompare: components["schemas"]["UsageQueryCompare"];
   };
@@ -25053,7 +26355,7 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": {
-          /** @description Required key, trimmed and lowercased. Maximum 64 characters. Normalized duplicate labels are rejected. */
+          /** @description Required key, trimmed and lowercased; each run of whitespace becomes one space. Maximum 64 characters after that normalization. Normalized duplicate labels are rejected. */
           key: string;
           /** @description Label value. Trimmed; a supplied blank value is invalid. Omit or use null for a key-only label, including on replacement. */
           value?: string | null;
@@ -25222,7 +26524,7 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": {
-          /** @description Required key, trimmed and lowercased. Maximum 64 characters. Normalized duplicate labels are rejected. */
+          /** @description Required key, trimmed and lowercased; each run of whitespace becomes one space. Maximum 64 characters after that normalization. Normalized duplicate labels are rejected. */
           key: string;
           /** @description Label value. Trimmed; a supplied blank value is invalid. Omit or use null for a key-only label, including on replacement. */
           value?: string | null;
@@ -25636,6 +26938,11 @@ export interface operations {
             checksum?: string | null;
             /** @description Size of the file content encoded as UTF-8, in bytes. */
             size_bytes: number;
+            /** @description Markdown link base of the selected Knowledge file. Explicit roots come from bundle imports. Null means invalid. Omitted when unavailable. */
+            okf_bundle_root?: {
+              path: string;
+              explicit: boolean;
+            } | null;
             /** @description Media type of the file: the stored type of a binary file, otherwise the text type derived from the path extension (text/plain when none applies). */
             content_type: string;
             /** @description Hypermedia links for resource navigation */
@@ -30269,6 +31576,106 @@ export interface operations {
       };
     };
   };
+  getBranchPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        policy_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The policy. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            name: string;
+            is_enabled: boolean;
+            target_branch_pattern: string | null;
+            required_approvals: number;
+            allow_self_approval: boolean;
+            /** @description Reviewer UUIDs required for merge. Null and omission impose no specific reviewers; an empty list is accepted. */
+            required_reviewer_ids: string[] | null;
+            /**
+             * Format: date-time
+             * @description When the policy was created.
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the policy settings last changed.
+             */
+            updated_at: string;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   deleteBranchPolicy: {
     parameters: {
       query?: never;
@@ -30315,6 +31722,123 @@ export interface operations {
         };
       };
       /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  updateBranchPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        policy_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @description New policy name, up to 100 characters. */
+          name?: string;
+          /** @description false stops the policy from blocking merges without deleting it. */
+          is_enabled?: boolean;
+          /** @description Branches the policy applies to: "*", "prefix*", "*suffix" or an exact name. null matches every branch. */
+          target_branch_pattern?: string | null;
+          /** @description Approvals a matching branch needs to merge. */
+          required_approvals?: number;
+          /** @description Whether the merger’s own approval counts. */
+          allow_self_approval?: boolean;
+          /** @description User IDs who must approve; replaces the whole list. null removes the requirement. */
+          required_reviewer_ids?: string[] | null;
+        };
+      };
+    };
+    responses: {
+      /** @description The policy with its new settings. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string;
+            name: string;
+            is_enabled: boolean;
+            target_branch_pattern: string | null;
+            required_approvals: number;
+            allow_self_approval: boolean;
+            /** @description Reviewer UUIDs required for merge. Null and omission impose no specific reviewers; an empty list is accepted. */
+            required_reviewer_ids: string[] | null;
+            /**
+             * Format: date-time
+             * @description When the policy was created.
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the policy settings last changed.
+             */
+            updated_at: string;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
       403: {
         headers: {
           [name: string]: unknown;
@@ -32820,7 +34344,7 @@ export interface operations {
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
         project_reference: components["parameters"]["ProjectReference"];
-        /** @description Upload path to soft-delete. Requires upload write and path edit access; API keys also need delete scope. Restoration requires the deleted record to exist; no deletion-age cutoff is enforced. */
+        /** @description Upload to soft-delete, by its project-relative path such as assets/logo.png; in a REST URL, encode it as one path segment (assets%2Flogo.png). Requires upload write and path edit access; API keys also need delete scope. Restoration requires the deleted record to exist; no deletion-age cutoff is enforced. */
         upload_reference: string;
       };
       cookie?: never;
@@ -33536,7 +35060,7 @@ export interface operations {
           validate_generated_avatar?: unknown;
           security_enabled?: boolean;
           /**
-           * @description Whether a Production deploy publishes the agent to the account (`account`) or keeps it in its project (`project`). Sharing is explicit only: once agent visibility deploys are enabled, an agent whose definition does not set `visibility: "account"` itself is `project`, so add it before they are enabled. Until then an omitted visibility reads as `account`. Saving it never publishes or deploys.
+           * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
            * @enum {string}
            */
           visibility?: "account" | "project";
@@ -34258,7 +35782,7 @@ export interface operations {
           validate_generated_avatar?: unknown;
           security_enabled?: boolean;
           /**
-           * @description Whether a Production deploy publishes the agent to the account (`account`) or keeps it in its project (`project`). Sharing is explicit only: once agent visibility deploys are enabled, an agent whose definition does not set `visibility: "account"` itself is `project`, so add it before they are enabled. Until then an omitted visibility reads as `account`. Saving it never publishes or deploys.
+           * @description Deprecated and ignored. Use the publication API to publish or withdraw an agent. Deploys preserve that choice. The default read value is `account` unless the legacy setting selects `project`.
            * @enum {string}
            */
           visibility?: "account" | "project";
@@ -34695,7 +36219,7 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": {
-          /** @description Required label key. Trimmed and lowercased; starts with a letter or number and allows letters, numbers, dot, underscore and dash. */
+          /** @description Required label key. Trimmed and lowercased, and each run of whitespace becomes one space; starts with a letter or number and allows letters, numbers, spaces, dot, underscore and dash. The 64-character limit applies after that normalization. */
           key: string;
           /** @description Label value. Trimmed; a supplied blank value is invalid. Omit or use null for a key-only label, including on replacement. */
           value?: string | null;
@@ -34877,7 +36401,7 @@ export interface operations {
     requestBody?: {
       content: {
         "application/json": {
-          /** @description Required label key. Trimmed and lowercased; starts with a letter or number and allows letters, numbers, dot, underscore and dash. */
+          /** @description Required label key. Trimmed and lowercased, and each run of whitespace becomes one space; starts with a letter or number and allows letters, numbers, spaces, dot, underscore and dash. The 64-character limit applies after that normalization. */
           key: string;
           /** @description Label value. Trimmed; a supplied blank value is invalid. Omit or use null for a key-only label, including on replacement. */
           value?: string | null;
@@ -35170,6 +36694,153 @@ export interface operations {
       };
       /** @description Bad request */
       400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  listMarketplaceAgents: {
+    parameters: {
+      query?: {
+        cursor?: string;
+        /** @description Maximum number of agents per page. */
+        limit?: number;
+        search?: string;
+        category?: string;
+        origin?: "veryfront" | "user";
+        /** @description Sort field. Ties break by ID ascending. */
+        sort_by?: "name" | "agent_id" | "category_label";
+        /** @description Sort direction. */
+        sort_order?: "asc" | "desc";
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Paginated marketplace agents */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description Unified catalog: agents from configured template projects and approved installable registry entries. Template agents expose the fork action; installable agents expose the install action. */
+            data: {
+              id: string;
+              agent_id: string;
+              /**
+               * @description Catalog identity kind. Template agents are fork-only; installable agents are installed into a project before they can run.
+               * @enum {string}
+               */
+              kind: "template_agent" | "installable_agent";
+              name: string;
+              description: string | null;
+              /** Format: uri */
+              avatar_url?: string | null;
+              category_id: string;
+              category_label: string;
+              provider_name: string;
+              /** Format: uri */
+              provider_url: string | null;
+              model?: string | null;
+              version: string | null;
+              tools?: string[];
+              suggestions?: (string | {
+                title: string;
+                prompt: string;
+              } | {
+                /** @enum {string} */
+                type: "prompt";
+                id: string;
+                /** @description The linked prompt's name. */
+                title: string;
+                /** @description The linked prompt's suggestion, else its content. */
+                prompt: string;
+              } | {
+                /** @enum {string} */
+                type: "prompt";
+                id: string;
+              })[];
+              /** @description Allowed catalog actions for the caller. Clients should use this instead of inferring behavior from provenance. */
+              actions: ("fork" | "install")[];
+              /** @description Present for template_agent items; omitted for installable_agent items. */
+              template_project?: {
+                /** @description Display name of the template project used as the forked project name. */
+                name: string;
+                /** @description Template project reference used by the fork flow. */
+                project_reference: string;
+                /** @description Source path of the agent inside the template project. */
+                source_path: string | null;
+              };
+              /** @description Project-install state for installable_agent items. */
+              installability?: {
+                /** @enum {string} */
+                status: "installable" | "already_installed" | "unavailable";
+                reason: string | null;
+              };
+              /** @enum {string} */
+              origin?: "veryfront" | "user";
+              /** @enum {string} */
+              runtime_mode?: "push_service" | "pull_worker" | "none";
+              /** @description Runtime registry key when the entry is backed by a registered service. Internal invoke URLs are intentionally not exposed. */
+              runtime_service_key?: string | null;
+              /** @enum {string} */
+              environment_scope?: "development" | "staging" | "production" | "all";
+              card?: {
+                id: string;
+                name: string;
+                description: string | null;
+                provider: {
+                  name: string;
+                  /** Format: uri */
+                  url: string | null;
+                };
+                version: string | null;
+                /** @enum {string} */
+                runtime_mode: "push_service" | "pull_worker" | "none";
+                runtime_service_key: string | null;
+                default_input_modes: string[];
+                default_output_modes: string[];
+                skills: {
+                  id: string;
+                  name: string;
+                  description?: string;
+                }[];
+                tools: string[];
+              };
+            }[];
+            page_info: components["schemas"]["PageInfo"];
+            total: number;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
         headers: {
           [name: string]: unknown;
         };
@@ -35675,6 +37346,120 @@ export interface operations {
       };
     };
   };
+  listAssignableTools: {
+    parameters: {
+      query?: {
+        source_target_kind?: string;
+        target_branch_id?: string | null;
+        /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
+        cursor?: components["parameters"]["PaginationCursor"];
+        /** @description Maximum number of compact references to return. Defaults to 20; maximum is 100. */
+        limit?: number;
+        /** @description Focused text query matched against valid tool reference names and descriptions. */
+        query?: string;
+        /** @description Exact candidate names to return when they are valid for agent tool_ids. */
+        names?: string[];
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Matching assignable tools */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description Deterministically ranked and deduplicated tool references assignable to project agents. This search does not load callable tool contracts; use host tool discovery for executable tools. */
+            data: {
+              /** @description Returned tool identity. Submit this canonical name for a new platform selection. */
+              name: string;
+              /** @description Deprecated bare alias of a platform tool, kept as migration metadata. Still accepted in tool_ids for agents saved before canonical ids; the API stores the canonical name. */
+              legacy_name?: string;
+              /** @description Compact purpose of the referenced tool. */
+              description: string;
+              /**
+               * @description Control-plane source that makes this tool reference valid for the selected project target; mcp_server is a tool of an MCP server registered on the project.
+               * @enum {string}
+               */
+              source: "platform" | "project" | "integration" | "mcp_server";
+              /** @description Slug of the registered MCP server that serves the tool; present only when source is mcp_server. */
+              mcp_server?: string;
+              /**
+               * @description Agent field used to attach this reference. Use the exact returned name in tool_ids, never in provider_tool_ids.
+               * @enum {string}
+               */
+              attach_via: "tool_ids";
+            }[];
+            page_info: components["schemas"]["PageInfo"];
+            /** @description Number of references returned after applying the limit. */
+            returned: number;
+            /** @description Total matching references before applying the limit. */
+            total_matches: number;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   listAgentToolReferences: {
     parameters: {
       query?: {
@@ -35697,7 +37482,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Matching attachable tools */
+      /** @description Matching assignable tools */
       200: {
         headers: {
           [name: string]: unknown;
@@ -36153,6 +37938,7 @@ export interface operations {
                 /** @enum {string} */
                 edit_mode: "structured" | "source_only";
               }[];
+              /** @description Workflows in the selected project source. Needs project.runs.read as well: without it the list is empty, as on list_project_definitions. */
               workflows: {
                 id: string;
                 name: string;
@@ -36170,6 +37956,7 @@ export interface operations {
                 } | null;
                 schedulable: boolean;
               }[];
+              /** @description Tasks in the selected project source. Needs project.runs.read as well: without it the list is empty, as on list_project_definitions. */
               tasks: {
                 id: string;
                 name: string;
@@ -36391,7 +38178,7 @@ export interface operations {
       };
     };
   };
-  previewAgentAvatars: {
+  listAgentAvatarPreviews: {
     parameters: {
       query?: {
         /** @description How many avatar previews to draw, 1 to 24. Defaults to 9. */
@@ -36505,7 +38292,7 @@ export interface operations {
       };
     };
   };
-  searchProjectDefinitions: {
+  listProjectDefinitions: {
     parameters: {
       query?: {
         runtime_target_kind?: "main_branch" | "environment" | "preview_branch" | null;
@@ -36996,6 +38783,7 @@ export interface operations {
                 /** @enum {string} */
                 edit_mode: "structured" | "source_only";
               }[];
+              /** @description Workflows in the selected project source. Needs project.runs.read as well: without it the list is empty, as on list_project_definitions. */
               workflows: {
                 id: string;
                 name: string;
@@ -37013,6 +38801,7 @@ export interface operations {
                 } | null;
                 schedulable: boolean;
               }[];
+              /** @description Tasks in the selected project source. Needs project.runs.read as well: without it the list is empty, as on list_project_definitions. */
               tasks: {
                 id: string;
                 name: string;
@@ -37336,7 +39125,7 @@ export interface operations {
       };
     };
   };
-  listAccountMyAgents: {
+  listMyAccountAgents: {
     parameters: {
       query?: {
         /** @description Maximum entries per page, from 1 to 100. */
@@ -37413,7 +39202,7 @@ export interface operations {
       };
     };
   };
-  getAccountPublishedAgentAvatar: {
+  getSharedAccountAgentAvatar: {
     parameters: {
       query?: never;
       header?: never;
@@ -37488,7 +39277,7 @@ export interface operations {
       };
     };
   };
-  listAccountPublishedAgents: {
+  listSharedAccountAgents: {
     parameters: {
       query?: {
         /** @description Maximum entries per page, from 1 to 100. */
@@ -37497,6 +39286,12 @@ export interface operations {
         cursor?: string;
         /** @description Case-insensitive text matched against the agent name and description. Keep it unchanged across pages. */
         q?: string;
+        /** @description Field to sort the complete directory by. Defaults to name. Omitting both standard sort parameters preserves legacy name ascending. Ties use publication ID ascending. Keep unchanged across pages. */
+        sort_by?: "name" | "updated_at";
+        /** @description Sort direction, default desc when a standard sort parameter is supplied. Omitting both preserves legacy name ascending. Keep unchanged across pages. */
+        sort_order?: "asc" | "desc";
+        /** @description Deprecated. Use sort_by and sort_order. Overrides them: name sorts ascending, updated sorts newest first. Keep unchanged across pages. */
+        sort?: "name" | "updated";
       };
       header?: never;
       path: {
@@ -37513,7 +39308,7 @@ export interface operations {
         };
         content: {
           "application/json": {
-            data: components["schemas"]["AccountPublishedAgent"][];
+            data: components["schemas"]["AccountPublishedAgentDetails"][];
             page_info: components["schemas"]["PageInfo"];
           };
         };
@@ -37565,7 +39360,7 @@ export interface operations {
       };
     };
   };
-  getAccountPublishedAgent: {
+  getSharedAccountAgent: {
     parameters: {
       query?: never;
       header?: never;
@@ -37585,7 +39380,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["AccountPublishedAgent"];
+          "application/json": components["schemas"]["AccountPublishedAgentDetails"];
         };
       };
       /** @description Bad request */
@@ -38431,7 +40226,7 @@ export interface operations {
       };
     };
   };
-  getAccountAgentAudiencePeople: {
+  listAccountAgentAudiencePeople: {
     parameters: {
       query?: {
         /** @description Maximum entries per page, from 1 to 100. */
@@ -40978,6 +42773,34 @@ export interface operations {
               } | null;
               /** @description Integration tools the tool calls on the caller's behalf, as its source declares them. Empty when none. */
               delegated_integration_tools: string[];
+              /** @description Who approves the tool's calls, as its source reads. Null when its calls need no approval. Approvers are the same in every environment. */
+              approval: {
+                /** @enum {string} */
+                kind: "static";
+                /** @description The approvers the code names with user(), role() and list(). Empty when it names nobody. */
+                approvers: ({
+                  /** @enum {string} */
+                  type: "user";
+                  user_id: string;
+                } | {
+                  /** @enum {string} */
+                  type: "role";
+                  /** @enum {string} */
+                  role: "owner" | "admin" | "developer" | "member";
+                } | {
+                  /** @enum {string} */
+                  type: "list";
+                  name: string;
+                })[];
+                /** @description How many must approve, when more than one. */
+                quorum?: number;
+              } | {
+                /** @enum {string} */
+                kind: "per_call";
+              } | {
+                /** @enum {string} */
+                kind: "unknown";
+              } | null;
             }[];
             page_info: components["schemas"]["PageInfo"];
             /** @description Source files that could not be read as tools. REST omits it when there are none. */
@@ -41183,6 +43006,34 @@ export interface operations {
             } | null;
             /** @description Integration tools the tool calls on the caller's behalf, as its source declares them. Empty when none. */
             delegated_integration_tools: string[];
+            /** @description Who approves the tool's calls, as its source reads. Null when its calls need no approval. Approvers are the same in every environment. */
+            approval: {
+              /** @enum {string} */
+              kind: "static";
+              /** @description The approvers the code names with user(), role() and list(). Empty when it names nobody. */
+              approvers: ({
+                /** @enum {string} */
+                type: "user";
+                user_id: string;
+              } | {
+                /** @enum {string} */
+                type: "role";
+                /** @enum {string} */
+                role: "owner" | "admin" | "developer" | "member";
+              } | {
+                /** @enum {string} */
+                type: "list";
+                name: string;
+              })[];
+              /** @description How many must approve, when more than one. */
+              quorum?: number;
+            } | {
+              /** @enum {string} */
+              kind: "per_call";
+            } | {
+              /** @enum {string} */
+              kind: "unknown";
+            } | null;
           };
         };
       };
@@ -46048,6 +47899,113 @@ export interface operations {
       };
     };
   };
+  updateConversationParticipant: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        conversation_id: components["schemas"]["Uuid"];
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": {
+          /**
+           * @description New role: member can write, viewer can only read.
+           * @enum {string}
+           */
+          role: "member" | "viewer";
+        };
+      };
+    };
+    responses: {
+      /** @description Updated participant */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            id: string;
+            conversation_id: string;
+            participant_id?: string | null;
+            /**
+             * @default user
+             * @enum {string}
+             */
+            participant_type: "user" | "agent";
+            user_id?: string | null;
+            agent_id?: string | null;
+            display_name?: string | null;
+            /** @enum {string|null} */
+            agent_kind?: "project" | null;
+            avatar_url?: string | null;
+            /** @enum {string} */
+            role: "owner" | "member" | "viewer";
+            last_read_message_id?: string | null;
+            notification_preference: string;
+            joined_at: string;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   listParticipantIdentities: {
     parameters: {
       query?: {
@@ -48663,6 +50621,86 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["WebhookEventListResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getWebhookEvent: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        project_reference: string;
+        /** @description The webhook id (`id` on the webhook, formerly `webhook_definition_id`). A missing webhook is not found. */
+        webhook_id: string;
+        /** @description The webhook event id, as list_webhook_events returns it. */
+        webhook_event_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The webhook event */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["WebhookEvent"];
         };
       };
       /** @description Bad request */
@@ -51716,6 +53754,7 @@ export interface operations {
     parameters: {
       query?: {
         boundary?: "true";
+        pause_request?: "true";
       };
       header?: never;
       path: {
@@ -51735,6 +53774,11 @@ export interface operations {
             /** @description True for a superseded dispatch, which also receives no checkpoint. */
             stop: boolean;
             pauseRequested?: boolean;
+            /**
+             * Format: date-time
+             * @description Only with `pause_request`: when the pending pause was requested, or null when none is pending.
+             */
+            pause_requested_at?: string | null;
             checkpoint: {
               [key: string]: unknown;
             } | null;
@@ -51896,6 +53940,18 @@ export interface operations {
           } | null;
           /** @enum {boolean} */
           settlement_required?: true;
+          /**
+           * @description With a null checkpoint, the size and the pause request: the agent cannot pause at this boundary because its continuation exceeds the stored bound. The named request is withdrawn and the agent continues; it can still be cancelled.
+           * @enum {string}
+           */
+          refused?: "continuation_too_large";
+          /** @description With `refused`: UTF-8 size of the continuation the agent could not store. */
+          continuation_bytes?: number;
+          /**
+           * Format: date-time
+           * @description With `refused`: the pending pause request being refused, as the boundary read returned it.
+           */
+          pause_requested_at?: string;
         } | {
           /**
            * @description Sent by the original dispatch, with the same capability, once output flush, cleanup and execution have positively ended; it holds the lease until then.
@@ -55321,6 +57377,160 @@ export interface operations {
       };
     };
   };
+  listAgentRuntimes: {
+    parameters: {
+      query?: {
+        /** @description Opaque cursor pointing at the next page. Omit it to read the first page. */
+        cursor?: components["parameters"]["PaginationCursor"];
+        /** @description Maximum number of agent runtimes to return, push runtime services and pull workers counted together; capped at 100. Send limit or cursor to page (50 by default). Without either, the list is unpaged as before (every push runtime service first, then at most the 50 most recently updated pull workers, with no continuation for the rest) and page_info.next is null. */
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description One page of the push runtime services and pull workers of the project. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description The project's agent runtimes: every push runtime service first, then its pull workers, each in ID order. Follow page_info.next for the rest. */
+            data: ({
+              /** Format: uuid */
+              id: string;
+              service_name: string;
+              service_key: string;
+              /** @enum {string} */
+              scope_kind: "global" | "project";
+              scope_key: string;
+              /** Format: uuid */
+              project_id: string | null;
+              agent_id: string | null;
+              /** Format: uri */
+              base_url: string;
+              /** Format: uri */
+              invoke_url: string;
+              /** @enum {string} */
+              status: "active" | "disabled";
+              capabilities?: unknown;
+              metadata?: unknown;
+              managed_source: {
+                /** Format: uuid */
+                project_id: string;
+                /** Format: uuid */
+                environment_id: string;
+                /** Format: uuid */
+                release_id: string;
+              } | null;
+              version: string | null;
+              runtime: string | null;
+              region: string | null;
+              /** Format: date-time */
+              last_heartbeat_at: string | null;
+              /** Format: date-time */
+              created_at: string;
+              /** Format: date-time */
+              updated_at: string;
+              /** @enum {string} */
+              kind: "registered_push_service";
+              /** @enum {string} */
+              mode: "push";
+              /** @enum {string} */
+              source: "runtime_service_registry";
+              /** @enum {string} */
+              connection_status: "online" | "offline" | "disabled";
+            } | {
+              /** @enum {string} */
+              kind: "pull_worker";
+              /** @enum {string} */
+              mode: "pull";
+              /** @enum {string} */
+              source: "agent_worker_registry";
+              /** Format: uuid */
+              id: string;
+              /** Format: uuid */
+              project_id: string;
+              implementation_kind: string;
+              worker_key: string;
+              display_name: string | null;
+              /** @enum {string} */
+              status: "active" | "disabled";
+              /** @enum {string} */
+              connection_status: "online" | "offline" | "disabled";
+              metadata?: unknown;
+              /** Format: date-time */
+              last_heartbeat_at: string | null;
+              /** Format: date-time */
+              created_at: string;
+              /** Format: date-time */
+              updated_at: string;
+            })[];
+            page_info: components["schemas"]["PageInfo"];
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   listConnectedAgents: {
     parameters: {
       query?: never;
@@ -55855,15 +58065,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Server error */
       500: {
         headers: {
@@ -56271,15 +58472,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -56697,15 +58889,6 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
       /** @description Server error */
       500: {
         headers: {
@@ -56766,15 +58949,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -56862,15 +59036,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -56966,15 +59131,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -57491,15 +59647,6 @@ export interface operations {
       };
       /** @description Forbidden */
       403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -58744,6 +60891,15 @@ export interface operations {
                   audio_cache_read?: number;
                 };
               } | null;
+              /** @description Native API formats supported by the served routing operations. Streaming uses the same format; protocol translations are not included. */
+              api_formats: (
+                | "chat_completions"
+                | "responses"
+                | "messages"
+                | "generate_content"
+                | "embeddings"
+                | "embed_content"
+              )[];
               /** @description How to call the model. */
               routing: {
                 /**
@@ -62729,6 +64885,8 @@ export interface operations {
   listIntegrations: {
     parameters: {
       query?: {
+        /** @description Count connections only in this account's viewer-accessible projects. An account without viewer-accessible projects has zero counts; private connections remain visible only to their owner. The catalogue itself is unchanged. */
+        account_id?: string;
         search?: string;
         availability?: string | string[];
         auth_type?: string | string[];
@@ -67113,7 +69271,7 @@ export interface operations {
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
         project_reference: components["parameters"]["ProjectReference"];
-        provider: "onedrive" | "sharepoint" | "drive";
+        provider: "onedrive" | "sharepoint" | "drive" | "notion";
       };
       cookie?: never;
     };
@@ -67347,7 +69505,7 @@ export interface operations {
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
         project_reference: components["parameters"]["ProjectReference"];
-        provider: "onedrive" | "sharepoint" | "drive";
+        provider: "onedrive" | "sharepoint" | "drive" | "notion";
         file_id: string;
       };
       cookie?: never;
@@ -67689,7 +69847,7 @@ export interface operations {
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
         project_reference: components["parameters"]["ProjectReference"];
-        provider: "onedrive" | "sharepoint" | "drive";
+        provider: "onedrive" | "sharepoint" | "drive" | "notion";
         file_id: string;
       };
       cookie?: never;
@@ -68054,7 +70212,7 @@ export interface operations {
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
         project_reference: components["parameters"]["ProjectReference"];
-        provider: "onedrive" | "sharepoint" | "drive";
+        provider: "onedrive" | "sharepoint" | "drive" | "notion";
         file_id: string;
       };
       cookie?: never;
@@ -68263,10 +70421,10 @@ export interface operations {
           /** @description HTTPS endpoint of the server, at most 2048 characters, with no user name or password in it. */
           url: string;
           /**
-           * @description How the API authenticates to the server: none, bearer (an Authorization: Bearer token) or headers (fixed header values).
+           * @description How the API authenticates to the server: none, bearer (an Authorization: Bearer token), headers (fixed header values) or oauth (a project connection made through the server's authorization server; see discoverProjectMcpServerOAuth).
            * @enum {string}
            */
-          auth_type: "none" | "bearer" | "headers";
+          auth_type: "none" | "bearer" | "headers" | "oauth";
           /** @description Bearer token. Required when auth_type is bearer, refused otherwise. Write-only. */
           token?: string;
           /** @description Header names and values, 1 to 20. Required when auth_type is headers, refused otherwise. Write-only. */
@@ -68539,7 +70697,7 @@ export interface operations {
            * @description How the API authenticates. Changing it to bearer or headers needs token or headers; changing it to none deletes the stored secret. Omit to keep it.
            * @enum {string}
            */
-          auth_type?: "none" | "bearer" | "headers";
+          auth_type?: "none" | "bearer" | "headers" | "oauth";
           /** @description Replaces the stored bearer token. Allowed only when the resulting auth_type is bearer. Write-only. */
           token?: string;
           /** @description Replaces every stored header name and value. Allowed only when the resulting auth_type is headers. Write-only. */
@@ -68673,6 +70831,552 @@ export interface operations {
         };
       };
       /** @description not_found: the project or the server does not exist or is not visible to the caller. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  discoverProjectMcpServerOAuth: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Slug of the server, whose auth_type must be oauth. */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": {
+          /** @description A client the admin registered at the authorization server with redirect_uri. Replaces any stored client. Omit to keep the stored one or let Veryfront register itself. */
+          client_id?: string;
+          /** @description Secret of client_id, for a confidential client. Allowed only with client_id. Write-only. */
+          client_secret?: string;
+          /** @description Scope to ask for instead of the one discovery finds; null removes the override. Omit to keep it. */
+          scope?: string | null;
+        };
+      };
+    };
+    responses: {
+      /** @description The OAuth setup. A discovery that failed is still a 200: state is discovery_failed and reason says why. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMcpServerOAuthSetup"];
+        };
+      };
+      /** @description validation_failed: client_secret without client_id, or a field is invalid. No secret value is echoed. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description forbidden: the credential lacks project.integrations.configure on the project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: the project or the server does not exist or is not visible to the caller. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description state_conflict: the server does not use oauth, or it changed while discovery ran. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  createProjectMcpServerOAuthConnectSession: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Slug of the server, whose auth_type must be oauth. */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        "application/json": {
+          /** @description Trusted web or native URI the browser returns to after sign-in, with oauth_connected or oauth_error. */
+          redirect_uri: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Connect session; open connect_url in a browser to sign in at the authorization server. */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMcpServerOAuthConnectSession"];
+        };
+      };
+      /** @description validation_failed: redirect_uri is not a trusted application URI. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description forbidden: the credential lacks project.integrations.configure on the project, or is an API key or service account: only a signed-in member can sign in. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: the project or the server does not exist or is not visible to the caller. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description state_conflict: the server does not use oauth, or its OAuth is not set up (discover it first). */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  disconnectProjectMcpServerOAuth: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+        /** @description Slug of the server, whose auth_type must be oauth. */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Disconnected. A server that was not connected is left as it is. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description forbidden: the credential lacks project.integrations.configure on the project. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: the project or the server does not exist or is not visible to the caller. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description state_conflict: the server does not use oauth. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  startProjectMcpServerOAuthConnection: {
+    parameters: {
+      query: {
+        /** @description One-time connect session token from connect_url. Open connect_url in a browser to start sign-in. */
+        session_token: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Redirect to the authorization server of the MCP server, or back to the application with oauth_error when the server can no longer be connected. */
+      302: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  completeProjectMcpServerOAuthConnection: {
+    parameters: {
+      query?: {
+        /** @description Authorization code from the authorization server. */
+        code?: string;
+        /** @description Opaque OAuth state token created by the connect endpoint. */
+        state?: string;
+        /** @description Provider error code when the OAuth consent flow fails. */
+        error?: string;
+        /** @description Human-readable provider error description. */
+        error_description?: string;
+        /** @description Issuer of the authorization response (RFC 9207), checked against the one sign-in started at. */
+        iss?: string;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Completes sign-in and stores the project connection on success. Redirect to the application with oauth_connected=mcp-server and mcp_server=<slug>, or an OAuth error reason. */
+      302: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getMcpServerOAuthClientMetadata: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The Client ID Metadata Document. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["McpServerOAuthClientMetadata"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getProjectMcpServerPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The project's MCP server policy. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMcpServerPolicy"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description forbidden: the credential lacks project.integrations.read on the project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: the project does not exist or is not visible to the caller. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  updateProjectMcpServerPolicy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Project slug, UUID, or domain that identifies the project. */
+        project_reference: components["parameters"]["ProjectReference"];
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /**
+           * @description allowed lets Cloud runs use inline MCP servers; blocked refuses them, and a run whose agent calls one fails with an error that says how to register the server.
+           * @enum {string}
+           */
+          inline_servers: "allowed" | "blocked";
+        };
+      };
+    };
+    responses: {
+      /** @description The project's MCP server policy after the change. Runs started afterwards use it. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ProjectMcpServerPolicy"];
+        };
+      };
+      /** @description validation_failed: inline_servers is not allowed or blocked. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description forbidden: the credential lacks project.settings.manage on the project. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: the project does not exist or is not visible to the caller. */
       404: {
         headers: {
           [name: string]: unknown;
@@ -70497,6 +73201,96 @@ export interface operations {
       };
     };
   };
+  getRetrievalDocument: {
+    parameters: {
+      query?: {
+        branch?: string;
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+        /** @description Retrieval document ID. */
+        retrieval_document_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The record with its current revision. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /**
+             * Format: uuid
+             * @description Retrieval document ID.
+             */
+            id: string;
+            /** @description Opaque revision of this record. Send it as expected_revision to update or delete exactly this version. */
+            revision: string;
+            /** @description Document title. */
+            title: string;
+            /** @description Upstream source reference, such as a file path or URL; empty when not set. */
+            source: string;
+            /** @description Document type label; empty when not set. */
+            type: string;
+            /** @description Structured metadata stored with the record: an object of string keys to JSON values. */
+            metadata: {
+              [key: string]: unknown;
+            };
+            /**
+             * Format: date-time
+             * @description When the record was created (RFC 3339, UTC).
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the record last changed (RFC 3339, UTC).
+             */
+            updated_at: string;
+          };
+        };
+      };
+      /** @description invalid_input: invalid retrieval document ID or branch */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description unauthenticated */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description not_found: project, branch or retrieval document not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   updateRetrievalDocument: {
     parameters: {
       query?: {
@@ -71640,6 +74434,44 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "data": [
+           *         {
+           *           "id": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *           "name": "v1.2.3",
+           *           "version": "1.2.3",
+           *           "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *           "user_id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *           "created_by": {
+           *             "type": "user",
+           *             "id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *             "name": "Test User"
+           *           },
+           *           "export_status": "completed",
+           *           "build_status": "completed",
+           *           "deploy_status": null,
+           *           "export_failure": null,
+           *           "build_failure": null,
+           *           "deploy_failure": null,
+           *           "knowledge_status": "ready",
+           *           "knowledge_failures": [],
+           *           "created_at": "2026-02-18T09:24:11.000Z",
+           *           "updated_at": "2026-02-18T09:26:43.000Z",
+           *           "asset_manifest": {
+           *             "state": "ready",
+           *             "manifest_version": 3
+           *           }
+           *         }
+           *       ],
+           *       "page_info": {
+           *         "self": null,
+           *         "first": null,
+           *         "next": null,
+           *         "prev": null
+           *       }
+           *     }
+           */
           "application/json": {
             data: components["schemas"]["Release"][];
             page_info: components["schemas"]["PageInfo"];
@@ -71699,7 +74531,8 @@ export interface operations {
       content: {
         /**
          * @example {
-         *       "name": "v1.0.0"
+         *       "name": "v1.2.3",
+         *       "branch_reference": "main"
          *     }
          */
         "application/json": {
@@ -71717,6 +74550,30 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "id": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *       "name": "v1.2.3",
+           *       "version": null,
+           *       "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *       "user_id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *       "created_by": {
+           *         "type": "user",
+           *         "id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *         "name": "Test User"
+           *       },
+           *       "export_status": "in_progress",
+           *       "build_status": null,
+           *       "deploy_status": null,
+           *       "export_failure": null,
+           *       "build_failure": null,
+           *       "deploy_failure": null,
+           *       "knowledge_status": "indexing",
+           *       "knowledge_failures": [],
+           *       "created_at": "2026-02-18T09:24:11.000Z",
+           *       "updated_at": "2026-02-18T09:24:11.000Z"
+           *     }
+           */
           "application/json": components["schemas"]["Release"];
         };
       };
@@ -71802,6 +74659,34 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "id": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *       "name": "v1.2.3",
+           *       "version": "1.2.3",
+           *       "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *       "user_id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *       "created_by": {
+           *         "type": "user",
+           *         "id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *         "name": "Test User"
+           *       },
+           *       "export_status": "completed",
+           *       "build_status": "completed",
+           *       "deploy_status": null,
+           *       "export_failure": null,
+           *       "build_failure": null,
+           *       "deploy_failure": null,
+           *       "knowledge_status": "ready",
+           *       "knowledge_failures": [],
+           *       "created_at": "2026-02-18T09:24:11.000Z",
+           *       "updated_at": "2026-02-18T09:26:43.000Z",
+           *       "asset_manifest": {
+           *         "state": "ready",
+           *         "manifest_version": 3
+           *       }
+           *     }
+           */
           "application/json": components["schemas"]["Release"];
         };
       };
@@ -71861,6 +74746,34 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "id": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *       "name": "v1.2.3",
+           *       "version": "1.2.3",
+           *       "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *       "user_id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *       "created_by": {
+           *         "type": "user",
+           *         "id": "5e4d3c2b-1a09-4f8e-9d7c-6b5a4f3e2d1c",
+           *         "name": "Test User"
+           *       },
+           *       "export_status": "completed",
+           *       "build_status": "completed",
+           *       "deploy_status": null,
+           *       "export_failure": null,
+           *       "build_failure": null,
+           *       "deploy_failure": null,
+           *       "knowledge_status": "ready",
+           *       "knowledge_failures": [],
+           *       "created_at": "2026-02-18T09:24:11.000Z",
+           *       "updated_at": "2026-02-18T09:26:43.000Z",
+           *       "asset_manifest": {
+           *         "state": "ready",
+           *         "manifest_version": 3
+           *       }
+           *     }
+           */
           "application/json": components["schemas"]["Release"];
         };
       };
@@ -71921,6 +74834,11 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "ok": true
+           *     }
+           */
           "application/json": components["schemas"]["OkResponse"];
         };
       };
@@ -71971,6 +74889,71 @@ export interface operations {
       };
     };
   };
+  startReleaseAssetManifestBuild: {
+    parameters: {
+      query?: {
+        queue_task?: "true" | "false";
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+        release_reference: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Build begun, or idempotently re-claimed */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          /**
+           * @example {
+           *       "id": "4f8e2a6c-0d1b-4e3f-ab5c-7d9e1f3a5b7c",
+           *       "manifest_version": 3,
+           *       "state": "building"
+           *     }
+           */
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            manifest_version: number;
+            /** @enum {string} */
+            state: "queued" | "building" | "partial" | "ready" | "failed" | "superseded";
+          };
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Project or release not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getReleaseSourceManifest: {
     parameters: {
       query?: {
@@ -71991,6 +74974,34 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "project_id": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *       "release_id": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *       "manifest_version": 1,
+           *       "manifest_hash": "b33d2a5df65678f75628de5410eddf66948dd6791d72ffb50951ce58833edfd3",
+           *       "file_count": 2,
+           *       "total_bytes": 222,
+           *       "files": [
+           *         {
+           *           "version_id": "8d2f4a6b-3c5e-4a7b-9f1d-2e4c6a8b0d2f",
+           *           "path": "components/Button.tsx",
+           *           "entity_type": "component",
+           *           "content_hash": "882ffde57814f618cd88a5943e556b8c911c9f34cb284e2cd1f73a9378892856",
+           *           "byte_size": 107,
+           *           "content": "export function Button({ label }: { label: string }) {\n  return <button className=\"btn\">{label}</button>\n}\n"
+           *         },
+           *         {
+           *           "version_id": "1c3e5a7b-9d2f-4b6a-8e1c-3f5a7b9d1e3c",
+           *           "path": "pages/index.tsx",
+           *           "entity_type": "page",
+           *           "content_hash": "613a376999debd1243720a83e12b78bf6a3d6494b76d6f80e35826971029c3eb",
+           *           "byte_size": 115,
+           *           "content": "import { Button } from \"../components/Button\"\n\nexport default function Home() {\n  return <Button label=\"Open\" />\n}\n"
+           *         }
+           *       ]
+           *     }
+           */
           "application/json": {
             /** Format: uuid */
             project_id: string;
@@ -72086,64 +75097,6 @@ export interface operations {
       };
       /** @description Payload too large */
       413: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  startReleaseAssetManifestBuild: {
-    parameters: {
-      query?: {
-        queue_task?: "true" | "false";
-      };
-      header?: never;
-      path: {
-        project_reference: string;
-        release_reference: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Build begun, or idempotently re-claimed */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": {
-            /** Format: uuid */
-            id: string;
-            manifest_version: number;
-            /** @enum {string} */
-            state: "queued" | "building" | "partial" | "ready" | "failed" | "superseded";
-          };
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Project or release not found */
-      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -72511,6 +75464,51 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "state": "ready",
+           *       "manifest_version": 3,
+           *       "manifest": {
+           *         "schemaVersion": 2,
+           *         "projectId": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+           *         "releaseId": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+           *         "releaseVersion": 3,
+           *         "manifestVersion": 3,
+           *         "builderVersion": "0.1.1205",
+           *         "sourceContentHash": "b33d2a5df65678f75628de5410eddf66948dd6791d72ffb50951ce58833edfd3",
+           *         "createdAt": "2026-02-18T09:26:43.000Z",
+           *         "assetBasePath": "/_vf/assets",
+           *         "modules": {
+           *           "pages/index.js": {
+           *             "contentHash": "3f1c0a7d9e2b4c6f8a0d2e4b6c8f0a2d4e6b8c0f2a4d6e8b0c2f4a6d8e0b2c4f",
+           *             "size": 1180,
+           *             "contentType": "text/javascript"
+           *           }
+           *         },
+           *         "css": [
+           *           {
+           *             "contentHash": "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6b5a4",
+           *             "size": 420,
+           *             "contentType": "text/css",
+           *             "styleProfileHash": "c4b3a2918f7e6d5c4b3a29180f7e6d5c4b3a29180f7e6d5c4b3a29180f7e6d5c",
+           *             "cssPipelineIdentity": "tailwind@3.4.17+postcss@8.4.49"
+           *           }
+           *         ],
+           *         "routes": {
+           *           "/": {
+           *             "modules": [
+           *               "pages/index.js"
+           *             ],
+           *             "css": [
+           *               "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6b5a4"
+           *             ]
+           *           }
+           *         },
+           *         "dependencyMode": "immutable",
+           *         "dependencies": {}
+           *       }
+           *     }
+           */
           "application/json": {
             /** @enum {string} */
             state: "queued" | "building" | "partial" | "ready" | "failed" | "superseded";
@@ -72571,6 +75569,47 @@ export interface operations {
     };
     requestBody?: {
       content: {
+        /**
+         * @example {
+         *       "schemaVersion": 2,
+         *       "projectId": "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f",
+         *       "releaseId": "7a1c3e5f-9b2d-4f6a-8c1e-3b5d7f9a1c3e",
+         *       "releaseVersion": 3,
+         *       "manifestVersion": 3,
+         *       "builderVersion": "0.1.1205",
+         *       "sourceContentHash": "b33d2a5df65678f75628de5410eddf66948dd6791d72ffb50951ce58833edfd3",
+         *       "createdAt": "2026-02-18T09:26:43.000Z",
+         *       "assetBasePath": "/_vf/assets",
+         *       "modules": {
+         *         "pages/index.js": {
+         *           "contentHash": "3f1c0a7d9e2b4c6f8a0d2e4b6c8f0a2d4e6b8c0f2a4d6e8b0c2f4a6d8e0b2c4f",
+         *           "size": 1180,
+         *           "contentType": "text/javascript"
+         *         }
+         *       },
+         *       "css": [
+         *         {
+         *           "contentHash": "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6b5a4",
+         *           "size": 420,
+         *           "contentType": "text/css",
+         *           "styleProfileHash": "c4b3a2918f7e6d5c4b3a29180f7e6d5c4b3a29180f7e6d5c4b3a29180f7e6d5c",
+         *           "cssPipelineIdentity": "tailwind@3.4.17+postcss@8.4.49"
+         *         }
+         *       ],
+         *       "routes": {
+         *         "/": {
+         *           "modules": [
+         *             "pages/index.js"
+         *           ],
+         *           "css": [
+         *             "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0f9e8d7c6b5a4"
+         *           ]
+         *         }
+         *       },
+         *       "dependencyMode": "immutable",
+         *       "dependencies": {}
+         *     }
+         */
         "application/json": {
           /** @enum {number} */
           schemaVersion: 2;
@@ -72623,6 +75662,13 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "id": "4f8e2a6c-0d1b-4e3f-ab5c-7d9e1f3a5b7c",
+           *       "manifest_version": 3,
+           *       "state": "ready"
+           *     }
+           */
           "application/json": {
             /** Format: uuid */
             id: string;
@@ -72700,6 +75746,12 @@ export interface operations {
     };
     requestBody?: {
       content: {
+        /**
+         * @example {
+         *       "manifest_version": 3,
+         *       "state": "partial"
+         *     }
+         */
         "application/json": {
           /** @description A positive safe integer fences this manifest build generation; other legacy values are ignored. */
           manifest_version?: unknown;
@@ -72716,6 +75768,13 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "id": "4f8e2a6c-0d1b-4e3f-ab5c-7d9e1f3a5b7c",
+           *       "manifest_version": 3,
+           *       "state": "partial"
+           *     }
+           */
           "application/json": {
             /** Format: uuid */
             id: string;
@@ -72781,6 +75840,12 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
+          /**
+           * @example {
+           *       "stored": true,
+           *       "existed": false
+           *     }
+           */
           "application/json": {
             /** @enum {boolean} */
             stored: true;
@@ -74088,6 +77153,79 @@ export interface operations {
       };
     };
   };
+  getDomainOwnershipChallenge: {
+    parameters: {
+      query: {
+        domain: string;
+      };
+      header?: never;
+      path: {
+        project_reference: string;
+        environment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description TXT ownership challenge */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            record_name: string;
+            record_value: string;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getDomain: {
     parameters: {
       query?: never;
@@ -75026,6 +78164,8 @@ export interface operations {
     parameters: {
       query?: {
         project_reference?: string;
+        /** @description With buy_if_needed, the most additional units authorized. A larger shortfall is refused before payment (409, purchase_quantity_exceeded). Omit to buy the full shortfall. */
+        max_purchase_quantity?: number;
       };
       header?: never;
       path?: never;
@@ -75169,7 +78309,10 @@ export interface operations {
   };
   createEnvironmentServer: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description With buy_if_needed, the most additional units authorized. A larger shortfall is refused before payment (409, purchase_quantity_exceeded). Omit to buy the full shortfall. */
+        max_purchase_quantity?: number;
+      };
       header?: never;
       path: {
         /** @description Project slug, UUID, or domain that identifies the project. */
@@ -75682,7 +78825,10 @@ export interface operations {
   };
   createSandbox: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description With buy_if_needed, the most additional units authorized. A larger shortfall is refused before payment (409, purchase_quantity_exceeded). Omit to buy the full shortfall. */
+        max_purchase_quantity?: number;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -78657,6 +81803,13 @@ export interface operations {
           "application/json": components["schemas"]["ListErrorsResponse"];
         };
       };
+      /** @description The representation has not changed since the ETag in `If-None-Match` */
+      304: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
       /** @description Unknown category */
       400: {
         headers: {
@@ -78689,20 +81842,19 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Error type details as JSON, including solution steps and related errors */
+      /** @description Error type details, including solution steps and related errors: JSON, or an HTML page of the same entry when Accept contains text/html but not application/json (media-range quality values are not parsed). */
       200: {
         headers: {
           [name: string]: unknown;
         };
         content: {
           "application/json": components["schemas"]["ErrorDetail"];
+          "text/html": string;
         };
       };
-      /** @description Redirect when Accept contains text/html but not application/json; media-range quality values are not parsed */
-      302: {
+      /** @description The representation has not changed since the ETag in `If-None-Match` */
+      304: {
         headers: {
-          /** @description URL of the error documentation. */
-          Location?: string;
           [name: string]: unknown;
         };
         content?: never;
@@ -78882,6 +82034,268 @@ export interface operations {
       };
       /** @description Not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getAccountMember: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The member, with the same fields the member list returns */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountMember"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  deleteAccountMember: {
+    parameters: {
+      query?: {
+        require_project_lead_reassignment?: "true" | "false";
+      };
+      header?: never;
+      path: {
+        account_id: string;
+        /** @description Member to remove. Members may remove themselves. Removing another member requires account.members.manage. Removing another owner requires account ownership authority. The account must retain at least one owner. Removing an absent member returns 404. The member also loses access to every project in the account; with require_project_lead_reassignment=true, removal is blocked with 409 while they lead active projects, which must be explicitly reassigned first. Omission preserves legacy automatic reassignment to an account owner. Projects and financial history are not touched. */
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Membership and project access in the account removed. Projects and financial history are not touched. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  updateAccountMember: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /**
+           * @description Member role. Promoting to or demoting from owner requires account ownership authority. The account must retain at least one owner. Setting the current role succeeds without a change.
+           * @enum {string}
+           */
+          role: "owner" | "admin" | "developer" | "member";
+        };
+      };
+    };
+    responses: {
+      /** @description The updated member */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountMember"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -79263,6 +82677,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
             }[];
@@ -79371,7 +82795,7 @@ export interface operations {
               /** Format: uuid */
               member_id: string;
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
             attribution: {
               enabled: boolean;
               recording_since: string | null;
@@ -79426,96 +82850,7 @@ export interface operations {
       };
     };
   };
-  deleteAccountMember: {
-    parameters: {
-      query?: {
-        require_project_lead_reassignment?: "true" | "false";
-      };
-      header?: never;
-      path: {
-        account_id: string;
-        /** @description Member to remove. Members may remove themselves. Removing another member requires account.members.manage. Removing another owner requires account ownership authority. The account must retain at least one owner. Removing an absent member returns 404. The member also loses access to every project in the account; with require_project_lead_reassignment=true, removal is blocked with 409 while they lead active projects, which must be explicitly reassigned first. Omission preserves legacy automatic reassignment to an account owner. Projects and financial history are not touched. */
-        user_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Membership and project access in the account removed. Projects and financial history are not touched. */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["OkResponse"];
-        };
-      };
-      /** @description Bad request */
-      400: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Unauthorized */
-      401: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Forbidden. API keys also require delete scope. */
-      403: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Not found */
-      404: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Conflict */
-      409: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description Server error */
-      500: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
-      503: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/problem+json": components["schemas"]["Problem"];
-        };
-      };
-    };
-  };
-  updateAccountMember: {
+  setAccountMemberStatus: {
     parameters: {
       query?: never;
       header?: never;
@@ -79529,10 +82864,15 @@ export interface operations {
       content: {
         "application/json": {
           /**
+           * @description Member status. suspended refuses the member every account resource, and refuses every delegated grant an agent run holds for them, while keeping their membership, role and history; their unfinished runs in the account stop acting for them. active reactivates them with the same role, with no re-invitation. Suspending yourself returns 409, as does suspending the last owner who is not already suspended. Setting the current status succeeds without a change.
+           * @enum {string}
+           */
+          status: "active" | "suspended";
+          /**
            * @description Member role. Promoting to or demoting from owner requires account ownership authority. The account must retain at least one owner. Setting the current role succeeds without a change.
            * @enum {string}
            */
-          role: "owner" | "admin" | "developer" | "member";
+          role?: "owner" | "admin" | "developer" | "member";
         };
       };
     };
@@ -79584,6 +82924,83 @@ export interface operations {
       };
       /** @description Conflict */
       409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  revokeAccountMemberSessions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Existing sessions ended; membership is preserved. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
         headers: {
           [name: string]: unknown;
         };
@@ -81014,6 +84431,165 @@ export interface operations {
       };
       /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
       503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getSsoLink: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The link that awaits your confirmation */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SsoIdentityLink"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  acceptSsoLink: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The account's identity provider signs you in from now on */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConfirmedSsoIdentityLink"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  declineSsoLink: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The link was declined */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["OkResponse"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
         headers: {
           [name: string]: unknown;
         };
@@ -83232,6 +86808,342 @@ export interface operations {
       };
     };
   };
+  previewAccountApproval: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @description The approvers the tool's code names, at most 20: { type: "user", user_id }, { type: "role", role } or { type: "list", name }. Omit to ask what happens to a tool that names nobody; an empty list names approvers who resolve to nobody, as when a request opens. */
+          approvers?: ({
+            /** @enum {string} */
+            type: "user";
+            /** Format: uuid */
+            user_id: string;
+          } | {
+            /** @enum {string} */
+            type: "role";
+            /** @enum {string} */
+            role: "owner" | "admin" | "developer" | "member";
+          } | {
+            /** @enum {string} */
+            type: "list";
+            name: string;
+          })[];
+          /** @description How many different approvers must approve. Defaults to 1. */
+          quorum?: number;
+          /** @description Who would make the run, at most 10: the person who starts it, and for a schedule, webhook or API key run whoever set it up. A maker never approves their own run, so they are left out. Omit when nobody is. */
+          makers?: string[];
+        };
+      };
+    };
+    responses: {
+      /** @description Who a request would wait on if it opened now, or why it would be refused. Nothing is stored. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountApprovalPreview"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  listAccountDelegatedAudiences: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Every delegated access audience of the account, by name */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountDelegatedAudienceList"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  createAccountDelegatedAudience: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @description What people see, such as Orders API. 1 to 80 characters, trimmed. */
+          name: string;
+          /** @description The `aud` URI of the API or MCP server: an absolute https URL with no fragment. Unique in the account and fixed once registered, since tokens name it. */
+          audience: string;
+          /** @description The scopes an agent may request for this audience, such as orders:read: 1 to 50 OAuth scope tokens. Duplicates are dropped. */
+          scopes: string[];
+          /**
+           * @description Longest lifetime, in seconds, of a token minted for this audience: 60 to 900.
+           * @default 300
+           */
+          max_lifetime_seconds?: number;
+        };
+      };
+    };
+    responses: {
+      /** @description The registered audience, active */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountDelegatedAudience"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description state-conflict: the account already registered this audience URI, or holds 100 audiences. */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  updateAccountDelegatedAudience: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        /** @description Audience ID, from the list or the register response. */
+        delegated_audience_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @description What people see, such as Orders API. 1 to 80 characters, trimmed. */
+          name?: string;
+          /** @description The scopes an agent may request for this audience, such as orders:read: 1 to 50 OAuth scope tokens. Duplicates are dropped. */
+          scopes?: string[];
+          /** @description Longest lifetime, in seconds, of a token minted for this audience: 60 to 900. */
+          max_lifetime_seconds?: number;
+          /**
+           * @description `disabled` refuses every token exchange for the audience at once; `active` allows them again.
+           * @enum {string}
+           */
+          status?: "active" | "disabled";
+        };
+      };
+    };
+    responses: {
+      /** @description The audience with its new settings */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountDelegatedAudience"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   getAccountSsoConnection: {
     parameters: {
       query?: never;
@@ -84212,6 +88124,74 @@ export interface operations {
       };
     };
   };
+  getAccountInvitation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        invitation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The invitation, in any status, with the fields the invitation list returns */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountInvitation"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   deleteAccountInvitation: {
     parameters: {
       query?: never;
@@ -85081,6 +89061,88 @@ export interface operations {
       };
     };
   };
+  deleteAccountInvitationAccess: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        account_id: string;
+        /** @description Pending invitation to take one project or agent back from. It stays pending with the rest of its access, the same link and its seat, and no email is sent. Taking back its last item revokes it, as deleting it does, and releases the seat. Accepted, revoked, declined or expired invitations return 409. */
+        invitation_id: string;
+        /** @description What the item is: project for an offered project role, agent for an offered agent. */
+        kind: "project" | "agent";
+        /** @description The project ID for kind project, or the agent publication ID for kind agent. An item the invitation does not offer returns 404. */
+        target_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description The invitation with the access it still offers, pending with the same link, expiry and seat. When the item was its last one, the invitation revoked, as DELETE /accounts/{account_id}/invitations/{invitation_id} does, and its seat released. 404 for an item it does not offer; 409 once it is accepted, revoked, declined or expired. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AccountInvitation"];
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden. API keys also require delete scope. */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   listRecipientAccountInvitations: {
     parameters: {
       query?: {
@@ -85152,6 +89214,7 @@ export interface operations {
       query?: never;
       header?: never;
       path: {
+        /** @description ID of an invitation sent to the signed-in person, from the received invitations list. */
         invitation_id: string;
       };
       cookie?: never;
@@ -85239,7 +89302,7 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description agent-audience-full: no longer returned by acceptance. An offered agent already shared with 200 people is skipped and reported in `skipped_offers`, and the rest of the invitation is granted. */
+      /** @description agent-audience-full: no longer returned by acceptance. A full named audience skips only that grant. The agent appears in `skipped_offers` only while the member cannot use it. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -85272,6 +89335,7 @@ export interface operations {
       query?: never;
       header?: never;
       path: {
+        /** @description ID of an invitation sent to the signed-in person, from the received invitations list. */
         invitation_id: string;
       };
       cookie?: never;
@@ -85431,7 +89495,7 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description agent-audience-full: no longer returned by acceptance. An offered agent already shared with 200 people is skipped and reported in `skipped_offers`, and the rest of the invitation is granted. */
+      /** @description agent-audience-full: no longer returned by acceptance. A full named audience skips only that grant. The agent appears in `skipped_offers` only while the member cannot use it. */
       422: {
         headers: {
           [name: string]: unknown;
@@ -86369,7 +90433,7 @@ export interface operations {
         account_id?: string;
         /** @description Only items in this project (its UUID, not the slug): its Inbox. */
         project_id?: string;
-        /** @description Kinds to include: approval (a decision on an agent’s action) or question (an agent’s question). Several values are comma-separated (approval,question) or a repeated parameter, and match any of them. */
+        /** @description Kinds to include: approval (a decision on an agent’s action) or question (an agent’s question) today, more later. Several values are comma-separated (approval,question) or a repeated parameter, and match any of them. A value this version does not know is ignored. */
         kind?: string;
         /** @description Lifecycle statuses to include: open, submitted, cancelled or expired. Several values are comma-separated (open,expired) or a repeated parameter, and match any of them. */
         status?: string;
@@ -87618,6 +91682,249 @@ export interface operations {
       };
     };
   };
+  getDeviceApproval: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Device sign-in form */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/html": string;
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  createDeviceAuthorization: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Device sign-in started */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description Private polling credential. Never display this value. */
+            device_code: string;
+            /** @description Code to enter in the browser. */
+            user_code: string;
+            /** Format: uri */
+            verification_uri: string;
+            expires_in: number;
+            interval: number;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  submitDeviceApproval: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/x-www-form-urlencoded": {
+          /** @description Session binding from the approval form. */
+          session: string;
+          user_code: string;
+          /** @enum {string} */
+          decision: "approve" | "deny";
+        };
+      };
+    };
+    responses: {
+      /** @description Sign-in decision recorded */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/html": string;
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getDeviceAuthorizationResult: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": {
+          /** @description Private polling credential. Never display this value. */
+          device_code: string;
+        };
+      };
+    };
+    responses: {
+      /** @description Device sign-in status or one-time session delivery */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @enum {string} */
+            status: "pending" | "denied" | "expired";
+          } | {
+            /** @enum {string} */
+            status: "approved";
+            access_token: string;
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      429: components["responses"]["RateLimited"];
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Service unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   startSignIn: {
     parameters: {
       query?: {
@@ -87690,6 +91997,78 @@ export interface operations {
       };
     };
   };
+  startSsoSignIn: {
+    parameters: {
+      query?: {
+        /** @description Application URL after sign-in. The session is delivered in a cookie or token query parameter according to the redirect target. */
+        redirect_uri?: string;
+      };
+      header?: never;
+      path: {
+        sso_account_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Redirect to the sign-in page of the account's identity provider. */
+      302: {
+        headers: {
+          /** @description The sign-in page of the account's identity provider. */
+          Location: string;
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Invalid redirect URL. */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description SSO sign-in is not available for this account. */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The account's identity provider cannot be used now. */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Too many authentication requests from this client */
+      429: components["responses"]["RateLimited"];
+      /** @description Unexpected SSO sign-in failure */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The SSO state could not be stored. Start the sign-in again. */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
   completeSsoSignIn: {
     parameters: {
       query?: {
@@ -87710,16 +92089,16 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Redirect back to the application URL the test started with, carrying sso_test=ok, sso_test=failed&sso_test_failure=<reason>, or sso_test=stale when the connection changed or the tester lost access meanwhile. */
+      /** @description Redirect back to the application URL the flow started with. A test carries sso_test=ok, sso_test=failed&sso_test_failure=<reason>, or sso_test=stale when the connection changed or the tester lost access meanwhile. A sign-in sets the session, or carries sso_error=<reason> when it signed no one in; with sso_error=link_confirmation_required the browser also gets the cookie that lets the person confirm the link after they sign in with their existing method. */
       302: {
         headers: {
-          /** @description The application URL the flow was started with, carrying sso_test=ok, sso_test=failed&sso_test_failure=<reason> or sso_test=stale. */
+          /** @description The application URL the flow was started with. A test carries sso_test=ok, sso_test=failed&sso_test_failure=<reason> or sso_test=stale. A sign-in carries nothing when it succeeded (the session is delivered in a cookie or token query parameter according to the redirect target), or sso_error=<reason> when it signed no one in. */
           Location: string;
           [name: string]: unknown;
         };
         content?: never;
       };
-      /** @description Unknown, replayed, expired or mismatched SSO state; nothing was recorded. */
+      /** @description Unknown, replayed, expired or mismatched SSO state, or a sign-in the browser did not start; nothing was recorded and no session was created. */
       400: {
         headers: {
           [name: string]: unknown;
@@ -87739,7 +92118,7 @@ export interface operations {
           "application/problem+json": components["schemas"]["Problem"];
         };
       };
-      /** @description The SSO state could not be read. Start a new test. */
+      /** @description The SSO state could not be read. Start again. */
       503: {
         headers: {
           [name: string]: unknown;
@@ -92005,7 +96384,7 @@ export interface operations {
                 cache_creation_tokens: number;
               };
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
             series: {
               /**
                * @description Recorded funding for this spend group; omitted when provenance is unknown.
@@ -92077,6 +96456,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
             }[];
@@ -92504,7 +96893,7 @@ export interface operations {
                 cache_creation_tokens: number;
               };
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
             series: {
               /**
                * Format: date-time
@@ -92579,6 +96968,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
             }[];
@@ -92708,6 +97107,9 @@ export interface operations {
             account_id: string;
             project_count: number;
             credits_spent: number;
+            spend_period: components["schemas"]["AccountSpendPeriod"];
+            /** @description Credit spend by product, zero-filled so every product and the refund bucket are present, in a stable order. */
+            products: components["schemas"]["AccountProductSpend"][];
             storage?: {
               /** @description Current usage amount. */
               used: number;
@@ -92838,8 +97240,8 @@ export interface operations {
         timezone?: components["parameters"]["UsageQueryTimezone"];
         /** @description UTC hours, or local calendar days, Monday-based weeks and months. */
         granularity?: components["parameters"]["UsageQueryGranularity"];
-        /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. */
-        group_by?: components["parameters"]["UsageQueryGroupBy"];
+        /** @description Grouping dimensions supported by this operation. Repeat the parameter or use a comma-separated list. `product` applies to the credits metric only, and reports credit spend across every product rather than AI inference alone, so it cannot be combined with another dimension or a project filter. */
+        group_by?: components["parameters"]["AccountUsageSeriesGroupBy"];
         /** @description Compare preceding calendar months for whole-month custom ranges, local days for whole-day ranges and presets, or equal elapsed duration otherwise. */
         compare?: components["parameters"]["UsageQueryCompare"];
         /** @description Usage metric to chart. */
@@ -92855,7 +97257,7 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description Daily series of one usage metric of the account, optionally for one project. */
+      /** @description Daily series of one usage metric of the account, optionally for one project. `group_by=product` charts the credits metric by the product the credits paid for, read from the credit ledger, so its buckets sum to the account’s credit spend over the period rather than to its AI inference spend. */
       200: {
         headers: {
           [name: string]: unknown;
@@ -92957,6 +97359,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
                 value: number;
               }[];
@@ -92982,7 +97394,7 @@ export interface operations {
               /** Format: uuid */
               project_id: string | null;
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
           };
         };
       };
@@ -93207,6 +97619,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
             }[];
@@ -93312,7 +97734,7 @@ export interface operations {
               /** Format: uuid */
               project_id: string | null;
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
           };
         };
       };
@@ -93539,6 +97961,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
               usd: number;
@@ -93645,7 +98077,7 @@ export interface operations {
               /** Format: uuid */
               member_id: string | null;
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
             attribution: {
               enabled: boolean;
               recording_since: string | null;
@@ -93825,7 +98257,7 @@ export interface operations {
                 cache_creation_tokens: number;
               };
             };
-            group_by?: ("project" | "model" | "api_key" | "member")[];
+            group_by?: ("project" | "model" | "api_key" | "member" | "product")[];
             series: {
               /**
                * @description Recorded funding for this spend group; omitted when provenance is unknown.
@@ -93897,6 +98329,16 @@ export interface operations {
                     | "deleted_users"
                     | "automations"
                     | "unattributed";
+                  /**
+                   * @description Credit-spend reports bucket by the product the credits paid for; returned refunds are their own signed bucket.
+                   * @enum {string}
+                   */
+                  product?:
+                    | "ai_usage"
+                    | "run_runtime"
+                    | "sandbox_runtime"
+                    | "other_usage"
+                    | "refund";
                 };
               }[];
             }[];
