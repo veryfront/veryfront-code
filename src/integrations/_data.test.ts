@@ -1655,6 +1655,14 @@ describe("integration endpoint specs", () => {
     const reportRange = getTool("harvest", "uninvoiced_report").endpoint?.params;
     assertEquals(reportRange?.from?.required, true);
     assertEquals(reportRange?.to?.required, true);
+    // Profitability groups by project, client, team or task: keep every row identity.
+    const profitabilityFields = getTool("harvest", "profitability_report").endpoint?.response
+      ?.historicalSummary?.itemFields.map((field) => field.name) ?? [];
+    for (
+      const name of ["project_id", "client_id", "user_id", "user_name", "task_id", "task_name"]
+    ) {
+      assert(profitabilityFields.includes(name), `profitability_report keeps ${name}`);
+    }
     const approvalPeriod = getTool("harvest", "list_approvals").endpoint?.params;
     assertEquals(approvalPeriod?.period_start?.required, true);
     assertEquals(approvalPeriod?.period_end?.required, true);

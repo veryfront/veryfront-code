@@ -3736,6 +3736,18 @@
                 "name": "client_name"
               },
               {
+                "name": "user_id"
+              },
+              {
+                "name": "user_name"
+              },
+              {
+                "name": "task_id"
+              },
+              {
+                "name": "task_name"
+              },
+              {
                 "name": "currency"
               },
               {
