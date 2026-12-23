@@ -4915,7 +4915,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4949,7 +4949,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4983,7 +4983,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -5013,7 +5013,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Result ID (GUID) from the Operation-Location header returned by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
+              "Result ID (GUID) returned as result_id by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
             "required": true,
           },
         },
@@ -5043,7 +5043,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -5104,7 +5104,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Run an analysis",
         "description":
-          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The API replies 202 Accepted; copy the result ID (GUID) from the Operation-Location response header.",
+          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The tool returns status accepted and the result ID (GUID) as result_id.",
       }, {
         "step": 4,
         "title": "Fetch the result",
@@ -5112,7 +5112,7 @@ export const connectors: IntegrationConfig[] = [
           "Call Get Analyze Result with the same modelId (prebuilt-invoice) and the result ID. Poll until status is 'succeeded', then read the extracted fields from analyzeResult.documents.",
       }],
       "notes": [
-        "Analysis is asynchronous: analyze calls return 202 with no body; the result ID must be read from the Operation-Location response header",
+        "Analysis is asynchronous: analyze calls return status accepted and the result ID as result_id, read from the Operation-Location response header",
         "Analyze results are retained for 24 hours, after which the result ID expires",
         "All tools pin api-version 2024-11-30 (GA v4.0); region availability and model versions are listed in the Azure docs",
         "Either urlSource or base64Source must be set on analyze calls, never both",

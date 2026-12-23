@@ -323,6 +323,46 @@ describe("local integration endpoint executor", () => {
     },
   );
 
+  it("returns the result ID of an accepted operation from Operation-Location", async () => {
+    const execute = (operationLocation: string) =>
+      executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://docs.example.test/documentModels/prebuilt-invoice:analyze",
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://docs.example.test",
+        transport: () =>
+          Promise.resolve(
+            new Response(null, {
+              status: 202,
+              headers: { "Operation-Location": operationLocation },
+            }),
+          ),
+      });
+
+    assertEquals(
+      await execute(
+        "https://docs.example.test/documentintelligence/documentModels/prebuilt-invoice/analyzeResults/3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b?api-version=2024-11-30",
+      ),
+      { status: "accepted", result_id: "3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b" },
+    );
+    // A header without a usable final path segment leaves the plain accepted result.
+    for (
+      const header of [
+        "",
+        "not a url",
+        "https://docs.example.test/",
+        `https://docs.example.test/${"x".repeat(200)}`,
+        "https://docs.example.test/analyzeResults/..",
+        "https://docs.example.test/analyzeResults/.",
+      ]
+    ) {
+      assertEquals(await execute(header), null);
+    }
+  });
+
   it("returns null for a successful response with no representation", async () => {
     const execute = (status: number, requiresWrite?: boolean) =>
       executeLocalIntegrationEndpoint({
