@@ -1741,7 +1741,7 @@ describe("integration endpoint specs", () => {
 
   it("adds callable endpoint specs for remaining configured OAuth providers", () => {
     const expectedEndpointCounts = new Map([
-      ["asana", 12],
+      ["asana", 28],
       ["gitlab", 10],
       ["jira", 12],
       ["confluence", 7],
@@ -1828,6 +1828,64 @@ describe("integration endpoint specs", () => {
     const resolveIssue = getTool("sentry", "resolve_issue");
     assertEquals(resolveIssue.endpoint?.method, "PUT");
     assertEquals(resolveIssue.endpoint?.body?.status?.default, "resolved");
+  });
+
+  it("covers the high-priority Asana gaps: search, subtasks, sections, status updates, custom fields", () => {
+    const base = "https://app.asana.com/api/1.0";
+    const expected: [string, string, string, boolean][] = [
+      ["search_tasks", "GET", "/workspaces/{workspaceGid}/tasks/search", false],
+      ["typeahead", "GET", "/workspaces/{workspaceGid}/typeahead", false],
+      ["list_subtasks", "GET", "/tasks/{taskGid}/subtasks", false],
+      ["create_subtask", "POST", "/tasks/{taskGid}/subtasks", true],
+      ["set_task_parent", "POST", "/tasks/{taskGid}/setParent", true],
+      ["list_sections", "GET", "/projects/{projectGid}/sections", false],
+      ["create_section", "POST", "/projects/{projectGid}/sections", true],
+      ["update_section", "PUT", "/sections/{sectionGid}", true],
+      ["insert_section", "POST", "/projects/{projectGid}/sections/insert", true],
+      ["list_section_tasks", "GET", "/sections/{sectionGid}/tasks", false],
+      ["add_task_to_section", "POST", "/sections/{sectionGid}/addTask", true],
+      ["list_status_updates", "GET", "/status_updates", false],
+      ["create_status_update", "POST", "/status_updates", true],
+      ["list_workspace_custom_fields", "GET", "/workspaces/{workspaceGid}/custom_fields", false],
+      [
+        "list_project_custom_field_settings",
+        "GET",
+        "/projects/{projectGid}/custom_field_settings",
+        false,
+      ],
+      ["get_custom_field", "GET", "/custom_fields/{customFieldGid}", false],
+    ];
+    for (const [id, method, path, write] of expected) {
+      const tool = getTool("asana", id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, id);
+      assertEquals(tool.requiresWrite, write, id);
+    }
+  });
+
+  it("keeps Asana pagination cursors and custom field identities in historical summaries", () => {
+    const summaries = Object.entries(historicalToolSummaries).filter(([id]) =>
+      id.startsWith("asana__")
+    );
+    const paginated = summaries.filter(([, summary]) =>
+      summary.outputFields?.some((f) => f.name === "next_page")
+    );
+    assertEquals(paginated.length > 10, true);
+    for (const [id, summary] of paginated) {
+      const nextPage = summary.outputFields?.find((f) => f.name === "next_page");
+      assertEquals(nextPage?.kind, "object", id);
+    }
+
+    const itemFields = historicalToolSummaries["asana__list_project_custom_field_settings"]
+      ?.itemFields ?? [];
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_gid")?.path,
+      ["custom_field", "gid"],
+    );
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_name")?.path,
+      ["custom_field", "name"],
+    );
   });
 
   it("keeps remaining OAuth provider endpoints executor-compatible", () => {

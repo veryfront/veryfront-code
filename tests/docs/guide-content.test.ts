@@ -1707,6 +1707,21 @@ describe("guide content contracts", () => {
       "[Forms are hosted-only](../guides/tools.md#forms-are-hosted-only)",
     );
   });
+
+  // The Runs API normalizes the runtime's MAX_STEPS_REACHED, and its own
+  // step-budget terminals, to agent-step-budget-exhausted before it stores or
+  // streams them (veryfront-issue-inbox#6023).
+  it("names the step-budget code a hosted run record stores", async () => {
+    for (const guide of ["docs/guides/run-input-output.md", "docs/guides/agents.md"]) {
+      const text = (await Deno.readTextFile(new URL(guide, repoRoot))).replace(/\s+/g, " ");
+      assertStringIncludes(text, 'error.code: "agent-step-budget-exhausted"');
+      assert(
+        !text.includes('error.code: "MAX_STEPS_REACHED"') &&
+          !text.includes("fails with `MAX_STEPS_REACHED`"),
+        `${guide} must not promise MAX_STEPS_REACHED on the run record`,
+      );
+    }
+  });
 });
 
 /**

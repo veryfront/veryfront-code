@@ -150,7 +150,7 @@ enforced as shown in every release.
 | A task's execution result lacks, or differs from, the admitted output schema identity | Warns. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                                                                                                     |
 | Submitted workflow `input` violates `inputSchema`                                     | Fails before the first step runs, with `error.code: "INPUT_VALIDATION_FAILED"` and the validation errors in `error.details`.                                                                     |
 | A workflow's final output violates `outputSchema`                                     | Fails before completion with `error.code: "OUTPUT_VALIDATION_FAILED"` and `{ path, message }` entries in `error.details.errors`. No output is stored, `onError` runs, and `onComplete` does not. |
-| An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `MAX_STEPS_REACHED`.                          |
+| An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `error.code: "agent-step-budget-exhausted"`.  |
 | Submitted eval `input` violates `inputSchema`                                         | Fails before evaluation with `error.code: "INPUT_VALIDATION_FAILED"`, structured validation errors, and `output: null`.                                                                          |
 
 An agent's raw JSON Schema `outputSchema` that the registered validator fails
@@ -248,8 +248,11 @@ with a 4xx response and creates no run.
   text nor structured data.
 
 A hosted agent run that stops at its step limit while the model still asks for
-tools fails with `error.code: "MAX_STEPS_REACHED"`, and its AG-UI stream ends with a
-`RunError` of that code. Only a valid structured result lets it complete.
+tools fails with `error.code: "agent-step-budget-exhausted"`, and the run's event
+stream ends with a `RUN_ERROR` event of that code, whether the agent runtime or the Runs
+API stopped the run. `MAX_STEPS_REACHED` is the agent runtime's own name for the
+condition; the Runs API never stores it. Only a valid structured result lets the
+run complete.
 
 - A workflow's `output` selector returned `undefined`.
 

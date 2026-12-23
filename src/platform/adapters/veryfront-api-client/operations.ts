@@ -661,6 +661,8 @@ export class VeryfrontAPIOperations {
           : { expected_declarations: input.expectedDeclarations }),
       }),
       signal: input.signal,
+      // A replay finds the pins already exact and leaves them unchanged.
+      replaySafe: true,
     });
     return parseDependencyResolutionResponse(raw);
   }
@@ -1117,6 +1119,8 @@ export class VeryfrontAPIOperations {
           release_id: input.releaseId,
           force: input.force ?? false,
         }),
+        // Without force the API reuses a ready or building artifact.
+        replaySafe: input.force !== true,
       }),
     );
   }
@@ -1237,6 +1241,8 @@ export class VeryfrontAPIOperations {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(result),
       signal,
+      // The attempt in the path fences the write: a replay cannot apply twice.
+      replaySafe: true,
     });
     return getDependencyArtifactBuildResultResponseSchema().parse(raw);
   }
@@ -1260,6 +1266,8 @@ export class VeryfrontAPIOperations {
       headers: { "Content-Type": "application/json" },
       body: "{}",
       signal,
+      // The API re-claims a begun build idempotently.
+      replaySafe: true,
     });
     return getReleaseAssetManifestBuildResponseSchema().parse(raw);
   }
@@ -1291,6 +1299,8 @@ export class VeryfrontAPIOperations {
       },
       body: bytes as BodyInit,
       signal,
+      // Content-addressed: the API acknowledges a duplicate hash as existing.
+      replaySafe: true,
     });
     return getReleaseAssetUploadResponseSchema().parse(raw);
   }
@@ -1337,6 +1347,8 @@ export class VeryfrontAPIOperations {
         ...(manifestVersion === undefined ? {} : { manifest_version: manifestVersion }),
       }),
       signal,
+      // Sets an absolute state, so a replay has the same effect.
+      replaySafe: true,
     });
     return getReleaseAssetManifestStateResponseSchema().parse(raw);
   }

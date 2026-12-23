@@ -1046,7 +1046,9 @@ async function executeConfiguredToolImplementation(
       let definitions: ToolDefinition[];
       if (source) {
         definitions = await source.listTools(context);
-      } else if (parseRegisteredMcpServerToolName(toolName)) {
+      } else if (parseRegisteredMcpServerToolName(toolName) || isRemoteIntegrationTool(toolName)) {
+        // A registered server's tool and an ordinary integration tool have no source here: discovery lists
+        // their definitions, with the titles the checker shows.
         const discovery = await getRemoteIntegrationToolDiscoveryWithEvidence(context);
         definitions = [
           ...(discovery.status === "ok" ? discovery.tools : []),
