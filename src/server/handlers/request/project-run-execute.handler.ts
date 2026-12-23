@@ -192,6 +192,7 @@ import {
 } from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById, resolveEvalById } from "#veryfront/eval/discovery.ts";
 import { runEval } from "#veryfront/eval/runner.ts";
+import { createToolAdapter, resolveToolTargetId } from "#veryfront/eval/tool-adapter.ts";
 import {
   type AgentServiceEvalAdapterConfig,
   type AgentServiceEvalForwardedProps,
@@ -6020,7 +6021,7 @@ async function executeEvalRun(
   const progressLogger = options.summaryOnly
     ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
     : undefined;
-  await deps.ensureProjectDiscovery(ctx);
+  const discovery = await deps.ensureProjectDiscovery(ctx);
   const evalLookup = {
     projectDir: ctx.projectDir,
     adapter: ctx.adapter,
@@ -6091,15 +6092,44 @@ async function executeEvalRun(
     };
   }
 
+  const adapters: RunEvalOptions["adapters"] = {};
+  if (definition.targetKind === "agent") {
+    adapters.agent = deps.createEvalAgentAdapter(
+      createEvalAdapterConfig({ request, definition, req, ctx }),
+    );
+  } else if (definition.targetKind === "tool") {
+    // Only the current project's discovery snapshot owns this target. A global
+    // registry can also contain tools from other projects or earlier revisions.
+    const toolId = resolveToolTargetId(definition.target);
+    const tool = discovery.tools.get(toolId);
+    if (!tool) {
+      return {
+        success: false,
+        error: `Tool "${toolId}" not found for eval target.`,
+        logs: null,
+        duration_ms: Math.max(0, deps.now() - startedAt),
+      };
+    }
+    const execute = createToolAdapter(tool, {
+      projectId: request.projectId,
+      projectSlug: ctx.projectSlug,
+    });
+    adapters.tool = async (context) => {
+      const result = await execute(context);
+      // The task returns only a summary, so its terminal output check never
+      // sees the tool result. Grade and store the same bounded JSON snapshot.
+      const serialized = serializeRunOutput(result.output);
+      const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(serialized));
+      if (tooLarge) throw new Error(tooLarge.message);
+      return {
+        ...result,
+        output: serialized === undefined ? undefined : parseSerializedRunOutput(serialized),
+      };
+    };
+  }
   const projectFs = ctx.adapter.fs;
   const runOptions: RunEvalOptions = {
-    adapters: evalItem.definition.targetKind === "agent"
-      ? {
-        agent: deps.createEvalAgentAdapter(
-          createEvalAdapterConfig({ request, definition: evalItem.definition, req, ctx }),
-        ),
-      }
-      : {},
+    adapters,
     baseDir: ctx.projectDir,
     // Virtual-filesystem project files live behind the adapter, not on this host's disk.
     // A disk adapter keeps resolving dataset paths against `baseDir`.

@@ -68,7 +68,14 @@ import {
 import type { HandlerContext } from "#veryfront/types";
 import { createAgentServiceEvalAdapter } from "#veryfront/eval/agent-service.ts";
 import { runEval as runEvalDefinition } from "#veryfront/eval/runner.ts";
-import { datasets, evalAgent, evalDataset, type EvalReport, metrics } from "veryfront/eval";
+import {
+  datasets,
+  evalAgent,
+  evalDataset,
+  type EvalReport,
+  evalTool,
+  metrics,
+} from "veryfront/eval";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { EVAL_LOAD_FAILED } from "#veryfront/errors/error-registry/agent.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -6493,6 +6500,133 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 400);
     assertStringIncludes(await result.response.text(), "task:eval");
+  });
+
+  describe("task:eval tool targets", () => {
+    async function runToolEval(target: string, mapped = false, oversized = false) {
+      const discovery = createEmptyDiscoveryResult();
+      const calls: unknown[] = [];
+      const runId = "run_eval_shout";
+      discovery.tools.set(
+        "shout",
+        tool({
+          id: "shout",
+          description: "Uppercase text",
+          inputSchema: defineSchema((v) => v.object({ text: v.string() }))(),
+          execute: ({ text }, context) => {
+            calls.push({
+              text,
+              runId: context?.runId,
+              projectId: context?.projectId,
+              hasToken: "authToken" in (context ?? {}),
+              hasSignal: context?.abortSignal instanceof AbortSignal,
+            });
+            return Promise.resolve(
+              oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
+            );
+          },
+        }),
+      );
+      const reports: EvalReport[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: runTaskDefinition,
+        ensureProjectDiscovery: async () => discovery,
+        findEvalById: async (id) => ({
+          id,
+          name: "Shout",
+          filePath: "evals/shout-tool.eval.ts",
+          exportName: "default",
+          definition: evalTool({
+            id,
+            target,
+            dataset: datasets.inline(["one", "two", "three"].map((text) => ({
+              id: text,
+              input: mapped ? text : { text },
+              reference: text === "three" ? "wrong" : text.toUpperCase(),
+            }))),
+            ...(mapped ? { input: (example) => ({ text: example.input }) } : {}),
+            metrics: [metrics.answer.jsonMatch().gate()],
+          }),
+        }),
+        createEvalAgentAdapter: () => {
+          throw new Error("Unexpected agent adapter");
+        },
+        runEval: runEvalDefinition,
+        uploadEvalReport: async ({ report, reportPath }) => {
+          reports.push(report);
+          return reportPath;
+        },
+      }));
+      const { request, publicKeyPem } = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        {
+          runId,
+          kind: "task",
+          target: "task:eval",
+          projectId: "proj-1",
+          config: { eval_id: "eval:shout-tool" },
+        },
+        { "x-token": "runtime-token" },
+      );
+      const result = await handler.handle(request, createCtx(publicKeyPem));
+      assertExists(result.response);
+      assertEquals(result.response.status, 200);
+      return { payload: await result.response.json(), calls, reports };
+    }
+
+    for (const target of ["tool:shout", "shout"]) {
+      it(`executes ${target} once per example without an agent`, async () => {
+        const { payload, calls, reports } = await runToolEval(target, target === "tool:shout");
+        assertEquals(payload.result.passed, 2);
+        assertEquals(payload.result.failed, 1);
+        assertEquals(payload.success, false);
+        assertEquals(payload.error, "1 eval record failed");
+        assertEquals(
+          calls,
+          ["one", "two", "three"].map((text) => ({
+            text,
+            runId: "run_eval_shout",
+            projectId: "proj-1",
+            hasToken: false,
+            hasSignal: true,
+          })),
+        );
+        assertEquals(reports.length, 1);
+        const [report] = reports;
+        assertExists(report);
+        assertEquals(report.targetKind, "tool");
+        assertEquals(report.records.map((r) => r.output), ["ONE", "TWO", "THREE"]);
+        for (const record of report.records) {
+          assertEquals(record.trace.toolCalls.length, 1);
+          const [call] = record.trace.toolCalls;
+          assertExists(call);
+          assertExists(call.id);
+          assertEquals(call.name, "shout");
+          assertEquals(call.input, { text: record.exampleId });
+          assertEquals(call.output, record.output);
+          assertEquals(call.status, "ok");
+          assertEquals(typeof call.metadata?.durationMs, "number");
+        }
+      });
+    }
+
+    it("fails oversized tool results before grading and report upload", async () => {
+      const { payload, reports } = await runToolEval("shout", false, true);
+      assertEquals(payload.result.failed, 2);
+      const record = reports[0]?.records[0];
+      assertExists(record);
+      assertStringIncludes(record.error ?? "", "over the limit");
+      assertEquals(record.output, undefined);
+      assertEquals(record.trace.toolCalls[0]?.status, "error");
+    });
+
+    it("fails before grading a tool absent from project discovery", async () => {
+      const { payload, calls, reports } = await runToolEval("tool:missing");
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, 'Tool "missing" not found');
+      assertEquals(calls, []);
+      assertEquals(reports, []);
+    });
   });
 
   it("reports task:eval as cancelled and does not begin another case", async () => {
