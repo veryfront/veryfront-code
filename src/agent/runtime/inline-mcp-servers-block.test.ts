@@ -117,3 +117,35 @@ for (const mode of ["generate", "stream"] as const) {
     assertEquals(isInlineMcpServersBlocked({ system: "outside" }), false);
   });
 }
+
+for (const mode of ["generate", "stream"] as const) {
+  Deno.test(`a blocked ${mode} run skips selectors of a dropped server and keeps its other tools`, async () => {
+    const urls: string[] = [];
+    const model = scriptedModel([{ text: "done" }], { only: mode });
+    const probe = markRuntimeLocalTool(tool({
+      id: "probe",
+      description: "A local tool that stays available.",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => ({ ok: true }),
+    }));
+    const runtime = new AgentRuntime("inline-mcp-block-selectors", {
+      model: "veryfront-cloud/openai/inline-mcp-block-selectors",
+      system: "Use docs.",
+      security: false,
+      skills: false,
+      tools: { search_docs: true, probe },
+      mcpServers: [{ id: "docs", transport: { type: "http", url: INLINE_SERVER_URL } }],
+      __vfInlineMcpServersBlocked: true,
+    } as AgentConfig, { resolveModelRuntime: () => model });
+    const input: Message[] = [{ id: "user", role: "user", parts: [{ type: "text", text: "Go" }] }];
+
+    await withRecordedFetch(urls, async () => {
+      if (mode === "generate") await runtime.generate(input);
+      else await new Response(await runtime.stream(input)).text();
+    });
+
+    assertEquals(model.callCount, 1);
+    assertEquals(model.toolNames(), ["probe"]);
+    assertEquals(urls.filter((url) => url.startsWith(INLINE_SERVER_URL)), []);
+  });
+}

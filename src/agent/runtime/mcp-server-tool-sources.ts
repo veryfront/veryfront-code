@@ -60,6 +60,7 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   createAgentKnowledgeSource,
   inheritAgentKnowledgeSource,
@@ -229,7 +230,22 @@ export function getRuntimeUnavailableOptionalRemoteTools(
       (toolName) => appendUnique(names, toolName),
     );
   }
+  appendBlockedInlineMcpToolSelections(config, names);
   return { names, prefixes };
+}
+
+/**
+ * A run that dropped the agent's own HTTP MCP servers cannot serve their tools. A `true` selector nothing else serves
+ * is then one of those tools: it is skipped like an unavailable optional tool instead of failing the run. Reserved
+ * `veryfront__` names keep their own diagnostics.
+ */
+function appendBlockedInlineMcpToolSelections(config: AgentConfig, names: string[]): void {
+  const tools = config.tools;
+  if (!tools || tools === true || !isInlineMcpServersBlocked(config)) return;
+  if (!(config.mcpServers ?? []).some(isHttpMcpServerConfig)) return;
+  for (const [toolName, entry] of Object.entries(tools)) {
+    if (entry === true && !isReservedPlatformToolName(toolName)) appendUnique(names, toolName);
+  }
 }
 
 function stripTrailingSlashes(value: string): string {
