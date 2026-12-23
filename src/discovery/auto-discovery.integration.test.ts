@@ -478,6 +478,55 @@ describe(
       }
     });
 
+    it("registers a tool under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/tools`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/tools/support.ts`,
+          [
+            'export const triage = { id: "support", execute: async () => "support" };',
+            'export const other = { execute: async () => "other" };',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.tools.keys()).sort(), ["other", "support"]);
+        assertEquals(toolRegistry.has("triage"), false);
+      }, { prefix: "vf-discovery-multi-tool-id-" });
+    });
+
+    it("registers an eval under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/evals`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/evals/research.ts`,
+          [
+            'import { datasets, evalAgent } from "veryfront/eval";',
+            "",
+            "export const first = evalAgent({",
+            '  id: "research",',
+            '  target: "agent:researcher",',
+            '  dataset: datasets.inline([{ id: "q1", input: "capital" }]),',
+            "});",
+            "export const second = evalAgent({",
+            '  target: "agent:researcher",',
+            '  dataset: datasets.inline([{ id: "q1", input: "capital" }]),',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(result.evals.has("research"), true);
+        assertEquals(result.evals.has("first"), false);
+        assertEquals(result.evals.get("research")?.source?.exportName, "first");
+        assertEquals(result.evals.has("eval:research"), true);
+      }, { prefix: "vf-discovery-multi-eval-id-" });
+    });
+
     it("preserves an explicit tool id instead of forcing the filename-derived id", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-explicit-tool-id-" });
 
@@ -718,6 +767,103 @@ describe(
         await Deno.remove(tempDir, { recursive: true });
       }
     });
+
+    it("registers a workflow under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/workflows`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/workflows/onboarding.ts`,
+          [
+            'import { step, workflow } from "veryfront/workflow";',
+            "",
+            "export const main = workflow({",
+            '  id: "onboarding",',
+            '  steps: [step("start", { tool: "noop", input: {} })],',
+            "});",
+            "export const other = workflow({",
+            '  id: "offboarding",',
+            '  steps: [step("start", { tool: "noop", input: {} })],',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.workflows.keys()).sort(), ["offboarding", "onboarding"]);
+      }, { prefix: "vf-discovery-multi-workflow-id-" });
+    });
+
+    it("registers a schedule under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/schedules`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/schedules/nightly.ts`,
+          [
+            'import { schedule } from "veryfront/schedule";',
+            "",
+            "export const main = schedule({",
+            '  id: "nightly",',
+            '  schedule: "0 2 * * *",',
+            '  target: { kind: "workflow", id: "escalate-ticket" },',
+            "});",
+            "export const other = schedule({",
+            '  id: "hourly",',
+            '  schedule: "0 * * * *",',
+            '  target: { kind: "workflow", id: "escalate-ticket" },',
+            "});",
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.schedules.keys()).sort(), ["hourly", "nightly"]);
+      }, { prefix: "vf-discovery-multi-schedule-id-" });
+    });
+
+    it("registers a webhook under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/webhooks`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/webhooks/ticket.ts`,
+          [
+            'import { webhook } from "veryfront/webhook";',
+            "",
+            'const target = { kind: "workflow", id: "escalate-ticket" };',
+            'export const main = webhook({ id: "ticket", target });',
+            'export const other = webhook({ id: "comment", target });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.webhooks.keys()).sort(), ["comment", "ticket"]);
+      }, { prefix: "vf-discovery-multi-webhook-id-" });
+    });
+
+    it("registers an agent under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/agents/support.ts`,
+          [
+            'import { agent } from "veryfront/agent";',
+            "",
+            'export const triage = agent({ id: "support", system: "Support." });',
+            'export const other = agent({ system: "Other." });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
+        assertEquals(agentRegistry.has("triage"), false);
+      }, { prefix: "vf-discovery-multi-agent-id-" });
+    });
+
     it("discovers markdown agents from agents directory", async () => {
       const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-markdown-agent-" });
 

@@ -44,6 +44,7 @@ import type {
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import { ProviderOutputTruncatedError, ProviderRequestError } from "veryfront/provider/shared";
+import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
   createToolsFromHostDefinitions,
   type HostToolSet,
@@ -1770,6 +1771,200 @@ describe("internal-agents/run-stream", () => {
       assertEquals(body.includes("Provider replay turn failed before its boundary"), false);
       assertEquals(body.includes(privateProviderDetail), false);
       assertEquals(frames.some((frame) => frame.event === "RunFinished"), false);
+    } finally {
+      unregister();
+    }
+  });
+
+  /**
+   * A gateway insufficient-credits 402 names which limit refused the request in
+   * `limit.kind`. Both producers of a durable RunError must carry it: the
+   * mapped runtime `error` event, and the replay-boundary relay that reports a
+   * turn which failed before its checkpoint. Without it a client reading the
+   * durable stream has to match the message text to tell an account balance
+   * from an agent-run or provider-spend cap.
+   */
+  for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+    it(`carries the ${kind} credit limit kind on the durable run error`, async () => {
+      const creditError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const unregister = registerModelProvider(`credit-limit-${kind}`, () => ({
+        provider: `credit-limit-${kind}`,
+        modelId: `credit-limit-${kind}/refusing`,
+        doGenerate: () => Promise.reject(new Error("generate must not be called")),
+        doStream: () =>
+          Promise.resolve({
+            stream: new ReadableStream<unknown>({
+              start(controller) {
+                controller.error(creditError);
+              },
+            }),
+          }),
+      }));
+
+      try {
+        const runtimeAgent = createAgent({
+          id: `credit-limit-${kind}-agent`,
+          model: `credit-limit-${kind}/refusing`,
+          system: "Reply to the user.",
+          skills: false,
+        });
+        const response = await createRuntimeAgentStreamResponse(
+          {
+            threadId: crypto.randomUUID(),
+            runId: `run_credit_limit_${kind}`,
+            messages: [{ id: "message-1", role: "user", content: "Hello" }],
+            tools: [],
+            context: [],
+          },
+          runtimeAgent,
+          { sessionManager: new AgentRunSessionManager() },
+        );
+        const frames = parseSseFrames(await response.text());
+        const runError = frames.find((frame) => frame.event === "RunError")?.data as
+          | Record<string, unknown>
+          | undefined;
+
+        assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
+        assertEquals(runError?.message, "Insufficient AI credits");
+        assertEquals(runError?.limit, { kind });
+      } finally {
+        unregister();
+      }
+    });
+
+    it(`carries the ${kind} credit limit kind parked at a replay boundary`, async () => {
+      const creditError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const unregister = registerModelProvider(`credit-limit-parked-${kind}`, () => ({
+        provider: `credit-limit-parked-${kind}`,
+        modelId: `credit-limit-parked-${kind}/refusing`,
+        doGenerate: () => Promise.reject(new Error("generate must not be called")),
+        doStream: () => {
+          // One complete tool call, then the refusal: the consumer reaches that
+          // boundary with no checkpoint frame behind it, so the relay — not the
+          // mapped error event — is what reports the failure.
+          const parts: unknown[] = [
+            { type: "tool-input-start", id: "tool-1", toolName: "lookup" },
+            { type: "tool-input-available", toolCallId: "tool-1", toolName: "lookup", input: {} },
+          ];
+          let delivered = 0;
+          return Promise.resolve({
+            stream: new ReadableStream<unknown>({
+              pull(controller) {
+                if (delivered < parts.length) {
+                  controller.enqueue(parts[delivered++]);
+                  return;
+                }
+                controller.error(creditError);
+              },
+            }),
+          });
+        },
+      }));
+
+      try {
+        const runtimeAgent = createAgent({
+          id: `credit-limit-parked-${kind}-agent`,
+          model: `credit-limit-parked-${kind}/refusing`,
+          system: "Reply to the user.",
+          skills: false,
+          tools: {
+            lookup: tool({
+              id: "lookup",
+              description: "Look up a value",
+              inputSchema: defineSchema((v) => v.object({}))(),
+              execute: () => ({ value: "found" }),
+            }),
+          },
+        });
+        const response = await createRuntimeAgentStreamResponse(
+          {
+            threadId: crypto.randomUUID(),
+            runId: `run_credit_limit_parked_${kind}`,
+            messageId: crypto.randomUUID(),
+            messages: [{ id: "message-1", role: "user", content: "Hello" }],
+            tools: [],
+            context: [],
+          },
+          runtimeAgent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            providerReplayCheckpointEmissionEnabled: true,
+            persistProviderReplayCheckpoint: () => Promise.resolve(),
+          },
+        );
+        const frames = parseSseFrames(await response.text());
+        const runError = frames.find((frame) => frame.event === "RunError")?.data as
+          | Record<string, unknown>
+          | undefined;
+
+        assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
+        assertEquals(runError?.message, "Insufficient AI credits");
+        assertEquals(runError?.limit, { kind });
+      } finally {
+        unregister();
+      }
+    });
+  }
+
+  it("sends no limit key on a durable run error that names no credit limit", async () => {
+    const creditError = await buildProviderError(
+      "openai",
+      new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const unregister = registerModelProvider("credit-limit-absent", () => ({
+      provider: "credit-limit-absent",
+      modelId: "credit-limit-absent/refusing",
+      doGenerate: () => Promise.reject(new Error("generate must not be called")),
+      doStream: () =>
+        Promise.resolve({
+          stream: new ReadableStream<unknown>({
+            start(controller) {
+              controller.error(creditError);
+            },
+          }),
+        }),
+    }));
+
+    try {
+      const runtimeAgent = createAgent({
+        id: "credit-limit-absent-agent",
+        model: "credit-limit-absent/refusing",
+        system: "Reply to the user.",
+        skills: false,
+      });
+      const response = await createRuntimeAgentStreamResponse(
+        {
+          threadId: crypto.randomUUID(),
+          runId: "run_credit_limit_absent",
+          messages: [{ id: "message-1", role: "user", content: "Hello" }],
+          tools: [],
+          context: [],
+        },
+        runtimeAgent,
+        { sessionManager: new AgentRunSessionManager() },
+      );
+      const frames = parseSseFrames(await response.text());
+      const runError = frames.find((frame) => frame.event === "RunError")?.data as
+        | Record<string, unknown>
+        | undefined;
+
+      assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
+      assertEquals(Object.hasOwn(runError ?? {}, "limit"), false);
     } finally {
       unregister();
     }

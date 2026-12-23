@@ -60,8 +60,8 @@
       }
     ],
     "notes": [
-      "Harvest has no per-endpoint scopes. Its scopes pick products and accounts, so the connection requests harvest:all: every Harvest account the connected user can reach, and no Forecast account, because this connector ships no Forecast tools. What a call may do still follows the user's Harvest role.",
-      "Connections made before harvest:all was requested keep working: Harvest scopes are only sent on the consent request, and a stored grant is not revalidated against them.",
+      "Veryfront requests harvest:all for access to all your Harvest accounts. Your OAuth app settings and consent determine which accounts you grant access to. Your Harvest role determines what you can do in each account.",
+      "Existing connections keep their current permissions. You do not need to reconnect.",
       "The time-entry and user tools take the account_id from List Accounts, which Harvest requires on every request.",
       "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only."
     ],
@@ -1053,6 +1053,31 @@
       }
     },
     {
+      "id": "harvest__delete_project",
+      "name": "Delete Project",
+      "description": "Delete project, time entries and expenses",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID; deleting it also deletes the time entries and expenses tracked to it, so archive it with harvest__update_project is_active false to keep them",
+            "required": true
+          }
+        }
+      }
+    },
+    {
       "id": "harvest__list_tasks",
       "name": "List Tasks",
       "description": "List tasks",
@@ -1140,6 +1165,31 @@
                 "name": "page"
               }
             ]
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__delete_task",
+      "name": "Delete Task",
+      "description": "Delete task without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/tasks/{taskId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest task ID (from harvest__list_tasks); Harvest refuses to delete a task that has time entries",
+            "required": true
           }
         }
       }
@@ -1434,6 +1484,37 @@
           "budget": {
             "type": "number",
             "description": "Budget when the project budgets by task or task_fees"
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__delete_project_task_assignment",
+      "name": "Delete Project Task Assignment",
+      "description": "Delete task assignment without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true
+          },
+          "taskAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest task assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_task_assignment is_active false instead",
+            "required": true
           }
         }
       }
@@ -1754,6 +1835,37 @@
       }
     },
     {
+      "id": "harvest__delete_project_user_assignment",
+      "name": "Delete Project User Assignment",
+      "description": "Remove person from project team",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments/{userAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true
+          },
+          "userAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest user assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_user_assignment is_active false instead",
+            "required": true
+          }
+        }
+      }
+    },
+    {
       "id": "harvest__list_clients",
       "name": "List Clients",
       "description": "List clients",
@@ -1947,6 +2059,31 @@
           "currency": {
             "type": "string",
             "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)"
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__delete_client",
+      "name": "Delete Client",
+      "description": "Delete client without associated records",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/clients/{clientId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "clientId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest client ID; Harvest refuses to delete a client that still has projects, invoices or estimates, so archive it with harvest__update_client is_active false instead",
+            "required": true
           }
         }
       }
@@ -2606,6 +2743,31 @@
           "billable": {
             "type": "boolean",
             "description": "Whether the expense is billable"
+          }
+        }
+      }
+    },
+    {
+      "id": "harvest__delete_expense",
+      "name": "Delete Expense",
+      "description": "Permanently delete expense",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Harvest-Account-Id",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest expense ID (get it from harvest__list_expenses); deletion is permanent",
+            "required": true
           }
         }
       }
@@ -4177,11 +4339,11 @@
     {
       "id": "harvest__invoice_report",
       "name": "Invoice Report",
-      "description": "Get invoice report",
+      "description": "Generate an invoices summary report",
       "requiresWrite": false,
       "endpoint": {
-        "method": "GET",
-        "url": "https://api.harvestapp.com/v2/reports/invoices/invoiced",
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/reports/generate",
         "params": {
           "account_id": {
             "type": "string",
@@ -4189,84 +4351,126 @@
             "headerName": "Harvest-Account-Id",
             "description": "Harvest Account ID (get it from harvest__list_accounts)",
             "required": true
+          }
+        },
+        "body": {
+          "configuration": {
+            "type": "object",
+            "description": "Invoices report definition. Harvest generates the summary view only. levels group the rows, columns name the metrics, and filters carry the date range (such as date_kind with period_start and period_end as YYYY-MM-DD). An unknown column, level, dimension or filter ID is refused.",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "subject"
+              ],
+              "properties": {
+                "subject": {
+                  "type": "string",
+                  "const": "invoices"
+                },
+                "view": {
+                  "type": "string",
+                  "const": "summary"
+                },
+                "preview_mode": {
+                  "type": "string",
+                  "enum": [
+                    "compact",
+                    "tabular"
+                  ]
+                },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "column",
+                          "date"
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "grain": {
+                        "type": "string",
+                        "enum": [
+                          "day",
+                          "week",
+                          "semimonth",
+                          "month",
+                          "quarter",
+                          "year"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "dims": {
+                  "type": "object"
+                },
+                "filters": {
+                  "type": "object"
+                },
+                "include_zero_values": {
+                  "type": "boolean"
+                }
+              }
+            }
           },
-          "from": {
-            "type": "string",
-            "in": "query",
-            "description": "Report start date (YYYY-MM-DD)",
-            "required": true
-          },
-          "to": {
-            "type": "string",
-            "in": "query",
-            "description": "Report end date (YYYY-MM-DD)",
-            "required": true
-          },
-          "page": {
+          "limit": {
             "type": "number",
-            "in": "query",
-            "description": "Page number",
-            "default": 1
-          },
-          "per_page": {
-            "type": "number",
-            "in": "query",
-            "description": "Results per page (max 100)",
-            "default": 50
+            "description": "Maximum generated rows to return (1 to 500)",
+            "default": 100
           }
         },
         "response": {
-          "transform": "results",
+          "transform": "generated_report",
           "historicalSummary": {
             "collectionKeys": [
-              "results",
+              "generated_report",
               "data"
             ],
             "collectionName": "invoiceReports",
+            "singleItem": true,
             "itemFields": [
               {
-                "name": "client_id"
+                "name": "report_id"
               },
               {
-                "name": "client_name"
+                "name": "subject"
               },
               {
-                "name": "invoice_id"
+                "name": "columns",
+                "kind": "named-array"
               },
               {
-                "name": "invoice_number"
+                "name": "row_count"
               },
               {
-                "name": "amount"
+                "name": "overflow"
               },
               {
-                "name": "currency"
+                "name": "row_currencies",
+                "kind": "string-array"
+              },
+              {
+                "name": "warnings",
+                "kind": "string-array"
               }
             ],
-            "omitted": "invoice report details and provider-specific payload fields",
-            "outputFields": [
-              {
-                "name": "nextPageToken"
-              },
-              {
-                "name": "next_page"
-              },
-              {
-                "name": "next"
-              },
-              {
-                "name": "offset"
-              },
-              {
-                "name": "total"
-              },
-              {
-                "name": "per_page"
-              },
-              {
-                "name": "page"
-              }
-            ]
+            "omitted": "generated report rows and provider-specific payload fields"
           }
         }
       }

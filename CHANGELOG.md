@@ -33,6 +33,14 @@ asset manifest, dependency resolution, dependency build result and style build
 calls (style builds only without `force`), so those keep their retries. A host
 `shouldRetry` replaces the default policy and decides for every method.
 
+### Fixed: a declared id wins in multi-export files
+
+A tool, agent, eval, workflow, schedule or webhook that declares an `id` now
+registers under that id when its file has several exports. Before, discovery
+used the export name when the declared id equalled the file name, so
+`export const triage = tool({ id: "support", ... })` in `tools/support.ts`
+registered as `triage`.
+
 ### Changed: an app can resolve its agent instead of naming an id
 
 `createAgUiHandler()` without an agent id now resolves the agent the project

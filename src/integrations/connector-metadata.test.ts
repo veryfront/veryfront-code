@@ -144,17 +144,19 @@ describe("connector setup and side-effect metadata", () => {
     assertEquals(gaps, []);
   });
 
-  it("requests harvest:all, and no Forecast scope while no Forecast tool ships", () => {
+  it("requests only harvest:all and targets only Harvest endpoints", () => {
     const harvest = getConnector("harvest");
-    // Harvest's scopes select products and accounts, not endpoints: harvest:all
-    // covers every Harvest account the connected user can reach and leaves
-    // Forecast out. Adding a Forecast tool has to add forecast:all with it.
-    const forecastTools = harvest.tools
-      .filter((tool) => tool.endpoint?.url.includes("/forecast/"))
-      .map((tool) => tool.id);
-
     assertEquals(harvest.auth.scopes, ["harvest:all"]);
-    assertEquals(forecastTools, []);
+
+    for (const tool of harvest.tools) {
+      if (!tool.endpoint) continue;
+      const { hostname, pathname } = new URL(tool.endpoint.url);
+      assert(
+        (hostname === "api.harvestapp.com" || hostname === "id.getharvest.com") &&
+          !pathname.split("/").includes("forecast"),
+        `Check the requested Harvest scopes for ${tool.id}`,
+      );
+    }
   });
 
   it("documents Gmail's OAuth app ownership, consent restrictions and a read-only check", () => {

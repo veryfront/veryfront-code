@@ -12,17 +12,18 @@ function hasGeneratedToolId(tool: Tool): boolean {
     tool.id === tool.__veryfrontGeneratedId;
 }
 
+function hasDeclaredId(tool: Tool): boolean {
+  return typeof tool.id === "string" &&
+    tool.id.trim().length > 0 &&
+    !hasGeneratedToolId(tool);
+}
+
 export const toolHandler: DiscoveryHandler<Tool> = {
   typeName: "tool",
   validate: (item): item is Tool =>
     item !== null && typeof item === "object" && typeof (item as Tool).execute === "function",
-  getId: (tool, file) => {
-    return typeof tool.id === "string" &&
-        tool.id.trim().length > 0 &&
-        !hasGeneratedToolId(tool)
-      ? tool.id
-      : filenameToId(file);
-  },
+  hasDeclaredId,
+  getId: (tool, file) => hasDeclaredId(tool) ? tool.id : filenameToId(file),
   register: (id, tool) => {
     const toolWithId = tool.id === id ? tool : { ...tool, id };
     registerTool(id, toolWithId);
