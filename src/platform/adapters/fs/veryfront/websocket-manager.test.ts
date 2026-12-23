@@ -23,7 +23,10 @@ import {
   getReconnectDelay,
   parsePokeWebSocketMessage,
 } from "./websocket-manager-helpers.ts";
-import { __resetLoggerConfigForTests } from "#veryfront/utils/logger/logger.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+} from "#veryfront/utils/logger/logger.ts";
 import { clearAllPendingInvalidations, isPrefixBeingInvalidated } from "./invalidation-state.ts";
 
 // These Deno fixtures replace the Web timer API with numeric handles.
@@ -533,6 +536,110 @@ describe("WebSocketManager", () => {
 
     manager.dispose();
   });
+
+  it("correlates accepted pokes across replicas without exposing payload fields", () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+    });
+    try {
+      const manager = createWebSocketManager();
+      manager.connect("project-1");
+      const socket = MockWebSocket.instances[0];
+      assertExists(socket);
+      const payload = { branchName: "main", changedPaths: ["pages/private.tsx"], timestamp: 1234 };
+      deliverPoke(socket, payload);
+      deliverPoke(socket, { ...payload, branchName: "other" });
+      assertEquals(records.map((record) => record.previewFreshnessEvent), [
+        "poke_received",
+        "poke_accepted",
+        "poke_received",
+        "poke_skipped",
+      ]);
+      const [received, accepted, skippedReceived, skipped] = records;
+      assertExists(received);
+      assertExists(accepted);
+      assertExists(skippedReceived);
+      assertExists(skipped);
+      assertEquals(received.pokeId, accepted.pokeId);
+      assertEquals(skipped.reason, "other_branch");
+      assertEquals(skippedReceived.pokeId, skipped.pokeId);
+      assertEquals(typeof received.replicaId, "string");
+      assertEquals(typeof received.sourceId, "string");
+      assertEquals(JSON.stringify(records).includes("private.tsx"), false);
+      manager.dispose();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("records a receipt with a reason when a retired credential drops the poke", () => {
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+    });
+    try {
+      const manager = createWebSocketManager({
+        invalidationCallbacks: { isCredentialExpired: () => true, evictCurrentAdapter: () => {} },
+      });
+      manager.connect("project-1");
+      const socket = MockWebSocket.instances[0];
+      assertExists(socket);
+      deliverPoke(socket, { branchName: "main", timestamp: 1 });
+      assertEquals(records.map((record) => [record.previewFreshnessEvent, record.reason]), [
+        ["poke_received", undefined],
+        ["poke_skipped", "credential_unusable"],
+      ]);
+      const [received, skipped] = records;
+      assertExists(received);
+      assertExists(skipped);
+      assertEquals(received.pokeId, skipped.pokeId);
+      manager.dispose();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  for (
+    const [mode, data] of [
+      ["selective", { changedPaths: ["app/page.tsx"], branchName: "main" }],
+      ["full", { branchName: "main" }],
+    ] as const
+  ) {
+    it(`records invalidation completion for the ${mode} path`, async () => {
+      const records: Record<string, unknown>[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.context?.previewFreshnessEvent) records.push(entry.context);
+      });
+      try {
+        const manager = createWebSocketManager();
+        manager.connect("project-1");
+        const socket = MockWebSocket.instances[0];
+        assertExists(socket);
+        deliverPoke(socket, data);
+        assertEquals(runOnlyScheduledTimer(), 100);
+        for (
+          let attempt = 0;
+          attempt < 20 &&
+          !records.some((record) => record.previewFreshnessEvent === "invalidation_complete");
+          attempt++
+        ) {
+          await flushMicrotasks();
+        }
+        const accepted = records.find((record) => record.previewFreshnessEvent === "poke_accepted");
+        const completed = records.find((record) =>
+          record.previewFreshnessEvent === "invalidation_complete"
+        );
+        assertExists(accepted);
+        assertExists(completed);
+        assertEquals(completed.sourceId, accepted.sourceId);
+        assertEquals(completed.replicaId, accepted.replicaId);
+        manager.dispose();
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
 
   it("does not log fields from valid WebSocket poke payloads", () => {
     const sentinel = "VF_WS_PAYLOAD_MUST_NOT_REACH_LOGS_38c1";
