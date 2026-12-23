@@ -14,4 +14,16 @@ describe("Microsoft OAuth provider configs", () => {
       assertEquals(config.defaultScopes, connector.auth.scopes);
     }
   });
+
+  it("keeps the scaffolded Teams setup documentation aligned with its runtime scopes", async () => {
+    const setup = await Deno.readTextFile(
+      "templates/integrations/_base/files/SETUP.md",
+    );
+    const row = setup.split("\n").find((line) => line.startsWith("| Teams"));
+    assertEquals(typeof row, "string");
+    // offline_access is a protocol scope, not a permission anyone grants by hand.
+    for (const scope of teamsConfig.defaultScopes.filter((s) => s !== "offline_access")) {
+      assertEquals(row?.includes(`\`${scope}\``), true, `SETUP.md omits ${scope}`);
+    }
+  });
 });

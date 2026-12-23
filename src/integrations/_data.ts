@@ -59122,8 +59122,9 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "Directory search terms such as displayName:jane or mail:jane@contoso.com; the runtime quotes them for Graph $search. Use the id or userPrincipalName of a result in create_chat.",
+              "Exactly one Graph directory search clause, written property:value, such as displayName:jane smith or mail:jane@contoso.com. The runtime wraps the clause in the quotes Graph wants, so a bare name is refused, and so is a second clause joined by AND or OR, since Graph needs each clause quoted on its own: search one property per call. Use the id or userPrincipalName of a result in create_chat.",
             "required": true,
+            "pattern": '^[A-Za-z]+:[^":]+$',
             "queryName": "$search",
             "queryValueFormat": "microsoft-graph-search",
           },
@@ -59136,8 +59137,9 @@ export const connectors: IntegrationConfig[] = [
           "$select": {
             "type": "string",
             "in": "query",
-            "description": "Comma-separated user fields to return",
-            "default": "id,displayName,userPrincipalName,mail,jobTitle",
+            "description":
+              "Comma-separated user fields to return; User.ReadBasic.All only covers the basic profile, so asking for a field outside it (jobTitle, department) fails the whole call",
+            "default": "id,displayName,userPrincipalName,mail",
           },
           "consistencyLevel": {
             "type": "string",

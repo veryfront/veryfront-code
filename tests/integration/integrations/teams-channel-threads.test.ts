@@ -152,7 +152,38 @@ describe("Teams channel reading, threaded replies and user lookup", () => {
     assertEquals(requests[0]!.url.searchParams.get("$count"), "true");
     assertEquals(requests[0]!.headers.get("ConsistencyLevel"), "eventual");
     assertEquals(requests[0]!.url.searchParams.get("$search"), '"displayName:jane"');
+    // The basic profile is all User.ReadBasic.All covers, so the default $select stays inside it.
+    assertEquals(
+      requests[0]!.url.searchParams.get("$select"),
+      "id,displayName,userPrincipalName,mail",
+    );
     assert(JSON.stringify(result).includes("jane@contoso.com"));
+  });
+
+  it("refuses a query Graph's one-clause $search cannot express", async () => {
+    const endpoint = teamsTool("teams__find_users")?.endpoint;
+    assert(endpoint);
+    // The formatter quotes the whole value once, so a bare name and two joined
+    // clauses both reach Graph as a single malformed clause. Refuse them here.
+    for (const query of ["jane", "displayName:jane OR mail:jane@contoso.com"]) {
+      let reached = false;
+      await executeLocalIntegrationEndpoint({
+        connectorName: "teams",
+        toolId: "teams__find_users",
+        endpoint,
+        args: { query },
+        authHeaders: {},
+        allowedOrigin: "https://graph.microsoft.com",
+        transport: () => {
+          reached = true;
+          return Promise.resolve(Response.json({ value: [] }));
+        },
+      }).then(
+        () => assert(false, `${query} should be refused`),
+        (error: Error) => assert(error.message.includes("query"), error.message),
+      );
+      assertEquals(reached, false);
+    }
   });
 
   it("asks for the scopes the channel reads and the user lookup need", () => {
