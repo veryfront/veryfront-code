@@ -1,5 +1,6 @@
 import type { Agent, AgentResponse } from "#veryfront/agent";
 import { type Tool } from "#veryfront/tool";
+import { withEnv } from "#veryfront/testing/deno-compat.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { base64urlEncode, base64urlEncodeBytes } from "#veryfront/utils/base64url.ts";
 import {
@@ -152,6 +153,23 @@ export async function createControlPlaneSignature(
     publicKeyPem,
     jws: `${header}.${payload}.${base64urlEncodeBytes(new Uint8Array(signature))}`,
   };
+}
+
+/** Scope the verification key to a single signed request, including the proxy's project check. */
+export async function withSignedControlPlaneRequest<T>(
+  url: URL,
+  project: { audience: string; projectId: string },
+  send: (request: Request) => Promise<T>,
+): Promise<T> {
+  const { jws, publicKeyPem } = await createControlPlaneSignature("", {
+    ...project,
+    requestPath: url.pathname,
+  });
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "x-token": "internal-token", "x-veryfront-control-plane-jws": jws },
+  });
+  return withEnv({ CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: publicKeyPem }, () => send(request));
 }
 
 export function createCtx(publicKeyPem?: string): HandlerContext {
