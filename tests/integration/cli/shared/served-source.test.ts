@@ -1,5 +1,5 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { waitForServedSource } from "../../../../cli/shared/deployment/deploy-project.ts";
 
@@ -26,23 +26,37 @@ function servePinnedSource() {
 }
 
 describe("served source reconciliation", () => {
+  const realNow = Date.now;
+  let now: number;
+  beforeEach(() => {
+    // Only the test advances the deadline clock. Real poll scheduling can take
+    // arbitrarily long on a loaded shard without spending this budget.
+    now = 0;
+    Date.now = () => now;
+  });
+  afterEach(() => {
+    Date.now = realNow;
+  });
   for (const failure of ["unavailable", "rejected"] as const) {
     it(`confirms recovered pinned source after a ${failure} read`, async () => {
       let reads = 0;
-      const result = await withMockFetch(servePinnedSource, () =>
-        waitForServedSource(target, beforePins, {
-          timeoutMs: 100,
-          pollIntervalMs: 1,
-          refreshExpectedSnapshot: () => {
-            reads++;
-            if (reads === 1) {
-              return failure === "rejected"
-                ? Promise.reject(new Error("branch read unavailable"))
-                : Promise.resolve(undefined);
-            }
-            return Promise.resolve(afterPins);
-          },
-        }));
+      const result = await withMockFetch(
+        servePinnedSource,
+        () =>
+          waitForServedSource(target, beforePins, {
+            timeoutMs: 100,
+            pollIntervalMs: 1,
+            refreshExpectedSnapshot: () => {
+              reads++;
+              if (reads === 1) {
+                return failure === "rejected"
+                  ? Promise.reject(new Error("branch read unavailable"))
+                  : Promise.resolve(undefined);
+              }
+              return Promise.resolve(afterPins);
+            },
+          }),
+      );
       assertEquals(result, "confirmed");
       assertEquals(reads, 2);
     });
@@ -51,15 +65,18 @@ describe("served source reconciliation", () => {
   for (const firstRead of [null, beforePins]) {
     it(`confirms pinned source after a completed read returns ${firstRead}`, async () => {
       let reads = 0;
-      const result = await withMockFetch(servePinnedSource, () =>
-        waitForServedSource(target, beforePins, {
-          timeoutMs: 100,
-          pollIntervalMs: 1,
-          refreshExpectedSnapshot: () => {
-            reads++;
-            return Promise.resolve(reads === 1 ? firstRead : afterPins);
-          },
-        }));
+      const result = await withMockFetch(
+        servePinnedSource,
+        () =>
+          waitForServedSource(target, beforePins, {
+            timeoutMs: 100,
+            pollIntervalMs: 1,
+            refreshExpectedSnapshot: () => {
+              reads++;
+              return Promise.resolve(reads === 1 ? firstRead : afterPins);
+            },
+          }),
+      );
       assertEquals(result, "confirmed");
       assertEquals(reads, 2);
     });
@@ -151,11 +168,50 @@ describe("served source reconciliation", () => {
           pollIntervalMs: 1,
           refreshExpectedSnapshot: () => {
             reads++;
+            if (reads === 2) now = 100;
             return Promise.resolve(null);
           },
         }),
     );
     assertEquals(result, "unconfirmed");
-    assertEquals(reads > 1, true);
+    assertEquals(reads, 2);
   });
+
+  it("does not refresh once the probe has exhausted the deadline", async () => {
+    let reads = 0;
+    const result = await withMockFetch(() => {
+      now = 100;
+      return servePinnedSource();
+    }, () =>
+      waitForServedSource(target, beforePins, {
+        timeoutMs: 100,
+        refreshExpectedSnapshot: () => {
+          reads++;
+          return Promise.resolve(afterPins);
+        },
+      }));
+    assertEquals(result, "unconfirmed");
+    assertEquals(reads, 0);
+  });
+
+  for (const elapsed of [100, 101]) {
+    it(`checks the deadline after a refresh taking ${elapsed} ms`, async () => {
+      let reads = 0;
+      const result = await withMockFetch(
+        servePinnedSource,
+        () =>
+          waitForServedSource(target, beforePins, {
+            timeoutMs: 100,
+            refreshExpectedSnapshot: (remainingMs) => {
+              assertEquals(remainingMs, 100);
+              reads++;
+              now = elapsed;
+              return Promise.resolve(afterPins);
+            },
+          }),
+      );
+      assertEquals(result, elapsed === 100 ? "confirmed" : "unconfirmed");
+      assertEquals(reads, 1);
+    });
+  }
 });

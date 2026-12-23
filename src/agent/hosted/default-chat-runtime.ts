@@ -1,5 +1,6 @@
 import {
   getHostedToolApprovalRunId,
+  hasHostedToolRunAuthorization,
   inheritHostedToolRunAuthorization,
 } from "./tool-run-authorization.ts";
 import {
@@ -340,6 +341,14 @@ async function buildToolAssembly(
     }
   });
   const localTools = await input.buildLocalTools(input.taskContext);
+  // Match the stream adapter's catalog scope so the first step can reuse discovery.
+  // Only private admission can bind the run to tool authorization.
+  const catalogRunContext = input.taskContext.runId
+    ? {
+      runId: input.taskContext.runId,
+      runIdBindsToolAuthorization: hasHostedToolRunAuthorization(input.options, input.taskContext),
+    }
+    : undefined;
   const toolAssembly = await prepareConfigDerivedHostedChatRuntimeToolAssembly({
     taskContext: input.taskContext,
     instructions: input.options.instructions,
@@ -438,7 +447,7 @@ async function buildToolAssembly(
         incrementSteeringRevision(input.taskContext);
       }
     },
-  });
+  }, catalogRunContext);
   input.retainRemoteToolSourceCleanup(toolAssembly.closeRemoteToolSources);
   return {
     ...toolAssembly,

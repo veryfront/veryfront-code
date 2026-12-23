@@ -1023,6 +1023,8 @@ function platformDeniedToolNameCandidates(
   return candidates;
 }
 
+type HostedCatalogRunContext = Pick<ToolExecutionContext, "runId" | "runIdBindsToolAuthorization">;
+
 async function prepareHostedChatRuntimeToolAssemblyInternal<
   TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
 >(
@@ -1030,6 +1032,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     | PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>
     | PrepareFacadedHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
   configDerivedSelector: boolean,
+  catalogRunContext?: HostedCatalogRunContext,
 ): Promise<FacadedHostedChatRuntimeToolAssemblyResult> {
   const projectToolNames = createPrivateSet<string>();
   const projectToolKeys = ownKeys(input.localTools);
@@ -1255,7 +1258,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     projectId: activeProjectId(input.taskContext),
     projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
-    ...("remoteToolSources" in input ? { context: { abortSignal: input.signal } } : {}),
+    context: "remoteToolSources" in input ? { abortSignal: input.signal } : catalogRunContext,
   };
   const knowledgeRemoteToolNames = await listProjectScopedRemoteToolNames(
     knowledgeRemoteToolSources,
@@ -1566,14 +1569,19 @@ async function prepareOwnedHostedChatRuntimeToolAssembly<
 >(
   input: PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
   configDerivedSelector: boolean,
+  catalogRunContext?: HostedCatalogRunContext,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
   const owner = createRemoteToolSourceOwner();
   const createSource = input.createRemoteToolSource ?? createRemoteMCPToolSource;
   try {
-    const result = await prepareHostedChatRuntimeToolAssemblyInternal({
-      ...input,
-      createRemoteToolSource: (config, server) => owner.own(createSource(config, server)),
-    }, configDerivedSelector);
+    const result = await prepareHostedChatRuntimeToolAssemblyInternal(
+      {
+        ...input,
+        createRemoteToolSource: (config, server) => owner.own(createSource(config, server)),
+      },
+      configDerivedSelector,
+      catalogRunContext,
+    );
     result.closeRemoteToolSources = owner.dispose;
     return result;
   } catch (error) {
@@ -1595,10 +1603,12 @@ export function prepareConfigDerivedHostedChatRuntimeToolAssembly<
   TTraceAttributes extends HostToolTraceAttributes = HostToolTraceAttributes,
 >(
   input: PrepareHostedChatRuntimeToolAssemblyInput<TTraceAttributes>,
+  catalogRunContext?: HostedCatalogRunContext,
 ): Promise<HostedChatRuntimeToolAssemblyResult> {
   return prepareOwnedHostedChatRuntimeToolAssembly(
     input,
     input.includeRuntimeEssentialToolsWhenEmpty === true,
+    catalogRunContext,
   );
 }
 

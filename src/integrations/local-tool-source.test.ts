@@ -627,6 +627,45 @@ describe("createLocalIntegrationToolSource", () => {
     ]);
   });
 
+  it("keeps SAP tenant and sandbox credentials on their respective invoice requests", async () => {
+    const credentials: Record<string, string> = {
+      SAP_HOST: "tenant.example.com",
+      SAP_USERNAME: "COMM_USER",
+      SAP_PASSWORD: TEST_CREDENTIAL,
+      SAP_SANDBOX_API_KEY: "sandbox-test-key",
+    };
+    const requests: string[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      {
+        tools: ["sap__list_supplier_invoices", "sap-sandbox__list_supplier_invoices"],
+        credentialProvider: (name) => credentials[name],
+      },
+      (request) => {
+        requests.push(request.url.origin + request.url.pathname);
+        assertEquals(request.init.method, "GET");
+        assertEquals(request.url.searchParams.get("$top"), "1");
+        assertEquals(request.url.searchParams.get("$format"), "json");
+        if (request.url.hostname === "tenant.example.com") {
+          const encoded = btoa(`COMM_USER:${TEST_CREDENTIAL}`);
+          assertEquals(headerValue(request.init, "authorization"), `Basic ${encoded}`);
+          assertEquals(headerValue(request.init, "APIKey"), null);
+        } else {
+          assertEquals(headerValue(request.init, "APIKey"), "sandbox-test-key");
+          assertEquals(headerValue(request.init, "authorization"), null);
+        }
+        return Promise.resolve(Response.json({ d: { results: [] } }));
+      },
+    );
+
+    await source.executeTool("sap__list_supplier_invoices", { $top: 1 });
+    await source.executeTool("sap-sandbox__list_supplier_invoices", { $top: 1 });
+    const path = "/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice";
+    assertEquals(requests, [
+      `https://tenant.example.com${path}`,
+      `https://sandbox.api.sap.com/s4hanacloud${path}`,
+    ]);
+  });
+
   it("executes environment-host tools against the configured host only", async () => {
     const requests: string[] = [];
     const transport: LocalIntegrationEndpointTransport = (request) => {
