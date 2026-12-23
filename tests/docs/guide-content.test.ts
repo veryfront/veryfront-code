@@ -1255,6 +1255,17 @@ describe("guide content contracts", () => {
     );
   });
 
+  it("shows a first starter reply before the dev server fallback", async () => {
+    const guide = await Deno.readTextFile("docs/guides/coding-agents.md");
+    const init = guide.indexOf("npx veryfront@latest init starter --template ai-agent --cloud");
+    const chat = guide.indexOf('npx veryfront chat assistant "What is two plus two?"');
+    const dev = guide.indexOf("npm run dev -- --cloud");
+
+    assert(init >= 0 && init < chat && chat < dev);
+    assertStringIncludes(guide.slice(init, chat), "cd starter");
+    assertStringIncludes(guide.slice(dev), "/api/ag-ui");
+  });
+
   it("does not describe CLI schema as the MCP tool schema", async () => {
     const guide = await Deno.readTextFile("docs/guides/coding-agents.md");
 

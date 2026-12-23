@@ -13,23 +13,41 @@ The CLI MCP server is development-only. `veryfront start` does not expose
 
 ## Run the starter without a browser on the CLI machine
 
-From an empty directory, run `npx veryfront@latest login --no-browser`.
-Open the URL on a trusted device, sign in if prompted and approve the code
-from your CLI. If CI already provides `VERYFRONT_API_KEY` or
-`VERYFRONT_API_TOKEN`, skip this step.
+From an empty directory, choose how the starter gets a model.
+
+- For **Veryfront Cloud**, run `npx veryfront@latest login --no-browser`.
+  Open the URL on a trusted device, sign in and approve the code from your CLI.
+  Skip login if the CLI is already signed in or CI provides
+  `VERYFRONT_API_KEY` or `VERYFRONT_API_TOKEN`.
+- To use **your own key**, set `OPENAI_API_KEY` in your environment and replace
+  `--cloud` with `--no-cloud` on `init` and `dev`. You can skip sign-in.
+
+Create the starter and ask its assistant one question. If you use
+Veryfront 0.1.1293, stop after `cd starter` and [test the HTTP route](#test-the-http-route).
+That version does not include `chat`.
 
 ```bash
 npx veryfront@latest init starter --template ai-agent --cloud
 cd starter
+npx veryfront chat assistant "What is two plus two?"
+```
+
+The `chat` command prints the reply and exits. Expect an answer of 4.
+Add `--json` to inspect the reply in `data.text` and the calculator call
+in `data.toolCalls`.
+
+### Test the HTTP route
+
+Use this path if your CLI reports `chat` as an unknown command or you want
+to test streaming. From the same `starter` directory, start the dev server.
+Connected dev syncs your source to the Cloud preview.
+
+```bash
 npm run dev -- --cloud
 ```
 
-Connected dev syncs your source to the Cloud preview. For direct inference,
-set `OPENAI_API_KEY` in your environment and use `--no-cloud` on both
-commands. Direct inference needs no Veryfront login.
-
-Leave dev running and send the starter a message from another process.
-Use the port dev printed if it differs from 3000.
+When dev prints `App ready`, leave it running and send the message from
+another process. Use the port dev printed if it differs from 3000.
 
 ```bash
 csrf_token="local-check"
