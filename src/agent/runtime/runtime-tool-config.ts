@@ -1,4 +1,5 @@
 import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import type { CreditLimit } from "#veryfront/chat/provider-errors.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { appendPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
@@ -43,12 +44,14 @@ export const SOURCE_INTEGRATION_POLICY_CONTEXT_KEY = "__vfSourceIntegrationPolic
 /**
  * Sanitized cause handed to the replay turn failure hook.
  *
- * Only the already-sanitized `{message, code}` pair that the runtime sends on
- * the stream crosses this boundary. The raw provider error never does.
+ * Only the already-sanitized `{message, code, limit}` triple that the runtime
+ * sends on the stream crosses this boundary. The raw provider error never does,
+ * and `limit` carries nothing but the public credit-limit kind.
  */
 export type ProviderReplayTurnFailure = {
   message: string;
   code?: string;
+  limit?: CreditLimit;
 };
 
 export const MAX_PROVIDER_REPLAY_INVOKE_AGENT_TOOL_CALLS = 100;

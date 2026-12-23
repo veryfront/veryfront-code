@@ -297,10 +297,16 @@ function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEv
  * curated provider diagnostics and explicitly public lifecycle messages are
  * relayed; anything else returns undefined so the relay keeps its neutral
  * boundary message.
+ *
+ * `limit` names which credit limit refused an INSUFFICIENT_CREDITS request, so
+ * a client reading the durable stream can tell an account balance from an
+ * agent-run or provider-spend cap. Only the kind crosses: it is a closed set of
+ * three public values, while the rest of a gateway `limit` body (amounts,
+ * identifiers) is private.
  */
 export function resolveRelayableExecutionFailure(
   error: unknown,
-): { message: string; code?: string } | undefined {
+): { message: string; code?: string; limit?: CreditLimit } | undefined {
   if (isRuntimeEmptyResponseError(error)) {
     return { message: error.message, code: EMPTY_RESPONSE_ERROR_CODE };
   }
@@ -317,12 +323,17 @@ export function resolveRelayableExecutionFailure(
     return {
       message: knownProviderError.message,
       ...(knownProviderError.code ? { code: knownProviderError.code } : {}),
+      ...creditLimitField(knownProviderError.limit),
     };
   }
 
   if (isStreamLifecycleFailure(error)) {
     const event = resolveRuntimeStreamErrorEvent(error);
-    return { message: event.error, ...(event.code ? { code: event.code } : {}) };
+    return {
+      message: event.error,
+      ...(event.code ? { code: event.code } : {}),
+      ...creditLimitField(event.limit),
+    };
   }
 
   return undefined;

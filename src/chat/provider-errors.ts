@@ -57,7 +57,8 @@ export interface CreditLimit {
   kind: CreditLimitKind;
 }
 
-function isCreditLimitKind(value: unknown): value is CreditLimitKind {
+/** Whether a value is one of the three registered credit limit kinds. */
+export function isCreditLimitKind(value: unknown): value is CreditLimitKind {
   return typeof value === "string" && (CREDIT_LIMIT_KINDS as readonly string[]).includes(value);
 }
 
