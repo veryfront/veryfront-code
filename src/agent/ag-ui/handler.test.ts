@@ -185,7 +185,20 @@ function createDataStream(events: readonly Record<string, unknown>[]): ReadableS
 function comparableFrames(
   frames: readonly { event: string; payload: Record<string, unknown> }[],
 ): { event: string; payload: Record<string, unknown> }[] {
-  const volatile = new Set(["elapsedMs", "emittedAt", "messageId", "parentMessageId", "stepId"]);
+  const volatile = new Set([
+    "elapsedMs",
+    "emittedAt",
+    "timestamp",
+    "messageId",
+    "parentMessageId",
+    "stepId",
+  ]);
+  for (const { event, payload } of frames) {
+    if (event !== "RunFinished" && event !== "RunError") continue;
+    assert(Number.isInteger(payload.timestamp) && (payload.timestamp as number) >= 0);
+    assertEquals(payload.timestamp, payload.emittedAt);
+    assert((payload.timestamp as number) <= Date.now(), "terminal stamp must precede receipt");
+  }
   return frames.map(({ event, payload }) => ({
     event,
     payload: Object.fromEntries(Object.entries(payload).filter(([key]) => !volatile.has(key))),

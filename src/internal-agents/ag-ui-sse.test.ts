@@ -640,6 +640,45 @@ describe("internal-agents/ag-ui-sse", () => {
     );
   });
 
+  it("sends AG-UI's timestamp on the frames that end a run", () => {
+    // veryfront-issue-inbox#5773. The payload allow-list returns only what it
+    // declares, so a stamp the encoder writes is dropped here unless the schema
+    // names it -- which is how elapsedMs went missing through two releases.
+    // Both halves are pinned: the encoder's stamp survives, and a terminal
+    // frame composed without an encoder (a handler's catch path) still gets one.
+    const supplied = new TextDecoder().decode(
+      formatAgUiEvent("RunFinished", { metadata: {}, timestamp: 1_786_000_000_123 }),
+    );
+    assertEquals(
+      supplied.includes('"timestamp":1786000000123'),
+      true,
+      `the encoder's emit time must reach the wire, got ${JSON.stringify(supplied)}`,
+    );
+
+    const before = Date.now();
+    const unstamped = new TextDecoder().decode(
+      formatAgUiEvent("RunError", { code: "STREAM_ERROR", message: "Stream failed" }),
+    );
+    const after = Date.now();
+    const timestamp = Number(/"timestamp":(\d+)/.exec(unstamped)?.[1]);
+    assertEquals(
+      Number.isInteger(timestamp) && timestamp >= before && timestamp <= after,
+      true,
+      `an unstamped terminal frame must be stamped at send time, got ${
+        JSON.stringify(unstamped)
+      } outside [${before}, ${after}]`,
+    );
+
+    const nonTerminal = new TextDecoder().decode(
+      formatAgUiEvent("StepStarted", { stepName: "step-1", timestamp: 1_786_000_000_123 }),
+    );
+    assertEquals(
+      nonTerminal.includes("timestamp"),
+      false,
+      `only terminal frames carry timestamp, got ${JSON.stringify(nonTerminal)}`,
+    );
+  });
+
   it("accepts extension event tokens without weakening SSE framing", () => {
     const payload = formatAgUiEvent("Done.custom-v1", { ok: true, emittedAt: 8 });
 
@@ -703,7 +742,7 @@ describe("internal-agents/ag-ui-sse", () => {
 
     assertEquals(
       new TextDecoder().decode(payload),
-      'event: RunFinished\ndata: {"metadata":{"provider":"veryfront-cloud","model":"anthropic/claude-sonnet-4-6","inputTokens":12,"outputTokens":8,"totalTokens":20,"cachedInputTokens":4,"cacheCreationInputTokens":6,"cacheReadInputTokens":4,"reasoningTokens":2,"billableInputTokens":10,"billableOutputTokens":7,"costUsd":0.002,"providerInputCostUsd":0.001,"providerOutputCostUsd":0.0005,"providerCostUsd":0.0015,"veryfrontInputChargeUsd":0.0012,"veryfrontOutputChargeUsd":0.0007,"veryfrontChargeUsd":0.0019,"veryfrontBilledUsd":0.002,"costCredits":2,"costSource":"gateway","billingMode":"deferred","usageCaptureStatus":"complete","finishReason":"stop"},"emittedAt":8}\n\n',
+      'event: RunFinished\ndata: {"metadata":{"provider":"veryfront-cloud","model":"anthropic/claude-sonnet-4-6","inputTokens":12,"outputTokens":8,"totalTokens":20,"cachedInputTokens":4,"cacheCreationInputTokens":6,"cacheReadInputTokens":4,"reasoningTokens":2,"billableInputTokens":10,"billableOutputTokens":7,"costUsd":0.002,"providerInputCostUsd":0.001,"providerOutputCostUsd":0.0005,"providerCostUsd":0.0015,"veryfrontInputChargeUsd":0.0012,"veryfrontOutputChargeUsd":0.0007,"veryfrontChargeUsd":0.0019,"veryfrontBilledUsd":0.002,"costCredits":2,"costSource":"gateway","billingMode":"deferred","usageCaptureStatus":"complete","finishReason":"stop"},"timestamp":8,"emittedAt":8}\n\n',
     );
   });
 
@@ -719,7 +758,8 @@ describe("internal-agents/ag-ui-sse", () => {
 
     assertEquals(
       new TextDecoder().decode(payload),
-      'event: RunFinished\ndata: {"metadata":{"inputTokens":12,"cacheCreationInputTokens":1000,"cacheCreation1hInputTokens":600},"emittedAt":8}\n\n',
+      'event: RunFinished\ndata: {"metadata":{"inputTokens":12,"cacheCreationInputTokens":1000,' +
+        '"cacheCreation1hInputTokens":600},"timestamp":8,"emittedAt":8}\n\n',
     );
   });
 
