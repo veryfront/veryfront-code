@@ -101,9 +101,10 @@ await build({
 
 	// ESM only (no CommonJS) - allows top-level await
 	scriptModule: false,
-	// dnt 0.42 enabled declaration maps by default. Preserve that published
-	// artifact contract after 0.43 changed the default to false.
-	declarationMap: true,
+	// No declaration maps: they point at ../src/*.ts sources the package does not
+	// ship, so they cannot resolve for a consumer, and they were 3,400 of the
+	// root package's 10,358 files. The registry's ingest time grows with that.
+	declarationMap: false,
 
 	// Skip type checking - runtime compatibility is verified by Deno's type checker
 	// dnt's Node type environment differs significantly from Deno's web-standard types
