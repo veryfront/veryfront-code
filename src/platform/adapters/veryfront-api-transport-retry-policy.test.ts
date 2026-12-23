@@ -121,6 +121,26 @@ describe("Veryfront API transport default retry policy", () => {
     assertEquals(attempts, [0]);
   });
 
+  it("does not count a blank Idempotency-Key as protection", async () => {
+    for (const key of ["", "  "]) {
+      const headers = { "Idempotency-Key": key };
+      assertEquals(await countRequests(unavailable, { method: "POST", headers }), 1, `"${key}"`);
+    }
+  });
+
+  it("retries a 429 whose error body fails to download", async () => {
+    const brokenLimit = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError("connection reset"));
+          },
+        }),
+        { status: 429, statusText: "Too Many Requests" },
+      );
+    assertEquals(await countRequests(brokenLimit, { method: "POST" }), 2);
+  });
+
   it("never retries a protected mutation on a 4xx other than 429", async () => {
     const conflict = () => new Response(null, { status: 409, statusText: "Conflict" });
     const headers = { "Idempotency-Key": "k" };
