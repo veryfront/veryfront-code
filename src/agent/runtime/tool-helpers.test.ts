@@ -33,6 +33,7 @@ import {
   hasTrustedPlatformPolicyToolDefinition,
 } from "./skill-policy-enforcement.ts";
 import { SKILL_TOOL_IDS } from "#veryfront/skill/types.ts";
+import { bindRemoteToolSourceToProject } from "./mcp-server-tool-sources.ts";
 import { createEphemeralAgent } from "../factory.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
 import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
@@ -618,12 +619,11 @@ describe("tool-helpers", () => {
           approved: true,
           dispatch: true,
         },
-      ].flatMap((scenario) => [
-        { ...scenario, forwarded: false },
-        { ...scenario, forwarded: true },
-      ])
+      ].flatMap((scenario) =>
+        ["discovered", "forwarded", "project-bound"].map((path) => ({ ...scenario, path }))
+      )
     ) {
-      it(`enforces registered server approval: ${scenario.name}, forwarded=${scenario.forwarded}`, async () => {
+      it(`enforces registered server approval: ${scenario.name}, ${scenario.path}`, async () => {
         const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
         const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
         const requests: { toolName: string; mcpServerId?: string }[] = [];
@@ -640,12 +640,20 @@ describe("tool-helpers", () => {
               approvalRequired: scenario.required,
             },
           };
+          const source = markTrustedPlatformSource(bindRemoteToolSourceToProject({
+            id: "veryfront-api",
+            listTools: () => Promise.resolve([definition]),
+            executeTool: () => {
+              dispatched = true;
+              return Promise.resolve({ ok: true });
+            },
+          }, "project-1"));
           const invoke = () =>
             withMockFetch((input, init) => {
               const request = input instanceof Request ? input : new Request(input, init);
               if (request.method === "GET") {
                 return Promise.resolve(Response.json({
-                  tools: scenario.forwarded
+                  tools: scenario.path !== "discovered"
                     ? []
                     : [{ ...definition, inputSchema: definition.parameters }],
                 }));
@@ -675,10 +683,12 @@ describe("tool-helpers", () => {
                     : {}),
                 },
                 ["tracker__close_issue"],
-                undefined,
+                scenario.path === "project-bound" ? [source] : undefined,
                 undefined,
                 {
-                  ...(scenario.forwarded ? { forwardedRemoteToolDefinitions: [definition] } : {}),
+                  ...(scenario.path === "forwarded"
+                    ? { forwardedRemoteToolDefinitions: [definition] }
+                    : {}),
                   ...(scenario.name === "combined agent rule"
                     ? {
                       toolApprovalRules: [{

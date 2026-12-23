@@ -40,6 +40,21 @@ Deno.test("canonical tool preparation preserves verified authority, ownership an
   assertEquals(output.split("\n").at(-1), "canonical-tool-policy-qualified");
 });
 
+Deno.test("canonical preparation keeps registered tools even without an approval requirement", async () => {
+  const scenario = program.replace(
+    'listTools: async () => [',
+    `listTools: async () => [{
+      name: "tracker__close_issue", description: "Close", parameters: { type: "object", properties: {} },
+      registeredMcpServer: { id: "44444444-4444-4444-8444-444444444444", approvalRequired: false },
+    }, `,
+  ).replace(
+    '["api_task", "native_lookup", "veryfront__remote_lookup"]',
+    '["api_task", "native_lookup", "tracker__close_issue", "veryfront__remote_lookup"]',
+  );
+  const output = await runCanonicalWriterProgram(scenario);
+  assertEquals(output.split("\n").at(-1), "canonical-tool-policy-qualified");
+});
+
 for (const origin of ["api", "project", "remote"] as const) {
   Deno.test(`canonical tool preparation enforces signed no-delegation for ${origin} tools`, async () => {
     let scenario = program.replace(

@@ -393,6 +393,7 @@ it("createProjectScopedRemoteToolCatalog detaches and validates advertised MCP m
     }),
   );
   const first = await catalog.listTools();
+  assertEquals(Object.hasOwn(first[0]!, "registeredMcpServer"), false);
   (first[0]?.annotations as Record<string, unknown>).readOnlyHint = false;
   const second = await catalog.listTools();
   assertEquals(
@@ -400,6 +401,19 @@ it("createProjectScopedRemoteToolCatalog detaches and validates advertised MCP m
     { readOnlyHint: true },
     "mutating returned annotations does not affect a later listing",
   );
+
+  const registration = { id: "44444444-4444-4444-8444-444444444444", approvalRequired: true };
+  const registered = createCatalog({
+    ...toolDefinition({ name: "tracker__close_issue" }),
+    registeredMcpServer: registration,
+  });
+  const [listed] = await registered.listTools();
+  assertEquals(listed?.registeredMcpServer, registration);
+  listed!.registeredMcpServer!.approvalRequired = false;
+  assertEquals((await registered.listTools())[0]?.registeredMcpServer?.approvalRequired, true);
+
+  registration.id = "";
+  await assertRejects(() => registered.listTools(), TypeError, "Invalid registered MCP server");
 
   await assertRejects(
     () => createCatalog(toolDefinition({ name: "list_agents", title: "" })).listTools(),

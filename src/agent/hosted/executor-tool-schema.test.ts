@@ -102,6 +102,27 @@ describe("executor tool schema", () => {
     );
   });
 
+  it("omits absent registration metadata and rejects invalid bindings", () => {
+    const source = { name: "tracker__close_issue", description: "Close", parameters: {} };
+    const limits = executorToolLimits();
+    assertEquals(
+      executorToolDefinition({ ...source, registeredMcpServer: undefined }, limits),
+      source,
+    );
+    for (
+      const registeredMcpServer of [
+        null,
+        { id: "invalid", approvalRequired: true },
+        { id: "44444444-4444-4444-8444-444444444444", approvalRequired: "false" },
+      ]
+    ) {
+      assertThrows(
+        () => executorToolDefinition({ ...source, registeredMcpServer }, limits),
+        TypeError,
+      );
+    }
+  });
+
   it("carries a tool's published approval and refuses one that is not a valid policy", () => {
     const source = { name: "transfer", description: "Move money", parameters: { type: "object" } };
     const limits = executorToolLimits();

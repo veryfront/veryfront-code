@@ -710,6 +710,26 @@ describe("executor tool bridge", () => {
     retired.resolve();
   });
 
+  it("carries the registered server and approval requirement from broker to facade", async () => {
+    const registeredMcpServer = {
+      id: "44444444-4444-4444-8444-444444444444",
+      approvalRequired: true,
+    };
+    const f = fixture({
+      async listTools() {
+        return [{ ...definition, registeredMcpServer }];
+      },
+    });
+    const channels = pair(f.operations);
+    try {
+      const [facade] = await createExecutorRemoteToolSources({ channel: channels.caller });
+      const [listed] = await facade!.listTools();
+      assertEquals(listed?.registeredMcpServer, registeredMcpServer);
+    } finally {
+      await channels.close();
+    }
+  });
+
   it("streams a catalog larger than one frame and preserves schema property names", async () => {
     const parameters = JSON.parse(
       '{"type":"object","properties":{"__proto__":{"type":"string"},"constructor":{"type":"number"},"headers":{"type":"object"}}}',

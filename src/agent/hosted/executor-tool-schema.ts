@@ -4,6 +4,7 @@ import {
   type ToolApprovalMetadata,
 } from "#veryfront/tool/approval.ts";
 import { normalizeToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import type { InferSchema, Schema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, getJsonValueSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { boundedJsonByteLength, snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
@@ -38,6 +39,7 @@ const definitionKeys = createPrivateSet([
   "annotations",
   "discovery",
   "approval",
+  "registeredMcpServer",
 ]);
 
 // Reserve the channel envelope, including escaped binding strings and the prefix.
@@ -201,7 +203,7 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     if (
       entry !== undefined ||
       (key !== "title" && key !== "annotations" && key !== "discovery" && key !== "outputSchema" &&
-        key !== "approval")
+        key !== "approval" && key !== "registeredMcpServer")
     ) {
       defineOwnDataProperty(record, key, entry, { enumerable: true });
     }
@@ -219,6 +221,7 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     (data.title !== undefined && typeof data.title !== "string") ||
     (data.annotations !== undefined && !isToolAnnotations(data.annotations))
   ) throw new TypeError("Invalid executor tool definition");
+  const registeredMcpServer = readRegisteredMcpServer(data);
   const discovery = normalizeToolDiscoveryMetadata(data.discovery);
   if (data.discovery !== undefined && discovery === undefined) {
     throw new TypeError("Invalid executor tool discovery metadata");
@@ -235,6 +238,7 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     ...(data.annotations === undefined ? {} : { annotations: data.annotations }),
     ...(discovery === undefined ? {} : { discovery }),
     ...(approval === undefined ? {} : { approval }),
+    ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
   };
 }
 
