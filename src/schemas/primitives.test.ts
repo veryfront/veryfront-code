@@ -219,6 +219,49 @@ describe("primitive schemas", () => {
       });
     });
 
+    it("keeps traversal buffers clear of inherited array index setters", () => {
+      const originalDefineProperty = Object.defineProperty;
+      const originalDescriptors = [0, 1, 2, 3].map((index) =>
+        Object.getOwnPropertyDescriptor(Array.prototype, `${index}`)
+      );
+      let setterCalls = 0;
+      let result: ReturnType<typeof snapshotBoundedJsonValue> | undefined;
+
+      try {
+        for (let index = 0; index < 4; index++) {
+          originalDefineProperty(Array.prototype, `${index}`, {
+            configurable: true,
+            set() {
+              setterCalls += 1;
+            },
+          });
+        }
+        result = snapshotBoundedJsonValue({
+          type: "object",
+          properties: { a: { type: "string" }, b: { type: "number" } },
+          required: ["a", "b"],
+          examples: [{ a: "x", b: 1 }],
+        });
+      } finally {
+        for (let index = 0; index < 4; index++) {
+          const descriptor = originalDescriptors[index];
+          if (descriptor) originalDefineProperty(Array.prototype, `${index}`, descriptor);
+          else Reflect.deleteProperty(Array.prototype, `${index}`);
+        }
+      }
+
+      assertEquals(setterCalls, 0);
+      assertEquals(result, {
+        success: true,
+        value: {
+          type: "object",
+          properties: { a: { type: "string" }, b: { type: "number" } },
+          required: ["a", "b"],
+          examples: [{ a: "x", b: 1 }],
+        },
+      });
+    });
+
     it("rejects values deeper than the validation limit without throwing", () => {
       let value: unknown = null;
       for (let depth = 0; depth < 256; depth++) value = [value];
