@@ -110,6 +110,7 @@ const EXISTING_GUIDE_EXAMPLE_SUITE = [
 ] as const;
 
 const THIS_GUIDE_EXAMPLE_SUITE = [
+  "approvals-self-hosted.md",
   "api-sdk.md",
   "csrf-requests.md",
   "eval-comparison.md",
@@ -442,7 +443,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("lists models from the neutral model list and names the project for account keys", async () => {
+  it("lists models from the neutral model list and names the project for personal keys", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const models = section(guide, "## Choose a model");
 
@@ -461,7 +462,22 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("gives every request snippet an account-key form", async () => {
+  it("distinguishes gateway credentials from account resource keys", async () => {
+    const guide = await readGuide("ai-gateway-quickstart.md");
+    const keys = section(guide, "## Base URLs and key types");
+    assertStringIncludes(keys, "Project key");
+    assertStringIncludes(keys, "Personal key");
+    assertStringIncludes(keys, "Account resource API keys");
+    assertStringIncludes(keys, "403");
+    assertStringIncludes(keys, "account_key_gateway_not_supported");
+    assertStringIncludes(
+      section(guide, "## Verify it worked"),
+      "account_key_gateway_not_supported",
+    );
+    assertEquals(/account(?:\s+api)?\s+key/i.test(guide), false);
+  });
+
+  it("gives every request snippet a personal-key form", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const header = "x-veryfront-project-slug";
 
@@ -482,7 +498,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
       );
       assert(
         forms.some((curl) => curl.includes(`-H "${header}: <PROJECT_SLUG>"`)),
-        `${url} has an account-key form`,
+        `${url} has a personal-key form`,
       );
     }
 
@@ -493,6 +509,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
     assertEquals(snippets.length, 7);
     for (const snippet of snippets) {
+      assertStringIncludes(snippet, "personal key");
       assertStringIncludes(snippet, `"${header}": "<PROJECT_SLUG>"`);
     }
 
@@ -2145,5 +2162,46 @@ describe("Guide: api-sdk.md", () => {
         },
       );
     }
+  });
+});
+
+describe("Guide: approvals-self-hosted.md", () => {
+  it("runs the guide's channel and refuses the requester while another approver decides", async () => {
+    const guide = await readGuide("approvals-self-hosted.md");
+    const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
+    assertEquals(fences.length, 4);
+    const source = fences[0]![1]!
+      .replaceAll(
+        '"veryfront/schemas"',
+        JSON.stringify(new URL("../../src/schemas/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/tool"',
+        JSON.stringify(new URL("../../src/tool/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/workflow"',
+        JSON.stringify(new URL("../../src/workflow/index.ts", import.meta.url).href),
+      );
+    const { approvals, transferFunds } = await import(
+      `data:application/typescript;base64,${btoa(source)}`
+    );
+
+    const call = transferFunds.execute({ amount: 120 }, {
+      toolCallId: "call-1",
+      requestToolApproval: approvals.forRun({ requester: "alice@example.com" }),
+    });
+    let pending;
+    for (let attempt = 0; attempt < 2000 && !pending; attempt++) {
+      [pending] = await approvals.pending();
+      if (!pending) await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    assertExists(pending);
+    assertEquals(pending.message, "Transfer 120 EUR");
+    await assertRejects(() =>
+      approvals.decide({ ...pending, responder: "alice@example.com", approved: true })
+    );
+    await approvals.decide({ ...pending, responder: "bob@example.com", approved: true });
+    assertEquals(await call, { sent: 120 });
   });
 });

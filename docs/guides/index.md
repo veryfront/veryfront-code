@@ -41,6 +41,7 @@ details, see [API reference](../api-reference/index.md).
 | Choose model providers and runtime defaults       | [Providers](./providers.md)                         |
 | Connect a coding harness or SDK to the AI Gateway | [AI Gateway quickstart](./ai-gateway-quickstart.md) |
 | Give an agent a typed capability                  | [Tools](./tools.md)                                 |
+| Approve tool calls without Veryfront Cloud        | [Self-hosted approvals](./approvals-self-hosted.md) |
 | Measure agent behavior with evals                 | [Evals](./evals.md)                                 |
 | Emit app and eval dashboard metrics               | [Project metrics](./project-metrics.md)             |
 | Investigate workflows and model calls | [Runtime dashboards](./runtime-dashboards.md) |

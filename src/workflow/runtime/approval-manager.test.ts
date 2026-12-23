@@ -1118,6 +1118,93 @@ describe("ApprovalManager", () => {
       assertEquals((await backend.getRun(runId))?.nodeStates, {});
     });
 
+    it("refuses every decision on an approval that names an empty approver list", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-empty-approvers";
+      await backend.createRun(createTestRun(runId, { status: "waiting" }));
+      await backend.savePendingApproval(runId, {
+        id: "apr-empty-approvers",
+        nodeId: "review",
+        message: "Nobody named",
+        payload: {},
+        approvers: [],
+        requestedAt: new Date(),
+        status: "pending",
+      });
+
+      await assertRejects(
+        () => manager.approve(runId, "apr-empty-approvers", "anyone"),
+        Error,
+        "names no approvers",
+      );
+      await assertRejects(
+        () => manager.reject(runId, "apr-empty-approvers", "anyone"),
+        Error,
+        "names no approvers",
+      );
+      assertEquals(
+        (await backend.getPendingApproval(runId, "apr-empty-approvers"))?.status,
+        "pending",
+      );
+    });
+
+    it("refuses an approval from its requester or a maker, case-insensitively", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-four-eyes";
+      await backend.createRun(createTestRun(runId, { status: "waiting" }));
+      const run = (await backend.getRun(runId))!;
+      const created = await manager.createApproval(
+        { ...run, nodeStates: { review: { nodeId: "review", status: "running", attempt: 1 } } },
+        "review",
+        {
+          type: "wait",
+          waitType: "approval",
+          approvers: ["alice", "bob", "carol"],
+        },
+        createContext(runId),
+        { requestedBy: "Alice", makers: ["CAROL"], notify: false },
+      );
+
+      await assertRejects(
+        () => manager.approve(runId, created.approvalId, "alice"),
+        Error,
+        "started the run",
+      );
+      await assertRejects(
+        () => manager.approve(runId, created.approvalId, "carol"),
+        Error,
+        "maker",
+      );
+      assertEquals(
+        (await backend.getPendingApproval(runId, created.approvalId))?.status,
+        "pending",
+      );
+
+      await manager.approve(runId, created.approvalId, "bob");
+      assertEquals(
+        (await backend.getPendingApproval(runId, created.approvalId))?.decidedBy,
+        "bob",
+      );
+    });
+
+    it("keeps approvals without a requester open to the approvers they name", async () => {
+      manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
+      const runId = "run-named-approvers";
+      await backend.createRun(createTestRun(runId, { status: "waiting" }));
+      await backend.savePendingApproval(runId, {
+        id: "apr-named",
+        nodeId: "review",
+        message: "Named",
+        payload: {},
+        approvers: ["alice"],
+        requestedAt: new Date(),
+        status: "pending",
+      });
+
+      await manager.approve(runId, "apr-named", "alice");
+      assertEquals((await backend.getPendingApproval(runId, "apr-named"))?.status, "approved");
+    });
+
     it("rejects a decision at the exact deadline but accepts one just before it", async () => {
       using time = new FakeTime(new Date("2026-09-30T12:00:00.000Z"));
       manager = new ApprovalManager({ backend, expirationCheckInterval: 0 });
