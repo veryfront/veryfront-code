@@ -282,6 +282,16 @@ function snapshotHostToolApproval(
   }
 }
 
+/**
+ * Keep a host tool's declared title on the tool it materializes as, where an approval reads it (an agent rule's
+ * approval covers the call before the tool's own gate, so that gate never shows it). A title in its MCP metadata wins.
+ */
+function carryHostToolTitle(materialized: Tool, definition: HostToolDefinition): void {
+  const title = ownToolTitle(definition);
+  if (typeof title !== "string" || ownToolTitle(materialized.mcp) !== undefined) return;
+  materialized.mcp = { ...materialized.mcp, title };
+}
+
 /** Create tools from host definitions. */
 export function createToolsFromHostDefinitions(
   definitions: HostToolSet,
@@ -363,6 +373,7 @@ export function createToolsFromHostDefinitions(
           materializedTool.outputSchemaJson = outputSchemaJson;
         }
       }
+      if (materializedTool) carryHostToolTitle(materializedTool, definition);
       const approval = materializedTool
         ? snapshotHostToolApproval(declaredApproval, toolName, materializedTool.inputSchemaJson)
         : undefined;

@@ -27,8 +27,6 @@ import type { ExecutorToolLimits } from "./executor-tool-schema.ts";
 import { EXECUTOR_TOOL_LIMITS } from "#veryfront/agent/hosted/executor-tool-schema.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 
-const objectHasOwn = Object.hasOwn;
-
 /** Executor-local capability views; cleanup revokes these views, never their shared channel. */
 export async function createExecutorRuntimeFacades(options: {
   input: ExecutorRuntimeInstall;
@@ -79,35 +77,19 @@ export async function createExecutorRuntimeFacades(options: {
     return Promise.resolve();
   }
   /**
-   * The source's metadata an approval reads, kept on the tool as it is when the tool runs locally: the hints an agent's
-   * `destructive` rule matches (only boolean hints pass) and the title the checker sees.
+   * The hints an agent's `destructive` approval rule reads, so a host tool marked read-only or
+   * non-destructive is matched here as it is when the tool runs locally. Only boolean hints pass.
    */
-  function approvalMetadata(
-    definition: ToolDefinition,
-  ): {
-    mcp?: {
-      title?: string;
-      annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
-    };
-  } {
-    const annotations = definition.annotations;
-    const title = objectHasOwn(definition, "title") && typeof definition.title === "string"
-      ? definition.title
-      : undefined;
+  function approvalHints(
+    annotations: ToolDefinition["annotations"],
+  ): { mcp?: { annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } } } {
     const readOnlyHint = annotations?.readOnlyHint;
     const destructiveHint = annotations?.destructiveHint;
     const hints = {
       ...(typeof readOnlyHint === "boolean" ? { readOnlyHint } : {}),
       ...(typeof destructiveHint === "boolean" ? { destructiveHint } : {}),
     };
-    const hasHints = Object.keys(hints).length > 0;
-    if (title === undefined && !hasHints) return {};
-    return {
-      mcp: {
-        ...(title === undefined ? {} : { title }),
-        ...(hasHints ? { annotations: hints } : {}),
-      },
-    };
+    return Object.keys(hints).length === 0 ? {} : { mcp: { annotations: hints } };
   }
   function buildHostTools(
     source: RemoteToolSource,
@@ -128,7 +110,7 @@ export async function createExecutorRuntimeFacades(options: {
         ...(definition.outputSchema === undefined
           ? {}
           : { outputSchemaJson: definition.outputSchema }),
-        ...approvalMetadata(definition),
+        ...approvalHints(definition.annotations),
         // The project asks for its tool's own approval; the host learns of it to combine agent rules with it.
         ...(definition.approval
           ? { sourceApproval: readToolApprovalMetadata(definition.approval, definition.name) }

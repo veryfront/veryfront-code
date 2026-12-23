@@ -352,8 +352,12 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
       toolCallId: input.toolCallId,
       input: request.input,
       policy: request.policy,
-      ...(request.toolTitle === undefined ? {} : { toolTitle: request.toolTitle }),
-      ...(request.argumentTitles === undefined ? {} : { argumentTitles: request.argumentTitles }),
+      ...(objectHasOwn(request, "toolTitle") && request.toolTitle !== undefined
+        ? { toolTitle: request.toolTitle }
+        : {}),
+      ...(objectHasOwn(request, "argumentTitles") && request.argumentTitles !== undefined
+        ? { argumentTitles: request.argumentTitles }
+        : {}),
       ...(input.publishDataEvent ? { publishDataEvent: input.publishDataEvent } : {}),
     }, gateSignal);
     gateSignal.throwIfAborted();

@@ -162,7 +162,7 @@ it("constructs model and host/remote tool facades only for the installed IDs", a
     const materialized = createToolsFromHostDefinitions(facades.hostTools.get("host")!).read!;
     // A destructive approval rule reads these hints, and an approval shows this title, here as when the tool runs
     // locally.
-    assertEquals(read.mcp, { title: "Read value", annotations: { readOnlyHint: true } });
+    assertEquals(read.mcp, { annotations: { readOnlyHint: true } });
     assertEquals(materialized.mcp?.annotations, { readOnlyHint: true });
     assertEquals(materialized.mcp?.title, "Read value");
     assertEquals<unknown>(
