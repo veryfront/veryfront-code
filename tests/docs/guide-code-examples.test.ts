@@ -2048,8 +2048,8 @@ describe("Eval report export examples", () => {
   for (const filename of ["evals.md", "eval-reporting.md"]) {
     it(`${filename} rejects failed exports without exposing the response body`, async () => {
       const guide = await readGuide(filename);
-      const example = guide.match(
-        /registry\.register\((\{\s*id: "custom-eval-platform"[\s\S]*?\n\})\);/,
+      const example = /registry\.register\((\{\s*id: "custom-eval-platform"[\s\S]*?\n\})\);/.exec(
+        guide,
       );
       assertExists(example);
       const source = `export default ${example[1]};`;
