@@ -38,7 +38,6 @@ import { findAvailablePort, isPortAvailable, isPortInUseError } from "./port-fal
 import {
   advertisesCloudGateway,
   devInferenceHintLines,
-  hasUsableInference,
   listInferenceOptions,
   readProviderKeys,
 } from "./inference-status.ts";
@@ -70,7 +69,7 @@ import {
   guardSyncShortcuts,
 } from "./no-sync.ts";
 import { saveSharedProjectAssociation } from "../../shared/project-link.ts";
-import { chooseCloudProject } from "../../shared/cloud-project.ts";
+import { chooseCloudProject, useExistingProviderKey } from "../../shared/cloud-project.ts";
 import { createCloudOnboardingTransport } from "../../shared/cloud-onboarding-transport.ts";
 import { isInteractive } from "../../shared/interactive.ts";
 import {
@@ -371,9 +370,10 @@ export function devCommand(options: DevOptions): Promise<DevCommandResult> {
           "Link a project with veryfront init --cloud before using --cloud with sync disabled.",
         );
       }
+      const existingProvider = !linkedProjectSlug && !cloud && useExistingProviderKey();
       if (
         !linkedProjectSlug && !connectedDisabled &&
-        (cloud || (!hasUsableInference(listInferenceOptions(readProviderKeys(getEnv))) &&
+        (cloud || (!existingProvider &&
           isTTY() && isInteractive()))
       ) {
         await chooseCloudProject(projectDir, undefined, { create: cloud });

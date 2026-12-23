@@ -1,4 +1,7 @@
-import { chooseCloudProject } from "../../../../cli/shared/cloud-project.ts";
+import {
+  chooseCloudProject,
+  useExistingProviderKey,
+} from "../../../../cli/shared/cloud-project.ts";
 import { readProjectLink } from "../../../../cli/shared/project-link.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, deleteHostSecret, getEnv, setEnv } from "#cli/process-env";
@@ -659,7 +662,7 @@ it("choosing Cloud after own key over a blank service layer turns Cloud back on"
   }
 });
 
-it("still links Cloud when .env holds syntax the cleanup cannot parse", async () => {
+it("clears saved local mode with runtime dotenv comments", async () => {
   const printed: string[] = [];
   const originalLog = console.log;
   console.log = (...args: unknown[]) => void printed.push(args.map(String).join(" "));
@@ -683,14 +686,101 @@ it("still links Cloud when .env holds syntax the cleanup cannot parse", async ()
           assertEquals(choice, "linked");
         },
       );
-      assertEquals(await Deno.readTextFile(`${directory}/.env`), content);
-      assertEquals((await readProjectLink(directory))?.projectId, "cloud-new");
-      assert(
-        printed.some((line) => line.includes("VERYFRONT_SERVICE_LAYER=local")),
-        printed.join("\n"),
+      assertEquals(
+        await Deno.readTextFile(`${directory}/.env`),
+        "// a comment the runtime loader accepts\n",
       );
+      assertEquals((await readProjectLink(directory))?.projectId, "cloud-new");
+      assertEquals(printed.length, 0);
     });
   } finally {
     console.log = originalLog;
+  }
+});
+
+it("uses an existing key directly before applying a stored Cloud login", async () => {
+  const names = ["OPENAI_API_KEY", "VERYFRONT_SERVICE_LAYER", "VERYFRONT_API_TOKEN"];
+  const saved = names.map((name) => [name, getEnv(name)] as const);
+  try {
+    setEnv("OPENAI_API_KEY", "<API_KEY>");
+    deleteEnv("VERYFRONT_SERVICE_LAYER");
+    deleteEnv("VERYFRONT_API_TOKEN");
+    assertEquals(useExistingProviderKey(), true);
+    const context = await applyRuntimeAuthContext({
+      apiToken: "stored-login",
+      apiTokenSource: "token-store",
+    });
+    assertEquals(context.serviceLayer, "local");
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    deleteHostSecret("VERYFRONT_API_TOKEN");
+    _resetEnvironmentConfig();
+  }
+});
+
+it("accepts runtime dotenv comments when saving an own key", async () => {
+  const directory = await makeTempDirWithOptions();
+  const saved = ["OPENAI_API_KEY", "VERYFRONT_SERVICE_LAYER"].map((name) =>
+    [name, getEnv(name)] as const
+  );
+  try {
+    deleteEnv("VERYFRONT_SERVICE_LAYER");
+    const original = "// runtime comment\nAPP_NAME=demo\n";
+    await Deno.writeTextFile(`${directory}/.env`, original);
+    assertEquals(
+      await chooseCloudProject(directory, (question) =>
+        Promise.resolve(
+          question === "How should your agent get a model?" ? "key" : "OPENAI_API_KEY",
+        ), {
+        promptForEnvVars: () =>
+          Promise.resolve({
+            envContent: "",
+            envExampleContent: "",
+            values: { OPENAI_API_KEY: "<API_KEY>" },
+          }),
+      }),
+      "key",
+    );
+    assertEquals((await Deno.readTextFile(`${directory}/.env`)).startsWith(original), true);
+    assertEquals(getEnv("OPENAI_API_KEY"), "<API_KEY>");
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    _resetEnvironmentConfig();
+    await Deno.remove(directory, { recursive: true });
+  }
+});
+
+it("preserves explicit routing and leaves a keyless environment unchanged", () => {
+  const names = [
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "MISTRAL_API_KEY",
+    "VERYFRONT_SERVICE_LAYER",
+  ];
+  const saved = names.map((name) => [name, getEnv(name)] as const);
+  try {
+    for (const name of names) deleteEnv(name);
+    assertEquals(useExistingProviderKey(), false);
+    assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), undefined);
+    setEnv("GOOGLE_GENERATIVE_AI_API_KEY", "<API_KEY>");
+    assertEquals(useExistingProviderKey(), true);
+    assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "local");
+    setEnv("VERYFRONT_SERVICE_LAYER", "cloud");
+    assertEquals(useExistingProviderKey(), true);
+    assertEquals(getEnv("VERYFRONT_SERVICE_LAYER"), "cloud");
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) deleteEnv(name);
+      else setEnv(name, value);
+    }
+    _resetEnvironmentConfig();
   }
 });

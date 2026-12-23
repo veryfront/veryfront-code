@@ -11,9 +11,8 @@ import { saveSharedProjectAssociation } from "./project-link.ts";
 import { reserveProjectSlug } from "./reserve-slug.ts";
 import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
 import { join, resolve } from "veryfront/platform/path";
-import { parse } from "#cli/dotenv";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
-import { getEnvSource } from "veryfront/utils/env-loader";
+import { getEnvSource, parseProjectEnv as parse } from "veryfront/utils/env-loader";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { promptForEnvVars } from "../utils/env-prompt.ts";
 import { PROVIDER_KEY_ENV_NAMES } from "./inference-setup.ts";
@@ -222,4 +221,16 @@ export async function chooseCloudProject(
     );
   }
   return "linked";
+}
+
+/** Keep an existing provider key usable when an unlinked dev project skips setup. */
+export function useExistingProviderKey(): boolean {
+  const available = [...PROVIDER_KEY_ENV_NAMES, "GOOGLE_GENERATIVE_AI_API_KEY"].some((name) =>
+    Boolean(getEnv(name)?.trim())
+  );
+  if (available && !getEnv(SERVICE_LAYER_ENV)?.trim()) {
+    setEnv(SERVICE_LAYER_ENV, "local");
+    refreshEnvironmentConfig();
+  }
+  return available;
 }
