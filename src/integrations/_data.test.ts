@@ -1745,7 +1745,7 @@ describe("integration endpoint specs", () => {
       ["jira", 12],
       ["confluence", 7],
       ["outlook", 67],
-      ["teams", 7],
+      ["teams", 12],
     ]);
 
     for (

@@ -31,10 +31,13 @@ After registering your app:
 5. Add the following permissions:
    - `Chat.Read` - Read user chats
    - `Chat.ReadWrite` - Read and write user chats
-   - `ChannelMessage.Send` - Send channel messages
+   - `ChannelMessage.Send` - Send channel messages and thread replies
+   - `ChannelMessage.Read.All` - Read channel messages and their replies
+   - `Channel.ReadBasic.All` - Read channel information
    - `Team.ReadBasic.All` - Read team information
+   - `User.ReadBasic.All` - Look up people by name to start a chat with them
    - `offline_access` - Maintain access to data
-6. Click "Grant admin consent" if required by your organization
+6. Click "Grant admin consent". `ChannelMessage.Read.All` needs it in every tenant, and the other permissions need it in tenants that do not let users consent to apps
 
 ### 3. Create a Client Secret
 
