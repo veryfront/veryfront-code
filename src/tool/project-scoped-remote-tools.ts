@@ -1,5 +1,6 @@
 import { normalizeToolDisplay } from "./display.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
+import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
@@ -352,10 +353,12 @@ function normalizeToolDefinitions(
     }
     names.add(definition.name);
 
+    const registeredMcpServer = readRegisteredMcpServer(definition);
     const normalized: ToolDefinition = {
       name: definition.name,
       description: definition.description,
       parameters: snapshotToolParameters(definition),
+      ...(registeredMcpServer ? { registeredMcpServer } : {}),
     };
     const outputDescriptor = Object.getOwnPropertyDescriptor(definition, "outputSchema");
     if (outputDescriptor && !("value" in outputDescriptor)) {
