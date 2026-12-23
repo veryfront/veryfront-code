@@ -30996,7 +30996,7 @@ export const connectors: IntegrationConfig[] = [
       "provider": "harvest",
       "authorizationUrl": "https://id.getharvest.com/oauth2/authorize",
       "tokenUrl": "https://id.getharvest.com/api/v2/oauth2/token",
-      "scopes": [],
+      "scopes": ["harvest:all"],
       "requiredApis": [{
         "name": "Harvest OAuth2 Application",
         "enableUrl": "https://id.getharvest.com/developers",
@@ -34108,7 +34108,8 @@ export const connectors: IntegrationConfig[] = [
           "Run List Accounts (read-only). It returns the Harvest accounts the connected user can reach, with the account ID the other tools take, without changing anything.",
       }],
       "notes": [
-        "Harvest has no per-endpoint scopes: during consent the user chooses which Harvest accounts the connection can reach.",
+        "Veryfront requests harvest:all for access to all your Harvest accounts. Your OAuth app settings and consent determine which accounts you grant access to. Your Harvest role determines what you can do in each account.",
+        "Existing connections keep their current permissions. You do not need to reconnect.",
         "The time-entry and user tools take the account_id from List Accounts, which Harvest requires on every request.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],

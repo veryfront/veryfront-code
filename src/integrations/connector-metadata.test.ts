@@ -174,6 +174,21 @@ describe("connector setup and side-effect metadata", () => {
     assertEquals(gaps, []);
   });
 
+  it("requests only harvest:all and targets only Harvest endpoints", () => {
+    const harvest = getConnector("harvest");
+    assertEquals(harvest.auth.scopes, ["harvest:all"]);
+
+    for (const tool of harvest.tools) {
+      if (!tool.endpoint) continue;
+      const { hostname, pathname } = new URL(tool.endpoint.url);
+      assert(
+        (hostname === "api.harvestapp.com" || hostname === "id.getharvest.com") &&
+          !pathname.split("/").includes("forecast"),
+        `Check the requested Harvest scopes for ${tool.id}`,
+      );
+    }
+  });
+
   it("documents Gmail's OAuth app ownership, consent restrictions and a read-only check", () => {
     const guide = getConnector("gmail").setupGuide;
     assertExists(guide);
