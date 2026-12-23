@@ -351,7 +351,7 @@ export function wrapHostToolSetWithMcpPolicy(
           snapshotMcpApprovalPolicy(policy, label),
           {
             ...(serverId === undefined ? {} : { mcpServerId: serverId }),
-            title: ownToolTitle(definition, definition.mcp),
+            title: ownToolTitle(definition.mcp, definition),
             inputSchema: definition.inputSchemaJson,
           },
           (input) => ReflectApply(execute, this, [input, execOptions]),

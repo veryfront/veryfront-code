@@ -725,7 +725,8 @@ function ownValue(value: object, key: string): unknown {
 }
 
 /**
- * @internal The first `title` a tool's metadata declares as its own property, in the order given. A title inherited
+ * @internal The first `title` a tool's metadata declares as its own property, in the order given (MCP metadata first,
+ * then the definition, on every approval path). A title inherited
  * from a replaced prototype is not one the tool declared, so it never labels the request.
  */
 export function ownToolTitle(...sources: readonly unknown[]): unknown {
