@@ -1660,11 +1660,15 @@ export function stampAgUiEventTiming(
   // wall-clock traces and logs, and turns ingest lag into `created_at -
   // emittedAt`. Both are stamped because wall clocks can step backwards and
   // the monotonic reading cannot.
+  let needsTerminalTimestamp = false;
   for (const { event, payload } of primordialArrayValues(events)) {
     if (objectHasOwn(payload, "elapsedMs")) assertValidElapsedMs(payload.elapsedMs);
     if (objectHasOwn(payload, "emittedAt")) assertValidEmittedAt(payload.emittedAt);
-    if (isAgUiTerminalEventName(event) && objectHasOwn(payload, "timestamp")) {
+    if (!isAgUiTerminalEventName(event)) continue;
+    if (objectHasOwn(payload, "timestamp")) {
       assertValidEventTimestamp(payload.timestamp);
+    } else if (objectHasOwn(payload, "emittedAt")) {
+      needsTerminalTimestamp = true;
     }
   }
 
@@ -1672,43 +1676,34 @@ export function stampAgUiEventTiming(
     primordialArrayFilter(events, ({ payload }) => !objectHasOwn(payload, "elapsedMs")).length > 0;
   const needsEmittedAt =
     primordialArrayFilter(events, ({ payload }) => !objectHasOwn(payload, "emittedAt")).length > 0;
-  // A terminal frame also carries AG-UI's `timestamp`, read from the same clock
-  // as `emittedAt` so the two never disagree about when the run ended.
-  const needsTimestamp = primordialArrayFilter(
-    events,
-    ({ event, payload }) => isAgUiTerminalEventName(event) && !objectHasOwn(payload, "timestamp"),
-  ).length > 0;
   const elapsedMs = needsElapsedMs && state.nowMs && state.startedMs !== undefined
     ? mathMax(0, mathRound(state.nowMs() - state.startedMs))
     : undefined;
-  const epochNowMs = (needsEmittedAt || needsTimestamp) && state.epochMs
-    ? mathRound(state.epochMs())
-    : undefined;
-  const emittedAt = needsEmittedAt ? epochNowMs : undefined;
-  const timestamp = needsTimestamp ? epochNowMs : undefined;
+  const emittedAt = needsEmittedAt && state.epochMs ? mathRound(state.epochMs()) : undefined;
   if (elapsedMs !== undefined) assertValidElapsedMs(elapsedMs);
   if (emittedAt !== undefined) assertValidEmittedAt(emittedAt);
-  if (timestamp !== undefined) assertValidEventTimestamp(timestamp);
-  if (elapsedMs === undefined && emittedAt === undefined && timestamp === undefined) {
+  if (elapsedMs === undefined && emittedAt === undefined && !needsTerminalTimestamp) {
     return events;
   }
 
-  return primordialArrayMap(events, (entry) => ({
-    ...entry,
-    payload: {
-      ...entry.payload,
-      ...(elapsedMs !== undefined && !objectHasOwn(entry.payload, "elapsedMs")
-        ? { elapsedMs }
-        : {}),
-      ...(emittedAt !== undefined && !objectHasOwn(entry.payload, "emittedAt")
-        ? { emittedAt }
-        : {}),
-      ...(timestamp !== undefined && isAgUiTerminalEventName(entry.event) &&
-          !objectHasOwn(entry.payload, "timestamp")
-        ? { timestamp }
-        : {}),
-    },
-  }));
+  return primordialArrayMap(events, (entry) => {
+    const payload = { ...entry.payload };
+    if (elapsedMs !== undefined && !objectHasOwn(payload, "elapsedMs")) {
+      payload.elapsedMs = elapsedMs;
+    }
+    if (emittedAt !== undefined && !objectHasOwn(payload, "emittedAt")) {
+      payload.emittedAt = emittedAt;
+    }
+    // Forwarded frames may already carry their original emit time. Use that
+    // frame's clock reading even when newer events share this batch.
+    if (
+      isAgUiTerminalEventName(entry.event) && !objectHasOwn(payload, "timestamp") &&
+      objectHasOwn(payload, "emittedAt")
+    ) {
+      payload.timestamp = payload.emittedAt;
+    }
+    return { ...entry, payload };
+  });
 }
 
 function assertValidElapsedMs(value: unknown): asserts value is number {

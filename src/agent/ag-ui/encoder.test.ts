@@ -361,6 +361,22 @@ describe("agent/ag-ui-encoder", () => {
     assertEquals("timestamp" in (step?.payload ?? {}), false);
   });
 
+  it("keeps the original emit time when forwarding a delayed terminal frame", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: () => 1_786_000_005_000 });
+    const [delayed, fresh] = stampAgUiEventTiming(state, [
+      { event: "RunFinished", payload: { metadata: {}, emittedAt: 1_786_000_000_000 } },
+      { event: "RunError", payload: { message: "no output" } },
+    ]);
+    assertEquals(delayed?.payload.timestamp, 1_786_000_000_000);
+    assertEquals(fresh?.payload.timestamp, 1_786_000_005_000);
+
+    const [forwarded] = stampAgUiEventTiming(state, [{
+      event: "RunError",
+      payload: { message: "no output", emittedAt: 1_786_000_000_000 },
+    }]);
+    assertEquals(forwarded?.payload.timestamp, 1_786_000_000_000);
+  });
+
   it("preserves a supplied terminal timestamp and rejects an invalid one", () => {
     const state = createAgUiEncoderState({ nowMs: null, epochMs: () => 1_786_000_000_123 });
     const [supplied] = stampAgUiEventTiming(state, [{
