@@ -80,16 +80,21 @@ checksum-verified Deno archive. The image build uses an empty temporary context.
 Runtime access is limited to a read-only source checkout, excluding `.git` and
 `node_modules`, an anonymous `/registry` volume, a bounded `/tmp` tmpfs, npm
 access through isolated bridge egress, and the exact release metadata
-environment. RC validation also binds a third-party npm cache at
-`/registry/npm-cache`, keyed exactly on `deno.lock` (no fallback, so older
-RC packages never carry forward) and saved only from `main` pushes;
-npm still revalidates metadata and checks every tarball's integrity, and this
-RC's own packages always install from its new release-asset URLs. Docker's default private PID namespace remains in effect. The
+environment. Docker's default private PID namespace remains in effect. The
 host does not execute repository scripts or local actions, and the container
 is removed before the final registry-job steps create the scoped
 release token. Validation is independent of whether the release published a
 reused merge-queue artifact or a full-pipeline artifact: it reads only the
 public registry and the checked-out source.
+
+RC validation also binds a restored npm cache at `/registry/npm-cache`. npm
+trusts a cached packument it revalidates with a 304, so the cache is trusted
+input, and only `main` pushes write it: they save a copy the smoke takes right
+after its root install, which runs with `--ignore-scripts`, before any package
+code runs. The key is exactly the OS and `deno.lock`, with no prefix fallback,
+so a saved cache holds at most one earlier RC's own packages; this RC's
+packages have a new version and are always downloaded. Stable validation does
+not use the cache.
 
 Evidence: [registry verification](../scripts/ci/registry-release-integrity.ts),
 [registry smoke](../scripts/ci/registry-release-smoke.sh), and

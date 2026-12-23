@@ -498,6 +498,24 @@ interface InstallPlan {
 }
 
 /** Release asset file name of a first-party package, as `npm pack` names it. */
+/**
+ * Copy npm's content cache for CI to save once the root install is done.
+ * Installs use --ignore-scripts, so only npm has written the cache by then.
+ * Later checks run installed package code, so the working cache is never saved.
+ */
+export async function snapshotNpmCache(
+  cacheDir: string | undefined = Deno.env.get("npm_config_cache"),
+  targetDir: string | undefined = Deno.env.get("VF_NPM_CACHE_SNAPSHOT"),
+): Promise<void> {
+  if (!targetDir || await pathExists(`${targetDir}/_cacache`)) return;
+  if (!cacheDir) fail("VF_NPM_CACHE_SNAPSHOT needs npm_config_cache");
+  await runChecked("npm cache snapshot", "cp", [
+    "-R",
+    `${cacheDir}/_cacache`,
+    `${targetDir}/_cacache`,
+  ], { timeoutMs: 120_000 });
+}
+
 export function releaseAssetName(packageName: string, version: string): string {
   if (packageName === "veryfront") return `veryfront-${version}.tgz`;
   const match = /^@veryfront\/(ext-[a-z0-9][a-z0-9-]*)$/.exec(packageName);
@@ -2121,6 +2139,7 @@ async function runSmoke(workDir: string): Promise<void> {
       await pinReleaseAssets(workDir, plan.releaseAssetOverrides);
     }
     await npmInstall(workDir, plan, plan.rootInstallSpecs);
+    await snapshotNpmCache();
     if (plan.registryMode) {
       // This consumer tests the exact first-party release just published.
       // Retain Deno's default age guard for every other dependency.

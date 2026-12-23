@@ -7,7 +7,11 @@ import {
   readPropagationBudget,
   REQUEST_TIMEOUT_MS,
 } from "../../../scripts/ci/registry-release-integrity.ts";
-import { DEFAULT_SMOKE_BUDGET_MS, ESM_SH_OUTAGE } from "../../../scripts/test/npm-install-smoke.ts";
+import {
+  DEFAULT_SMOKE_BUDGET_MS,
+  ESM_SH_OUTAGE,
+  snapshotNpmCache,
+} from "../../../scripts/test/npm-install-smoke.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import { evaluateWorkflowCondition, evaluateWorkflowExpression } from "./workflow-condition.ts";
 
@@ -3353,11 +3357,12 @@ describe("registry gate approval boundary", () => {
 
 describe("RC validation third-party npm cache", () => {
   const CACHE_PATH = "${{ runner.temp }}/registry-npm-cache";
-  const CACHE_PREFIX = "registry-npm-v1-${{ runner.os }}-";
-  const MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  const SNAPSHOT_PATH = "${{ runner.temp }}/registry-npm-cache-snapshot";
+  const MAIN_MISS =
+    "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true'";
 
   for (const name of ["registry-validation-rc", "npm-registry-validation-rc"]) {
-    it(`${name} restores the cache on every run and saves it only from main`, async () => {
+    it(`${name} restores the cache on every run and saves only main's clean snapshot`, async () => {
       const jobs = await readJobs();
       const job = asRecord(jobs[name], name);
       const jobSteps = steps(job, name);
@@ -3371,32 +3376,30 @@ describe("RC validation third-party npm cache", () => {
       );
       assertEquals(restore.id, "registry-npm-cache");
       assertEquals(restore.if, validate.if, `${name} restores only when it validates`);
+      // A saved cache also holds one RC's own packages; a prefix fallback
+      // would carry every older RC into each new save.
       assertEquals(asRecord(restore.with, `${name} restore inputs`), {
         path: CACHE_PATH,
-        key: `${CACHE_PREFIX}\${{ hashFiles('deno.lock') }}`,
+        key: "registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}",
       });
-      // A cache also holds the RC's own packages; a prefix fallback would carry
-      // every older RC into each new save.
-      assertEquals("restore-keys" in asRecord(restore.with, `${name} restore inputs`), false);
 
-      // The cache is bound where npm already looks; the install itself is unchanged.
-      assertEquals(asRecord(validate.env, `${name} validation env`).REGISTRY_NPM_CACHE, CACHE_PATH);
-      assertStringIncludes(
-        String(validate.run),
-        'npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")',
+      const env = asRecord(validate.env, `${name} validation env`);
+      assertEquals(env.REGISTRY_NPM_CACHE, CACHE_PATH);
+      assertEquals(
+        env.REGISTRY_NPM_CACHE_SNAPSHOT,
+        `\${{ ${MAIN_MISS} && format('{0}/registry-npm-cache-snapshot', runner.temp) || '' }}`,
       );
-      assertStringIncludes(String(validate.run), '"${npm_cache_mount[@]}"');
+      assertStringIncludes(String(validate.run), '"${npm_cache_args[@]}"');
       assertStringIncludes(String(validate.run), "--env npm_config_cache=/registry/npm-cache");
-      assertStringIncludes(String(validate.run), "--volume /registry");
 
+      // The working cache is reachable by package code; only the snapshot is saved.
       assertEquals(save.uses, "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
       assertEquals(asRecord(save.with, `${name} save inputs`), {
-        path: CACHE_PATH,
+        path: SNAPSHOT_PATH,
         key: "${{ steps.registry-npm-cache.outputs.cache-primary-key }}",
       });
       const condition = String(save.if);
-      assertStringIncludes(condition, MAIN_PUSH);
-      assertStringIncludes(condition, "steps.registry-npm-cache.outputs.cache-hit != 'true'");
+      assertStringIncludes(condition, MAIN_MISS);
       if (validate.if) assertStringIncludes(condition, String(validate.if).slice(4, -3));
 
       assert(jobSteps.indexOf(restore) < jobSteps.indexOf(validate));
@@ -3404,49 +3407,97 @@ describe("RC validation third-party npm cache", () => {
     });
   }
 
-  it("binds a restored cache the container user can write and leaves stable validation alone", async () => {
+  it("binds the working cache and the snapshot target the container user can write", async () => {
     const jobs = await readJobs();
     const job = asRecord(jobs["registry-validation-rc"], "release asset validation job");
     const validate = namedStep(job, "Validate exact registry release");
 
-    await withTempDir(async (tempDir) => {
-      const binDir = `${tempDir}/bin`;
-      const cacheDir = `${tempDir}/registry-npm-cache`;
-      const dockerLog = `${tempDir}/docker.log`;
-      await Deno.mkdir(binDir);
-      await Deno.mkdir(`${cacheDir}/_cacache`, { recursive: true, mode: 0o755 });
-      await Deno.writeTextFile(`${cacheDir}/_cacache/entry`, "x", { mode: 0o644 });
-      await Deno.writeTextFile(
-        `${binDir}/docker`,
-        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n',
-      );
-      await Deno.chmod(`${binDir}/docker`, 0o755);
+    for (const withSnapshot of [false, true]) {
+      await withTempDir(async (tempDir) => {
+        const binDir = `${tempDir}/bin`;
+        const cacheDir = `${tempDir}/registry-npm-cache`;
+        const snapshotDir = `${tempDir}/registry-npm-cache-snapshot`;
+        const dockerLog = `${tempDir}/docker.log`;
+        await Deno.mkdir(binDir);
+        await Deno.mkdir(`${cacheDir}/_cacache`, { recursive: true, mode: 0o755 });
+        await Deno.writeTextFile(`${cacheDir}/_cacache/entry`, "x", { mode: 0o644 });
+        await Deno.writeTextFile(
+          `${binDir}/docker`,
+          '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n',
+        );
+        await Deno.chmod(`${binDir}/docker`, 0o755);
 
-      const output = await new Deno.Command("bash", {
-        args: ["-c", String(validate.run)],
-        env: {
-          PATH: `${binDir}:${Deno.env.get("PATH")}`,
-          DOCKER_LOG: dockerLog,
-          REGISTRY_IMAGE: "veryfront-registry-validation:123-4",
-          REGISTRY_NPM_CACHE: cacheDir,
-          GITHUB_WORKSPACE: "/synthetic/workspace",
-          GITHUB_RUN_ID: "123",
-          GITHUB_RUN_ATTEMPT: "4",
-        },
-        stdout: "piped",
-        stderr: "piped",
-      }).output();
-      assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
-      // The container runs as 1000:1000, the runner as another user.
-      assertEquals((await Deno.stat(`${cacheDir}/_cacache`)).mode! & 0o777, 0o777);
-      assertEquals((await Deno.stat(`${cacheDir}/_cacache/entry`)).mode! & 0o777, 0o666);
-      assertStringIncludes(
-        await Deno.readTextFile(dockerLog),
-        `--volume /registry --mount type=bind,source=${cacheDir},target=/registry/npm-cache --tmpfs`,
-      );
-    });
+        const output = await new Deno.Command("bash", {
+          args: ["-c", String(validate.run)],
+          env: {
+            PATH: `${binDir}:${Deno.env.get("PATH")}`,
+            DOCKER_LOG: dockerLog,
+            REGISTRY_IMAGE: "veryfront-registry-validation:123-4",
+            REGISTRY_NPM_CACHE: cacheDir,
+            REGISTRY_NPM_CACHE_SNAPSHOT: withSnapshot ? snapshotDir : "",
+            GITHUB_WORKSPACE: "/synthetic/workspace",
+            GITHUB_RUN_ID: "123",
+            GITHUB_RUN_ATTEMPT: "4",
+          },
+          stdout: "piped",
+          stderr: "piped",
+        }).output();
+        assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
+        // The container runs as 1000:1000, the runner as another user.
+        assertEquals((await Deno.stat(`${cacheDir}/_cacache`)).mode! & 0o777, 0o777);
+        assertEquals((await Deno.stat(`${cacheDir}/_cacache/entry`)).mode! & 0o777, 0o666);
+        const cacheMount = `--mount type=bind,source=${cacheDir},target=/registry/npm-cache`;
+        const snapshotMount =
+          `--mount type=bind,source=${snapshotDir},target=/registry/npm-cache-snapshot --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot`;
+        const log = await Deno.readTextFile(dockerLog);
+        assertStringIncludes(
+          log,
+          `--volume /registry ${cacheMount} ${withSnapshot ? snapshotMount + " " : ""}--tmpfs`,
+        );
+        if (withSnapshot) {
+          assertEquals((await Deno.stat(snapshotDir)).mode! & 0o777, 0o777);
+        } else {
+          assertEquals(log.includes("npm-cache-snapshot"), false);
+        }
+      });
+    }
+  });
 
+  it("leaves stable validation without a cache", async () => {
+    const jobs = await readJobs();
     const stable = asRecord(jobs["quality-gate-registry"], "registry quality gate job");
-    assertEquals(JSON.stringify(stable).includes("registry-npm-cache"), false);
+    assertEquals(JSON.stringify(stable.steps).includes("registry-npm-cache"), false);
+    assertEquals(
+      asRecord(namedStep(stable, "Validate exact registry release").env, "stable env")
+        .REGISTRY_NPM_CACHE,
+      undefined,
+    );
+  });
+
+  it("snapshots only npm's content cache, once, and only when asked", async () => {
+    await withTempDir(async (tempDir) => {
+      const cacheDir = `${tempDir}/npm-cache`;
+      const target = `${tempDir}/snapshot`;
+      await Deno.mkdir(`${cacheDir}/_cacache/index-v5`, { recursive: true });
+      await Deno.mkdir(`${cacheDir}/_logs`);
+      await Deno.mkdir(target);
+      await Deno.writeTextFile(`${cacheDir}/_cacache/index-v5/a`, "first");
+      await Deno.writeTextFile(`${cacheDir}/_logs/debug.log`, "log");
+
+      await snapshotNpmCache(cacheDir, undefined);
+      assertEquals([...Deno.readDirSync(target)].length, 0);
+
+      await snapshotNpmCache(cacheDir, target);
+      assertEquals(await Deno.readTextFile(`${target}/_cacache/index-v5/a`), "first");
+      assertEquals([...Deno.readDirSync(target)].map((entry) => entry.name), ["_cacache"]);
+
+      // A second call must not nest or overwrite the first snapshot.
+      await Deno.writeTextFile(`${cacheDir}/_cacache/index-v5/a`, "later");
+      await snapshotNpmCache(cacheDir, target);
+      assertEquals(await Deno.readTextFile(`${target}/_cacache/index-v5/a`), "first");
+      assertEquals([...Deno.readDirSync(`${target}/_cacache`)].map((entry) => entry.name), [
+        "index-v5",
+      ]);
+    });
   });
 });

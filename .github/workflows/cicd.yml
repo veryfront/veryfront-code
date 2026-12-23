@@ -2880,11 +2880,12 @@ jobs:
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Restore third-party npm cache
-        # Third-party packages only: this RC's own packages install from
-        # release-asset URLs that are new for every version. npm still
-        # revalidates metadata (--prefer-online) and checks every tarball.
-        # No prefix fallback: a saved cache holds one RC's own packages, so
-        # restoring an older key would carry them into every later save.
+        # Speeds up third-party downloads; this RC's own packages have a new
+        # version, so they are never served from it. Main saves the copy
+        # the smoke takes right after its root install (--ignore-scripts),
+        # before any package code runs. Both RC validators share the key;
+        # the first to save wins. No prefix fallback, so a saved cache holds
+        # at most one RC's own packages.
         id: registry-npm-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2894,6 +2895,7 @@ jobs:
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+          REGISTRY_NPM_CACHE_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' && format('{0}/registry-npm-cache-snapshot', runner.temp) || '' }}
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2906,12 +2908,21 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
-          npm_cache_mount=()
+          npm_cache_args=()
           if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
             # The container user (1000) is not the runner user.
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
-            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
+              # The smoke copies the cache here before any package code runs.
+              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              npm_cache_args+=(
+                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
+                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
+              )
+            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \
@@ -2922,7 +2933,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
-            "${npm_cache_mount[@]}" \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -2948,7 +2959,7 @@ jobs:
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/registry-npm-cache
+          path: ${{ runner.temp }}/registry-npm-cache-snapshot
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   npm-registry-validation-rc:
@@ -3063,11 +3074,12 @@ jobs:
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Restore third-party npm cache
-        # Third-party packages only: this RC's own packages install from
-        # release-asset URLs that are new for every version. npm still
-        # revalidates metadata (--prefer-online) and checks every tarball.
-        # No prefix fallback: a saved cache holds one RC's own packages, so
-        # restoring an older key would carry them into every later save.
+        # Speeds up third-party downloads; this RC's own packages have a new
+        # version, so they are never served from it. Main saves the copy
+        # the smoke takes right after its root install (--ignore-scripts),
+        # before any package code runs. Both RC validators share the key;
+        # the first to save wins. No prefix fallback, so a saved cache holds
+        # at most one RC's own packages.
         id: registry-npm-cache
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3079,6 +3091,7 @@ jobs:
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
           REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+          REGISTRY_NPM_CACHE_SNAPSHOT: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' && format('{0}/registry-npm-cache-snapshot', runner.temp) || '' }}
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -3092,12 +3105,21 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
-          npm_cache_mount=()
+          npm_cache_args=()
           if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
             # The container user (1000) is not the runner user.
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
-            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
+              # The smoke copies the cache here before any package code runs.
+              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              npm_cache_args+=(
+                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
+                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
+              )
+            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \
@@ -3108,7 +3130,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
-            "${npm_cache_mount[@]}" \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -3134,7 +3156,7 @@ jobs:
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/registry-npm-cache
+          path: ${{ runner.temp }}/registry-npm-cache-snapshot
           key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   quality-gate-registry:
@@ -3266,12 +3288,21 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
-          npm_cache_mount=()
+          npm_cache_args=()
           if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
             # The container user (1000) is not the runner user.
             mkdir -p "$REGISTRY_NPM_CACHE"
             chmod -R a+rwX "$REGISTRY_NPM_CACHE"
-            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+            if [ -n "${REGISTRY_NPM_CACHE_SNAPSHOT:-}" ]; then
+              # The smoke copies the cache here before any package code runs.
+              mkdir -p "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              chmod a+rwx "$REGISTRY_NPM_CACHE_SNAPSHOT"
+              npm_cache_args+=(
+                --mount "type=bind,source=${REGISTRY_NPM_CACHE_SNAPSHOT},target=/registry/npm-cache-snapshot"
+                --env VF_NPM_CACHE_SNAPSHOT=/registry/npm-cache-snapshot
+              )
+            fi
           fi
           docker run --rm --init \
             --platform linux/amd64 \
@@ -3282,7 +3313,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
-            "${npm_cache_mount[@]}" \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
