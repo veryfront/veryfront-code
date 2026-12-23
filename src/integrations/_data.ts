@@ -5098,6 +5098,207 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "value" },
       },
+    }, {
+      "id": "azure__get_resource_metrics",
+      "name": "Get Resource Metrics",
+      "description": "Get Resource Metrics",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProvider}/{resourceType}/{resourceName}/providers/Microsoft.Insights/metrics",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "resourceGroupName": {
+            "type": "string",
+            "in": "path",
+            "description": "Resource group name",
+            "required": true,
+          },
+          "resourceProvider": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider namespace, e.g. Microsoft.Compute",
+            "required": true,
+          },
+          "resourceType": {
+            "type": "string",
+            "in": "path",
+            "description": "Top-level resource type, e.g. virtualMachines",
+            "required": true,
+          },
+          "resourceName": {
+            "type": "string",
+            "in": "path",
+            "description": "Resource name",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Monitor API version",
+            "default": "2023-10-01",
+          },
+          "metricnames": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated metric names, e.g. Percentage CPU",
+          },
+          "timespan": {
+            "type": "string",
+            "in": "query",
+            "description": "Start/end timestamps in ISO 8601",
+          },
+          "interval": {
+            "type": "string",
+            "in": "query",
+            "description": "ISO 8601 duration, e.g. PT1H",
+          },
+          "aggregation": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated aggregations, e.g. Average,Maximum",
+          },
+          "metricnamespace": { "type": "string", "in": "query", "description": "Metric namespace" },
+          "$filter": { "type": "string", "in": "query", "description": "Metric dimension filter" },
+        },
+      },
+    }, {
+      "id": "azure__list_activity_logs",
+      "name": "List Activity Logs",
+      "description": "List Activity Logs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.Insights/eventtypes/management/values",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Activity Log API version",
+            "default": "2015-04-01",
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Time range filter, e.g. eventTimestamp ge '2026-12-01T00:00:00Z' and eventTimestamp le '2026-12-02T00:00:00Z'",
+            "required": true,
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated event fields",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
+          },
+        },
+      },
+    }, {
+      "id": "azure__query_resources",
+      "name": "Query Resources",
+      "description": "Query Resources",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+        "params": {
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Resource Graph API version",
+            "default": "2024-04-01",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Resource Graph KQL query",
+            "required": true,
+          },
+          "subscriptions": {
+            "type": "array",
+            "description": "Subscription IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "managementGroups": {
+            "type": "array",
+            "description": "Management group IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "options": {
+            "type": "object",
+            "description": "Query options, including $top, $skipToken and resultFormat",
+          },
+        },
+      },
+    }, {
+      "id": "azure__query_cost",
+      "name": "Query Cost",
+      "description": "Query Cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.CostManagement/query",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Cost Management API version",
+            "default": "2025-03-01",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
+          },
+        },
+        "body": {
+          "type": {
+            "type": "string",
+            "description": "Cost type, e.g. ActualCost or AmortizedCost",
+            "required": true,
+          },
+          "timeframe": {
+            "type": "string",
+            "description": "Timeframe, e.g. MonthToDate or Custom",
+            "required": true,
+          },
+          "timePeriod": {
+            "type": "object",
+            "description": "Required for Custom: from and to ISO timestamps",
+          },
+          "dataset": {
+            "type": "object",
+            "description": "Dataset with granularity, aggregation, grouping and optional filter",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "subscription_inventory",
@@ -5157,6 +5358,11 @@ export const connectors: IntegrationConfig[] = [
         "Deallocate (not just stop) releases the compute hardware so the VM stops incurring compute charges; disks continue to bill.",
         "Each Azure resource provider versions its API independently, which is why every tool carries its own api-version default.",
         "List Function and Web Apps returns all Microsoft.Web/sites resources; filter client-side on the 'kind' field (e.g. 'functionapp') to isolate function apps.",
+        "Monitor metrics and activity logs use GET. Resource Graph and cost queries use POST and are read tools. Cost queries require Cost Management Reader or equivalent billing access. Query responses retain continuation fields.",
+        "Read Azure Monitor metrics for a top-level resource in a resource group. Discover its provider, type and name with List Resources; nested child resources are not supported.",
+        "Read subscription activity events. Supply an eventTimestamp start and end filter; the response retains nextLink for pagination.",
+        "Read resource inventory with an Azure Resource Graph KQL query. Use options.$skipToken to continue a previous query; the response retains data and $skipToken.",
+        "Read subscription cost and usage data. Requires Cost Management Reader or equivalent billing access. Returns properties.columns, rows and nextLink; this query does not purchase resources.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/rest/api/azure/",
     },
@@ -21294,7 +21500,6 @@ export const connectors: IntegrationConfig[] = [
         "https://www.googleapis.com/auth/compute.readonly",
         "https://www.googleapis.com/auth/run.readonly",
       ],
-      "optionalScopes": ["https://www.googleapis.com/auth/cloud-platform"],
       "supportsRefreshToken": true,
       "requiredApis": [{
         "name": "Compute Engine API",
@@ -21699,7 +21904,7 @@ export const connectors: IntegrationConfig[] = [
           "Create a small VM instance (e2-micro) in Compute Engine and deploy a sample Cloud Run service so the list tools have something to return. Stop the VM when done to avoid charges.",
       }],
       "notes": [
-        "The default scopes are read-only (compute.readonly and run.readonly) and cover listing Compute Engine instances and Cloud Run services; listing Cloud Functions and starting or stopping VM instances require granting the optional cloud-platform scope during authorization.",
+        "The base scopes are compute.readonly and run.readonly. OAuth consent also requests cloud-platform when the project allows Start Compute Instance, Stop Compute Instance or List Cloud Functions. Reconnect after allowing one of these tools; Google does not support optional OAuth scopes.",
         "The signed-in user also needs IAM permissions on the project: roles/viewer covers the list tools, and roles/compute.instanceAdmin.v1 (or broader) is needed to start and stop instances.",
         "Start and stop return a zone operation immediately; the instance state changes asynchronously, so re-run List Compute Instances to confirm.",
         "Use '-' as the location to list Cloud Functions across all locations in one call (unreachable regions are reported in the 'unreachable' field); Cloud Run does not support the '-' wildcard, so list its services one region at a time.",
@@ -25380,6 +25585,28 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "google-chat__search_messages",
+      "name": "Search Messages",
+      "description": "Search Messages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://chat.googleapis.com/v1/spaces/-/messages:search",
+        "body": {
+          "filter": {
+            "type": "string",
+            "description": "Search query, up to 1000 characters; use space.name to limit spaces",
+            "required": true,
+          },
+          "pageSize": { "type": "number", "description": "Maximum results (1-100)" },
+          "pageToken": {
+            "type": "string",
+            "description": "Continuation token; keep other search fields unchanged",
+          },
+          "orderBy": { "type": "string", "description": "Sort order: createTime desc" },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_messages",
@@ -25428,6 +25655,7 @@ export const connectors: IntegrationConfig[] = [
         "Google Chat user authentication requires a Google Workspace account — consumer Gmail accounts will get 403s",
         "Space and message IDs are resource-name segments: spaces/{spaceId} and spaces/{spaceId}/messages/{messageId}",
         "The chat.messages scope covers listing, reading, and sending messages; chat.spaces.readonly covers space discovery",
+        "Search messages across accessible spaces using keywords and optional space.name or sender.name filters. Excludes app, private, blocked-user and muted-space messages. is_unread() requires an additional read-state scope not requested by this connector.",
       ],
       "documentation": "https://developers.google.com/workspace/chat/api/reference/rest",
     },
