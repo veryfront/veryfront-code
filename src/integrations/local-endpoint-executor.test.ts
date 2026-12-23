@@ -390,6 +390,79 @@ describe("local integration endpoint executor", () => {
     });
   });
 
+  it("preserves the declared content type and raw text of a snapshotted blob upload", async () => {
+    const upload = endpoint({
+      method: "PUT",
+      url: "https://api.example.test/container/blob",
+      contentType: "application/octet-stream",
+      params: {
+        contentType: {
+          type: "string",
+          in: "header",
+          headerName: "cOnTeNt-TyPe",
+          description: "Blob media type",
+          default: "text/plain",
+        },
+      },
+      body: { content: { type: "string", description: "Blob content", required: true } },
+      bodyMode: "passthrough",
+    });
+    const content = 'name,value\r\n"café",42\r\n';
+    const contentType = "text/csv; charset=utf-8";
+    const snapshot = snapshotLocalIntegrationEndpointArguments(upload, { content, contentType });
+    const requests: LocalIntegrationEndpointTransportRequest[] = [];
+    await executeLocalIntegrationEndpoint({
+      endpoint: upload,
+      args: snapshot.args,
+      body: snapshot.body,
+      authHeaders: {},
+      allowedOrigin: "https://api.example.test",
+      transport: (request) => {
+        requests.push(request);
+        return Promise.resolve(Response.json({ ok: true }));
+      },
+    });
+
+    assertEquals(requests.length, 1);
+    const { headers, body } = requests[0]!.init;
+    assertEquals({ contentType: new Headers(headers).get("content-type"), body }, {
+      contentType,
+      body: content,
+    });
+  });
+
+  it("uses the storage upload default and keeps JSON media types encoded on direct calls", async () => {
+    const upload = connectors.find((c) => c.name === "google-cloud-storage")!.tools.find((t) =>
+      t.id === "google-cloud-storage__upload_object"
+    )!.endpoint!;
+    const sent: { contentType: string | null; body: BodyInit | null | undefined }[] = [];
+    const overrides = [
+      {},
+      { contentType: "Application/Json; charset=utf-8" },
+      { contentType: "application/vnd.example+json; charset=utf-8" },
+    ];
+    for (const params of overrides) {
+      await executeLocalIntegrationEndpoint({
+        endpoint: upload,
+        args: { bucket: "example", name: "file", content: "hello", ...params },
+        authHeaders: {},
+        allowedOrigin: "https://storage.googleapis.com",
+        transport: ({ init }) => {
+          sent.push({
+            contentType: new Headers(init.headers).get("content-type"),
+            body: init.body,
+          });
+          return Promise.resolve(Response.json({ ok: true }));
+        },
+      });
+    }
+    assertEquals(sent, [
+      { contentType: "text/plain", body: "hello" },
+      { contentType: "Application/Json; charset=utf-8", body: '"hello"' },
+      { contentType: "application/vnd.example+json; charset=utf-8", body: '"hello"' },
+    ]);
+  });
+
   it("supports passthrough JSON bodies and Microsoft Graph query formatting", async () => {
     let requestBody: BodyInit | null | undefined;
     let requestUrl = "";
@@ -915,6 +988,28 @@ describe("local integration endpoint executor", () => {
       VeryfrontError,
     );
 
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+  });
+
+  it("bounds non-JSON passthrough defaults by their UTF-8 byte length", () => {
+    const upload = endpoint({
+      method: "PUT",
+      url: "https://api.example.test/blob",
+      bodyMode: "passthrough",
+      contentType: "text/plain",
+      body: {
+        content: {
+          type: "string",
+          description: "Blob content",
+          default: "é".repeat(MAX_INTEGRATION_CALL_REQUEST_BYTES / 2 + 1),
+        },
+      },
+    });
+    const error = assertThrows(
+      () => snapshotLocalIntegrationEndpointArguments(upload, {}),
+      VeryfrontError,
+    );
     assertInstanceOf(error, VeryfrontError);
     assertEquals(error.slug, "local-integration-request-invalid");
   });
