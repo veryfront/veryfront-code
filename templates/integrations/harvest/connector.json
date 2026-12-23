@@ -927,7 +927,7 @@
           },
           "fee": {
             "type": "number",
-            "description": "Fixed fee amount for fixed-fee projects"
+            "description": "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing"
           },
           "notes": {
             "type": "string",
@@ -1034,7 +1034,7 @@
           },
           "fee": {
             "type": "number",
-            "description": "Fixed fee amount for fixed-fee projects"
+            "description": "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing"
           },
           "notes": {
             "type": "string",
@@ -2592,11 +2592,11 @@
           },
           "units": {
             "type": "number",
-            "description": "Units for a unit-priced category such as mileage; give units or total_cost"
+            "description": "Units for a unit-priced category such as mileage"
           },
           "total_cost": {
             "type": "number",
-            "description": "Total amount for a category without a unit price; give units or total_cost"
+            "description": "Total amount for a category without a unit price"
           },
           "notes": {
             "type": "string",

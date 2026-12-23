@@ -27010,7 +27010,11 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Include expenses in the cost budget",
           },
-          "fee": { "type": "number", "description": "Fixed fee amount for fixed-fee projects" },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
           "notes": { "type": "string", "description": "Project notes" },
           "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
           "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
@@ -27090,7 +27094,11 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Include expenses in the cost budget",
           },
-          "fee": { "type": "number", "description": "Fixed fee amount for fixed-fee projects" },
+          "fee": {
+            "type": "number",
+            "description":
+              "Fixed fee for fixed-fee projects; Harvest ignores it with budget_by task_fees or milestone billing",
+          },
           "notes": { "type": "string", "description": "Project notes" },
           "starts_on": { "type": "string", "description": "Start date (YYYY-MM-DD)" },
           "ends_on": { "type": "string", "description": "End date (YYYY-MM-DD)" },
@@ -28200,13 +28208,11 @@ export const connectors: IntegrationConfig[] = [
           "spent_date": { "type": "string", "description": "Date of the expense (YYYY-MM-DD)" },
           "units": {
             "type": "number",
-            "description":
-              "Units for a unit-priced category such as mileage; give units or total_cost",
+            "description": "Units for a unit-priced category such as mileage",
           },
           "total_cost": {
             "type": "number",
-            "description":
-              "Total amount for a category without a unit price; give units or total_cost",
+            "description": "Total amount for a category without a unit price",
           },
           "notes": { "type": "string", "description": "Expense notes" },
           "billable": { "type": "boolean", "description": "Whether the expense is billable" },

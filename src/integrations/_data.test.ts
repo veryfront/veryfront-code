@@ -1662,6 +1662,8 @@ describe("integration endpoint specs", () => {
     const expenseBody = getTool("harvest", "create_expense").endpoint?.body;
     assertStringIncludes(expenseBody?.units?.description ?? "", "units or total_cost");
     assertStringIncludes(expenseBody?.total_cost?.description ?? "", "units or total_cost");
+    const updateExpenseBody = getTool("harvest", "update_expense").endpoint?.body;
+    assertEquals(updateExpenseBody?.units?.description.includes("units or total_cost"), false);
     for (const toolId of ["create_project", "update_project"]) {
       const budget = getTool("harvest", toolId).endpoint?.body?.budget?.description ?? "";
       assertStringIncludes(budget, "With task or person it is a read-only sum");
