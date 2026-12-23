@@ -361,7 +361,7 @@ export interface AgentConfig<TOutput = any> {
    * Approval rules for every tool call this agent makes: its own tools, host and project tools, and MCP and other
    * remote tools. A matching call asks for approval even when the tool does not; every matching rule and the tool's
    * own policy combine, each strictness winning, and the call asks once. Every rule names its approvers.
-   * `[{ tools: ["transfer_*"], approvers: [list("finance")] }, { destructive: true, approvers: [list("finance"), role("admin")] }]`.
+   * `[{ tools: ["transfer_*"], approvers: [role("admin")] }, { destructive: true, approvers: [role("admin"), role("owner")] }]`.
    */
   toolApproval?: readonly AgentToolApprovalRule[];
   /**
