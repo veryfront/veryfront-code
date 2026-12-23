@@ -161,6 +161,31 @@
           "transform": "result"
         }
       }
+    },
+    {
+      "id": "qdrant__get_point",
+      "name": "Get Point",
+      "description": "Get point by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.QDRANT_CLUSTER_HOST}}:6333/collections/{collection_name}/points/{id}",
+        "params": {
+          "collection_name": {
+            "type": "string",
+            "in": "path",
+            "description": "Collection name",
+            "required": true
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Point ID as a decimal integer string or UUID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

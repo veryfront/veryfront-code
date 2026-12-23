@@ -301,6 +301,36 @@
           }
         }
       }
+    },
+    {
+      "id": "stackit__list_volumes",
+      "name": "List Volumes",
+      "description": "List regional project volumes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://iaas.api.stackit.cloud/v2/projects/{projectId}/regions/{region}/volumes",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "path",
+            "description": "STACKIT project ID (UUID)",
+            "required": true
+          },
+          "region": {
+            "type": "string",
+            "in": "path",
+            "description": "STACKIT region, e.g. eu01",
+            "required": true
+          },
+          "label_selector": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter servers by labels"
+          }
+        }
+      }
     }
   ],
   "prompts": [

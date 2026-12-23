@@ -276,6 +276,17 @@
           "transform": "items"
         }
       }
+    },
+    {
+      "id": "daytona__list_volumes",
+      "name": "List Volumes",
+      "description": "List persistent sandbox volumes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.daytona.io/api/volumes"
+      }
     }
   ],
   "prompts": [

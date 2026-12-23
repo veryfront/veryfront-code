@@ -2,7 +2,7 @@
   "name": "vercel",
   "displayName": "Vercel",
   "icon": "vercel.svg",
-  "description": "Inspect Vercel projects, deployments, and environment variables",
+  "description": "Inspect Vercel projects, deployments, domains, DNS records, and environment variables",
   "auth": {
     "type": "api-key",
     "keyName": "VERCEL_TOKEN",
@@ -206,6 +206,176 @@
             "type": "string",
             "in": "query",
             "description": "Team slug, alternative to teamId"
+          }
+        }
+      }
+    },
+    {
+      "id": "vercel__list_project_domains",
+      "name": "List Project Domains",
+      "description": "List project domains",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v9/projects/{idOrName}/domains",
+        "params": {
+          "idOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID (prj_...) or project name",
+            "required": true
+          },
+          "production": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to 'true' to list only production domains"
+          },
+          "target": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by target: production or preview"
+          },
+          "verified": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to 'false' to list domains still awaiting verification, 'true' for verified ones"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum domains to return (max 100)",
+            "default": 20
+          },
+          "since": {
+            "type": "number",
+            "in": "query",
+            "description": "Only domains created after this JavaScript timestamp (ms)"
+          },
+          "until": {
+            "type": "number",
+            "in": "query",
+            "description": "Only domains created before this JavaScript timestamp (ms); pass pagination.next for the next page"
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of"
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["domains"],
+            "collectionName": "domains",
+            "itemFields": [
+              { "name": "name" },
+              { "name": "apexName" },
+              { "name": "verified" },
+              { "name": "gitBranch" },
+              { "name": "redirect" },
+              { "name": "createdAt" }
+            ],
+            "omitted": "verification challenges and provider-specific fields",
+            "outputFields": [{ "name": "pagination", "kind": "object" }]
+          }
+        }
+      }
+    },
+    {
+      "id": "vercel__get_project_domain",
+      "name": "Get Project Domain",
+      "description": "Get project domain",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v9/projects/{idOrName}/domains/{domain}",
+        "params": {
+          "idOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID (prj_...) or project name",
+            "required": true
+          },
+          "domain": {
+            "type": "string",
+            "in": "path",
+            "description": "Domain name, e.g. shop.example.com",
+            "required": true
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of"
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId"
+          }
+        }
+      }
+    },
+    {
+      "id": "vercel__list_dns_records",
+      "name": "List DNS Records",
+      "description": "List domain DNS records",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.vercel.com/v5/domains/{domain}/records",
+        "params": {
+          "domain": {
+            "type": "string",
+            "in": "path",
+            "description": "Domain managed by Vercel DNS, e.g. example.com",
+            "required": true
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 20
+          },
+          "since": {
+            "type": "number",
+            "in": "query",
+            "description": "Only records created after this JavaScript timestamp (ms)"
+          },
+          "until": {
+            "type": "number",
+            "in": "query",
+            "description": "Only records created before this JavaScript timestamp (ms)"
+          },
+          "teamId": {
+            "type": "string",
+            "in": "query",
+            "description": "Team ID to perform the request on behalf of"
+          },
+          "slug": {
+            "type": "string",
+            "in": "query",
+            "description": "Team slug, alternative to teamId"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["records"],
+            "collectionName": "records",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "type" },
+              { "name": "value" },
+              { "name": "ttl" }
+            ],
+            "omitted": "creator, comments, and provider-specific fields"
           }
         }
       }
