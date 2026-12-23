@@ -424,6 +424,68 @@
           "transform": "results"
         }
       }
+    },
+    {
+      "id": "notion__list_comments",
+      "name": "List Comments",
+      "description": "List open comments on a page",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.notion.com/v1/comments",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2022-06-28"
+          },
+          "block_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Page or block ID to read comments from",
+            "required": true
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum comments to return",
+            "default": 100
+          },
+          "start_cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor"
+          }
+        },
+        "response": {
+          "transform": "results"
+        }
+      }
+    },
+    {
+      "id": "notion__get_page_markdown",
+      "name": "Get Page Markdown",
+      "description": "Read page as markdown",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.notion.com/v1/pages/{pageId}/markdown",
+        "params": {
+          "Notion-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Notion API version",
+            "default": "2026-03-11"
+          },
+          "pageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Notion page ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

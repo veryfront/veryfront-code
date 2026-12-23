@@ -255,3 +255,43 @@ export function updatePage(userId: string, options: {
     }),
   });
 }
+
+interface NotionComment {
+  id: string;
+  discussion_id: string;
+  created_time: string;
+  created_by?: { id: string };
+  rich_text: Array<{ plain_text: string }>;
+}
+
+export async function listComments(userId: string, blockId: string): Promise<NotionComment[]> {
+  const comments: NotionComment[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const params = new URLSearchParams({ block_id: blockId, page_size: "100" });
+    if (cursor) params.set("start_cursor", cursor);
+
+    const response = await notionFetch<NotionResponse<NotionComment>>(
+      userId,
+      `/comments?${params}`,
+    );
+    comments.push(...(response.results ?? []));
+    cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
+  } while (cursor);
+
+  return comments;
+}
+
+// Page markdown needs a newer Notion-Version than the other calls here.
+const NOTION_MARKDOWN_API_VERSION = "2026-03-11";
+
+export function getPageMarkdown(userId: string, pageId: string): Promise<{
+  markdown: string;
+  truncated?: boolean;
+  unknown_block_ids?: string[];
+}> {
+  return notionFetch(userId, `/pages/${pageId}/markdown`, {
+    headers: { "Notion-Version": NOTION_MARKDOWN_API_VERSION },
+  });
+}
