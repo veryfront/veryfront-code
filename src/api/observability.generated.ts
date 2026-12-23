@@ -4,8 +4,8 @@ import { type ApiArgs, type ApiConfig, type ApiResult, callOperation } from "./c
 /** Typed REST operations in the observability domain. */
 export function createObservabilityApi(config: ApiConfig) {
   return {
-    getErrorType: (...args: ApiArgs<"getErrorType">): Promise<ApiResult<"getErrorType", false>> =>
-      callOperation<"getErrorType", false>(
+    getErrorType: (...args: ApiArgs<"getErrorType">): Promise<ApiResult<"getErrorType", true>> =>
+      callOperation<"getErrorType", true>(
         config,
         {
           "route": "/errors/{error_type_slug}",
@@ -13,8 +13,9 @@ export function createObservabilityApi(config: ApiConfig) {
           "parameters": [{ "name": "error_type_slug", "in": "path", "required": true }],
           "bodyRequired": false,
           "media": [],
-          "raw": false,
+          "raw": true,
           "emptyStatuses": [],
+          "responseMedia": ["application/json", "text/html"],
         },
         args[0],
         args[1],
