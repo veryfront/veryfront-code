@@ -9,6 +9,7 @@ import type { DiscoveryHandler, DiscoveryResult } from "../types.ts";
 export const evalHandler: DiscoveryHandler<EvalDefinition> = {
   typeName: "eval",
   validate: (item): item is EvalDefinition => isEvalDefinition(item),
+  hasDeclaredId: (definition) => Boolean(definition.id),
   getId: (definition, file, dir) => definition.id || deriveEvalId(file, dir),
   register: (id, definition, file, _dir, exportName = "default") => ({
     ...definition,

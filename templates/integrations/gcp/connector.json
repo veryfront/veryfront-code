@@ -13,9 +13,6 @@
       "https://www.googleapis.com/auth/compute.readonly",
       "https://www.googleapis.com/auth/run.readonly"
     ],
-    "optionalScopes": [
-      "https://www.googleapis.com/auth/cloud-platform"
-    ],
     "callbackPath": "/api/auth/gcp/callback",
     "supportsRefreshToken": true,
     "docsUrl": "https://cloud.google.com/docs/authentication",
@@ -439,7 +436,7 @@
       }
     ],
     "notes": [
-      "The default scopes are read-only (compute.readonly and run.readonly) and cover listing Compute Engine instances and Cloud Run services; listing Cloud Functions and starting or stopping VM instances require granting the optional cloud-platform scope during authorization.",
+      "The base scopes are compute.readonly and run.readonly. OAuth consent also requests cloud-platform when the project allows Start Compute Instance, Stop Compute Instance or List Cloud Functions. Reconnect after allowing one of these tools; Google does not support optional OAuth scopes.",
       "The signed-in user also needs IAM permissions on the project: roles/viewer covers the list tools, and roles/compute.instanceAdmin.v1 (or broader) is needed to start and stop instances.",
       "Start and stop return a zone operation immediately; the instance state changes asynchronously, so re-run List Compute Instances to confirm.",
       "Use '-' as the location to list Cloud Functions across all locations in one call (unreachable regions are reported in the 'unreachable' field); Cloud Run does not support the '-' wildcard, so list its services one region at a time.",

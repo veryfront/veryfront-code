@@ -196,6 +196,96 @@
           }
         }
       }
+    },
+    {
+      "id": "fal__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Free-text search over model name, description and category"
+          },
+          "category": {
+            "type": "string",
+            "in": "query",
+            "description": "Category filter, e.g. text-to-image, image-to-video, training"
+          },
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Endpoint ID to look up, e.g. fal-ai/flux/dev"
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "active or deprecated; omit for both"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum models to return"
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response"
+          }
+        }
+      }
+    },
+    {
+      "id": "fal__get_model_pricing",
+      "name": "Get Model Pricing",
+      "description": "Get model pricing",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models/pricing",
+        "params": {
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Endpoint ID, or up to 50 comma-separated, e.g. fal-ai/flux/dev,fal-ai/kling-video/v2/master/text-to-video",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "fal__estimate_cost",
+      "name": "Estimate Cost",
+      "description": "Estimate run cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fal.ai/v1/models/pricing/estimate",
+        "body": {
+          "items": {
+            "type": "array",
+            "description": "1-20 requests to price, each {endpoint_id, input} with the input you would send; nothing runs and nothing is billed",
+            "required": true,
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "endpoint_id": { "type": "string" },
+                  "input": { "type": "object" }
+                },
+                "required": ["endpoint_id", "input"]
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "prompts": [
@@ -243,7 +333,7 @@
       "Each model has its own input schema — check the model's API tab on fal.ai/models for required fields",
       "Use the queue tools (submit → status → result) for slow models like video generation; synchronous fal.run requests can time out",
       "Queue status/result/cancel URLs use the base app ID without the variant segment (fal returns ready-made status_url and response_url in the submit response)",
-      "Model runs are billed per inference — check the model page for pricing"
+      "Model runs are billed per inference: Get Model Pricing shows unit prices and Estimate Cost prices a planned request before Run Model or Queue Submit spends anything"
     ],
     "documentation": "https://fal.ai/docs"
   }

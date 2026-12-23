@@ -51,6 +51,24 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Search contacts by name, email, or phone",
           },
+          "listid": { "type": "string", "in": "query", "description": "Filter by list ID" },
+          "tagid": { "type": "string", "in": "query", "description": "Filter by tag ID" },
+          "status": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "List status (-1 any, 0 unconfirmed, 1 active, 2 unsubscribed, 3 bounced)",
+          },
+          "orders[email]": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by email using asc or desc",
+          },
+          "orders[udate]": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by update date using asc or desc",
+          },
           "limit": {
             "type": "number",
             "in": "query",
@@ -254,6 +272,2510 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "activecampaign__list_tags",
+      "name": "List Tags",
+      "description": "List tags",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/tags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "search": {
+            "type": "string",
+            "in": "query",
+            "description": "Return tags whose name contains this text",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_lists",
+      "name": "List Lists",
+      "description": "List mailing lists",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/lists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[name][contains]": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only lists whose name contains this text",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_tags",
+      "name": "Get Contact Tags",
+      "description": "Get contact tags",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactTags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_lists",
+      "name": "Get Contact List Memberships",
+      "description": "Get contact list memberships",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactLists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_field_values",
+      "name": "Get Contact Field Values",
+      "description": "Get contact field values",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/fieldValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_notes",
+      "name": "Get Contact Notes",
+      "description": "Get contact notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_deals",
+      "name": "Get Contact Deals",
+      "description": "Get primary contact deals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/deals",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_bounce_logs",
+      "name": "Get Contact Bounce Logs",
+      "description": "Get contact bounce logs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/bounceLogs",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_contact_score_values",
+      "name": "Get Contact Score Values",
+      "description": "Get contact score values",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/scoreValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_fields",
+      "name": "List Custom Fields",
+      "description": "List custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/fields",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_pipelines",
+      "name": "List Pipelines",
+      "description": "List deal pipelines",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealGroups",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_deal_stages",
+      "name": "List Deal Stages",
+      "description": "List deal stages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealStages",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[d_groupid]": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only stages of this pipeline ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_deal",
+      "name": "Get Deal",
+      "description": "Get deal",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/deals/{dealId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign deal ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_tasks",
+      "name": "List Tasks",
+      "description": "List deal tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[status]": {
+            "type": "string",
+            "in": "query",
+            "description": "0 for open tasks, 1 for completed tasks",
+          },
+          "filters[d_tasktypeid]": {
+            "type": "string",
+            "in": "query",
+            "description": "Return only tasks of this task type ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_task",
+      "name": "Get Task",
+      "description": "Get deal task",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks/{taskId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Deal task ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_notes",
+      "name": "List Notes",
+      "description": "List notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_note",
+      "name": "Get Note",
+      "description": "Get note",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/notes/{noteId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "noteId": { "type": "string", "in": "path", "description": "Note ID", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_account",
+      "name": "Get Account",
+      "description": "Get account",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/accounts/{accountId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign account (company) ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_automations",
+      "name": "List Automations",
+      "description": "List automations",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[name]": {
+            "type": "string",
+            "in": "query",
+            "description": "Match part of the automation name",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaigns",
+      "name": "List Campaigns",
+      "description": "List campaigns",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_campaign",
+      "name": "Get Campaign",
+      "description": "Get campaign",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_users",
+      "name": "List Users",
+      "description": "List users",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/users",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of items to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__sync_contact",
+      "name": "Upsert Contact",
+      "description": "Upsert contact by email",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contact/sync",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contact": {
+            "type": "object",
+            "description":
+              "Email and optional contact details. List subscriptions are not supported.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["email"],
+              "properties": {
+                "email": { "type": "string", "minLength": 1 },
+                "firstName": { "type": "string" },
+                "lastName": { "type": "string" },
+                "phone": { "type": "string" },
+              },
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_tag",
+      "name": "Create Tag",
+      "description": "Create tag",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/tags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "tag": {
+            "type": "object",
+            "description":
+              'Tag payload, e.g. { "tag": "VIP", "tagType": "contact", "description": "Top customers" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__add_tag_to_contact",
+      "name": "Add Tag To Contact",
+      "description": "Add tag to contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contactTags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contactTag": {
+            "type": "object",
+            "description": 'Payload { "contact": "<contactId>", "tag": "<tagId>" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__remove_tag_from_contact",
+      "name": "Remove Tag From Contact",
+      "description": "Remove tag from contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/contactTags/{contactTagId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactTagId": {
+            "type": "string",
+            "in": "path",
+            "description": "The contactTag assignment ID, not the tag ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_list",
+      "name": "Create List",
+      "description": "Create mailing list",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/lists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "list": {
+            "type": "object",
+            "description":
+              'List payload, e.g. { "name": "Newsletter", "stringid": "newsletter", "sender_url": "https://acme.com", "sender_reminder": "You signed up on our site" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__set_contact_field_value",
+      "name": "Set Contact Field Value",
+      "description": "Set contact field value",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/fieldValues",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldValue": {
+            "type": "object",
+            "description":
+              'Payload { "contact": "<contactId>", "field": "<fieldId>", "value": "<value>" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_deal",
+      "name": "Update Deal",
+      "description": "Update deal",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/deals/{dealId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "dealId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign deal ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "deal": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "stage": "3", "value": 50000, "status": 1 }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_task",
+      "name": "Create Task",
+      "description": "Create deal task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTask": {
+            "type": "object",
+            "description":
+              'Task payload, e.g. { "title": "Call back", "relid": "<dealId>", "reltype": "Deal", "dealTasktype": "<taskTypeId>", "duedate": "2026-12-30T10:00:00-05:00" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_task",
+      "name": "Update Task",
+      "description": "Update deal task",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks/{taskId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "taskId": {
+            "type": "string",
+            "in": "path",
+            "description": "Deal task ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTask": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "status": 1 }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_note",
+      "name": "Create Note",
+      "description": "Create note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description":
+              'Note payload, e.g. { "note": "Called, wants a quote", "relid": "<recordId>", "reltype": "Subscriber" } (reltype: Subscriber, Deal, DealTask or CustomerAccount)',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_note",
+      "name": "Update Note",
+      "description": "Update note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/notes/{noteId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "noteId": { "type": "string", "in": "path", "description": "Note ID", "required": true },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "note": "Updated text" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_account",
+      "name": "Create Account",
+      "description": "Create account",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{accountSubdomain}.api-us1.com/api/3/accounts",
+        "params": {
+          "accountSubdomain": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "object",
+            "description":
+              'Account payload, e.g. { "name": "Acme Inc", "accountUrl": "https://acme.com" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_account",
+      "name": "Update Account",
+      "description": "Update account",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{accountSubdomain}.api-us1.com/api/3/accounts/{accountId}",
+        "params": {
+          "accountSubdomain": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "accountId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign account (company) ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "account": {
+            "type": "object",
+            "description": 'Fields to change, e.g. { "name": "Acme GmbH" }',
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_contact_activity",
+      "name": "List Contact Activity",
+      "description": "List contact activity history",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/activities",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contact": {
+            "type": "string",
+            "in": "query",
+            "description": "Contact ID for this activity history",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_tag",
+      "name": "Get Tag",
+      "description": "Get tag",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/tags/{tagId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "tagId": { "type": "string", "in": "path", "description": "Tag ID", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_tag",
+      "name": "Update Tag",
+      "description": "Update tag",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/tags/{tagId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "tagId": { "type": "string", "in": "path", "description": "Tag ID", "required": true },
+        },
+        "body": {
+          "tag": {
+            "type": "object",
+            "description": "Tag fields to change, including tag, tagType or description",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__apply_contact_tags",
+      "name": "Apply Contact Tags",
+      "description": "Apply tags by name",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/tags",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "tags": {
+            "type": "array",
+            "description": "Up to 100 tag names. Missing tags are created.",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": { "type": "string", "minLength": 1 },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_list",
+      "name": "Update List",
+      "description": "Update list",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/lists/{listId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "listId": { "type": "string", "in": "path", "description": "List ID", "required": true },
+        },
+        "body": {
+          "list": {
+            "type": "object",
+            "description":
+              "List settings including name and optional sender_url and sender_reminder",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_field",
+      "name": "Get Field",
+      "description": "Get field",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/fields/{fieldId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_field",
+      "name": "Create Field",
+      "description": "Create field",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/fields",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": { "field": { "type": "object", "description": "Include title", "required": true } },
+      },
+    }, {
+      "id": "activecampaign__update_field",
+      "name": "Update Field",
+      "description": "Update field",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/fields/{fieldId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "field": {
+            "type": "object",
+            "description": "Fields to change, such as type, title, descript, perstag",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_contact_field_value",
+      "name": "Update Contact Field Value",
+      "description": "Update contact field value",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/fieldValues/{fieldValueId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldValueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field value ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldValue": {
+            "type": "object",
+            "description": "Include contact, field, value",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_field_options",
+      "name": "List Field Options",
+      "description": "List field options",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/fieldOptions",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "field": { "type": "string", "in": "query", "description": "Custom field ID" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_field_option",
+      "name": "Create Field Option",
+      "description": "Create field option",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/fieldOptions",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldOption": {
+            "type": "object",
+            "description": "Include field, value",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_field_option",
+      "name": "Update Field Option",
+      "description": "Update field option",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/fieldOptions/{fieldOptionId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldOptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field option ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldOption": {
+            "type": "object",
+            "description": "Fields to change, such as field, value, label, orderid",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_field_group_members",
+      "name": "List Field Group Members",
+      "description": "List field group members",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/groupMembers",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "group_id": { "type": "string", "in": "query", "description": "Field group ID" },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_field_group",
+      "name": "Create Field Group",
+      "description": "Create field group",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/groupDefinitions",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "groupDefinition": {
+            "type": "object",
+            "description": "Include groupType, label",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_field_relationships",
+      "name": "List Field Relationships",
+      "description": "List field and list relationships",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/fieldRels",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_field_relationship",
+      "name": "Create Field Relationship",
+      "description": "Associate field with list",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/fieldRels",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "fieldRel": {
+            "type": "object",
+            "description":
+              "Field ID in field and list ID in relid. A relid of 0 includes every list.",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_deal_activities",
+      "name": "List Deal Activities",
+      "description": "List deal activities",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealActivities",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "deal": { "type": "string", "in": "query", "description": "Deal ID" },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_deal_notes",
+      "name": "Get Deal Notes",
+      "description": "List deal notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/deals/{dealId}/notes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "dealId": { "type": "string", "in": "path", "description": "Deal ID", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_pipeline",
+      "name": "Get Pipeline",
+      "description": "Get pipeline",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealGroups/{pipelineId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "pipelineId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pipeline ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_pipeline",
+      "name": "Create Pipeline",
+      "description": "Create pipeline",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/dealGroups",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealGroup": {
+            "type": "object",
+            "description": "Pipeline settings including title and currency",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_pipeline",
+      "name": "Update Pipeline",
+      "description": "Update pipeline",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/dealGroups/{pipelineId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "pipelineId": {
+            "type": "string",
+            "in": "path",
+            "description": "Pipeline ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealGroup": {
+            "type": "object",
+            "description": "Pipeline settings including title and currency",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_deal_stage",
+      "name": "Get Deal Stage",
+      "description": "Get deal stage",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealStages/{stageId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "stageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stage ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_deal_stage",
+      "name": "Create Deal Stage",
+      "description": "Create deal stage",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/dealStages",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealStage": {
+            "type": "object",
+            "description": "Include title, group",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_deal_stage",
+      "name": "Update Deal Stage",
+      "description": "Update deal stage",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/dealStages/{stageId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "stageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Stage ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealStage": {
+            "type": "object",
+            "description": "Fields to change, such as title, group, order, dealOrder",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_task_types",
+      "name": "List Task Types",
+      "description": "List task types",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/dealTasktypes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_task_type",
+      "name": "Create Task Type",
+      "description": "Create task type",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/dealTasktypes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTasktype": { "type": "object", "description": "Include title", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_task_type",
+      "name": "Update Task Type",
+      "description": "Update task type",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/dealTasktypes/{taskTypeId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "taskTypeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Task type ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "dealTasktype": {
+            "type": "object",
+            "description": "Fields to change, such as title, status, defduration",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_task_outcomes",
+      "name": "List Task Outcomes",
+      "description": "List task outcomes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/taskOutcomes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_task_outcome",
+      "name": "Create Task Outcome",
+      "description": "Create task outcome",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/taskOutcomes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "taskOutcome": {
+            "type": "object",
+            "description": "Include title, sentiment",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_task_outcome",
+      "name": "Update Task Outcome",
+      "description": "Update task outcome",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/taskOutcomes/{outcomeId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "outcomeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Outcome ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "taskOutcome": { "type": "object", "description": "Include sentiment", "required": true },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_task_reminders",
+      "name": "List Task Reminders",
+      "description": "List task reminders",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/taskNotifications",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_task_reminder",
+      "name": "Create Task Reminder",
+      "description": "Create task reminder",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/taskNotifications",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "taskNotification": {
+            "type": "object",
+            "description": "Reminder for the assignee with dealTask and interval in minutes",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_account_contacts",
+      "name": "List Account Contacts",
+      "description": "List account contacts",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/accountContacts",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[account]": {
+            "type": "string",
+            "in": "query",
+            "description": "Company account ID",
+          },
+          "filters[contact]": { "type": "string", "in": "query", "description": "Contact ID" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_account_contact",
+      "name": "Create Account Contact",
+      "description": "Create account contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/accountContacts",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountContact": {
+            "type": "object",
+            "description": "Include account, contact",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_account_contact",
+      "name": "Update Account Contact",
+      "description": "Update account contact",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/accountContacts/{associationId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "associationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Association ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountContact": {
+            "type": "object",
+            "description": "Fields to change, such as account, contact, jobTitle",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_account_fields",
+      "name": "List Account Fields",
+      "description": "List account fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldMeta",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_account_field",
+      "name": "Create Account Field",
+      "description": "Create account field",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldMeta",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountCustomFieldMetum": {
+            "type": "object",
+            "description": "Include fieldLabel, fieldType",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_account_field",
+      "name": "Update Account Field",
+      "description": "Update account field",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldMeta/{fieldId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountCustomFieldMetum": {
+            "type": "object",
+            "description":
+              "Fields to change, such as fieldLabel, fieldOptions, fieldDefault, isFormVisible",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_account_field_values",
+      "name": "List Account Field Values",
+      "description": "List account field values",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldData",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "filters[customerAccountId]": {
+            "type": "string",
+            "in": "query",
+            "description": "Company account ID",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_account_field_value",
+      "name": "Create Account Field Value",
+      "description": "Create account field value",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldData",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountCustomFieldDatum": {
+            "type": "object",
+            "description": "Include customerAccountId, customFieldId, fieldValue",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_account_field_value",
+      "name": "Update Account Field Value",
+      "description": "Update account field value",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/accountCustomFieldData/{fieldValueId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "fieldValueId": {
+            "type": "string",
+            "in": "path",
+            "description": "Field value ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "accountCustomFieldDatum": {
+            "type": "object",
+            "description": "Fields to change, such as fieldValue, fieldCurrency",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_automation",
+      "name": "Get Automation",
+      "description": "Get automation",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations/{automationId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "automationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Automation ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_automation_contacts",
+      "name": "List Automation Contacts",
+      "description": "List automation contacts",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations/{automationId}/contactAutomations",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "automationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Automation ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_contact_automations",
+      "name": "List Contact Automations",
+      "description": "List contact automations",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{contactId}/contactAutomations",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_automation_blocks",
+      "name": "Get Automation Blocks",
+      "description": "Get automation blocks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations/{automationId}/blocks",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "automationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Automation ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_automation_triggers",
+      "name": "Get Automation Triggers",
+      "description": "Get automation triggers",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/automations/{automationId}/triggers",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "automationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Automation ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_automation_run_steps",
+      "name": "Get Automation Run Steps",
+      "description": "Get contact automation run steps",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{account}.api-us1.com/api/3/automations/{automationId}/contactAutomations/{contactAutomationId}/steps",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "automationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Automation ID",
+            "required": true,
+          },
+          "contactAutomationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact automation run ID from list_contact_automations",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__remove_contact_from_automation",
+      "name": "Remove Contact From Automation",
+      "description": "Remove contact from automation",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/contactAutomations/{contactAutomationId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "contactAutomationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact automation run ID from list_contact_automations",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaign_links",
+      "name": "List Campaign Links",
+      "description": "List campaign links",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/links",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaign_messages",
+      "name": "List Campaign Messages",
+      "description": "List campaign messages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/campaignMessages",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__get_campaign_report_totals",
+      "name": "Get Campaign Report Totals",
+      "description": "Get campaign report totals",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/reportTotals",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaign_opens",
+      "name": "List Campaign Opens",
+      "description": "List campaign opens",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/reports/opens",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaign_bounces",
+      "name": "List Campaign Bounces",
+      "description": "List campaign bounces",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/reports/bounces",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__list_campaign_unsubscribes",
+      "name": "List Campaign Unsubscribes",
+      "description": "List campaign unsubscribes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/reports/unsubscribes",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum contacts to return (max 100)",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of contacts to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_campaign_draft",
+      "name": "Create Campaign Draft",
+      "description": "Create campaign draft",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/campaign",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "name": { "type": "string", "description": "Campaign name", "required": true },
+          "type": {
+            "type": "string",
+            "description": "Campaign type, such as single for a one-time mailing",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__rename_campaign",
+      "name": "Rename Campaign",
+      "description": "Rename campaign",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/edit",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+        "body": { "name": { "type": "string", "description": "Campaign name", "required": true } },
+      },
+    }, {
+      "id": "activecampaign__duplicate_campaign",
+      "name": "Duplicate Campaign",
+      "description": "Duplicate campaign as draft",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/copy",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__create_campaign_message",
+      "name": "Create Campaign Message",
+      "description": "Link message to campaign",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/campaignMessages",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "campaignMessage": {
+            "type": "object",
+            "description":
+              "Campaign and message association with campaignid, messageid and optional percentage",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__update_campaign_message",
+      "name": "Update Campaign Message",
+      "description": "Update campaign message link",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaignMessages/{campaignMessageId}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignMessageId": {
+            "type": "string",
+            "in": "path",
+            "description": "Campaign message ID",
+            "required": true,
+          },
+        },
+        "body": {
+          "campaignMessage": {
+            "type": "object",
+            "description":
+              "Campaign and message association with campaignid, messageid and optional percentage",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_contact",
@@ -276,7 +2798,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 1,
         "title": "Find your account subdomain",
         "description":
-          "Log in to ActiveCampaign and open My Settings → Developer. Your API URL looks like https://youraccount.api-us1.com — the 'youraccount' part is the value to pass as the 'account' parameter on every tool call. ActiveCampaign offers free developer sandbox accounts via its developer program.",
+          "Log in to ActiveCampaign and open My Settings → Developer. Your API URL looks like https://youraccount.api-us1.com. Use 'youraccount' for accountSubdomain when creating or updating a company account and for account on other tools. ActiveCampaign offers free developer sandbox accounts via its developer program.",
       }, {
         "step": 2,
         "title": "Copy your API key",
@@ -2653,7 +5175,7 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -2815,7 +5337,7 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -2878,7 +5400,7 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -2931,7 +5453,7 @@ export const connectors: IntegrationConfig[] = [
             "itemFields": [{ "name": "gid" }, { "name": "name" }, { "name": "email" }],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -3006,7 +5528,7 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -3089,7 +5611,7 @@ export const connectors: IntegrationConfig[] = [
             ],
             "outputFields": [
               { "name": "nextPageToken" },
-              { "name": "next_page" },
+              { "name": "next_page", "kind": "object" },
               { "name": "next" },
               { "name": "offset" },
               { "name": "total" },
@@ -3119,6 +5641,698 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Comma-separated project fields to return",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__search_tasks",
+      "name": "Search Tasks",
+      "description": "Search workspace tasks (premium)",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/tasks/search",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true,
+          },
+          "text": {
+            "type": "string",
+            "in": "query",
+            "description": "Text to match in task name or description",
+          },
+          "assignee.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated assignee GIDs, or 'me'",
+          },
+          "projects.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated project GIDs",
+          },
+          "sections.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated section GIDs",
+          },
+          "tags.any": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated tag GIDs",
+          },
+          "completed": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Only completed (true) or incomplete (false) tasks",
+          },
+          "due_on.before": {
+            "type": "string",
+            "in": "query",
+            "description": "Due before this date (YYYY-MM-DD)",
+          },
+          "due_on.after": {
+            "type": "string",
+            "in": "query",
+            "description": "Due after this date (YYYY-MM-DD)",
+          },
+          "sort_by": {
+            "type": "string",
+            "in": "query",
+            "description": "Sort by due_date, created_at, completed_at, likes or modified_at",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum tasks to return (max 100)",
+            "default": 50,
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated task fields to return",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "tasks"],
+            "collectionName": "tasks",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__typeahead",
+      "name": "Typeahead Search",
+      "description": "Find objects by name",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/typeahead",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true,
+          },
+          "resource_type": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Object type: task, project, user, portfolio, tag, custom_field, goal or team",
+            "required": true,
+          },
+          "query": { "type": "string", "in": "query", "description": "Name text to search for" },
+          "count": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum results (1-100)",
+            "default": 20,
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__list_subtasks",
+      "name": "List Subtasks",
+      "description": "List task subtasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/subtasks",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Parent task GID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated subtask fields to return",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "subtasks"],
+            "collectionName": "subtasks",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__create_subtask",
+      "name": "Create Subtask",
+      "description": "Create task subtask",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/subtasks",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Parent task GID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Subtask payload with name, assignee, notes, due_on, etc.",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__set_task_parent",
+      "name": "Set Task Parent",
+      "description": "Set task parent",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/tasks/{taskGid}/setParent",
+        "params": {
+          "taskGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Task GID to move",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "{ parent: '<task gid>' | null, insert_after?: '<subtask gid>', insert_before?: '<subtask gid>' }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__list_sections",
+      "name": "List Sections",
+      "description": "List project sections",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "sections"],
+            "collectionName": "sections",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__create_section",
+      "name": "Create Section",
+      "description": "Create project section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Section payload, e.g. { name: 'In review' }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__update_section",
+      "name": "Update Section",
+      "description": "Rename section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana section GID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Section fields to update, e.g. { name: 'Done' }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__insert_section",
+      "name": "Reorder Section",
+      "description": "Reorder project section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/sections/insert",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "{ section: '<section gid>', before_section?: '<gid>', after_section?: '<gid>' }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__list_section_tasks",
+      "name": "List Section Tasks",
+      "description": "List section tasks",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}/tasks",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana section GID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated task fields to return",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "section_tasks"],
+            "collectionName": "section_tasks",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__add_task_to_section",
+      "name": "Move Task To Section",
+      "description": "Move task to section",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/sections/{sectionGid}/addTask",
+        "params": {
+          "sectionGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Target section GID",
+            "required": true,
+          },
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "{ task: '<task gid>', insert_before?: '<task gid>', insert_after?: '<task gid>' }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__list_status_updates",
+      "name": "List Status Updates",
+      "description": "List status updates",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/status_updates",
+        "params": {
+          "parent": {
+            "type": "string",
+            "in": "query",
+            "description": "GID of the project, portfolio or goal",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated status update fields to return",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "status_updates"],
+            "collectionName": "status_updates",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__create_status_update",
+      "name": "Create Status Update",
+      "description": "Post status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.asana.com/api/1.0/status_updates",
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "{ parent: '<gid>', status_type: 'on_track'|'at_risk'|'off_track'|'on_hold'|'complete'|'achieved'|'partial'|'missed'|'dropped', title?: string, text: string }",
+            "required": true,
+          },
+        },
+        "response": { "transform": "data" },
+      },
+    }, {
+      "id": "asana__list_workspace_custom_fields",
+      "name": "List Workspace Custom Fields",
+      "description": "List workspace custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/workspaces/{workspaceGid}/custom_fields",
+        "params": {
+          "workspaceGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana workspace GID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated custom field fields to return",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "workspace_custom_fields"],
+            "collectionName": "workspace_custom_fields",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "name" },
+              { "name": "resource_type" },
+              { "name": "resource_subtype" },
+              { "name": "created_at" },
+              { "name": "modified_at" },
+              { "name": "due_on" },
+              { "name": "completed" },
+              { "name": "status_type" },
+              { "name": "title" },
+              { "name": "text", "maxLength": 300 },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "author", "kind": "contact" },
+              { "name": "created_by", "kind": "contact" },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__list_project_custom_field_settings",
+      "name": "List Project Custom Fields",
+      "description": "List project custom fields",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/projects/{projectGid}/custom_field_settings",
+        "params": {
+          "projectGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana project GID",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 50,
+          },
+          "offset": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination offset from Asana",
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+            "default":
+              "custom_field.gid,custom_field.name,custom_field.resource_subtype,custom_field.enum_options.gid,custom_field.enum_options.name",
+          },
+        },
+        "response": {
+          "transform": "data",
+          "historicalSummary": {
+            "collectionKeys": ["data", "project_custom_field_settings"],
+            "collectionName": "project_custom_field_settings",
+            "itemFields": [
+              { "name": "gid" },
+              { "name": "custom_field_gid", "path": ["custom_field", "gid"] },
+              { "name": "custom_field_name", "path": ["custom_field", "name"] },
+              { "name": "custom_field_type", "path": ["custom_field", "resource_subtype"] },
+            ],
+            "outputFields": [
+              { "name": "nextPageToken" },
+              { "name": "next_page", "kind": "object" },
+              { "name": "offset" },
+            ],
+            "omitted": "full task, section and field payloads and provider-specific fields",
+          },
+        },
+      },
+    }, {
+      "id": "asana__get_custom_field",
+      "name": "Get Custom Field",
+      "description": "Get custom field",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://app.asana.com/api/1.0/custom_fields/{customFieldGid}",
+        "params": {
+          "customFieldGid": {
+            "type": "string",
+            "in": "path",
+            "description": "Asana custom field GID",
+            "required": true,
+          },
+          "opt_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
           },
         },
         "response": { "transform": "data" },
@@ -3504,6 +6718,26 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "assemblyai__upload_file",
+      "name": "Upload File",
+      "description": "Upload audio file",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.assemblyai.com/v2/upload",
+        "body": {
+          "content": {
+            "type": "string",
+            "description":
+              "Base64-encoded audio or video file; the decoded bytes are sent as the request body. Returns an upload_url to pass as audio_url to Submit Transcript",
+            "required": true,
+            "encoding": "base64",
+          },
+        },
+        "bodyMode": "raw",
+        "contentType": "application/octet-stream",
+      },
     }],
     "prompts": [{
       "id": "transcribe_audio",
@@ -3546,6 +6780,7 @@ export const connectors: IntegrationConfig[] = [
         "Authentication sends the raw API key in the Authorization header — no Bearer prefix",
         "Transcription is asynchronous: Submit Transcript returns an id with status 'queued'; poll Get Transcript until status is 'completed'",
         "Transcription is billed per hour of audio once free credits are exhausted; EU data residency uses api.eu.assemblyai.com instead",
+        "For a file that is not on a public URL, Upload File first and pass its upload_url as audio_url; the transcript must use a key from the same project as the upload",
       ],
       "documentation": "https://www.assemblyai.com/docs/api-reference/overview",
     },
@@ -4385,6 +7620,207 @@ export const connectors: IntegrationConfig[] = [
         },
         "response": { "transform": "value" },
       },
+    }, {
+      "id": "azure__get_resource_metrics",
+      "name": "Get Resource Metrics",
+      "description": "Get Resource Metrics",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProvider}/{resourceType}/{resourceName}/providers/Microsoft.Insights/metrics",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "resourceGroupName": {
+            "type": "string",
+            "in": "path",
+            "description": "Resource group name",
+            "required": true,
+          },
+          "resourceProvider": {
+            "type": "string",
+            "in": "path",
+            "description": "Provider namespace, e.g. Microsoft.Compute",
+            "required": true,
+          },
+          "resourceType": {
+            "type": "string",
+            "in": "path",
+            "description": "Top-level resource type, e.g. virtualMachines",
+            "required": true,
+          },
+          "resourceName": {
+            "type": "string",
+            "in": "path",
+            "description": "Resource name",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Monitor API version",
+            "default": "2023-10-01",
+          },
+          "metricnames": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated metric names, e.g. Percentage CPU",
+          },
+          "timespan": {
+            "type": "string",
+            "in": "query",
+            "description": "Start/end timestamps in ISO 8601",
+          },
+          "interval": {
+            "type": "string",
+            "in": "query",
+            "description": "ISO 8601 duration, e.g. PT1H",
+          },
+          "aggregation": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated aggregations, e.g. Average,Maximum",
+          },
+          "metricnamespace": { "type": "string", "in": "query", "description": "Metric namespace" },
+          "$filter": { "type": "string", "in": "query", "description": "Metric dimension filter" },
+        },
+      },
+    }, {
+      "id": "azure__list_activity_logs",
+      "name": "List Activity Logs",
+      "description": "List Activity Logs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.Insights/eventtypes/management/values",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Activity Log API version",
+            "default": "2015-04-01",
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Time range filter, e.g. eventTimestamp ge '2026-12-01T00:00:00Z' and eventTimestamp le '2026-12-02T00:00:00Z'",
+            "required": true,
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated event fields",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
+          },
+        },
+      },
+    }, {
+      "id": "azure__query_resources",
+      "name": "Query Resources",
+      "description": "Query Resources",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+        "params": {
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Resource Graph API version",
+            "default": "2024-04-01",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Resource Graph KQL query",
+            "required": true,
+          },
+          "subscriptions": {
+            "type": "array",
+            "description": "Subscription IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "managementGroups": {
+            "type": "array",
+            "description": "Management group IDs to query",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+          "options": {
+            "type": "object",
+            "description": "Query options, including $top, $skipToken and resultFormat",
+          },
+        },
+      },
+    }, {
+      "id": "azure__query_cost",
+      "name": "Query Cost",
+      "description": "Query Cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url":
+          "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.CostManagement/query",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Azure subscription ID",
+            "required": true,
+          },
+          "api-version": {
+            "type": "string",
+            "in": "query",
+            "description": "Cost Management API version",
+            "default": "2025-03-01",
+          },
+          "$skiptoken": {
+            "type": "string",
+            "in": "query",
+            "description":
+              'Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get("$skiptoken"), not the encoded substring or the full URL.',
+          },
+        },
+        "body": {
+          "type": {
+            "type": "string",
+            "description": "Cost type, e.g. ActualCost or AmortizedCost",
+            "required": true,
+          },
+          "timeframe": {
+            "type": "string",
+            "description": "Timeframe, e.g. MonthToDate or Custom",
+            "required": true,
+          },
+          "timePeriod": {
+            "type": "object",
+            "description": "Required for Custom: from and to ISO timestamps",
+          },
+          "dataset": {
+            "type": "object",
+            "description": "Dataset with granularity, aggregation, grouping and optional filter",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "subscription_inventory",
@@ -4444,6 +7880,11 @@ export const connectors: IntegrationConfig[] = [
         "Deallocate (not just stop) releases the compute hardware so the VM stops incurring compute charges; disks continue to bill.",
         "Each Azure resource provider versions its API independently, which is why every tool carries its own api-version default.",
         "List Function and Web Apps returns all Microsoft.Web/sites resources; filter client-side on the 'kind' field (e.g. 'functionapp') to isolate function apps.",
+        "Monitor metrics and activity logs use GET. Resource Graph and cost queries use POST and are read tools. Cost queries require Cost Management Reader or equivalent billing access. Query responses retain continuation fields.",
+        "Read Azure Monitor metrics for a top-level resource in a resource group. Discover its provider, type and name with List Resources; nested child resources are not supported.",
+        "Read subscription activity events. Supply an eventTimestamp start and end filter; the response retains nextLink for pagination.",
+        "Read resource inventory with an Azure Resource Graph KQL query. Use options.$skipToken to continue a previous query; the response retains data and $skipToken.",
+        "Read subscription cost and usage data. Requires Cost Management Reader or equivalent billing access. Returns properties.columns, rows and nextLink; this query does not purchase resources.",
       ],
       "documentation": "https://learn.microsoft.com/en-us/rest/api/azure/",
     },
@@ -4894,7 +8335,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4928,7 +8369,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4962,7 +8403,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -4992,7 +8433,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "path",
             "description":
-              "Result ID (GUID) from the Operation-Location header returned by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
+              "Result ID (GUID) returned as result_id by the analyze call. Use the same model ID that started the analysis. While status is running, wait and poll again; extracted fields are available in analyzeResult when status is succeeded.",
             "required": true,
           },
         },
@@ -5022,7 +8463,7 @@ export const connectors: IntegrationConfig[] = [
           "urlSource": {
             "type": "string",
             "description":
-              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+              "Publicly accessible URL of the document to analyze (PDF, JPEG, PNG, TIFF, BMP, HEIF). Provide either urlSource or base64Source. Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
           },
           "base64Source": {
             "type": "string",
@@ -5083,7 +8524,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Run an analysis",
         "description":
-          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The API replies 202 Accepted; copy the result ID (GUID) from the Operation-Location response header.",
+          "Set AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT to your resource hostname, then call Analyze Invoice with a urlSource pointing at a sample invoice. The tool returns status accepted and the result ID (GUID) as result_id.",
       }, {
         "step": 4,
         "title": "Fetch the result",
@@ -5091,7 +8532,7 @@ export const connectors: IntegrationConfig[] = [
           "Call Get Analyze Result with the same modelId (prebuilt-invoice) and the result ID. Poll until status is 'succeeded', then read the extracted fields from analyzeResult.documents.",
       }],
       "notes": [
-        "Analysis is asynchronous: analyze calls return 202 with no body; the result ID must be read from the Operation-Location response header",
+        "Analysis is asynchronous: analyze calls return status accepted and the result ID as result_id, read from the Operation-Location response header",
         "Analyze results are retained for 24 hours, after which the result ID expires",
         "All tools pin api-version 2024-11-30 (GA v4.0); region availability and model versions are listed in the Azure docs",
         "Either urlSource or base64Source must be set on analyze calls, never both",
@@ -5839,7 +9280,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "betterstack",
     "displayName": "Better Stack",
     "icon": "betterstack.svg",
-    "description": "Read Better Stack Uptime monitors, incidents, and heartbeats",
+    "description":
+      "Read Better Stack Uptime monitors, incidents, and heartbeats, and acknowledge or resolve incidents",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -5965,6 +9407,53 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Incidents per page (max 250)",
             "default": 50,
+          },
+        },
+      },
+    }, {
+      "id": "betterstack__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/acknowledge",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true,
+          },
+        },
+        "body": {
+          "acknowledged_by": {
+            "type": "string",
+            "description":
+              "Email address or name of the person or system acknowledging the incident",
+          },
+        },
+      },
+    }, {
+      "id": "betterstack__resolve_incident",
+      "name": "Resolve Incident",
+      "description": "Resolve incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/resolve",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true,
+          },
+        },
+        "body": {
+          "resolved_by": {
+            "type": "string",
+            "description": "Email address or name of the person or system resolving the incident",
           },
         },
       },
@@ -10544,6 +14033,60 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "circleci__rerun_workflow",
+      "name": "Rerun Workflow",
+      "description": "Rerun workflow",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/rerun",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true,
+          },
+        },
+        "body": {
+          "from_failed": {
+            "type": "boolean",
+            "description":
+              "Set true to rerun only the failed jobs and the jobs that depend on them (mutually exclusive with jobs). Omit both from_failed and jobs to rerun the whole workflow",
+          },
+          "jobs": {
+            "type": "array",
+            "description":
+              "Job UUIDs to rerun, from List Workflow Jobs (mutually exclusive with from_failed)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+          },
+        },
+      },
+    }, {
+      "id": "circleci__approve_job",
+      "name": "Approve Job",
+      "description": "Approve job",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://circleci.com/api/v2/workflow/{workflowId}/approve/{approvalRequestId}",
+        "params": {
+          "workflowId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow UUID",
+            "required": true,
+          },
+          "approvalRequestId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Approval request UUID of the on-hold approval job: the approval_request_id field of that job in List Workflow Jobs",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "build_status",
@@ -12650,14 +16193,436 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "pageId": {
             "type": "string",
-            "description": "ID of the page to comment on",
-            "required": true,
+            "description":
+              "ID of the page to comment on. Required unless blogPostId or parentCommentId is given.",
+            "required": false,
+          },
+          "blogPostId": {
+            "type": "string",
+            "description": "ID of the blog post to comment on, instead of pageId",
+          },
+          "parentCommentId": {
+            "type": "string",
+            "description": "ID of the footer comment to reply to, instead of pageId or blogPostId",
           },
           "body": {
             "type": "object",
             "description":
               "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_pages",
+      "name": "List Pages",
+      "description": "List pages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/pages",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Numeric space ID to list pages from (use list_spaces to get the id field)",
+            "queryName": "space-id",
+          },
+          "title": { "type": "string", "in": "query", "description": "Exact page title to find" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Page status: current, archived, deleted or trashed. Defaults to current and archived.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "pages", "data"],
+            "collectionName": "pages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "parentId" },
+              { "name": "parentType" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_space_pages",
+      "name": "List Space Pages",
+      "description": "List pages in a space",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/spaces/{spaceId}/pages",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Numeric space ID (use list_spaces to get the id field)",
+            "required": true,
+          },
+          "depth": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "all for every page in the space, root for only the top-level pages. Defaults to all.",
+          },
+          "title": { "type": "string", "in": "query", "description": "Exact page title to find" },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Page status: current, archived, deleted or trashed. Defaults to current and archived.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "pages", "data"],
+            "collectionName": "pages",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "parentId" },
+              { "name": "parentType" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_space_blog_posts",
+      "name": "List Space Blog Posts",
+      "description": "List blog posts in a space",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/spaces/{spaceId}/blogposts",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "spaceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Numeric space ID (use list_spaces to get the id field)",
+            "required": true,
+          },
+          "title": {
+            "type": "string",
+            "in": "query",
+            "description": "Exact blog post title to find",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Blog post status: current, deleted or trashed. Defaults to current.",
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or title; prefix with - for descending",
+          },
+          "bodyFormat": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Body representation to include: storage or atlas_doc_format. Omit to list without bodies.",
+            "queryName": "body-format",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum blog posts to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "blogPosts", "data"],
+            "collectionName": "blogPosts",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "status" },
+              { "name": "title" },
+              { "name": "spaceId" },
+              { "name": "authorId" },
+              { "name": "createdAt" },
+              { "name": "version", "kind": "object" },
+              { "name": "_links", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "blog post bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__list_page_children",
+      "name": "List Page Children",
+      "description": "List child pages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/pages/{pageId}/children",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "pageId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the parent page",
+            "required": true,
+          },
+          "sort": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sort order: id, created-date, modified-date or child-position; prefix with - for descending",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum child pages to return (1-250)",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Opaque pagination cursor: the cursor query value of the previous result's _links.next. Omit for the first page.",
+          },
+        },
+        "response": {
+          "transform": "results",
+          "historicalSummary": {
+            "collectionKeys": ["results", "children", "data"],
+            "collectionName": "children",
+            "itemFields": [{ "name": "id" }, { "name": "status" }, { "name": "title" }, {
+              "name": "spaceId",
+            }, { "name": "childPosition" }],
+            "outputFields": [{ "name": "_links", "kind": "object" }],
+            "omitted": "page bodies and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__add_inline_comment",
+      "name": "Add Inline Comment",
+      "description": "Add inline comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/inline-comments",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+        },
+        "body": {
+          "pageId": {
+            "type": "string",
+            "description":
+              "ID of the page to comment on. Required unless blogPostId or parentCommentId is given.",
+          },
+          "blogPostId": {
+            "type": "string",
+            "description": "ID of the blog post to comment on, instead of pageId",
+          },
+          "parentCommentId": {
+            "type": "string",
+            "description": "ID of the inline comment to reply to, instead of pageId or blogPostId",
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
+            "required": true,
+          },
+          "inlineCommentProperties": {
+            "type": "object",
+            "description":
+              "Text the comment is anchored to, e.g. {textSelection: 'exact text', textSelectionMatchCount: 1, textSelectionMatchIndex: 0}. Required unless parentCommentId is given.",
+          },
+        },
+      },
+    }, {
+      "id": "confluence__update_footer_comment",
+      "name": "Update Footer Comment",
+      "description": "Update footer comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments/{commentId}",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the footer comment to update",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "object",
+            "description": "Version object, e.g. {number: 2}; number must be current version + 1",
+            "required": true,
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "New comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "confluence__update_inline_comment",
+      "name": "Update Inline Comment",
+      "description": "Update or resolve inline comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url":
+          "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/inline-comments/{commentId}",
+        "params": {
+          "cloudId": {
+            "type": "string",
+            "in": "path",
+            "description": "Atlassian cloud ID from accessible-resources",
+            "required": true,
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of the inline comment to update",
+            "required": true,
+          },
+        },
+        "body": {
+          "version": {
+            "type": "object",
+            "description": "Version object, e.g. {number: 2}; number must be current version + 1",
+            "required": true,
+          },
+          "body": {
+            "type": "object",
+            "description":
+              "Comment body, e.g. {representation: 'storage', value: '<p>comment</p>'}. Send the current body to change only resolved.",
+            "required": true,
+          },
+          "resolved": {
+            "type": "boolean",
+            "description": "true resolves the comment, false reopens it",
           },
         },
       },
@@ -13381,7 +17346,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "datadog",
     "displayName": "Datadog",
     "icon": "datadog.svg",
-    "description": "Query Datadog monitors, dashboards, metrics, and logs",
+    "description":
+      "Query Datadog monitors, dashboards, metrics, and logs, and read or create incidents",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -13505,6 +17471,105 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "datadog__list_incidents",
+      "name": "List Incidents",
+      "description": "List incidents",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Incidents per page (max 100)",
+            "default": 10,
+            "queryName": "page[size]",
+          },
+          "page_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Offset of the first incident to return, from meta.pagination.next_offset of the previous page",
+            "queryName": "page[offset]",
+          },
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["data"],
+            "collectionName": "incidents",
+            "itemFields": [{ "name": "id" }, { "name": "type" }, {
+              "name": "attributes",
+              "kind": "object",
+            }],
+            "outputFields": [{
+              "name": "pagination",
+              "kind": "object",
+              "path": ["meta", "pagination"],
+            }],
+            "omitted":
+              "incident relationships, timeline cells, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "datadog__get_incident",
+      "name": "Get Incident",
+      "description": "Get incident",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Incident UUID (the id field from List Incidents, not the numeric public_id)",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "datadog__create_incident",
+      "name": "Create Incident",
+      "description": "Create incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              'Incident payload, e.g. { "type": "incidents", "attributes": { "title": "Checkout latency above SLO", "customer_impacted": false, "fields": { "severity": { "type": "dropdown", "value": "SEV-2" } } } } Include attributes.customer_impact_scope when customer_impacted is true.',
+            "inputSchema": {
+              "type": "object",
+              "required": ["type", "attributes"],
+              "properties": {
+                "type": { "type": "string", "enum": ["incidents"] },
+                "attributes": {
+                  "type": "object",
+                  "required": ["title", "customer_impacted"],
+                  "properties": {
+                    "title": { "type": "string", "minLength": 1 },
+                    "customer_impacted": { "type": "boolean" },
+                    "fields": { "type": "object" },
+                    "customer_impact_scope": {
+                      "type": "string",
+                      "description":
+                        "Summary of customer impact, required when customer_impacted is true",
+                    },
+                  },
+                },
+                "relationships": { "type": "object" },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "datadog__list_dashboards",
       "name": "List Dashboards",
       "description": "List dashboards",
@@ -13604,7 +17669,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 3,
         "title": "Create an application key",
         "description":
-          "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required.",
+          "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required. The incident tools also need the incident_read permission, and Create Incident needs incident_write.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -17379,6 +21444,91 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "fal__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models",
+        "params": {
+          "q": {
+            "type": "string",
+            "in": "query",
+            "description": "Free-text search over model name, description and category",
+          },
+          "category": {
+            "type": "string",
+            "in": "query",
+            "description": "Category filter, e.g. text-to-image, image-to-video, training",
+          },
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Endpoint ID to look up, e.g. fal-ai/flux/dev",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "active or deprecated; omit for both",
+          },
+          "limit": { "type": "number", "in": "query", "description": "Maximum models to return" },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pagination cursor from the previous response",
+          },
+        },
+      },
+    }, {
+      "id": "fal__get_model_pricing",
+      "name": "Get Model Pricing",
+      "description": "Get model pricing",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fal.ai/v1/models/pricing",
+        "params": {
+          "endpoint_id": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Endpoint ID, or up to 50 comma-separated, e.g. fal-ai/flux/dev,fal-ai/kling-video/v2/master/text-to-video",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "fal__estimate_cost",
+      "name": "Estimate Cost",
+      "description": "Estimate run cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.fal.ai/v1/models/pricing/estimate",
+        "body": {
+          "items": {
+            "type": "array",
+            "description":
+              "1-20 requests to price, each {endpoint_id, input} with the input you would send; nothing runs and nothing is billed",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "endpoint_id": { "type": "string" },
+                  "input": { "type": "object" },
+                },
+                "required": ["endpoint_id", "input"],
+              },
+            },
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "run_flux",
@@ -17423,7 +21573,7 @@ export const connectors: IntegrationConfig[] = [
         "Each model has its own input schema — check the model's API tab on fal.ai/models for required fields",
         "Use the queue tools (submit → status → result) for slow models like video generation; synchronous fal.run requests can time out",
         "Queue status/result/cancel URLs use the base app ID without the variant segment (fal returns ready-made status_url and response_url in the submit response)",
-        "Model runs are billed per inference — check the model page for pricing",
+        "Model runs are billed per inference: Get Model Pricing shows unit prices and Estimate Cost prices a planned request before Run Model or Queue Submit spends anything",
       ],
       "documentation": "https://fal.ai/docs",
     },
@@ -18210,6 +22360,99 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "firecrawl__cancel_crawl",
+      "name": "Cancel Crawl",
+      "description": "Cancel crawl",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Crawl job ID to stop. Active crawls can belong to anyone on the team, so confirm the crawl is yours first; pages already scraped stay readable with Get Crawl Status",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_crawl_errors",
+      "name": "Get Crawl Errors",
+      "description": "Get crawl errors",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/crawl/{id}/errors",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Crawl job ID returned by Start Crawl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__list_active_crawls",
+      "name": "List Active Crawls",
+      "description": "List active crawls",
+      "requiresWrite": false,
+      "endpoint": { "method": "GET", "url": "https://api.firecrawl.dev/v2/crawl/active" },
+    }, {
+      "id": "firecrawl__start_extract",
+      "name": "Start Extract",
+      "description": "Start structured extraction",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.firecrawl.dev/v2/extract",
+        "body": {
+          "urls": {
+            "type": "array",
+            "description":
+              "Pages to extract from; a trailing /* covers a whole domain, e.g. https://example.com/*",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
+            "required": true,
+          },
+          "prompt": {
+            "type": "string",
+            "description": "What to extract, in plain words; set this, schema, or both",
+          },
+          "schema": {
+            "type": "object",
+            "description": "JSON Schema of the data to return; set this, prompt, or both",
+          },
+          "enableWebSearch": {
+            "type": "boolean",
+            "description": "Also search the web for data beyond the given URLs (default false)",
+          },
+          "showSources": {
+            "type": "boolean",
+            "description": "Include the sources used for each value (default false)",
+          },
+        },
+      },
+    }, {
+      "id": "firecrawl__get_extract_status",
+      "name": "Get Extract Status",
+      "description": "Get extract status",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.firecrawl.dev/v2/extract/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Extract job ID returned by Start Extract; call again while status is processing",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "scrape_page",
@@ -18250,7 +22493,9 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "All endpoints consume credits per page; crawls multiply cost by the number of pages — set a small 'limit' first",
-        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is 'completed'",
+        "Start Crawl is asynchronous: poll Get Crawl Status with the returned job ID until status is no longer 'scraping' (completed, failed, or cancelled)",
+        "Cancel Crawl stops a crawl that is spending more credits than planned; List Active Crawls finds running crawls, and Get Crawl Errors lists pages that failed or robots.txt blocked",
+        "Start Extract is asynchronous and bills tokens: poll Get Extract Status until status is completed, failed or cancelled; the data field holds the result",
       ],
       "documentation": "https://docs.firecrawl.dev/api-reference/introduction",
     },
@@ -19777,7 +24022,6 @@ export const connectors: IntegrationConfig[] = [
         "https://www.googleapis.com/auth/compute.readonly",
         "https://www.googleapis.com/auth/run.readonly",
       ],
-      "optionalScopes": ["https://www.googleapis.com/auth/cloud-platform"],
       "supportsRefreshToken": true,
       "requiredApis": [{
         "name": "Compute Engine API",
@@ -20182,7 +24426,7 @@ export const connectors: IntegrationConfig[] = [
           "Create a small VM instance (e2-micro) in Compute Engine and deploy a sample Cloud Run service so the list tools have something to return. Stop the VM when done to avoid charges.",
       }],
       "notes": [
-        "The default scopes are read-only (compute.readonly and run.readonly) and cover listing Compute Engine instances and Cloud Run services; listing Cloud Functions and starting or stopping VM instances require granting the optional cloud-platform scope during authorization.",
+        "The base scopes are compute.readonly and run.readonly. OAuth consent also requests cloud-platform when the project allows Start Compute Instance, Stop Compute Instance or List Cloud Functions. Reconnect after allowing one of these tools; Google does not support optional OAuth scopes.",
         "The signed-in user also needs IAM permissions on the project: roles/viewer covers the list tools, and roles/compute.instanceAdmin.v1 (or broader) is needed to start and stop instances.",
         "Start and stop return a zone operation immediately; the instance state changes asynchronously, so re-run List Compute Instances to confirm.",
         "Use '-' as the location to list Cloud Functions across all locations in one call (unreachable regions are reported in the 'unreachable' field); Cloud Run does not support the '-' wildcard, so list its services one region at a time.",
@@ -23863,6 +28107,28 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "google-chat__search_messages",
+      "name": "Search Messages",
+      "description": "Search Messages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://chat.googleapis.com/v1/spaces/-/messages:search",
+        "body": {
+          "filter": {
+            "type": "string",
+            "description": "Search query, up to 1000 characters; use space.name to limit spaces",
+            "required": true,
+          },
+          "pageSize": { "type": "number", "description": "Maximum results (1-100)" },
+          "pageToken": {
+            "type": "string",
+            "description": "Continuation token; keep other search fields unchanged",
+          },
+          "orderBy": { "type": "string", "description": "Sort order: createTime desc" },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_messages",
@@ -23911,6 +28177,7 @@ export const connectors: IntegrationConfig[] = [
         "Google Chat user authentication requires a Google Workspace account — consumer Gmail accounts will get 403s",
         "Space and message IDs are resource-name segments: spaces/{spaceId} and spaces/{spaceId}/messages/{messageId}",
         "The chat.messages scope covers listing, reading, and sending messages; chat.spaces.readonly covers space discovery",
+        "Search messages across accessible spaces using keywords and optional space.name or sender.name filters. Excludes app, private, blocked-user and muted-space messages. is_unread() requires an additional read-state scope not requested by this connector.",
       ],
       "documentation": "https://developers.google.com/workspace/chat/api/reference/rest",
     },
@@ -27321,6 +31588,31 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__delete_project",
+      "name": "Delete Project",
+      "description": "Delete project, time entries and expenses",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/projects/{projectId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest project ID; deleting it also deletes the time entries and expenses tracked to it, so archive it with harvest__update_project is_active false to keep them",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_tasks",
       "name": "List Tasks",
       "description": "List tasks",
@@ -27372,6 +31664,31 @@ export const connectors: IntegrationConfig[] = [
               { "name": "page" },
             ],
             "omitted": "task rates and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_task",
+      "name": "Delete Task",
+      "description": "Delete task without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/tasks/{taskId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "taskId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest task ID (from harvest__list_tasks); Harvest refuses to delete a task that has time entries",
+            "required": true,
           },
         },
       },
@@ -27581,6 +31898,38 @@ export const connectors: IntegrationConfig[] = [
           "budget": {
             "type": "number",
             "description": "Budget when the project budgets by task or task_fees",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_project_task_assignment",
+      "name": "Delete Project Task Assignment",
+      "description": "Delete task assignment without time entries",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "taskAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest task assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_task_assignment is_active false instead",
+            "required": true,
           },
         },
       },
@@ -27829,6 +32178,38 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "harvest__delete_project_user_assignment",
+      "name": "Delete Project User Assignment",
+      "description": "Remove person from project team",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url":
+          "https://api.harvestapp.com/v2/projects/{projectId}/user_assignments/{userAssignmentId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "projectId": {
+            "type": "number",
+            "in": "path",
+            "description": "Harvest project ID",
+            "required": true,
+          },
+          "userAssignmentId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest user assignment ID; Harvest refuses to delete one that has time entries, so deactivate it with harvest__update_project_user_assignment is_active false instead",
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "harvest__list_clients",
       "name": "List Clients",
       "description": "List clients",
@@ -27970,6 +32351,31 @@ export const connectors: IntegrationConfig[] = [
           "currency": {
             "type": "string",
             "description": "Currency code for the client's invoices and estimates (e.g. USD, EUR)",
+          },
+        },
+      },
+    }, {
+      "id": "harvest__delete_client",
+      "name": "Delete Client",
+      "description": "Delete client without associated records",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/clients/{clientId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "clientId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest client ID; Harvest refuses to delete a client that still has projects, invoices or estimates, so archive it with harvest__update_client is_active false instead",
+            "required": true,
           },
         },
       },
@@ -28432,6 +32838,31 @@ export const connectors: IntegrationConfig[] = [
           },
           "notes": { "type": "string", "description": "Expense notes" },
           "billable": { "type": "boolean", "description": "Whether the expense is billable" },
+        },
+      },
+    }, {
+      "id": "harvest__delete_expense",
+      "name": "Delete Expense",
+      "description": "Permanently delete expense",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.harvestapp.com/v2/expenses/{expenseId}",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "header",
+            "description": "Harvest Account ID (get it from harvest__list_accounts)",
+            "required": true,
+            "headerName": "Harvest-Account-Id",
+          },
+          "expenseId": {
+            "type": "number",
+            "in": "path",
+            "description":
+              "Harvest expense ID (get it from harvest__list_expenses); deletion is permanent",
+            "required": true,
+          },
         },
       },
     }, {
@@ -29392,11 +33823,11 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "harvest__invoice_report",
       "name": "Invoice Report",
-      "description": "Get invoice report",
+      "description": "Generate an invoices summary report",
       "requiresWrite": false,
       "endpoint": {
-        "method": "GET",
-        "url": "https://api.harvestapp.com/v2/reports/invoices/invoiced",
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/reports/generate",
         "params": {
           "account_id": {
             "type": "string",
@@ -29405,49 +33836,64 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
             "headerName": "Harvest-Account-Id",
           },
-          "from": {
-            "type": "string",
-            "in": "query",
-            "description": "Report start date (YYYY-MM-DD)",
+        },
+        "body": {
+          "configuration": {
+            "type": "object",
+            "description":
+              "Invoices report definition. Harvest generates the summary view only. levels group the rows, columns name the metrics, and filters carry the date range (such as date_kind with period_start and period_end as YYYY-MM-DD). An unknown column, level, dimension or filter ID is refused.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "subject": { "type": "string", "const": "invoices" },
+                "view": { "type": "string", "const": "summary" },
+                "preview_mode": { "type": "string", "enum": ["compact", "tabular"] },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                      "kind": { "type": "string", "enum": ["column", "date"] },
+                      "id": { "type": "string" },
+                      "grain": {
+                        "type": "string",
+                        "enum": ["day", "week", "semimonth", "month", "quarter", "year"],
+                      },
+                    },
+                  },
+                },
+                "columns": { "type": "array", "items": { "type": "string" } },
+                "dims": { "type": "object" },
+                "filters": { "type": "object" },
+                "include_zero_values": { "type": "boolean" },
+              },
+            },
             "required": true,
           },
-          "to": {
-            "type": "string",
-            "in": "query",
-            "description": "Report end date (YYYY-MM-DD)",
-            "required": true,
-          },
-          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
-          "per_page": {
+          "limit": {
             "type": "number",
-            "in": "query",
-            "description": "Results per page (max 100)",
-            "default": 50,
+            "description": "Maximum generated rows to return (1 to 500)",
+            "default": 100,
           },
         },
         "response": {
-          "transform": "results",
+          "transform": "generated_report",
           "historicalSummary": {
-            "collectionKeys": ["results", "data"],
+            "collectionKeys": ["generated_report", "data"],
             "collectionName": "invoiceReports",
             "itemFields": [
-              { "name": "client_id" },
-              { "name": "client_name" },
-              { "name": "invoice_id" },
-              { "name": "invoice_number" },
-              { "name": "amount" },
-              { "name": "currency" },
+              { "name": "report_id" },
+              { "name": "subject" },
+              { "name": "columns", "kind": "named-array" },
+              { "name": "row_count" },
+              { "name": "overflow" },
+              { "name": "row_currencies", "kind": "string-array" },
+              { "name": "warnings", "kind": "string-array" },
             ],
-            "outputFields": [
-              { "name": "nextPageToken" },
-              { "name": "next_page" },
-              { "name": "next" },
-              { "name": "offset" },
-              { "name": "total" },
-              { "name": "per_page" },
-              { "name": "page" },
-            ],
-            "omitted": "invoice report details and provider-specific payload fields",
+            "singleItem": true,
+            "omitted": "generated report rows and provider-specific payload fields",
           },
         },
       },
@@ -35610,7 +40056,8 @@ export const connectors: IntegrationConfig[] = [
     "name": "linear",
     "displayName": "Linear",
     "icon": "linear.svg",
-    "description": "Search, create, and manage Linear issues and projects",
+    "description":
+      "Search, create, and manage Linear issues, comments, labels, relations, cycles, projects and links",
     "auth": {
       "type": "oauth2",
       "provider": "linear",
@@ -35646,7 +40093,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "query($query: String!, $first: Int) { searchIssues(term: $query, first: $first) { nodes { id identifier title description state { name } assignee { name } priority priorityLabel createdAt updatedAt } } }",
+          "query($query: String!, $teamId: String, $filter: IssueFilter, $includeArchived: Boolean, $includeComments: Boolean, $first: Int, $after: String) { searchIssues(term: $query, teamId: $teamId, filter: $filter, includeArchived: $includeArchived, includeComments: $includeComments, first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt description } pageInfo { hasNextPage endCursor } } }",
         "params": {
           "query": {
             "type": "string",
@@ -35654,7 +40101,37 @@ export const connectors: IntegrationConfig[] = [
             "description": "Search query text",
             "required": true,
           },
-          "first": { "type": "number", "in": "body", "description": "Max results", "default": 20 },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Only return issues of this team",
+          },
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description": 'Linear IssueFilter, e.g. {"state":{"type":{"eq":"started"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived issues (default false)",
+          },
+          "includeComments": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Also match comment text (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 20)",
+            "default": 20,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
         },
         "response": {
           "transform": "searchIssues",
@@ -35707,9 +40184,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($teamId: String!, $title: String!, $description: String, $priority: Int) { issueCreate(input: { teamId: $teamId, title: $title, description: $description, priority: $priority }) { success issue { id identifier title url } } }",
+          "mutation($teamId: String!, $title: String!, $description: String, $assigneeId: String, $delegateId: String, $stateId: String, $priority: Int, $labelIds: [String!], $projectId: String, $projectMilestoneId: String, $cycleId: String, $parentId: String, $dueDate: TimelessDate, $estimate: Int, $subscriberIds: [String!]) { issueCreate(input: { teamId: $teamId, title: $title, description: $description, assigneeId: $assigneeId, delegateId: $delegateId, stateId: $stateId, priority: $priority, labelIds: $labelIds, projectId: $projectId, projectMilestoneId: $projectMilestoneId, cycleId: $cycleId, parentId: $parentId, dueDate: $dueDate, estimate: $estimate, subscriberIds: $subscriberIds }) { success issue { id identifier title description url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } delegate { id name } team { id key name } project { id name } projectMilestone { id name } cycle { id number name } parent { id identifier title } labels { nodes { id name } } createdAt updatedAt } } }",
         "params": {
-          "teamId": { "type": "string", "in": "body", "description": "Team ID", "required": true },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID (from linear__list_teams)",
+            "required": true,
+          },
           "title": {
             "type": "string",
             "in": "body",
@@ -35721,10 +40203,61 @@ export const connectors: IntegrationConfig[] = [
             "in": "body",
             "description": "Issue description (markdown)",
           },
+          "assigneeId": {
+            "type": "string",
+            "in": "body",
+            "description": "User ID to assign (from linear__list_users)",
+          },
+          "delegateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Agent user ID to delegate the issue to",
+          },
+          "stateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Workflow state ID (from linear__list_workflow_states)",
+          },
           "priority": {
             "type": "number",
             "in": "body",
             "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "labelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Label IDs (from linear__list_issue_labels)",
+          },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID (from linear__list_projects)",
+          },
+          "projectMilestoneId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project milestone ID",
+          },
+          "cycleId": {
+            "type": "string",
+            "in": "body",
+            "description": "Cycle ID (from linear__list_cycles)",
+          },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Parent issue ID, to make this a sub-issue",
+          },
+          "dueDate": { "type": "string", "in": "body", "description": "Due date (YYYY-MM-DD)" },
+          "estimate": {
+            "type": "number",
+            "in": "body",
+            "description": "Estimate in the team's estimate points",
+          },
+          "subscriberIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "User IDs subscribed to the issue",
           },
         },
         "response": { "transform": "issueCreate" },
@@ -35739,12 +40272,88 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($id: String!, $stateId: String, $assigneeId: String, $priority: Int) { issueUpdate(id: $id, input: { stateId: $stateId, assigneeId: $assigneeId, priority: $priority }) { success issue { id identifier title state { name } assignee { name } } } }",
+          "mutation($id: String!, $title: String, $description: String, $assigneeId: String, $delegateId: String, $stateId: String, $priority: Int, $labelIds: [String!], $projectId: String, $projectMilestoneId: String, $cycleId: String, $parentId: String, $dueDate: TimelessDate, $estimate: Int, $subscriberIds: [String!], $addedLabelIds: [String!], $removedLabelIds: [String!]) { issueUpdate(id: $id, input: { title: $title, description: $description, assigneeId: $assigneeId, delegateId: $delegateId, stateId: $stateId, priority: $priority, labelIds: $labelIds, projectId: $projectId, projectMilestoneId: $projectMilestoneId, cycleId: $cycleId, parentId: $parentId, dueDate: $dueDate, estimate: $estimate, subscriberIds: $subscriberIds, addedLabelIds: $addedLabelIds, removedLabelIds: $removedLabelIds }) { success issue { id identifier title description url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } delegate { id name } team { id key name } project { id name } projectMilestone { id name } cycle { id number name } parent { id identifier title } labels { nodes { id name } } createdAt updatedAt } } }",
         "params": {
-          "id": { "type": "string", "in": "body", "description": "Issue ID", "required": true },
-          "stateId": { "type": "string", "in": "body", "description": "New state ID" },
-          "assigneeId": { "type": "string", "in": "body", "description": "New assignee user ID" },
-          "priority": { "type": "number", "in": "body", "description": "New priority" },
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier (e.g. ENG-123)",
+            "required": true,
+          },
+          "title": { "type": "string", "in": "body", "description": "New title" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New description (markdown); replaces the current one",
+          },
+          "assigneeId": {
+            "type": "string",
+            "in": "body",
+            "description": "User ID to assign (from linear__list_users)",
+          },
+          "delegateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Agent user ID to delegate the issue to",
+          },
+          "stateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Workflow state ID (from linear__list_workflow_states)",
+          },
+          "priority": {
+            "type": "number",
+            "in": "body",
+            "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "labelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description":
+              "Label IDs; replaces every current label. Do not combine with addedLabelIds or removedLabelIds; use those to change some",
+          },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID (from linear__list_projects)",
+          },
+          "projectMilestoneId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project milestone ID",
+          },
+          "cycleId": {
+            "type": "string",
+            "in": "body",
+            "description": "Cycle ID (from linear__list_cycles)",
+          },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Parent issue ID, to make this a sub-issue",
+          },
+          "dueDate": { "type": "string", "in": "body", "description": "Due date (YYYY-MM-DD)" },
+          "estimate": {
+            "type": "number",
+            "in": "body",
+            "description": "Estimate in the team's estimate points",
+          },
+          "subscriberIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "User IDs subscribed to the issue",
+          },
+          "addedLabelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description":
+              "Label IDs to add, keeping the current labels. Do not combine with labelIds",
+          },
+          "removedLabelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Label IDs to remove, keeping the others. Do not combine with labelIds",
+          },
         },
         "response": { "transform": "issueUpdate" },
       },
@@ -35975,7 +40584,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success comment { id body createdAt user { id name } issue { id identifier title } } } }",
+          "mutation($issueId: String!, $body: String!, $parentId: String) { commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId }) { success comment { id body createdAt user { id name } parent { id } issue { id identifier title } } } }",
         "params": {
           "issueId": {
             "type": "string",
@@ -35988,6 +40597,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "body",
             "description": "Comment body in markdown",
             "required": true,
+          },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Root comment ID of the thread to reply in (from linear__list_comments). If that comment has a parent, use parent.id",
           },
         },
         "response": { "transform": "commentCreate" },
@@ -36018,6 +40633,2239 @@ export const connectors: IntegrationConfig[] = [
             "omitted": "label team details and provider-specific payload fields",
           },
         },
+      },
+    }, {
+      "id": "linear__list_issues",
+      "name": "List Issues",
+      "description": "List issues by filter",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: IssueFilter, $first: Int, $after: String, $includeArchived: Boolean, $orderBy: PaginationOrderBy) { issues(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived, orderBy: $orderBy) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear IssueFilter, e.g. {"team":{"key":{"eq":"ENG"}},"assignee":{"isMe":{"eq":true}},"state":{"type":{"nin":["completed","canceled"]}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived issues (default false)",
+          },
+          "orderBy": {
+            "type": "string",
+            "in": "body",
+            "description": "Sort order: updatedAt (default) or createdAt",
+            "default": "updatedAt",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "issues",
+          "historicalSummary": {
+            "collectionKeys": ["issues", "nodes", "data"],
+            "collectionName": "issues",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "identifier" },
+              { "name": "title" },
+              { "name": "state", "kind": "object" },
+              { "name": "assignee", "kind": "contact" },
+              { "name": "url" },
+              { "name": "updatedAt" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "issue descriptions, comments, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__list_comments",
+      "name": "List Comments",
+      "description": "List issue comments",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($issueId: String!, $first: Int, $after: String) { issue(id: $issueId) { id identifier comments(first: $first, after: $after) { nodes { id body url createdAt updatedAt editedAt resolvedAt user { id name email } parent { id } issue { id identifier title } } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier (e.g. ENG-123)",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "issue.comments",
+          "historicalSummary": {
+            "collectionKeys": ["comments", "nodes", "data"],
+            "collectionName": "comments",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "body", "maxLength": 500 },
+              { "name": "user", "kind": "contact" },
+              { "name": "createdAt" },
+              { "name": "resolvedAt" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "comment reactions and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_comment",
+      "name": "Get Comment",
+      "description": "Get comment",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { comment(id: $id) { id body url createdAt updatedAt editedAt resolvedAt user { id name email } parent { id } issue { id identifier title } children { nodes { id body createdAt user { id name } } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Comment ID", "required": true },
+        },
+        "response": { "transform": "comment" },
+      },
+    }, {
+      "id": "linear__get_issue_label",
+      "name": "Get Issue Label",
+      "description": "Get issue label",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { issueLabel(id: $id) { id name color description isGroup retiredBy { id name } parent { id name } team { id key name } children { nodes { id name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Label ID", "required": true },
+        },
+        "response": { "transform": "issueLabel" },
+      },
+    }, {
+      "id": "linear__add_issue_label",
+      "name": "Add Issue Label",
+      "description": "Add label to issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $labelId: String!) { issueAddLabel(id: $id, labelId: $labelId) { success issue { id identifier labels { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "labelId": {
+            "type": "string",
+            "in": "body",
+            "description": "Label ID to add",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueAddLabel" },
+      },
+    }, {
+      "id": "linear__remove_issue_label",
+      "name": "Remove Issue Label",
+      "description": "Remove label from issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $labelId: String!) { issueRemoveLabel(id: $id, labelId: $labelId) { success issue { id identifier labels { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "labelId": {
+            "type": "string",
+            "in": "body",
+            "description": "Label ID to remove",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueRemoveLabel" },
+      },
+    }, {
+      "id": "linear__create_issue_label",
+      "name": "Create Issue Label",
+      "description": "Create issue label",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($name: String!, $teamId: String, $color: String, $description: String, $parentId: String, $isGroup: Boolean) { issueLabelCreate(input: { name: $name, teamId: $teamId, color: $color, description: $description, parentId: $parentId, isGroup: $isGroup }) { success issueLabel { id name color description isGroup retiredBy { id name } parent { id name } team { id key name } } } }",
+        "params": {
+          "name": { "type": "string", "in": "body", "description": "Label name", "required": true },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID; omit for a workspace label",
+          },
+          "color": { "type": "string", "in": "body", "description": "Hex color, e.g. #5e6ad2" },
+          "description": { "type": "string", "in": "body", "description": "Label description" },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Label group ID to nest this label under",
+          },
+          "isGroup": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Create a label group instead of a label",
+          },
+        },
+        "response": { "transform": "issueLabelCreate" },
+      },
+    }, {
+      "id": "linear__update_issue_label",
+      "name": "Update Issue Label",
+      "description": "Update issue label",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $color: String, $description: String, $parentId: String) { issueLabelUpdate(id: $id, input: { name: $name, color: $color, description: $description, parentId: $parentId }) { success issueLabel { id name color description isGroup retiredBy { id name } parent { id name } team { id key name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Label ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "color": { "type": "string", "in": "body", "description": "New hex color" },
+          "description": { "type": "string", "in": "body", "description": "New description" },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Label group ID to move the label into",
+          },
+        },
+        "response": { "transform": "issueLabelUpdate" },
+      },
+    }, {
+      "id": "linear__retire_issue_label",
+      "name": "Retire Issue Label",
+      "description": "Retire issue label",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueLabelRetire(id: $id) { success issueLabel { id name color description isGroup retiredBy { id name } parent { id name } team { id key name } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Label ID. A retired label stays on its issues but cannot be added to new ones; restore it with linear__restore_issue_label",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueLabelRetire" },
+      },
+    }, {
+      "id": "linear__restore_issue_label",
+      "name": "Restore Issue Label",
+      "description": "Restore retired issue label",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueLabelRestore(id: $id) { success issueLabel { id name color description isGroup retiredBy { id name } parent { id name } team { id key name } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Retired label ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueLabelRestore" },
+      },
+    }, {
+      "id": "linear__get_issue_relations",
+      "name": "Get Issue Relations",
+      "description": "Get issue relations",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($issueId: String!, $first: Int, $after: String, $inverseAfter: String) { issue(id: $issueId) { id identifier relations(first: $first, after: $after) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } pageInfo { hasNextPage endCursor } } inverseRelations(first: $first, after: $inverseAfter) { nodes { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Issue ID or identifier. relations are this issue's own; inverseRelations point at it (e.g. issues that block it)",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from relations.pageInfo.endCursor",
+          },
+          "inverseAfter": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from inverseRelations.pageInfo.endCursor",
+          },
+        },
+        "response": { "transform": "issue" },
+      },
+    }, {
+      "id": "linear__create_issue_relation",
+      "name": "Create Issue Relation",
+      "description": "Create issue relation",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $relatedIssueId: String!, $type: IssueRelationType!) { issueRelationCreate(input: { issueId: $issueId, relatedIssueId: $relatedIssueId, type: $type }) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier the relation starts from",
+            "required": true,
+          },
+          "relatedIssueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Related issue ID or identifier",
+            "required": true,
+          },
+          "type": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "blocks (issueId blocks relatedIssueId), duplicate (issueId duplicates relatedIssueId), related or similar",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueRelationCreate" },
+      },
+    }, {
+      "id": "linear__update_issue_relation",
+      "name": "Update Issue Relation",
+      "description": "Update issue relation",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $issueId: String, $relatedIssueId: String, $type: String) { issueRelationUpdate(id: $id, input: { issueId: $issueId, relatedIssueId: $relatedIssueId, type: $type }) { success issueRelation { id type issue { id identifier title } relatedIssue { id identifier title } createdAt updatedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Relation ID (from linear__get_issue_relations)",
+            "required": true,
+          },
+          "issueId": { "type": "string", "in": "body", "description": "New source issue ID" },
+          "relatedIssueId": {
+            "type": "string",
+            "in": "body",
+            "description": "New related issue ID",
+          },
+          "type": {
+            "type": "string",
+            "in": "body",
+            "description": "New type: blocks, duplicate, related or similar",
+          },
+        },
+        "response": { "transform": "issueRelationUpdate" },
+      },
+    }, {
+      "id": "linear__list_cycles",
+      "name": "List Cycles",
+      "description": "List cycles",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: CycleFilter, $first: Int, $after: String, $includeArchived: Boolean) { cycles(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id number name description startsAt endsAt completedAt progress team { id key name } isActive isNext isPrevious } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear CycleFilter, e.g. {"team":{"id":{"eq":"<teamId>"}},"isActive":{"eq":true}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived cycles (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "cycles",
+          "historicalSummary": {
+            "collectionKeys": ["cycles", "nodes", "data"],
+            "collectionName": "cycles",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "number" },
+              { "name": "name" },
+              { "name": "startsAt" },
+              { "name": "endsAt" },
+              { "name": "completedAt" },
+              { "name": "progress" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "cycle descriptions, team details, and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_cycle",
+      "name": "Get Cycle",
+      "description": "Get cycle with issues",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!, $first: Int, $after: String) { cycle(id: $id) { id number name description startsAt endsAt completedAt progress team { id key name } issues(first: $first, after: $after) { nodes { id identifier title url priority priorityLabel estimate dueDate state { id name type } assignee { id name email } team { id key } project { id name } cycle { id number } labels(first: 10) { nodes { id name } } createdAt updatedAt } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Cycle ID", "required": true },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": { "transform": "cycle" },
+      },
+    }, {
+      "id": "linear__update_cycle",
+      "name": "Update Cycle",
+      "description": "Update cycle",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $description: String, $startsAt: DateTime, $endsAt: DateTime) { cycleUpdate(id: $id, input: { name: $name, description: $description, startsAt: $startsAt, endsAt: $endsAt }) { success cycle { id number name description startsAt endsAt completedAt progress team { id key name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Cycle ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "description": { "type": "string", "in": "body", "description": "New description" },
+          "startsAt": {
+            "type": "string",
+            "in": "body",
+            "description": "New start (ISO 8601 date-time)",
+          },
+          "endsAt": {
+            "type": "string",
+            "in": "body",
+            "description": "New end (ISO 8601 date-time)",
+          },
+        },
+        "response": { "transform": "cycleUpdate" },
+      },
+    }, {
+      "id": "linear__get_project",
+      "name": "Get Project",
+      "description": "Get project details",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { project(id: $id) { id name description url state status { id name type } priority progress startDate targetDate lead { id name email } teams { nodes { id key name } } labels { nodes { id name } } createdAt updatedAt content members { nodes { id name } } projectMilestones { nodes { id name targetDate } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID or slug",
+            "required": true,
+          },
+        },
+        "response": { "transform": "project" },
+      },
+    }, {
+      "id": "linear__create_project",
+      "name": "Create Project",
+      "description": "Create project",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($name: String!, $teamIds: [String!]!, $description: String, $content: String, $leadId: String, $memberIds: [String!], $labelIds: [String!], $statusId: String, $priority: Int, $startDate: TimelessDate, $targetDate: TimelessDate, $color: String) { projectCreate(input: { name: $name, teamIds: $teamIds, description: $description, content: $content, leadId: $leadId, memberIds: $memberIds, labelIds: $labelIds, statusId: $statusId, priority: $priority, startDate: $startDate, targetDate: $targetDate, color: $color }) { success project { id name description url state status { id name type } priority progress startDate targetDate lead { id name email } teams { nodes { id key name } } labels { nodes { id name } } createdAt updatedAt } } }",
+        "params": {
+          "name": {
+            "type": "string",
+            "in": "body",
+            "description": "Project name",
+            "required": true,
+          },
+          "teamIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Team IDs the project belongs to (at least one)",
+            "required": true,
+          },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Short summary (max 255 characters)",
+          },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "Project description (markdown)",
+          },
+          "leadId": { "type": "string", "in": "body", "description": "Lead user ID" },
+          "memberIds": { "type": "string[]", "in": "body", "description": "Member user IDs" },
+          "labelIds": { "type": "string[]", "in": "body", "description": "Project label IDs" },
+          "statusId": { "type": "string", "in": "body", "description": "Project status ID" },
+          "priority": {
+            "type": "number",
+            "in": "body",
+            "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+          "color": { "type": "string", "in": "body", "description": "Hex color" },
+        },
+        "response": { "transform": "projectCreate" },
+      },
+    }, {
+      "id": "linear__update_project",
+      "name": "Update Project",
+      "description": "Update project",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $description: String, $content: String, $leadId: String, $memberIds: [String!], $teamIds: [String!], $labelIds: [String!], $statusId: String, $priority: Int, $startDate: TimelessDate, $targetDate: TimelessDate, $color: String) { projectUpdate(id: $id, input: { name: $name, description: $description, content: $content, leadId: $leadId, memberIds: $memberIds, teamIds: $teamIds, labelIds: $labelIds, statusId: $statusId, priority: $priority, startDate: $startDate, targetDate: $targetDate, color: $color }) { success project { id name description url state status { id name type } priority progress startDate targetDate lead { id name email } teams { nodes { id key name } } labels { nodes { id name } } createdAt updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Project ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New short summary (max 255 characters)",
+          },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "New project description (markdown)",
+          },
+          "leadId": { "type": "string", "in": "body", "description": "New lead user ID" },
+          "memberIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Member user IDs; replaces the current members",
+          },
+          "teamIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Team IDs; replaces the current teams",
+          },
+          "labelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Project label IDs; replaces the current labels",
+          },
+          "statusId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project status ID (e.g. to mark it started or completed)",
+          },
+          "priority": {
+            "type": "number",
+            "in": "body",
+            "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+          "color": { "type": "string", "in": "body", "description": "Hex color" },
+        },
+        "response": { "transform": "projectUpdate" },
+      },
+    }, {
+      "id": "linear__list_issue_attachments",
+      "name": "List Issue Attachments",
+      "description": "List issue attachments",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($issueId: String!, $first: Int, $after: String) { issue(id: $issueId) { id identifier attachments(first: $first, after: $after) { nodes { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "issue.attachments",
+          "historicalSummary": {
+            "collectionKeys": ["attachments", "nodes", "data"],
+            "collectionName": "attachments",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "sourceType",
+            }, { "name": "createdAt" }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "attachment metadata and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_attachment",
+      "name": "Get Attachment",
+      "description": "Get attachment",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { attachment(id: $id) { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Attachment ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "attachment" },
+      },
+    }, {
+      "id": "linear__find_attachments_for_url",
+      "name": "Find Attachments For URL",
+      "description": "Find issues linked to URL",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($url: String!, $first: Int, $after: String) { attachmentsForURL(url: $url, first: $first, after: $after) { nodes { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "url": {
+            "type": "string",
+            "in": "body",
+            "description": "Linked URL, e.g. a GitHub pull request or document URL",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "attachmentsForURL",
+          "historicalSummary": {
+            "collectionKeys": ["attachmentsForURL", "attachments", "nodes", "data"],
+            "collectionName": "attachments",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "issue",
+              "kind": "object",
+            }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "attachment metadata and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__create_attachment",
+      "name": "Create Attachment",
+      "description": "Attach link to issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $title: String!, $url: String!, $subtitle: String, $iconUrl: String, $metadata: JSONObject) { attachmentCreate(input: { issueId: $issueId, title: $title, url: $url, subtitle: $subtitle, iconUrl: $iconUrl, metadata: $metadata }) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "title": {
+            "type": "string",
+            "in": "body",
+            "description": "Attachment title",
+            "required": true,
+          },
+          "url": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Attachment URL. One URL is attached once per issue; repeating it updates the existing attachment",
+            "required": true,
+          },
+          "subtitle": { "type": "string", "in": "body", "description": "Attachment subtitle" },
+          "iconUrl": { "type": "string", "in": "body", "description": "Icon URL (jpg or png)" },
+          "metadata": {
+            "type": "object",
+            "in": "body",
+            "description": "Attachment metadata (JSON object)",
+          },
+        },
+        "response": { "transform": "attachmentCreate" },
+      },
+    }, {
+      "id": "linear__update_attachment",
+      "name": "Update Attachment",
+      "description": "Update attachment",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $title: String!, $subtitle: String, $iconUrl: String, $metadata: JSONObject) { attachmentUpdate(id: $id, input: { title: $title, subtitle: $subtitle, iconUrl: $iconUrl, metadata: $metadata }) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Attachment ID",
+            "required": true,
+          },
+          "title": {
+            "type": "string",
+            "in": "body",
+            "description": "Attachment title (required by Linear on every update)",
+            "required": true,
+          },
+          "subtitle": { "type": "string", "in": "body", "description": "Attachment subtitle" },
+          "iconUrl": { "type": "string", "in": "body", "description": "Icon URL (jpg or png)" },
+          "metadata": {
+            "type": "object",
+            "in": "body",
+            "description": "Attachment metadata (JSON object); replaces the current metadata",
+          },
+        },
+        "response": { "transform": "attachmentUpdate" },
+      },
+    }, {
+      "id": "linear__link_url",
+      "name": "Link URL",
+      "description": "Link URL to issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $url: String!, $title: String) { attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "url": { "type": "string", "in": "body", "description": "URL to link", "required": true },
+          "title": {
+            "type": "string",
+            "in": "body",
+            "description": "Link title (defaults to the URL)",
+          },
+        },
+        "response": { "transform": "attachmentLinkURL" },
+      },
+    }, {
+      "id": "linear__link_github_pull_request",
+      "name": "Link GitHub Pull Request",
+      "description": "Link GitHub pull request",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $url: String!, $title: String, $linkKind: GitLinkKind) { attachmentLinkGitHubPR(issueId: $issueId, url: $url, title: $title, linkKind: $linkKind) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "url": {
+            "type": "string",
+            "in": "body",
+            "description": "GitHub pull request URL",
+            "required": true,
+          },
+          "title": { "type": "string", "in": "body", "description": "Link title" },
+          "linkKind": {
+            "type": "string",
+            "in": "body",
+            "description": "closes (merging closes the issue), contributes or links (default)",
+          },
+        },
+        "response": { "transform": "attachmentLinkGitHubPR" },
+      },
+    }, {
+      "id": "linear__link_github_issue",
+      "name": "Link GitHub Issue",
+      "description": "Link GitHub issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $url: String!, $title: String) { attachmentLinkGitHubIssue(issueId: $issueId, url: $url, title: $title) { success attachment { id title subtitle url sourceType metadata createdAt updatedAt creator { id name } issue { id identifier title } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "url": {
+            "type": "string",
+            "in": "body",
+            "description": "GitHub issue URL",
+            "required": true,
+          },
+          "title": { "type": "string", "in": "body", "description": "Link title" },
+        },
+        "response": { "transform": "attachmentLinkGitHubIssue" },
+      },
+    }, {
+      "id": "linear__update_comment",
+      "name": "Update Comment",
+      "description": "Edit comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $body: String!) { commentUpdate(id: $id, input: { body: $body }) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Comment ID", "required": true },
+          "body": {
+            "type": "string",
+            "in": "body",
+            "description": "New comment text (markdown)",
+            "required": true,
+          },
+        },
+        "response": { "transform": "commentUpdate" },
+      },
+    }, {
+      "id": "linear__resolve_comment",
+      "name": "Resolve Comment",
+      "description": "Resolve comment thread",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $resolvingCommentId: String) { commentResolve(id: $id, resolvingCommentId: $resolvingCommentId) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the thread's top comment",
+            "required": true,
+          },
+          "resolvingCommentId": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the reply that resolves the thread",
+          },
+        },
+        "response": { "transform": "commentResolve" },
+      },
+    }, {
+      "id": "linear__unresolve_comment",
+      "name": "Unresolve Comment",
+      "description": "Reopen resolved comment thread",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { commentUnresolve(id: $id) { success comment { id body url editedAt resolvedAt resolvingUser { id name } updatedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "ID of the thread's top comment",
+            "required": true,
+          },
+        },
+        "response": { "transform": "commentUnresolve" },
+      },
+    }, {
+      "id": "linear__list_project_milestones",
+      "name": "List Project Milestones",
+      "description": "List project milestones",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ProjectMilestoneFilter, $first: Int, $after: String, $includeArchived: Boolean) { projectMilestones(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear ProjectMilestoneFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived milestones (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "projectMilestones",
+          "historicalSummary": {
+            "collectionKeys": ["projectMilestones", "nodes", "data"],
+            "collectionName": "projectMilestones",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "targetDate" },
+              { "name": "status" },
+              { "name": "progress" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "milestone descriptions and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_project_milestone",
+      "name": "Get Project Milestone",
+      "description": "Get project milestone with issues",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { projectMilestone(id: $id) { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt issues(first: 50) { nodes { id identifier title state { id name type } assignee { id name } } pageInfo { hasNextPage } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+        },
+        "response": { "transform": "projectMilestone" },
+      },
+    }, {
+      "id": "linear__create_project_milestone",
+      "name": "Create Project Milestone",
+      "description": "Create project milestone",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($projectId: String!, $name: String!, $description: String, $targetDate: TimelessDate, $sortOrder: Float) { projectMilestoneCreate(input: { projectId: $projectId, name: $name, description: $description, targetDate: $targetDate, sortOrder: $sortOrder }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "body",
+            "description": "Milestone name",
+            "required": true,
+          },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Milestone description (markdown)",
+          },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+          "sortOrder": {
+            "type": "number",
+            "in": "body",
+            "description": "Position among the project's milestones",
+          },
+        },
+        "response": { "transform": "projectMilestoneCreate" },
+      },
+    }, {
+      "id": "linear__update_project_milestone",
+      "name": "Update Project Milestone",
+      "description": "Update project milestone",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $description: String, $targetDate: TimelessDate, $sortOrder: Float) { projectMilestoneUpdate(id: $id, input: { name: $name, description: $description, targetDate: $targetDate, sortOrder: $sortOrder }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New description (markdown)",
+          },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "New target date (YYYY-MM-DD)",
+          },
+          "sortOrder": {
+            "type": "number",
+            "in": "body",
+            "description": "New position among the project's milestones",
+          },
+        },
+        "response": { "transform": "projectMilestoneUpdate" },
+      },
+    }, {
+      "id": "linear__move_project_milestone",
+      "name": "Move Project Milestone",
+      "description": "Move milestone to another project",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $projectId: String!, $newIssueTeamId: String, $addIssueTeamToProject: Boolean) { projectMilestoneMove(id: $id, input: { projectId: $projectId, newIssueTeamId: $newIssueTeamId, addIssueTeamToProject: $addIssueTeamToProject }) { success projectMilestone { id name description targetDate status progress sortOrder project { id name } createdAt updatedAt } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Milestone ID", "required": true },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Target project ID",
+            "required": true,
+          },
+          "newIssueTeamId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Team to move the issues to when their team is not in the target project",
+          },
+          "addIssueTeamToProject": {
+            "type": "boolean",
+            "in": "body",
+            "description":
+              "Add the issues' teams to the target project instead of moving the issues",
+          },
+        },
+        "response": { "transform": "projectMilestoneMove" },
+      },
+    }, {
+      "id": "linear__list_project_updates",
+      "name": "List Project Updates",
+      "description": "List project status updates",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ProjectUpdateFilter, $first: Int, $after: String, $includeArchived: Boolean) { projectUpdates(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear ProjectUpdateFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived updates (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "projectUpdates",
+          "historicalSummary": {
+            "collectionKeys": ["projectUpdates", "nodes", "data"],
+            "collectionName": "projectUpdates",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "body", "maxLength": 500 },
+              { "name": "health" },
+              { "name": "user", "kind": "contact" },
+              { "name": "project", "kind": "object" },
+              { "name": "createdAt" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "update diffs, reactions and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_project_update",
+      "name": "Get Project Update",
+      "description": "Get project status update",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { projectUpdate(id: $id) { id body health url createdAt updatedAt editedAt user { id name email } project { id name } diffMarkdown comments(first: 50) { nodes { id body createdAt user { id name } } pageInfo { hasNextPage } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "projectUpdate" },
+      },
+    }, {
+      "id": "linear__create_project_update",
+      "name": "Create Project Update",
+      "description": "Post project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($projectId: String!, $body: String, $health: ProjectUpdateHealthType) { projectUpdateCreate(input: { projectId: $projectId, body: $body, health: $health }) { success projectUpdate { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } } }",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project ID",
+            "required": true,
+          },
+          "body": { "type": "string", "in": "body", "description": "Update text (markdown)" },
+          "health": {
+            "type": "string",
+            "in": "body",
+            "description": "Project health: onTrack, atRisk or offTrack",
+          },
+        },
+        "response": { "transform": "projectUpdateCreate" },
+      },
+    }, {
+      "id": "linear__update_project_update",
+      "name": "Update Project Update",
+      "description": "Edit project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $body: String, $health: ProjectUpdateHealthType) { projectUpdateUpdate(id: $id, input: { body: $body, health: $health }) { success projectUpdate { id body health url createdAt updatedAt editedAt user { id name email } project { id name } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+          "body": { "type": "string", "in": "body", "description": "New text (markdown)" },
+          "health": {
+            "type": "string",
+            "in": "body",
+            "description": "Project health: onTrack, atRisk or offTrack",
+          },
+        },
+        "response": { "transform": "projectUpdateUpdate" },
+      },
+    }, {
+      "id": "linear__archive_project_update",
+      "name": "Archive Project Update",
+      "description": "Archive project status update",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { projectUpdateArchive(id: $id) { success entity { id archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "projectUpdateArchive" },
+      },
+    }, {
+      "id": "linear__list_documents",
+      "name": "List Documents",
+      "description": "List documents",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: DocumentFilter, $first: Int, $after: String, $includeArchived: Boolean) { documents(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description": 'Linear DocumentFilter, e.g. {"project":{"id":{"eq":"<projectId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived documents (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "documents",
+          "historicalSummary": {
+            "collectionKeys": ["documents", "nodes", "data"],
+            "collectionName": "documents",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "title" },
+              { "name": "url" },
+              { "name": "updatedAt" },
+              { "name": "creator", "kind": "contact" },
+              { "name": "project", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "document content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_document",
+      "name": "Get Document",
+      "description": "Get document with content",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { document(id: $id) { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } content updatedBy { id name } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Document ID or slug ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "document" },
+      },
+    }, {
+      "id": "linear__search_documents",
+      "name": "Search Documents",
+      "description": "Search documents",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($term: String!, $teamId: String, $first: Int, $after: String, $includeArchived: Boolean) { searchDocuments(term: $term, teamId: $teamId, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "term": {
+            "type": "string",
+            "in": "body",
+            "description": "Search text",
+            "required": true,
+          },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Boost results from this team",
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived documents (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "searchDocuments",
+          "historicalSummary": {
+            "collectionKeys": ["searchDocuments", "nodes", "data"],
+            "collectionName": "documents",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "updatedAt",
+            }, { "name": "project", "kind": "object" }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "document content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__create_document",
+      "name": "Create Document",
+      "description": "Create document",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($title: String!, $content: String, $projectId: String, $teamId: String, $issueId: String, $cycleId: String, $parentDocumentId: String, $icon: String, $color: String) { documentCreate(input: { title: $title, content: $content, projectId: $projectId, teamId: $teamId, issueId: $issueId, cycleId: $cycleId, parentDocumentId: $parentDocumentId, icon: $icon, color: $color }) { success document { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } } }",
+        "params": {
+          "title": {
+            "type": "string",
+            "in": "body",
+            "description": "Document title",
+            "required": true,
+          },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "Document content (markdown)",
+          },
+          "projectId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Project to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
+          },
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Team to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
+          },
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Issue to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
+          },
+          "cycleId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Cycle to attach the document to (set only one of projectId, teamId, issueId, cycleId)",
+          },
+          "parentDocumentId": {
+            "type": "string",
+            "in": "body",
+            "description": "Parent document ID, for a sub-document",
+          },
+          "icon": { "type": "string", "in": "body", "description": "Icon (emoji or icon name)" },
+          "color": { "type": "string", "in": "body", "description": "Icon hex color" },
+        },
+        "response": { "transform": "documentCreate" },
+      },
+    }, {
+      "id": "linear__update_document",
+      "name": "Update Document",
+      "description": "Update document",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $title: String, $content: String, $projectId: String, $teamId: String, $issueId: String, $cycleId: String, $parentDocumentId: String, $icon: String, $color: String) { documentUpdate(id: $id, input: { title: $title, content: $content, projectId: $projectId, teamId: $teamId, issueId: $issueId, cycleId: $cycleId, parentDocumentId: $parentDocumentId, icon: $icon, color: $color }) { success document { id title url slugId icon createdAt updatedAt creator { id name } project { id name } team { id key name } issue { id identifier } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Document ID or slug ID",
+            "required": true,
+          },
+          "title": { "type": "string", "in": "body", "description": "New title" },
+          "content": {
+            "type": "string",
+            "in": "body",
+            "description": "New content (markdown); replaces the current content",
+          },
+          "projectId": { "type": "string", "in": "body", "description": "Move to this project" },
+          "teamId": { "type": "string", "in": "body", "description": "Move to this team" },
+          "issueId": { "type": "string", "in": "body", "description": "Move to this issue" },
+          "cycleId": { "type": "string", "in": "body", "description": "Move to this cycle" },
+          "parentDocumentId": {
+            "type": "string",
+            "in": "body",
+            "description": "New parent document ID",
+          },
+          "icon": { "type": "string", "in": "body", "description": "Icon (emoji or icon name)" },
+          "color": { "type": "string", "in": "body", "description": "Icon hex color" },
+        },
+        "response": { "transform": "documentUpdate" },
+      },
+    }, {
+      "id": "linear__list_release_pipelines",
+      "name": "List Release Pipelines",
+      "description": "List release pipelines",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($first: Int, $after: String, $includeArchived: Boolean) { releasePipelines(first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name type isProduction url teams { nodes { id key name } } stages { nodes { id name type } } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived pipelines (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releasePipelines",
+          "historicalSummary": {
+            "collectionKeys": ["releasePipelines", "nodes", "data"],
+            "collectionName": "releasePipelines",
+            "itemFields": [{ "name": "id" }, { "name": "name" }, { "name": "type" }, {
+              "name": "isProduction",
+            }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "pipeline stages, teams and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__list_releases",
+      "name": "List Releases",
+      "description": "List releases",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ReleaseFilter, $first: Int, $after: String, $includeArchived: Boolean) { releases(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description": 'Linear ReleaseFilter, e.g. {"pipeline":{"id":{"eq":"<pipelineId>"}}}',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived releases (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releases",
+          "historicalSummary": {
+            "collectionKeys": ["releases", "nodes", "data"],
+            "collectionName": "releases",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "name" },
+              { "name": "version" },
+              { "name": "url" },
+              { "name": "startedAt" },
+              { "name": "completedAt" },
+              { "name": "stage", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "release descriptions, pipelines and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_release",
+      "name": "Get Release",
+      "description": "Get release with issues",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { release(id: $id) { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } issues(first: 50) { nodes { id identifier title url state { id name type } } pageInfo { hasNextPage } } releaseNotes { id title url } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
+        },
+        "response": { "transform": "release" },
+      },
+    }, {
+      "id": "linear__list_release_notes",
+      "name": "List Release Notes",
+      "description": "List release notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: ReleaseNoteFilter, $first: Int, $after: String, $includeArchived: Boolean) { releaseNotes(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id title url createdAt updatedAt pipeline { id name } releases { id name version } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": { "type": "object", "in": "body", "description": "Linear ReleaseNoteFilter" },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived release notes (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "releaseNotes",
+          "historicalSummary": {
+            "collectionKeys": ["releaseNotes", "nodes", "data"],
+            "collectionName": "releaseNotes",
+            "itemFields": [{ "name": "id" }, { "name": "title" }, { "name": "url" }, {
+              "name": "createdAt",
+            }, { "name": "pipeline", "kind": "object" }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "release note content and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__create_release",
+      "name": "Create Release",
+      "description": "Create release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($pipelineId: String!, $name: String!, $version: String, $description: String, $commitSha: String, $stageId: String, $startDate: TimelessDate, $targetDate: TimelessDate) { releaseCreate(input: { pipelineId: $pipelineId, name: $name, version: $version, description: $description, commitSha: $commitSha, stageId: $stageId, startDate: $startDate, targetDate: $targetDate }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "pipelineId": {
+            "type": "string",
+            "in": "body",
+            "description": "Release pipeline ID",
+            "required": true,
+          },
+          "name": {
+            "type": "string",
+            "in": "body",
+            "description": "Release name",
+            "required": true,
+          },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Version, e.g. 1.4.0. Reusing the version of a trashed release permanently deletes that release",
+          },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Description (markdown)",
+          },
+          "commitSha": {
+            "type": "string",
+            "in": "body",
+            "description": "Commit SHA the release is built from",
+          },
+          "stageId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Stage ID. If omitted, Linear uses the first completed stage for continuous pipelines and the first started stage for scheduled ones, so pass a planned stage ID to create a planned release",
+          },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+        },
+        "response": { "transform": "releaseCreate" },
+      },
+    }, {
+      "id": "linear__update_release",
+      "name": "Update Release",
+      "description": "Update release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $name: String, $version: String, $description: String, $commitSha: String, $stageId: String, $startDate: TimelessDate, $targetDate: TimelessDate) { releaseUpdate(id: $id, input: { name: $name, version: $version, description: $description, commitSha: $commitSha, stageId: $stageId, startDate: $startDate, targetDate: $targetDate }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "Release ID", "required": true },
+          "name": { "type": "string", "in": "body", "description": "New name" },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "New version. Reusing the version of a trashed release permanently deletes that release",
+          },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "New description (markdown)",
+          },
+          "commitSha": { "type": "string", "in": "body", "description": "New commit SHA" },
+          "stageId": { "type": "string", "in": "body", "description": "Move to this stage" },
+          "startDate": { "type": "string", "in": "body", "description": "Start date (YYYY-MM-DD)" },
+          "targetDate": {
+            "type": "string",
+            "in": "body",
+            "description": "Target date (YYYY-MM-DD)",
+          },
+        },
+        "response": { "transform": "releaseUpdate" },
+      },
+    }, {
+      "id": "linear__complete_release",
+      "name": "Complete Release",
+      "description": "Complete release (default: latest started)",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($pipelineId: String!, $version: String, $name: String, $description: String, $commitSha: String) { releaseComplete(input: { pipelineId: $pipelineId, version: $version, name: $name, description: $description, commitSha: $commitSha }) { success release { id name version url description commitSha startDate targetDate startedAt completedAt stage { id name type } pipeline { id name } } } }",
+        "params": {
+          "pipelineId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Release pipeline ID. Open issues of the completed release may roll into the next release",
+            "required": true,
+          },
+          "version": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Version of the release to complete (default: the latest started release)",
+          },
+          "name": { "type": "string", "in": "body", "description": "Release name" },
+          "description": {
+            "type": "string",
+            "in": "body",
+            "description": "Description (markdown)",
+          },
+          "commitSha": {
+            "type": "string",
+            "in": "body",
+            "description": "Commit SHA that was released",
+          },
+        },
+        "response": { "transform": "releaseComplete" },
+      },
+    }, {
+      "id": "linear__add_issue_to_release",
+      "name": "Add Issue To Release",
+      "description": "Add issue to release",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($issueId: String!, $releaseId: String!) { issueToReleaseCreate(input: { issueId: $issueId, releaseId: $releaseId }) { success issueToRelease { id issue { id identifier title url } release { id name version } } } }",
+        "params": {
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "releaseId": {
+            "type": "string",
+            "in": "body",
+            "description": "Release ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueToReleaseCreate" },
+      },
+    }, {
+      "id": "linear__get_team",
+      "name": "Get Team",
+      "description": "Get team",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { team(id: $id) { id key name displayName description timezone visibility cyclesEnabled triageEnabled issueEstimationType activeCycle { id number name startsAt endsAt } defaultIssueState { id name } parent { id key name } createdAt } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID or key",
+            "required": true,
+          },
+        },
+        "response": { "transform": "team" },
+      },
+    }, {
+      "id": "linear__list_team_members",
+      "name": "List Team Members",
+      "description": "List team members",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($teamId: String!, $first: Int, $after: String) { team(id: $teamId) { id key name memberships(first: $first, after: $after) { nodes { id owner createdAt user { id name displayName email active } } pageInfo { hasNextPage endCursor } } } }",
+        "params": {
+          "teamId": {
+            "type": "string",
+            "in": "body",
+            "description": "Team ID or key",
+            "required": true,
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "team.memberships",
+          "historicalSummary": {
+            "collectionKeys": ["memberships", "nodes", "data"],
+            "collectionName": "teamMemberships",
+            "itemFields": [{ "name": "id" }, { "name": "owner" }, {
+              "name": "user",
+              "kind": "contact",
+            }],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "membership sort order and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__get_user",
+      "name": "Get User",
+      "description": "Get user with teams",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($id: String!) { user(id: $id) { id name displayName email active admin guest timezone url lastSeen teams(first: 50) { nodes { id key name } pageInfo { hasNextPage } } } }",
+        "params": {
+          "id": { "type": "string", "in": "body", "description": "User ID", "required": true },
+        },
+        "response": { "transform": "user" },
+      },
+    }, {
+      "id": "linear__get_viewer",
+      "name": "Get Viewer",
+      "description": "Get connected user",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query { viewer { id name displayName email active admin guest timezone url organization { id name urlKey } teams(first: 50) { nodes { id key name } pageInfo { hasNextPage } } } }",
+        "params": {},
+        "response": { "transform": "viewer" },
+      },
+    }, {
+      "id": "linear__list_notifications",
+      "name": "List Notifications",
+      "description": "List inbox notifications",
+      "requiresWrite": false,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "query($filter: NotificationFilter, $first: Int, $after: String, $includeArchived: Boolean) { notifications(filter: $filter, first: $first, after: $after, includeArchived: $includeArchived) { nodes { id type category readAt snoozedUntilAt createdAt actor { id name } ... on IssueNotification { issue { id identifier title url } comment { id body } } } pageInfo { hasNextPage endCursor } } }",
+        "params": {
+          "filter": {
+            "type": "object",
+            "in": "body",
+            "description":
+              'Linear NotificationFilter, e.g. {"createdAt":{"gte":"-P7D"}} for the last week; unread ones have readAt null',
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "in": "body",
+            "description": "Include archived notifications (default false)",
+          },
+          "first": {
+            "type": "number",
+            "in": "body",
+            "description": "Max results (default 50)",
+            "default": 50,
+          },
+          "after": {
+            "type": "string",
+            "in": "body",
+            "description": "Cursor from the previous page's pageInfo.endCursor",
+          },
+        },
+        "response": {
+          "transform": "notifications",
+          "historicalSummary": {
+            "collectionKeys": ["notifications", "nodes", "data"],
+            "collectionName": "notifications",
+            "itemFields": [
+              { "name": "id" },
+              { "name": "type" },
+              { "name": "readAt" },
+              { "name": "createdAt" },
+              { "name": "actor", "kind": "contact" },
+              { "name": "issue", "kind": "object" },
+            ],
+            "outputFields": [{ "name": "pageInfo", "kind": "object" }],
+            "omitted": "comment text and provider-specific payload fields",
+          },
+        },
+      },
+    }, {
+      "id": "linear__update_notification",
+      "name": "Update Notification",
+      "description": "Mark notification read or snooze",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $readAt: DateTime, $snoozedUntilAt: DateTime) { notificationUpdate(id: $id, input: { readAt: $readAt, snoozedUntilAt: $snoozedUntilAt }) { success notification { id readAt snoozedUntilAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Notification ID",
+            "required": true,
+          },
+          "readAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to mark it read (usually now)",
+          },
+          "snoozedUntilAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to snooze it until",
+          },
+        },
+        "response": { "transform": "notificationUpdate" },
+      },
+    }, {
+      "id": "linear__archive_notification",
+      "name": "Archive Notification",
+      "description": "Archive notification",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { notificationArchive(id: $id) { success entity { id archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Notification ID",
+            "required": true,
+          },
+        },
+        "response": { "transform": "notificationArchive" },
+      },
+    }, {
+      "id": "linear__mark_notifications_read",
+      "name": "Mark Notifications Read",
+      "description": "Mark issue or update notifications read",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($readAt: DateTime!, $issueId: String, $projectUpdateId: String) { notificationMarkReadAll(readAt: $readAt, input: { issueId: $issueId, projectUpdateId: $projectUpdateId }) { success notifications { id readAt } } }",
+        "params": {
+          "readAt": {
+            "type": "string",
+            "in": "body",
+            "description": "ISO timestamp to record as read (usually now)",
+            "required": true,
+          },
+          "issueId": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue whose notifications to mark read (set this or projectUpdateId)",
+          },
+          "projectUpdateId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project update whose notifications to mark read (set this or issueId)",
+          },
+        },
+        "response": { "transform": "notificationMarkReadAll" },
+      },
+    }, {
+      "id": "linear__subscribe_to_issue",
+      "name": "Subscribe To Issue",
+      "description": "Subscribe user to issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $userId: String) { issueSubscribe(id: $id, userId: $userId) { success issue { id identifier title url subscribers { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "body",
+            "description": "User to subscribe (defaults to the connected user)",
+          },
+        },
+        "response": { "transform": "issueSubscribe" },
+      },
+    }, {
+      "id": "linear__unsubscribe_from_issue",
+      "name": "Unsubscribe From Issue",
+      "description": "Unsubscribe user from issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $userId: String) { issueUnsubscribe(id: $id, userId: $userId) { success issue { id identifier title url subscribers { nodes { id name } } } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "userId": {
+            "type": "string",
+            "in": "body",
+            "description": "User to unsubscribe (defaults to the connected user)",
+          },
+        },
+        "response": { "transform": "issueUnsubscribe" },
+      },
+    }, {
+      "id": "linear__set_issue_reminder",
+      "name": "Set Issue Reminder",
+      "description": "Replace issue reminder",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!, $reminderAt: DateTime!) { issueReminder(id: $id, reminderAt: $reminderAt) { success } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier",
+            "required": true,
+          },
+          "reminderAt": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "ISO timestamp for the reminder. Replaces any existing reminder on the issue",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueReminder" },
+      },
+    }, {
+      "id": "linear__batch_update_issues",
+      "name": "Batch Update Issues",
+      "description": "Update up to 50 issues",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($ids: [UUID!]!, $stateId: String, $assigneeId: String, $priority: Int, $addedLabelIds: [String!], $removedLabelIds: [String!], $projectId: String, $projectMilestoneId: String, $cycleId: String, $dueDate: TimelessDate) { issueBatchUpdate(ids: $ids, input: { stateId: $stateId, assigneeId: $assigneeId, priority: $priority, addedLabelIds: $addedLabelIds, removedLabelIds: $removedLabelIds, projectId: $projectId, projectMilestoneId: $projectMilestoneId, cycleId: $cycleId, dueDate: $dueDate }) { success issues { id identifier title state { id name } assignee { id name } } } }",
+        "params": {
+          "ids": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Issue UUIDs (not identifiers like ENG-123), at most 50",
+            "required": true,
+          },
+          "stateId": { "type": "string", "in": "body", "description": "Workflow state ID" },
+          "assigneeId": { "type": "string", "in": "body", "description": "Assignee user ID" },
+          "priority": {
+            "type": "number",
+            "in": "body",
+            "description": "Priority (0=none, 1=urgent, 2=high, 3=medium, 4=low)",
+          },
+          "addedLabelIds": { "type": "string[]", "in": "body", "description": "Label IDs to add" },
+          "removedLabelIds": {
+            "type": "string[]",
+            "in": "body",
+            "description": "Label IDs to remove",
+          },
+          "projectId": { "type": "string", "in": "body", "description": "Project ID" },
+          "projectMilestoneId": {
+            "type": "string",
+            "in": "body",
+            "description": "Project milestone ID",
+          },
+          "cycleId": { "type": "string", "in": "body", "description": "Cycle ID" },
+          "dueDate": { "type": "string", "in": "body", "description": "Due date (YYYY-MM-DD)" },
+        },
+        "response": { "transform": "issueBatchUpdate" },
+      },
+    }, {
+      "id": "linear__archive_issue",
+      "name": "Archive Issue",
+      "description": "Archive issue and sub-issues",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueArchive(id: $id) { success entity { id identifier title url archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier. Its sub-issues are archived too",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueArchive" },
+      },
+    }, {
+      "id": "linear__unarchive_issue",
+      "name": "Unarchive Issue",
+      "description": "Unarchive issue",
+      "requiresWrite": true,
+      "endpoint": {
+        "type": "graphql",
+        "method": "POST",
+        "url": "https://api.linear.app/graphql",
+        "query":
+          "mutation($id: String!) { issueUnarchive(id: $id) { success entity { id identifier title url archivedAt } } }",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Issue ID or identifier. The issue may come back without its project",
+            "required": true,
+          },
+        },
+        "response": { "transform": "issueUnarchive" },
       },
     }],
     "prompts": [{
@@ -36071,7 +42919,7 @@ export const connectors: IntegrationConfig[] = [
           "Run List Teams (read-only). It returns the teams of the connected Linear workspace without changing anything.",
       }],
       "notes": [
-        "The connection requests read and write. write is only needed by the tools that create or update issues and comments.",
+        "The connection requests read and write. write is needed by every tool that creates, updates or links issues, comments, labels, relations, cycles, projects and attachments.",
         "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://linear.app/developers/oauth-2-0-authentication",
@@ -43653,6 +50501,79 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "pagerduty__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the one who acknowledged the incident",
+            "required": true,
+            "headerName": "From",
+          },
+        },
+        "body": {
+          "incident": {
+            "type": "object",
+            "description":
+              "Incident update, pinned to the acknowledged status so this tool cannot resolve, reassign, or reprioritize the incident.",
+            "default": { "type": "incident_reference", "status": "acknowledged" },
+            "fixed": true,
+          },
+        },
+      },
+    }, {
+      "id": "pagerduty__add_incident_note",
+      "name": "Add Incident Note",
+      "description": "Add incident note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}/notes",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true,
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the note's author",
+            "required": true,
+            "headerName": "From",
+          },
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description":
+              'Note payload, e.g. { "content": "Restarted the worker pool, error rate is back to normal" }',
+            "inputSchema": {
+              "type": "object",
+              "required": ["content"],
+              "additionalProperties": false,
+              "properties": { "content": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "pagerduty__list_services",
       "name": "List Services",
       "description": "List services",
@@ -43764,7 +50685,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "OAuth endpoints live on identity.pagerduty.com; the REST API lives on api.pagerduty.com",
-        "Creating or updating incidents requires a From header containing the email of a valid PagerDuty user — the tools expose it as a required parameter",
+        "Creating, acknowledging, or updating incidents and adding notes requires a From header containing the email of a valid PagerDuty user. The tools expose it as a required parameter",
         "Scoped OAuth tokens expire and are renewed with the refresh token",
       ],
       "documentation": "https://developer.pagerduty.com/api-reference/",
@@ -44436,10 +51357,20 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.perplexity.ai/v1/agent",
         "body": {
+          "effort": {
+            "type": "string",
+            "description":
+              "Effort level, a tuned model, prompt and search bundle: fast, low, medium, high, xhigh, or ultra. Set this or model",
+          },
           "model": {
             "type": "string",
-            "description": "Model ID or preset, e.g. fast-search, pro-search, deep-research",
-            "required": true,
+            "description":
+              "Model in provider/model format, e.g. openai/gpt-5.6-terra. Set this or effort; with model alone, set max_steps",
+          },
+          "max_steps": {
+            "type": "number",
+            "description":
+              "Research loop steps; a model without an effort level gets only 1, so set 3-10 for multi-step research",
           },
           "input": {
             "type": "string",
@@ -44449,6 +51380,47 @@ export const connectors: IntegrationConfig[] = [
           "reasoning": {
             "type": "object",
             "description": 'Reasoning configuration, e.g. {"effort":"medium"}',
+          },
+          "background": {
+            "type": "boolean",
+            "description":
+              "Set true for runs that take longer than about 30 seconds (deep research): the call returns at once with status queued and an id to poll with Get Agent Response",
+          },
+        },
+      },
+    }, {
+      "id": "perplexity__get_agent_response",
+      "name": "Get Agent Response",
+      "description": "Poll agent response",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.perplexity.ai/v1/agent/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Response id (resp_...) from Create Agent Response; call again while status is queued or in_progress",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "perplexity__cancel_agent_response",
+      "name": "Cancel Agent Response",
+      "description": "Cancel agent response",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.perplexity.ai/v1/agent/{id}/cancel",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Response id (resp_...) of a running background run; the run stops shortly after, so poll Get Agent Response for cancelled",
+            "required": true,
           },
         },
       },
@@ -44494,6 +51466,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Sonar chat completions and agent responses are billed per token plus per-request search fees — they cost money on every call",
         "The Search API is billed per request and returns ranked results without LLM generation",
+        "Long agent runs: create with background true, poll Get Agent Response until status is completed, failed, cancelled or incomplete, and stop one with Cancel Agent Response. A run paused on a token limit stays in_progress; keep polling, do not resubmit",
       ],
       "documentation": "https://docs.perplexity.ai",
     },
@@ -49722,6 +56695,98 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "replicate__search_models",
+      "name": "Search Models",
+      "description": "Search models",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/search",
+        "params": {
+          "query": {
+            "type": "string",
+            "in": "query",
+            "description": "What the model should do, e.g. upscale an image or transcribe audio",
+            "required": true,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum models to return (1-50, default 20)",
+          },
+        },
+      },
+    }, {
+      "id": "replicate__list_model_versions",
+      "name": "List Model Versions",
+      "description": "List model versions",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/versions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of the model, e.g. stability-ai",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description": "Name of the model, e.g. sdxl",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "replicate__create_model_prediction",
+      "name": "Create Model Prediction",
+      "description": "Run official model",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.replicate.com/v1/models/{model_owner}/{model_name}/predictions",
+        "params": {
+          "model_owner": {
+            "type": "string",
+            "in": "path",
+            "description": "Owner of an official model, e.g. black-forest-labs",
+            "required": true,
+          },
+          "model_name": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Name of the official model, e.g. flux-schnell; runs its latest version without a version ID",
+            "required": true,
+          },
+          "wait": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "wait=N holds the request open up to N seconds (1-25) for the prediction to finish; longer waits would outlast the tool's 30-second timeout and lose the prediction ID",
+            "default": "wait=25",
+            "pattern": "^wait=([1-9]|1[0-9]|2[0-5])$",
+            "headerName": "Prefer",
+          },
+          "cancelAfter": {
+            "type": "string",
+            "in": "header",
+            "description":
+              "Most time the prediction may run before Replicate cancels it, e.g. 5m or 300s; caps its compute cost",
+            "headerName": "Cancel-After",
+          },
+        },
+        "body": {
+          "input": {
+            "type": "object",
+            "description": 'Model-specific input object, e.g. {"prompt":"a photo of an astronaut"}',
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_model",
@@ -49764,7 +56829,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "Predictions are billed per second of compute — costs vary widely by model and hardware",
         "Create Prediction sends Prefer: wait=25 to return synchronously when possible; long-running models still return status 'starting' or 'processing' — poll with Get Prediction",
-        "Use the version ID from Get Model's latest_version.id field when creating predictions",
+        "Official models run by name with Create Model Prediction; other models need the version ID from Get Model's latest_version.id or List Model Versions for Create Prediction. Search Models finds a model by task",
       ],
       "documentation": "https://replicate.com/docs/reference/http",
     },
@@ -59385,8 +66450,7 @@ export const connectors: IntegrationConfig[] = [
           "model": {
             "type": "string",
             "description":
-              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto",
-            "default": "auto",
+              "Research agent: mini for narrow questions, pro for broad multi-angle topics, or auto (Tavily's default)",
           },
           "output_schema": {
             "type": "object",
@@ -59395,28 +66459,28 @@ export const connectors: IntegrationConfig[] = [
           },
           "citation_format": {
             "type": "string",
-            "description": "Citation style: numbered, mla, apa, or chicago",
-            "default": "numbered",
+            "description": "Citation style: numbered (Tavily's default), mla, apa, or chicago",
           },
           "output_length": {
             "type": "string",
-            "description": "Report length target: short, standard, or long",
-            "default": "standard",
+            "description": "Report length target: short, standard (Tavily's default), or long",
           },
           "include_domains": {
             "type": "array",
             "description": "Domains to prefer as sources (max 20); other domains can still appear",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
           "exclude_domains": {
             "type": "array",
             "description": "Domains never to cite, including their subdomains (max 20)",
+            "inputSchema": { "type": "array", "items": { "type": "string" } },
           },
         },
       },
     }, {
       "id": "tavily__get_research",
       "name": "Get Research",
-      "description": "Get research task",
+      "description": "Poll research task status and report",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -59425,7 +66489,8 @@ export const connectors: IntegrationConfig[] = [
           "request_id": {
             "type": "string",
             "in": "path",
-            "description": "Research task ID returned by Create Research",
+            "description":
+              "Research task ID returned by Create Research; call again until status is completed or failed",
             "required": true,
           },
           "include_usage": {

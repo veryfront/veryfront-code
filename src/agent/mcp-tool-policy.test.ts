@@ -416,6 +416,90 @@ describe("agent/mcp-tool-policy approval", () => {
     assertEquals(requests[0]?.policy, { approvers: [role("admin")] });
   });
 
+  it("shows the checker the title and argument titles the server lists the tool with for this call", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const listedFor: unknown[] = [];
+    const source: RemoteToolSource = {
+      id: "crm",
+      listTools: (context) => {
+        listedFor.push(context?.toolCallId);
+        return Promise.resolve([remoteTool("search_contacts"), {
+          ...remoteTool("delete_contact"),
+          title: "Delete contact",
+          parameters: {
+            type: "object",
+            properties: { id: { type: "string", title: "Contact ID" } },
+          },
+        }]);
+      },
+      executeTool: (toolName) => Promise.resolve({ ok: true, toolName }),
+    };
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(source, {
+      approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+
+    await wrapped.executeTool(
+      "delete_contact",
+      { id: "c-1" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+
+    assertEquals(listedFor, ["call-1"]);
+    assertEquals(requests[0]?.mcpServerId, "crm");
+    assertEquals(requests[0]?.toolTitle, "Delete contact");
+    assertEquals(requests[0]?.argumentTitles, { id: "Contact ID" });
+  });
+
+  it("still asks, without titles, when the server's listing fails", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy({
+      id: "crm",
+      listTools: () => Promise.reject(new Error("tools/list failed")),
+      executeTool: (toolName) => Promise.resolve({ ok: true, toolName }),
+    }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+
+    assertEquals(
+      await wrapped.executeTool(
+        "delete_contact",
+        { id: "c-1" },
+        approvalContext({ outcome: "approved" }, requests),
+      ),
+      { ok: true, toolName: "delete_contact" },
+    );
+    assertEquals(requests[0]?.mcpServerId, "crm");
+    assertEquals(requests[0]?.toolTitle, undefined);
+  });
+
+  it("shows the checker a host tool's title and argument titles", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const tools: HostToolSet = {
+      delete_contact: {
+        description: "Delete a contact",
+        inputSchema: {},
+        inputSchemaJson: {
+          type: "object",
+          properties: { id: { type: "string", title: "Contact ID" } },
+        },
+        mcp: { title: "Delete contact" },
+        execute: () => ({ ok: true }),
+      },
+    };
+    const wrapped = wrapHostToolSetWithMcpPolicy(tools, {
+      approval: "always",
+      approvalPolicy: { approvers: [role("admin")] },
+    }, { serverId: "crm" });
+
+    await wrapped.delete_contact!.execute!(
+      { id: "c-1" },
+      approvalContext({ outcome: "approved" }, requests),
+    );
+
+    assertEquals(requests[0]?.mcpServerId, "crm");
+    assertEquals(requests[0]?.toolTitle, "Delete contact");
+    assertEquals(requests[0]?.argumentTitles, { id: "Contact ID" });
+  });
+
   it("{ tools } asks only for the named tools", async () => {
     const calls: RecordedCall[] = [];
     const requests: ToolApprovalRequest[] = [];
@@ -463,7 +547,14 @@ describe("agent/mcp-tool-policy approval", () => {
 
   it("fails closed when the host provides no approval channel", async () => {
     const calls: RecordedCall[] = [];
-    const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource(calls), {
+    let listings = 0;
+    const source = recordingSource(calls);
+    const listTools = source.listTools;
+    source.listTools = (context) => {
+      listings++;
+      return listTools(context);
+    };
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(source, {
       approval: { tools: ["delete_contact"] },
       approvalPolicy: { approvers: [role("admin")] },
     });
@@ -478,6 +569,8 @@ describe("agent/mcp-tool-policy approval", () => {
       );
     }
     assertEquals(calls, []);
+    // The listing only labels a request, so a call that fails locally never reads it.
+    assertEquals(listings, 0);
   });
 
   it("deny and allow still decide before approval is asked", () => {
