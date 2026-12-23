@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { assert, assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
@@ -527,7 +527,7 @@ for (
     assertEquals(getInvocation(), "child-invocation");
     const helpers: Array<string | null> = [];
     const discover = () =>
-      withMockFetch((input, init) => {
+      withMockHostTransport((input, init) => {
         helpers.push(new Request(input, init).headers.get("authorization"));
         return Promise.resolve(Response.json({ tools: [] }));
       }, () =>

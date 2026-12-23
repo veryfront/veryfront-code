@@ -17,7 +17,7 @@ import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront
 import type { AgentConfig, Message } from "#veryfront/agent/types.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { observeFetchRequestInit, withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import {
   createDelegatedChildRunScope,
@@ -275,7 +275,7 @@ describe("delegated child run scope", () => {
       return { text: CHILD_ANSWER, toolCalls: 0, status: "completed" };
     });
 
-    await withMockFetch(
+    await withMockHostTransport(
       (input, init) => {
         const request = new Request(input, init);
         const url = new URL(request.url);

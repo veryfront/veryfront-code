@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/knowledge/index.ts";
 import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { claimWorkerHelperReader, runWithWorkerHelper } from "./worker-helper-credential.ts";
@@ -11,7 +11,7 @@ it("keeps the worker helper private and shadows it in a child with no helper", a
   const discover = (authToken: string) =>
     getRemoteIntegrationToolDiscovery({ authToken, projectSlug: "sample" });
   const calls: Array<string | null> = [];
-  await withMockFetch((input, init) => {
+  await withMockHostTransport((input, init) => {
     calls.push(new Request(input, init).headers.get("authorization"));
     return Promise.resolve(Response.json({ tools: [] }));
   }, () =>

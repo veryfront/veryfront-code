@@ -5,7 +5,7 @@ import {
 } from "../composition/local-child-execution.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { createAgentKnowledgeTool } from "../runtime/knowledge-tools.ts";
 import type { AgentConfig } from "../types.ts";
 import { getActiveRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
@@ -277,7 +277,7 @@ describe("connected local execution", () => {
     const calls: Array<[string, string, string | null]> = [];
     try {
       assertEquals(JSON.stringify(run).includes("claim-helper"), false);
-      await withMockFetch((input, init) => {
+      await withMockHostTransport((input, init) => {
         const request = new Request(input, init);
         const url = new URL(request.url);
         calls.push([url.origin, url.pathname, request.headers.get("authorization")]);
