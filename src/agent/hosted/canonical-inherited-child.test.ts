@@ -835,7 +835,7 @@ it("persists structured child text even when provider deltas already match it", 
           output: { text: finalBody?.final_text, data: finalBody?.output },
         },
       },
-      { projectId: parentId, apiUrl: "https://api.example.test", fetch: transport },
+      transport,
       () => {
         throw new Error("Stored replay must not execute the child");
       },
