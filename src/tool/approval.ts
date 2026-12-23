@@ -724,6 +724,20 @@ function ownValue(value: object, key: string): unknown {
   return objectHasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
 }
 
+/**
+ * @internal The first `title` a tool's metadata declares as its own property, in the order given. A title inherited
+ * from a replaced prototype is not one the tool declared, so it never labels the request.
+ */
+export function ownToolTitle(...sources: readonly unknown[]): unknown {
+  for (let index = 0; index < sources.length; index++) {
+    const source = sources[index];
+    if (source === null || (typeof source !== "object" && typeof source !== "function")) continue;
+    const title = ownValue(source, "title");
+    if (title !== undefined) return title;
+  }
+  return undefined;
+}
+
 /** The title each argument the call has declares in the input schema; undefined when none does. */
 function argumentTitlesOf(
   inputSchema: unknown,

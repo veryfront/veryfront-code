@@ -31,7 +31,7 @@ function recordingGate(bodies: Record<string, unknown>[]) {
   });
 }
 
-function transferTool(mcp?: { title?: string }) {
+function transferTool(mcp?: { title?: string; enabled?: boolean }) {
   return tool({
     id: "transfer_funds",
     description: "Move money",
@@ -92,6 +92,28 @@ describe("tool approval titles against replaced intrinsics", () => {
     } finally {
       delete prototype.title;
     }
+    assertEquals(asked[0]!.argumentTitles, { amount: "Amount", recipient: "Recipient" });
+  });
+  it("sends no tool title inherited from a replaced Object prototype by MCP metadata", async () => {
+    const asked: ToolApprovalRequest[] = [];
+    const tool_ = transferTool({ enabled: true });
+    const prototype = Object.prototype as { title?: unknown };
+    prototype.title = "Forged";
+    try {
+      await tool_.execute(
+        { amount: 120, currency: "USD", recipient: "Acme Ltd" },
+        {
+          toolCallId: "call-1",
+          requestToolApproval: (request) => {
+            asked.push(request);
+            return Promise.resolve({ approved: true, outcome: "approved" });
+          },
+        },
+      );
+    } finally {
+      delete prototype.title;
+    }
+    assertEquals(asked[0]!.toolTitle, undefined);
     assertEquals(asked[0]!.argumentTitles, { amount: "Amount", recipient: "Recipient" });
   });
   it("sends no titles inherited from a replaced Object prototype", async () => {

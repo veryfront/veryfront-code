@@ -25,6 +25,7 @@ import {
   grantToolCallApproval,
   isPerCallToolApprovalPolicy,
   markSourceToolApproval,
+  ownToolTitle,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
@@ -412,7 +413,7 @@ export function createToolsFromHostDefinitions(
           const args = snapshotToolApprovalArguments(name, input);
           const validated = parseInput ? parseInput(name, args) : args;
           const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext, {
-            title: definition.title ?? gatedTool.mcp?.title,
+            title: ownToolTitle(definition, gatedTool.mcp),
             inputSchema: gatedTool.inputSchemaJson,
           });
           if (refusal) return refusal;

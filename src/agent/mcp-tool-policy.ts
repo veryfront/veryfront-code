@@ -5,6 +5,7 @@ import {
   askToolCallApproval,
   combineToolApprovalPolicies,
   namesNoApproversDetail,
+  ownToolTitle,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
@@ -197,7 +198,7 @@ async function listedApprovalOrigin(
       if (definition.name !== toolName) continue;
       return {
         mcpServerId: serverId,
-        title: objectHasOwn(definition, "title") ? definition.title : undefined,
+        title: ownToolTitle(definition),
         inputSchema: definition.parameters,
       };
     }
@@ -350,7 +351,7 @@ export function wrapHostToolSetWithMcpPolicy(
           snapshotMcpApprovalPolicy(policy, label),
           {
             ...(serverId === undefined ? {} : { mcpServerId: serverId }),
-            title: definition.title ?? definition.mcp?.title,
+            title: ownToolTitle(definition, definition.mcp),
             inputSchema: definition.inputSchemaJson,
           },
           (input) => ReflectApply(execute, this, [input, execOptions]),
