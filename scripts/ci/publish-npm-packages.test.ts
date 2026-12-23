@@ -2543,9 +2543,19 @@ describe("npm package publishing", () => {
     "npm error code TLOG_CREATE_ENTRY_ERROR",
     "npm error error creating tlog entry - (409) an equivalent entry already exists in the transparency log with UUID 24296fb24b8ad77a",
   ].join("\n");
+  // Recorded from code main run 48753024221: Rekor answered entry creation
+  // with a 500 on three packages in one second; the next attempts passed.
+  const REKOR_SERVER_ERROR_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (500) unexpected result from transparency log",
+  ].join("\n");
+  const REKOR_BAD_GATEWAY_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (502) bad gateway",
+  ].join("\n");
   const OTHER_TLOG_OUTPUT = [
     "npm error code TLOG_CREATE_ENTRY_ERROR",
-    "npm error error creating tlog entry - (500) internal server error",
+    "npm error error creating tlog entry - (400) invalid entry",
   ].join("\n");
 
   const runTlogPublish = async (
@@ -2614,7 +2624,24 @@ describe("npm package publishing", () => {
       assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
     });
 
-    it(`fails at once on any other transparency-log error in ${publishFunction}`, async () => {
+    for (
+      const [status, failure] of [
+        ["500", REKOR_SERVER_ERROR_OUTPUT],
+        ["502", REKOR_BAD_GATEWAY_OUTPUT],
+      ]
+    ) {
+      it(`retries a Rekor ${status} transparency-log server error in ${publishFunction}`, async () => {
+        const { output, publishes } = await runTlogPublish(
+          publishFunction,
+          failure,
+        );
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
+        assertEquals(publishes.length, 2);
+        assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
+      });
+    }
+
+    it(`fails at once on a Rekor 4xx other than 409 in ${publishFunction}`, async () => {
       const { output, publishes } = await runTlogPublish(
         publishFunction,
         OTHER_TLOG_OUTPUT,
