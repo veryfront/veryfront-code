@@ -61187,6 +61187,18 @@ export const connectors: IntegrationConfig[] = [
         "name": "ServiceNow Service Catalog API",
         "enableUrl":
           "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_ServiceCatalogAPI.html",
+      }, {
+        "name": "ServiceNow Change Management API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/change-management-api.html",
+      }, {
+        "name": "ServiceNow Attachment API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AttachmentAPI.html",
+      }, {
+        "name": "ServiceNow Aggregate API",
+        "enableUrl":
+          "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_AggregateAPI.html",
       }],
       "keyName": "SERVICENOW_ACCESS_TOKEN",
       "headerName": "Authorization",
@@ -61199,7 +61211,7 @@ export const connectors: IntegrationConfig[] = [
       "sensitive": true,
     }, {
       "name": "SERVICENOW_ACCESS_TOKEN",
-      "description": "ServiceNow OAuth access token for the Table API",
+      "description": "ServiceNow OAuth access token for the configured instance",
       "required": true,
       "sensitive": true,
     }],
@@ -61208,6 +61220,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Incidents",
       "description": "List incidents",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident",
@@ -61224,6 +61237,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum incidents to return",
             "default": 25,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of incidents to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61239,6 +61258,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Incident",
       "description": "Get incident",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident/{sysId}",
@@ -61263,6 +61283,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Incident",
       "description": "Create incident",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident",
@@ -61288,6 +61309,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Incident",
       "description": "Update incident",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/incident/{sysId}",
@@ -61317,6 +61339,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Interactions",
       "description": "List interactions",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction",
@@ -61333,6 +61356,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum interactions to return",
             "default": 25,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of interactions to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61348,6 +61377,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Interaction",
       "description": "Get interaction",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction/{sysId}",
@@ -61372,6 +61402,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Interaction",
       "description": "Create interaction",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction",
@@ -61398,6 +61429,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Update Interaction",
       "description": "Update interaction",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "PATCH",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/interaction/{sysId}",
@@ -61424,6 +61456,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Requests",
       "description": "List requests",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_request",
@@ -61440,6 +61473,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum requests to return",
             "default": 25,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of requests to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61455,6 +61494,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Request",
       "description": "Get request",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_request/{sysId}",
@@ -61479,6 +61519,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Request",
       "description": "Order catalog item",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url":
@@ -61510,6 +61551,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "List Request Items",
       "description": "List request items",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
@@ -61526,6 +61568,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum requested items to return",
             "default": 25,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of requested items to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61541,6 +61589,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Get Request Item",
       "description": "Get request item",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item/{sysId}",
@@ -61565,6 +61614,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Create Request Item",
       "description": "Create request item",
       "requiresWrite": true,
+      "kind": "write",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sc_req_item",
@@ -61599,6 +61649,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Knowledge Base",
       "description": "Search knowledge base",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/kb_knowledge",
@@ -61615,6 +61666,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum articles to return",
             "default": 10,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of articles to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61629,6 +61686,7 @@ export const connectors: IntegrationConfig[] = [
       "name": "Search Users",
       "description": "Search users",
       "requiresWrite": false,
+      "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/sys_user",
@@ -61645,6 +61703,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Maximum users to return",
             "default": 10,
           },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of users to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
           "sysparm_fields": {
             "type": "string",
             "in": "query",
@@ -61653,6 +61717,696 @@ export const connectors: IntegrationConfig[] = [
           },
         },
         "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__list_table_records",
+      "name": "List Table Records",
+      "description": "List records in any table",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysparm_query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Encoded ServiceNow query, for example active=true^ORDERBYDESCsys_updated_on^ORDERBYsys_id",
+          },
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of records to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+          "sysparm_fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated fields to return. Without it the table returns every field the user may read, which is a large response on tables such as change_request.",
+          },
+          "sysparm_display_value": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Display value mode: false for raw values, true for display values, or all for both",
+          },
+          "sysparm_exclude_reference_link": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Set true to leave reference links out of the response",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_table_record",
+      "name": "Get Table Record",
+      "description": "Get one record from any table",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Record sys_id",
+            "required": true,
+          },
+          "sysparm_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+          },
+          "sysparm_display_value": {
+            "type": "string",
+            "in": "query",
+            "description": "Display value mode",
+            "default": "all",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__create_table_record",
+      "name": "Create Table Record",
+      "description": "Create a record in any table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysparm_input_display_value": {
+            "type": "boolean",
+            "in": "query",
+            "description":
+              "Set true when the record holds display values instead of raw values. Encrypted fields only accept a write with this set.",
+          },
+          "sysparm_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+          },
+        },
+        "body": {
+          "record": {
+            "type": "object",
+            "description":
+              'Field values for the new record, for example { "short_description": "Disk full on db-01", "assignment_group": "Database" }. One record per call: the Table API refuses several records in one insert.',
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__update_table_record",
+      "name": "Update Table Record",
+      "description": "Update a record in any table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "PATCH",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Record sys_id",
+            "required": true,
+          },
+          "sysparm_input_display_value": {
+            "type": "boolean",
+            "in": "query",
+            "description":
+              "Set true when the record holds display values instead of raw values. Encrypted fields only accept a write with this set.",
+          },
+          "sysparm_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return",
+          },
+        },
+        "body": {
+          "record": {
+            "type": "object",
+            "description":
+              'Field values to change, for example { "state": "2", "work_notes": "Waiting on the vendor" }. Fields left out keep their value.',
+            "required": true,
+          },
+        },
+        "bodyMode": "passthrough",
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__delete_table_record",
+      "name": "Delete Table Record",
+      "description": "Delete a record in any table",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/table/{tableName}/{sysId}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task or cmdb_ci. Use a dedicated account with access limited to the intended tables.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Record sys_id",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "servicenow__get_table_stats",
+      "name": "Get Table Stats",
+      "description": "Count or aggregate table records",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/stats/{tableName}",
+        "params": {
+          "tableName": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Table name, for example problem, change_request, task, sc_task, change_task, cmdb_ci, sys_user, sys_user_group, sys_user_grmember, sysapproval_approver or sys_journal_field. The user's roles and the table's access controls decide what the call returns.",
+            "required": true,
+            "pattern": "^[a-z0-9_]+$",
+          },
+          "sysparm_query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Encoded ServiceNow query the aggregate runs over, for example priority=1^opened_at>=javascript:gs.beginningOfThisWeek()",
+          },
+          "sysparm_count": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Set true to return the record count",
+            "default": true,
+          },
+          "sysparm_group_by": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated fields to group the aggregate by, for example priority,assignment_group",
+          },
+          "sysparm_avg_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated numeric fields to average",
+          },
+          "sysparm_sum_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated numeric fields to sum",
+          },
+          "sysparm_min_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to take the minimum of",
+          },
+          "sysparm_max_fields": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to take the maximum of",
+          },
+          "sysparm_display_value": {
+            "type": "string",
+            "in": "query",
+            "description": "Display value mode",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__list_change_requests",
+      "name": "List Change Requests",
+      "description": "List change requests",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change",
+        "params": {
+          "sysparm_query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Encoded ServiceNow query, for example active=true^ORDERBYDESCstart_date^ORDERBYsys_id",
+          },
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum change requests to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of change requests to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_change_request",
+      "name": "Get Change Request",
+      "description": "Get change request",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Change request sys_id",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_change_conflicts",
+      "name": "Get Change Conflicts",
+      "description": "Get change request conflicts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}/conflict",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Change request sys_id",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__check_change_conflicts",
+      "name": "Check Change Conflicts",
+      "description": "Start change conflict check",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}/conflict",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Change request sys_id",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_ci_change_schedule",
+      "name": "Get CI Change Schedule",
+      "description": "Request configuration item change schedule",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/ci/{ciSysId}/schedule",
+        "params": {
+          "ciSysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Configuration item (cmdb_ci) sys_id",
+            "required": true,
+          },
+          "duration_in_seconds": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Time needed for the change in whole seconds, for example 1800 for 30 minutes. Pass the returned worker.sysId to Get Change Worker for the available slots.",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_change_worker",
+      "name": "Get Change Worker",
+      "description": "Get change worker results",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/worker/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "worker.sysId returned by Get CI Change Schedule. When the worker finishes, payload.spans lists the available slots.",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__delete_change_request",
+      "name": "Delete Change Request",
+      "description": "Delete change request",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_chg_rest/change/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Change request sys_id",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "servicenow__list_catalogs",
+      "name": "List Catalogs",
+      "description": "List service catalogs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/catalogs",
+        "params": {
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum catalogs to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of catalogs to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__list_catalog_categories",
+      "name": "List Catalog Categories",
+      "description": "List catalog categories",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/catalogs/{catalogSysId}/categories",
+        "params": {
+          "catalogSysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Service catalog sys_id",
+            "required": true,
+          },
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum categories to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of categories to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_catalog_category",
+      "name": "Get Catalog Category",
+      "description": "Get catalog category",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/categories/{categorySysId}",
+        "params": {
+          "categorySysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Catalog category sys_id",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__list_catalog_items",
+      "name": "List Catalog Items",
+      "description": "List or search catalog items",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/items",
+        "params": {
+          "sysparm_catalog": {
+            "type": "string",
+            "in": "query",
+            "description": "Restrict to one catalog by sys_id",
+          },
+          "sysparm_category": {
+            "type": "string",
+            "in": "query",
+            "description": "Restrict to one category by sys_id",
+          },
+          "sysparm_text": {
+            "type": "string",
+            "in": "query",
+            "description": "Search term matched against the item name and description",
+          },
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum items to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of items to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_catalog_item",
+      "name": "Get Catalog Item",
+      "description": "Get catalog item with its variables",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/sn_sc/v1/servicecatalog/items/{itemSysId}",
+        "params": {
+          "itemSysId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Catalog item sys_id. Pass the same sys_id to Create Request to order it.",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__list_attachments",
+      "name": "List Attachments",
+      "description": "List attachments",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment",
+        "params": {
+          "sysparm_query": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Encoded query over the attachment metadata, for example table_name=incident^table_sys_id=<record sys_id>",
+          },
+          "sysparm_limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum attachments to return",
+            "default": 25,
+          },
+          "sysparm_offset": {
+            "type": "number",
+            "in": "query",
+            "description":
+              "Number of attachments to skip before the first returned record. Page by raising it by sysparm_limit on each call.",
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__get_attachment",
+      "name": "Get Attachment",
+      "description": "Get attachment metadata",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attachment sys_id",
+            "required": true,
+          },
+        },
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__download_attachment",
+      "name": "Download Attachment",
+      "description": "Download attachment content",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}/file",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attachment sys_id",
+            "required": true,
+          },
+        },
+        "response": { "encoding": "base64" },
+      },
+    }, {
+      "id": "servicenow__upload_attachment",
+      "name": "Upload Attachment",
+      "description": "Attach a file to a record",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/file",
+        "params": {
+          "table_name": {
+            "type": "string",
+            "in": "query",
+            "description": "Table of the record to attach to, for example incident",
+            "required": true,
+          },
+          "table_sys_id": {
+            "type": "string",
+            "in": "query",
+            "description": "sys_id of the record to attach to",
+            "required": true,
+          },
+          "file_name": {
+            "type": "string",
+            "in": "query",
+            "description": "File name stored on the attachment, for example error-log.txt",
+            "required": true,
+          },
+        },
+        "body": {
+          "content": {
+            "type": "string",
+            "description":
+              "Base64-encoded file content; the decoded bytes are sent as the raw request body. ServiceNow records the attachment as application/octet-stream, so keep the format in file_name.",
+            "required": true,
+            "encoding": "base64",
+          },
+        },
+        "bodyMode": "raw",
+        "contentType": "application/octet-stream",
+        "response": { "transform": "result" },
+      },
+    }, {
+      "id": "servicenow__delete_attachment",
+      "name": "Delete Attachment",
+      "description": "Delete attachment",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/attachment/{sysId}",
+        "params": {
+          "sysId": {
+            "type": "string",
+            "in": "path",
+            "description": "Attachment sys_id",
+            "required": true,
+          },
+        },
       },
     }],
     "prompts": [{
@@ -61687,12 +62441,12 @@ export const connectors: IntegrationConfig[] = [
         "step": 2,
         "title": "Grant the integration user its roles",
         "description":
-          "Give the user the token runs as only the roles and table access the tools need: access to the incident, interaction and request tables, and read access to Service Catalog, Knowledge and sys_user for Search Users. ServiceNow access controls decide what each tool returns; an administrator must grant the required access for your instance.",
+          "Give the user the token runs as only the roles and table access the tools need. The incident, interaction and request tools need those tables; List Table Records and the other any-table tools need read, write or delete access to each table they are pointed at; the change tools need a change role; Service Catalog, Knowledge and sys_user reads need their read roles; and the attachment tools need attachment access. ServiceNow access controls decide what each tool returns, so an administrator must grant the required access for your instance; a tool the user lacks a role for fails with 403.",
       }, {
         "step": 3,
         "title": "Set the instance and the token",
         "description":
-          "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com, and SERVICENOW_ACCESS_TOKEN to the access token. Veryfront sends the token as an Authorization: Bearer header on the Table API and Service Catalog API.",
+          "Set SERVICENOW_INSTANCE to the instance host without a scheme, for example your-instance.service-now.com. Set SERVICENOW_ACCESS_TOKEN to the access token. Veryfront uses this bearer token for the Table, Service Catalog, Change Management, Attachment and Aggregate APIs.",
       }, {
         "step": 4,
         "title": "Verify access",
@@ -61701,7 +62455,10 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "SERVICENOW_INSTANCE and SERVICENOW_ACCESS_TOKEN are both required; a partial set fails closed.",
-        "Create Incident, Update Incident, Create Interaction, Update Interaction, Create Request and Create Request Item are marked as writes and need write authority; the other tools are read-only.",
+        "Every tool that creates, updates, orders, uploads or deletes is marked as a write and needs write authority; the list, get, search, stats and download tools are read-only. Delete Table Record, Delete Change Request and Delete Attachment remove data for good, and Create Request starts catalog fulfilment and approvals, so allow them only where that is wanted.",
+        "Use a dedicated account with the minimum table permissions. Generic table writes can change roles, group membership, approvals and server scripts if the account has access. Allow each generic table write and delete tool by name only where needed.",
+        "Keep sysparm_limit fixed and increase sysparm_offset by that amount for each page. Where sysparm_query is available, use ORDERBYsys_id or append ^ORDERBYsys_id to break ties. Records can move between pages if the sort fields change.",
+        "Write a value into an encrypted field with sysparm_input_display_value set to true.",
         "Replace SERVICENOW_ACCESS_TOKEN when it expires. This bearer-token connector does not refresh OAuth access tokens automatically.",
       ],
       "documentation": "https://www.servicenow.com/docs/r/api-reference/rest-apis/c_TableAPI.html",
