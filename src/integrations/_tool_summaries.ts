@@ -827,6 +827,16 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     }, { "name": "modified_at" }],
     "omitted": "dashboard widget definitions and provider-specific payload fields",
   },
+  "datadog__list_incidents": {
+    "collectionKeys": ["data"],
+    "collectionName": "incidents",
+    "itemFields": [{ "name": "id" }, { "name": "type" }, {
+      "name": "attributes",
+      "kind": "object",
+    }],
+    "outputFields": [{ "name": "meta", "kind": "object" }],
+    "omitted": "incident relationships, timeline cells, and provider-specific payload fields",
+  },
   "datadog__list_monitors": {
     "collectionKeys": ["monitors"],
     "collectionName": "monitors",

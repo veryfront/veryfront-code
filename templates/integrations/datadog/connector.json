@@ -2,7 +2,7 @@
   "name": "datadog",
   "displayName": "Datadog",
   "icon": "datadog.svg",
-  "description": "Query Datadog monitors, dashboards, metrics, and logs",
+  "description": "Query Datadog monitors, dashboards, metrics, and logs, and read or create incidents",
   "auth": {
     "type": "api-key",
     "keyName": "DD_API_KEY",
@@ -159,6 +159,130 @@
       }
     },
     {
+      "id": "datadog__list_incidents",
+      "name": "List Incidents",
+      "description": "List incidents",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Incidents per page (max 100)",
+            "default": 10
+          },
+          "page_offset": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[offset]",
+            "description": "Offset of the first incident to return, from meta.pagination.next_offset of the previous page"
+          }
+        },
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": [
+              "data"
+            ],
+            "collectionName": "incidents",
+            "itemFields": [
+              {
+                "name": "id"
+              },
+              {
+                "name": "type"
+              },
+              {
+                "name": "attributes",
+                "kind": "object"
+              }
+            ],
+            "omitted": "incident relationships, timeline cells, and provider-specific payload fields",
+            "outputFields": [
+              {
+                "name": "meta",
+                "kind": "object"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "datadog__get_incident",
+      "name": "Get Incident",
+      "description": "Get incident",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident UUID (the id field from List Incidents, not the numeric public_id)",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "datadog__create_incident",
+      "name": "Create Incident",
+      "description": "Create incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.{{env.DD_SITE}}/api/v2/incidents",
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Incident payload, e.g. { \"type\": \"incidents\", \"attributes\": { \"title\": \"Checkout latency above SLO\", \"customer_impacted\": false, \"fields\": { \"severity\": { \"type\": \"dropdown\", \"value\": \"SEV-2\" } } } }",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "type",
+                "attributes"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "incidents"
+                  ]
+                },
+                "attributes": {
+                  "type": "object",
+                  "required": [
+                    "title",
+                    "customer_impacted"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "customer_impacted": {
+                      "type": "boolean"
+                    },
+                    "fields": {
+                      "type": "object"
+                    }
+                  }
+                },
+                "relationships": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "id": "datadog__list_dashboards",
       "name": "List Dashboards",
       "description": "List dashboards",
@@ -291,7 +415,7 @@
       {
         "step": 3,
         "title": "Create an application key",
-        "description": "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required."
+        "description": "In Organization Settings → Application Keys, create a key and add it as DD_APP_KEY. Application keys inherit the permissions of the user who created them; read access to monitors, dashboards, metrics, and logs is required. The incident tools also need the incident_read permission, and Create Incident needs incident_write."
       },
       {
         "step": 4,
