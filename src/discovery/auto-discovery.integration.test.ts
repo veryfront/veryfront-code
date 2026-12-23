@@ -479,9 +479,7 @@ describe(
     });
 
     it("registers a tool under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-tool-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/tools`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/tools/support.ts`,
@@ -496,15 +494,11 @@ describe(
         assertEquals(result.errors, []);
         assertEquals(Array.from(result.tools.keys()).sort(), ["other", "support"]);
         assertEquals(toolRegistry.has("triage"), false);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-multi-tool-id-" });
     });
 
     it("registers an eval under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-eval-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/evals`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/evals/research.ts`,
@@ -530,9 +524,7 @@ describe(
         assertEquals(result.evals.has("first"), false);
         assertEquals(result.evals.get("research")?.source?.exportName, "first");
         assertEquals(result.evals.has("eval:research"), true);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-multi-eval-id-" });
     });
 
     it("preserves an explicit tool id instead of forcing the filename-derived id", async () => {
@@ -775,10 +767,9 @@ describe(
         await Deno.remove(tempDir, { recursive: true });
       }
     });
-    it("registers a workflow under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-workflow-id-" });
 
-      try {
+    it("registers a workflow under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/workflows`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/workflows/onboarding.ts`,
@@ -800,15 +791,11 @@ describe(
 
         assertEquals(result.errors, []);
         assertEquals(Array.from(result.workflows.keys()).sort(), ["offboarding", "onboarding"]);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-multi-workflow-id-" });
     });
 
     it("registers a schedule under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-schedule-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/schedules`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/schedules/nightly.ts`,
@@ -832,15 +819,32 @@ describe(
 
         assertEquals(result.errors, []);
         assertEquals(Array.from(result.schedules.keys()).sort(), ["hourly", "nightly"]);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-multi-schedule-id-" });
+    });
+
+    it("registers a webhook under its declared id in a multi-export file", async () => {
+      await withTempDir(async (tempDir) => {
+        await Deno.mkdir(`${tempDir}/webhooks`, { recursive: true });
+        await Deno.writeTextFile(
+          `${tempDir}/webhooks/ticket.ts`,
+          [
+            'import { webhook } from "veryfront/webhook";',
+            "",
+            'const target = { kind: "workflow", id: "escalate-ticket" };',
+            'export const main = webhook({ id: "ticket", target });',
+            'export const other = webhook({ id: "comment", target });',
+          ].join("\n"),
+        );
+
+        const result = await discoverAll({ baseDir: tempDir, verbose: false });
+
+        assertEquals(result.errors, []);
+        assertEquals(Array.from(result.webhooks.keys()).sort(), ["comment", "ticket"]);
+      }, { prefix: "vf-discovery-multi-webhook-id-" });
     });
 
     it("registers an agent under its declared id in a multi-export file", async () => {
-      const tempDir = await Deno.makeTempDir({ prefix: "vf-discovery-multi-agent-id-" });
-
-      try {
+      await withTempDir(async (tempDir) => {
         await Deno.mkdir(`${tempDir}/agents`, { recursive: true });
         await Deno.writeTextFile(
           `${tempDir}/agents/support.ts`,
@@ -857,9 +861,7 @@ describe(
         assertEquals(result.errors, []);
         assertEquals(Array.from(result.agents.keys()).sort(), ["other", "support"]);
         assertEquals(agentRegistry.has("triage"), false);
-      } finally {
-        await Deno.remove(tempDir, { recursive: true });
-      }
+      }, { prefix: "vf-discovery-multi-agent-id-" });
     });
 
     it("discovers markdown agents from agents directory", async () => {
