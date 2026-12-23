@@ -3001,7 +3001,7 @@ describe("integration endpoint specs", () => {
     const linearAddComment = getTool("linear", "add_comment");
     assertStringIncludes(
       linearAddComment.endpoint?.query ?? "",
-      "commentCreate(input: { issueId: $issueId, body: $body })",
+      "commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId })",
     );
     assertEquals(linearAddComment.endpoint?.params?.body?.required, true);
   });
@@ -3084,7 +3084,11 @@ describe("integration endpoint specs", () => {
         `${tool.id} variables`,
       );
       for (const [, name, nonNull] of declared) {
-        assertEquals(params[name!]?.required === true, nonNull === "!", `${tool.id} $${name} required`);
+        assertEquals(
+          params[name!]?.required === true,
+          nonNull === "!",
+          `${tool.id} $${name} required`,
+        );
         assertStringIncludes(query.slice(header.length), `$${name}`, `${tool.id} uses $${name}`);
       }
     }

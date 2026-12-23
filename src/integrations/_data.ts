@@ -35999,7 +35999,7 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.linear.app/graphql",
         "query":
-          "mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success comment { id body createdAt user { id name } issue { id identifier title } } } }",
+          "mutation($issueId: String!, $body: String!, $parentId: String) { commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId }) { success comment { id body createdAt user { id name } parent { id } issue { id identifier title } } } }",
         "params": {
           "issueId": {
             "type": "string",
@@ -36012,6 +36012,12 @@ export const connectors: IntegrationConfig[] = [
             "in": "body",
             "description": "Comment body in markdown",
             "required": true,
+          },
+          "parentId": {
+            "type": "string",
+            "in": "body",
+            "description":
+              "Comment ID to reply to, so the reply joins that thread (from linear__list_comments)",
           },
         },
         "response": { "transform": "commentCreate" },
