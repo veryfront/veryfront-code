@@ -80,6 +80,7 @@
       "name": "Create Charge",
       "description": "Create charge",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/charges",
@@ -119,6 +120,7 @@
       "name": "Refund Charge",
       "description": "Refund charge",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges/{chargeId}/cancels",
@@ -153,6 +155,7 @@
       "name": "Authorize Payment",
       "description": "Authorize payment (approximately seven-day hold)",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/authorize",
@@ -192,6 +195,7 @@
       "name": "Charge Authorization",
       "description": "Capture authorized payment",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/charges",
@@ -220,6 +224,7 @@
       "name": "Cancel Authorization",
       "description": "Cancel uncaptured authorization",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.unzer.com/v1/payments/{paymentId}/authorize/cancels",

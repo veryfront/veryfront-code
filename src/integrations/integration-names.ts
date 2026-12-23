@@ -17,6 +17,7 @@ export const INTEGRATION_NAMES = [
   "teams",
   "figma",
   "sap",
+  "sap-sandbox",
   "sheets",
   "airtable",
   "supabase",

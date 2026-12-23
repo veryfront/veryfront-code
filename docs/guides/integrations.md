@@ -32,6 +32,18 @@ project has multiple accessible accounts. Framework tool calls inside an agent
 run use the connection selected by the hosted runtime, and a `connection_id`
 passed inside tool arguments is provider input rather than an account selector.
 
+## Connector tool kinds
+
+Connector tools can declare an optional `kind`: `read`, `write`, `payment`, or
+`payment_adjacent`. Declare `payment` for actions that charge, capture, refund,
+collect, authorize a payment, create a payment link or checkout, or approve pay.
+Use `payment_adjacent` for actions that set a price or buy an item billed to the
+account, such as a shipping label. These tools still set `requiresWrite: true`.
+Writing an invoice or payment record without moving money remains `write`.
+
+The packaged catalog preserves the declared kind. If you add or rename a payment
+tool, keep its kind in `connector.json` with its endpoint and other metadata.
+
 ## Google permissions
 
 Gmail requests `gmail.modify` for reading, drafts, sending, labels, and reversible
