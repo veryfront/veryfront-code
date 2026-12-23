@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -67,6 +67,45 @@ const ECHO_ROUTE = `
 `;
 
 describe("project runner process", () => {
+  runnerIt("reserves one socket directory and removes it with the runner", async () => {
+    const runner = new ProjectRunnerProcess({ permissions: buildWorkerPermissions([]) });
+    const directory = runner.reserveSocketDirectory();
+    assertEquals(runner.reserveSocketDirectory(), directory);
+    assert((await Deno.stat(directory)).isDirectory);
+
+    runner.terminate();
+    await runner.closed;
+
+    await assertRejects(() => Deno.stat(directory), Deno.errors.NotFound);
+    assertThrows(() => runner.reserveSocketDirectory(), Error, "stopped");
+  });
+
+  runnerIt("serves the egress broker sockets in the runner's own socket directory", async () => {
+    const worker = new ProjectWorker({
+      projectId: "runner-broker-dir",
+      permissions: { ...buildWorkerPermissions([]), net: true },
+      requestTimeoutMs: 30_000,
+      allowInternalEgress: false,
+      runner: "process",
+    });
+    worker.start();
+    const internals = worker as unknown as {
+      egressBroker: { config: { socketPaths: string[] } } | null;
+      worker: { reserveSocketDirectory(): string };
+    };
+    const directory = internals.worker.reserveSocketDirectory();
+    try {
+      const { socketPaths } = internals.egressBroker!.config;
+      assertEquals(socketPaths.length, 2);
+      for (const path of socketPaths) {
+        assertEquals(path.slice(0, path.lastIndexOf("/")), directory);
+      }
+    } finally {
+      await worker.shutdown();
+    }
+    await assertRejects(() => Deno.stat(directory), Deno.errors.NotFound);
+  });
+
   runnerIt("runs an API route in a process of its own", async () => {
     const worker = startRunnerWorker();
     try {

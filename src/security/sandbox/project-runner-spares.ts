@@ -50,15 +50,16 @@ export class ProjectRunnerSpares {
   }
 
   /**
-   * Hand the oldest spare to a project, with the permissions of that project's
-   * worker, and start a replacement. Returns null when there is none; the
-   * caller then starts a runner itself.
+   * Hand the oldest spare to a project and start a replacement. Without
+   * permissions the caller adopts them itself, once it knows them: they can
+   * name files that only exist after the runner does. Returns null when there
+   * is none; the caller then starts a runner itself.
    */
-  take(permissions: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null {
+  take(permissions?: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null {
     const spare = this.spares.shift();
     if (!spare) return null;
     spare.onerror = null;
-    spare.adopt(permissions);
+    if (permissions) spare.adopt(permissions);
     this.fill();
     return spare;
   }
