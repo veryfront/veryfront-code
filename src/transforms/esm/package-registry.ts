@@ -46,6 +46,11 @@ import {
   readDependencyPinningCohortConfig,
   resolveDependencyPinningCohort,
 } from "./dependency-pinning-cohort.ts";
+import {
+  getDependencyLockfilePath,
+  overlayDependencyLockfilePins,
+  readDependencyLockfilePins,
+} from "./dependency-lockfile.ts";
 import { isExactSemver } from "./npm-registry-client.ts";
 import { DEFAULT_REACT_VERSION } from "../import-rewriter/url-builder.ts";
 import {
@@ -527,6 +532,7 @@ function getPackageJsonPath(projectDir: string): string {
 interface NormalizedDependencyPinningSource {
   projectDir: string | null | undefined;
   packageJsonPath?: string;
+  dependencyLockfilePath?: string;
   cacheIdentity: string;
   fs?: Pick<FileSystemAdapter, "readFile" | "stat">;
   config?: VeryfrontConfig | null;
@@ -545,6 +551,7 @@ function normalizeDependencyPinningSource(
   return {
     projectDir,
     packageJsonPath,
+    dependencyLockfilePath: projectDir ? getDependencyLockfilePath(projectDir) : undefined,
     cacheIdentity,
     fs: objectSource?.fs,
     config: objectSource?.config,
@@ -981,7 +988,20 @@ async function readProjectDependencyVersionsUncoalesced(
       content = await readPath(packageJsonPath);
     }
 
-    const deps = parsePackageDependencyMap(content);
+    // Resolved pins live in the lockfile, not in the manifest the developer
+    // owns and syncs (veryfront-issue-inbox#1557). Overlaying them before any
+    // reader below gives every pinning caller the map the server's package.json
+    // write-back used to leave behind. A project without a lockfile, and every
+    // project with pinning off, reads the manifest unchanged.
+    const deps = pinningOn && source.dependencyLockfilePath
+      ? overlayDependencyLockfilePins(
+        parsePackageDependencyMap(content),
+        await readDependencyLockfilePins({
+          path: source.dependencyLockfilePath,
+          readFile: readPath,
+        }),
+      )
+      : parsePackageDependencyMap(content);
     assertReactPackageDeclaration(deps["react-dom"]);
     const react = selectReact && deps.react ? selectReactDeclarationVersion(deps.react) : undefined;
     const veryfront = deps.veryfront ? stripSemverRange(deps.veryfront) : undefined;

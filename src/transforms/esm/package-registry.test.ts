@@ -1315,3 +1315,109 @@ describe("getDependencyPinningSnapshot cohort gating", () => {
     assertEquals(snapshot.cacheKey, "off");
   });
 });
+
+describe("package-registry dependency lockfile pins", () => {
+  let originalFlag: string | undefined;
+
+  beforeEach(() => {
+    originalFlag = getHostEnv(DEPENDENCY_PINNING_ENV_FLAG);
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
+    clearReactVersionCache();
+  });
+
+  afterEach(() => {
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag ?? "");
+    clearReactVersionCache();
+  });
+
+  function lockedSource(
+    cacheNamespace: string,
+    manifest: Record<string, unknown>,
+    lockfile: Record<string, unknown> | undefined,
+    reads: { lockfile: number } = { lockfile: 0 },
+  ): { source: DependencyPinningSource; reads: { lockfile: number } } {
+    const content = JSON.stringify(manifest);
+    return {
+      reads,
+      source: {
+        projectDir: "/shared/locked-project",
+        cacheNamespace,
+        fs: {
+          readFile: (path: string) => {
+            if (path.endsWith("/package.json")) return Promise.resolve(content);
+            reads.lockfile += 1;
+            if (!lockfile) {
+              return Promise.reject(
+                Object.assign(new Error(`no such file or directory: ${path}`), {
+                  code: "ENOENT",
+                }),
+              );
+            }
+            return Promise.resolve(JSON.stringify(lockfile));
+          },
+          stat: () =>
+            Promise.resolve({
+              size: content.length,
+              isFile: true,
+              isDirectory: false,
+              isSymlink: false,
+              mtime: new Date(3_000),
+            }),
+        },
+      },
+    };
+  }
+
+  it("pins a project whose package.json declares no pins", async () => {
+    const { source } = lockedSource(
+      "lockfile-ranges",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 1, pins: { clsx: "2.1.1" } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "2.1.1");
+    assertEquals(getProjectDependenciesSync(source)?.clsx, "2.1.1");
+  });
+
+  it("keeps an exact declaration the developer wrote in package.json", async () => {
+    const { source } = lockedSource(
+      "lockfile-exact-declaration",
+      { dependencies: { clsx: "2.0.0" } },
+      { version: 1, pins: { clsx: "2.1.1" } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "2.0.0");
+  });
+
+  it("reads the manifest when the project has no lockfile", async () => {
+    const { source } = lockedSource(
+      "lockfile-absent",
+      { dependencies: { clsx: "^2.1.0" } },
+      undefined,
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "^2.1.0");
+  });
+
+  it("falls back to the manifest rather than failing on a malformed lockfile", async () => {
+    const { source } = lockedSource(
+      "lockfile-malformed",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 7, pins: { clsx: "2.1.1" } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "^2.1.0");
+  });
+
+  it("does not read the lockfile while dependency pinning is off", async () => {
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "");
+    const { source, reads } = lockedSource(
+      "lockfile-flag-off",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 1, pins: { clsx: "2.1.1" } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencyState, "verified");
+    assertEquals(reads.lockfile, 0);
+  });
+});
