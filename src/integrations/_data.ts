@@ -2097,7 +2097,8 @@ export const connectors: IntegrationConfig[] = [
           "timeout": {
             "type": "number",
             "in": "query",
-            "description": "Run timeout in seconds (overrides the actor default)",
+            "description":
+              "Run timeout in seconds (overrides the actor default). If this request itself times out, Apify may already have started the run: check List Runs before retrying",
           },
           "memory": {
             "type": "number",
@@ -2286,7 +2287,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "Actor runs consume platform credits based on compute, memory, and storage — check the actor's pricing on the Apify Store",
-        "Run Actor (Sync) waits up to 300 seconds; for longer scrapes use Start Actor Run, poll Get Run until it finishes, then read its defaultDatasetId with Get Dataset Items. Abort Run stops a run that is no longer needed",
+        "Run Actor (Sync) suits runs that finish within about 30 seconds, the tool timeout; for anything longer use Start Actor Run, poll Get Run until it finishes, then read its defaultDatasetId with Get Dataset Items. Abort Run stops a run that is no longer needed",
         "Responses are wrapped in a 'data' property; dataset item responses are plain arrays",
       ],
       "documentation": "https://docs.apify.com/api/v2",

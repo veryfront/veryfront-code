@@ -42,6 +42,7 @@ describe("Apify asynchronous actor runs", () => {
       {
         actorId: "apify~web-scraper",
         input: { startUrls: [{ url: "https://example.com" }] },
+        maxItems: 100,
         maxTotalChargeUsd: 2,
       },
       { data: { id: RUN_ID, status: "READY", defaultDatasetId: "ds-1" } },
@@ -50,7 +51,8 @@ describe("Apify asynchronous actor runs", () => {
     const sent = requests[0]!;
     assertEquals(sent.method, "POST");
     assertEquals(sent.url.pathname, "/v2/actors/apify~web-scraper/runs");
-    // The cost cap travels as a query parameter so a run cannot spend past it.
+    // The cost caps travel as query parameters so a run cannot spend past them.
+    assertEquals(sent.url.searchParams.get("maxItems"), "100");
     assertEquals(sent.url.searchParams.get("maxTotalChargeUsd"), "2");
     assertEquals(JSON.parse(sent.body), { startUrls: [{ url: "https://example.com" }] });
     assert(JSON.stringify(result).includes(RUN_ID));
