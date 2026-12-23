@@ -100,6 +100,62 @@ describe("createLocalIntegrationToolSource", () => {
     deleteEnv(HOST_LOCAL_INTEGRATION_CREDENTIALS_ENV);
   });
 
+  it("loads the ActiveCampaign catalog and creates a draft without sending", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const tools = getConnector("activecampaign")!.tools.map((tool) => tool.id!);
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools, credentialProvider: testCredentialProvider },
+      (request) => {
+        requests.push([
+          request.url.href,
+          request.init.method,
+          JSON.parse(String(request.init.body)),
+        ]);
+        return Promise.resolve(Response.json({ id: 12 }));
+      },
+    );
+    assertEquals((await source.listTools()).length, tools.length);
+    await source.executeTool("activecampaign__create_campaign_draft", {
+      account: "example",
+      name: "December news",
+      type: "single",
+    });
+    assertEquals(requests, [
+      ["https://example.api-us1.com/api/3/campaign", "POST", {
+        name: "December news",
+        type: "single",
+      }],
+    ]);
+  });
+
+  it("upserts ActiveCampaign contacts by email without allowing list subscription", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const id = "activecampaign__sync_contact";
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [id], credentialProvider: testCredentialProvider },
+      (request) => {
+        assertEquals(request.url.href, "https://example.api-us1.com/api/3/contact/sync");
+        assertEquals(request.init.method, "POST");
+        requests.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(Response.json({ contact: { id: "42" } }));
+      },
+    );
+    const contact = { email: "alex@example.org", firstName: "Alex" };
+    await source.executeTool(id, { account: "example", contact });
+    for (
+      const invalid of [{ ...contact, lists: [{ list: 1, status: 1 }] }, { firstName: "Alex" }]
+    ) {
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", contact: invalid }),
+        VeryfrontError,
+        "does not match its input schema",
+      );
+    }
+    assertEquals(requests, [{ contact }]);
+  });
+
   it("publishes nested request contracts in local tool definitions", () => {
     const ids = [
       "sheets__find_replace",
