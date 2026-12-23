@@ -112,6 +112,16 @@ describe("Sentry scaffold incident transport", () => {
     assertEquals(nextPageCursor(null), undefined);
   });
 
+  it("sends an explicit dataset from the event search tool", async () => {
+    const source = await Deno.readTextFile(
+      new URL(
+        "../../../templates/integrations/sentry/files/tools/search-events.ts",
+        import.meta.url,
+      ),
+    );
+    assertEquals(source.includes('dataset: input.dataset ?? "errors"'), true);
+  });
+
   it("sends the page size as per_page from every paginated tool", async () => {
     for (
       const id of [

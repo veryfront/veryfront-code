@@ -50533,6 +50533,15 @@ export const connectors: IntegrationConfig[] = [
             "description": "Sentry organization slug",
             "required": true,
           },
+          "dataset": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Sentry dataset to query: errors (default), logs, profile_functions, spans, tracemetrics or uptime_results",
+            "default": "errors",
+            "exposeDefault": true,
+            "pattern": "^(errors|logs|profile_functions|spans|tracemetrics|uptime_results)$",
+          },
           "cursor": { "type": "string", "in": "query", "description": "Pagination cursor" },
           "limit": {
             "type": "number",

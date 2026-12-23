@@ -771,6 +771,14 @@
             "in": "path",
             "required": true
           },
+          "dataset": {
+            "type": "string",
+            "description": "Sentry dataset to query: errors (default), logs, profile_functions, spans, tracemetrics or uptime_results",
+            "in": "query",
+            "default": "errors",
+            "exposeDefault": true,
+            "pattern": "^(errors|logs|profile_functions|spans|tracemetrics|uptime_results)$"
+          },
           "cursor": {
             "type": "string",
             "description": "Pagination cursor",

@@ -89,9 +89,21 @@ describe("Sentry incident response coverage", () => {
         const url = new URL(request.url);
         assertEquals(url.searchParams.getAll("field"), ["count()", "project"]);
         assertEquals(url.searchParams.getAll("environment"), ["staging", "test"]);
+        assertEquals(url.searchParams.get("dataset"), "errors");
         return Promise.resolve(Response.json({ data: [] }));
       },
     });
+  });
+
+  it("exposes Sentry's supported event datasets, defaulting to errors", () => {
+    const definition = getCatalogToolDefinition("sentry__search_events");
+    const dataset = (definition?.parameters as {
+      properties?: Record<string, { default?: unknown; pattern?: string }>;
+    })?.properties?.dataset;
+    assertEquals(dataset?.default, "errors");
+    const pattern = new RegExp(dataset?.pattern ?? "");
+    for (const ok of ["errors", "logs", "spans", "uptime_results"]) assert(pattern.test(ok), ok);
+    for (const bad of ["discover", "transactions", "errors&x=1"]) assert(!pattern.test(bad), bad);
   });
 
   it("pages issue events with per_page and returns Sentry's next cursor", async () => {
