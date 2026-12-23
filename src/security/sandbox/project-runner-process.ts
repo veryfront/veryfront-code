@@ -230,6 +230,19 @@ export class ProjectRunnerProcess {
   }
 
   /**
+   * The private directory the runner's sockets live in, created on first use.
+   * Under a sandbox that restricts the runner's file view, this directory is
+   * the only place besides its allowed paths that the runner can reach, so
+   * anything the runner must connect to (the egress broker) is served here.
+   * It is removed with the runner.
+   */
+  reserveSocketDirectory(): string {
+    if (this.ended) throw new RunnerStartError("was stopped before its socket directory existed");
+    this.socketDirectory ??= Deno.makeTempDirSync({ prefix: "vf-runner-" });
+    return this.socketDirectory;
+  }
+
+  /**
    * Accepts the worker bootstrap message. The control port in it is kept on
    * the host; everything posted to its other end is sent to the runner, and
    * every message from the runner is delivered there.
@@ -369,12 +382,8 @@ export class ProjectRunnerProcess {
       throw new RunnerStartError("this runtime cannot start processes");
     }
     const launcher = configuredRunnerLauncher();
-    const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
-    if (this.ended) {
-      await Deno.remove(directory, { recursive: true });
-      throw new RunnerStartError("was stopped while starting");
-    }
-    this.socketDirectory = directory;
+    if (this.ended) throw new RunnerStartError("was stopped while starting");
+    const directory = this.reserveSocketDirectory();
     const socketPath = `${directory}/control.sock`;
     const listener = Deno.listen({ transport: "unix", path: socketPath });
     this.listener = listener;
@@ -470,6 +479,14 @@ export class ProjectRunnerProcess {
     } catch {
       // Already closed.
     }
+    // The control socket is only needed to accept the runner's connection.
+    // The directory itself stays until the runner is released.
+    if (this.socketDirectory && !this.ended) {
+      Deno.remove(`${this.socketDirectory}/control.sock`).catch(() => {});
+    }
+  }
+
+  private removeSocketDirectory(): void {
     const directory = this.socketDirectory;
     this.socketDirectory = null;
     if (directory) {
@@ -496,6 +513,7 @@ export class ProjectRunnerProcess {
     }
     this.connection = null;
     this.closeListener();
+    this.removeSocketDirectory();
     try {
       this.controlPort?.close();
     } catch {

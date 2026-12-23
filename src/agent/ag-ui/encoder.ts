@@ -33,6 +33,7 @@ import { buildNativeRunEventFrame, buildRuntimeEventRecordedEvent } from "./nati
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
 import { getStepIdentity } from "../streaming/step-identity.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 
 // Project code can replace globals before runtime observations are stamped.
 // Keep the timing path on load-time captures.
@@ -1931,6 +1932,16 @@ function mapToolOutputAvailableEvent(
   ]);
 }
 
+/** Read a runtime error event's credit limit kind, as a fresh object. */
+function readRuntimeStreamEventCreditLimit(
+  event: AgUiRuntimeStreamEvent,
+): { limit?: CreditLimit } {
+  const limit = event.limit;
+  if (typeof limit !== "object" || limit === null) return {};
+  const kind = (limit as { kind?: unknown }).kind;
+  return isCreditLimitKind(kind) ? { limit: { kind } } : {};
+}
+
 function mapErrorEvent(
   state: AgUiEncoderState,
   event: AgUiRuntimeStreamEvent,
@@ -1945,6 +1956,11 @@ function mapErrorEvent(
         payload: {
           ...(typeof event.code === "string" && event.code.length > 0 ? { code: event.code } : {}),
           message: typeof event.error === "string" ? event.error : "Agent run failed",
+          // An INSUFFICIENT_CREDITS error names which credit limit refused the
+          // request. Only the kind is copied, and only when it is one of the
+          // three registered values, so nothing else on a provider-controlled
+          // `limit` reaches the durable RunError.
+          ...readRuntimeStreamEventCreditLimit(event),
         },
       },
     ],

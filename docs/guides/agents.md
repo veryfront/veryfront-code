@@ -806,7 +806,10 @@ successful parse sets `response.data` and its `response.object` compatibility al
 while a parse or validation failure sets
 `response.metadata.outputSchemaError` next to the max-steps warning so the
 failure stays visible. A hosted run is stricter: without a structured result,
-its AG-UI stream ends with `RunError` code `MAX_STEPS_REACHED` and the run fails.
+the run fails. The agent's own AG-UI stream ends with `RunError` code
+`MAX_STEPS_REACHED`. The Runs API stores the failure as
+`error.code: "agent-step-budget-exhausted"` and its run event stream ends with a
+`RUN_ERROR` event of that code, whichever side stopped the run.
 
 When the hosted runtime runs an agent, its SDK AG-UI SSE stream reports a JSON snapshot
 of the parsed value as `result` on the `RunFinished` event, and the Runs API

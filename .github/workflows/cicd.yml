@@ -2770,20 +2770,50 @@ jobs:
             "public-release-assets/veryfront-${VERSION}.release-packages.json"; do
             package_assets+=("${asset##*/}")
           done
-          for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64 \
-            "${package_assets[@]}"; do
+          assets=(veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64
+            "${package_assets[@]}")
+          for asset in "${assets[@]}"; do
             test -s "public-release-assets/$asset"
-            curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
+          done
+          verify_asset() {
+            local asset="$1" expected actual
+            if ! curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
               --proto '=https' --proto-redir '=https' \
               --output "$probe_dir/$asset" \
-              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"
+              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"; then
+              echo "::error::Canonical public release download failed for $asset"
+              return 1
+            fi
             expected="$(sha256sum "public-release-assets/$asset" | cut -d ' ' -f 1)"
             actual="$(sha256sum "$probe_dir/$asset" | cut -d ' ' -f 1)"
             if [ "$actual" != "$expected" ]; then
               echo "::error::Canonical public release bytes differ for $asset"
-              exit 1
+              return 1
+            fi
+          }
+          # Download and compare up to 8 assets at once; every asset's own exit
+          # status is collected, so any failed download or byte mismatch fails.
+          max_parallel=8
+          pids=()
+          failed=0
+          collect() {
+            if ! wait "${pids[$1]}"; then
+              failed=1
+            fi
+          }
+          for index in "${!assets[@]}"; do
+            if ((index >= max_parallel)); then
+              collect "$((index - max_parallel))"
+            fi
+            verify_asset "${assets[$index]}" &
+            pids[index]=$!
+          done
+          for ((index = ${#assets[@]} - max_parallel; index < ${#assets[@]}; index++)); do
+            if ((index >= 0)); then
+              collect "$index"
             fi
           done
+          exit "$failed"
 
       - name: Create source repo release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}

@@ -10,7 +10,7 @@ import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
 import type { Tool, ToolExecutionContext } from "./types.ts";
-import { snapshotToolApprovalSummary } from "./approval-summary.ts";
+import { hasHiddenCharacters, snapshotToolApprovalSummary } from "./approval-summary.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -109,6 +109,10 @@ export interface ToolApprovalRequest {
   policy: ToolApprovalPolicy;
   /** The MCP server the call goes to, when the gated tool comes from an agent's `mcpServers`. */
   mcpServerId?: string;
+  /** The tool's title from its definition, when it declares one. */
+  toolTitle?: string;
+  /** Each argument's title from the tool's input schema, keyed by argument name, for the arguments the call has. */
+  argumentTitles?: Readonly<Record<string, string>>;
   /**
    * The asking call's stream. A gate that opens a request for the call announces it there (an
    * input request lifecycle event keyed by the call id), so the chat shows that the call waits.
@@ -669,6 +673,121 @@ export function throwIfRunCancelled(context: ToolExecutionContext | undefined): 
   if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
 }
 
+/** Where a gated call goes and how its tool names itself and its arguments to the checker. */
+export interface ToolApprovalOrigin {
+  /** The MCP server the call goes to, when the gated tool comes from an agent's `mcpServers`. */
+  mcpServerId?: string;
+  /** The tool's title from its definition. */
+  title?: unknown;
+  /** The tool's input JSON Schema: each top-level property's `title` names that argument. */
+  inputSchema?: unknown;
+}
+
+/**
+ * A call's origin, or a display-only lookup of it that runs only once the call will be asked about (a remote tool's
+ * listing, say), so a call that fails locally never waits on it.
+ */
+export type ToolApprovalOriginSource = ToolApprovalOrigin | (() => Promise<ToolApprovalOrigin>);
+
+/** The longest tool or argument title the Runs API stores. */
+export const MAX_TOOL_APPROVAL_TITLE_LENGTH = 200;
+const objectDefineProperty = Object.defineProperty;
+
+/**
+ * @internal A title the checker can read: a trimmed line of 1 to 200 visible characters, else undefined. A title with
+ * a control, bidi or zero-width character is left out, since it could render differently from what it says.
+ */
+export function toolApprovalTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = apply(stringTrim, value, []) as string;
+  return trimmed.length > 0 && trimmed.length <= MAX_TOOL_APPROVAL_TITLE_LENGTH &&
+      !hasHiddenCharacters(trimmed)
+    ? trimmed
+    : undefined;
+}
+
+/** @internal Add one title to a map without the array iterator project code could replace. */
+export function setToolApprovalTitle(
+  titles: Record<string, string>,
+  name: string,
+  title: string,
+): void {
+  objectDefineProperty(titles, name, {
+    value: title,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function ownValue(value: unknown, key: string): unknown {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return undefined;
+  }
+  return objectHasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/**
+ * @internal The first `title` a tool's metadata declares as its own property, in the order given (MCP metadata first,
+ * then the definition, on every approval path). A title inherited
+ * from a replaced prototype is not one the tool declared, so it never labels the request.
+ */
+export function ownToolTitle(...sources: readonly unknown[]): unknown {
+  for (let index = 0; index < sources.length; index++) {
+    const title = ownValue(sources[index], "title");
+    if (title !== undefined) return title;
+  }
+  return undefined;
+}
+
+/** The title each argument the call has declares in the input schema; undefined when none does. */
+function argumentTitlesOf(
+  inputSchema: unknown,
+  input: Record<string, unknown>,
+): Readonly<Record<string, string>> | undefined {
+  if (inputSchema === null || typeof inputSchema !== "object" || isArray(inputSchema)) {
+    return undefined;
+  }
+  // Own properties only: a title inherited from a replaced prototype is not one the tool declared.
+  const properties = ownValue(inputSchema, "properties");
+  if (properties === null || typeof properties !== "object" || isArray(properties)) {
+    return undefined;
+  }
+  const titles: Record<string, string> = {};
+  let count = 0;
+  const names = objectKeys(input);
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    if (!objectHasOwn(properties, name)) continue;
+    const property = (properties as Record<string, unknown>)[name];
+    if (property === null || typeof property !== "object") continue;
+    const title = toolApprovalTitle(ownValue(property, "title"));
+    if (title === undefined) continue;
+    setToolApprovalTitle(titles, name, title);
+    count++;
+  }
+  return count > 0 ? objectFreeze(titles) : undefined;
+}
+
+/** The titles a request shows the checker. Display only: a schema that cannot be read leaves them out. */
+function approvalTitles(
+  origin: ToolApprovalOrigin | undefined,
+  input: Record<string, unknown>,
+): Pick<ToolApprovalRequest, "toolTitle" | "argumentTitles"> {
+  try {
+    if (origin === undefined) return {};
+    // Own fields only: an origin a lookup fell back on carries no title, so an inherited one must not stand in.
+    const toolTitle = toolApprovalTitle(ownValue(origin, "title"));
+    const argumentTitles = argumentTitlesOf(ownValue(origin, "inputSchema"), input);
+    return {
+      ...(toolTitle === undefined ? {} : { toolTitle }),
+      ...(argumentTitles === undefined ? {} : { argumentTitles }),
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Ask the host for a decision. Returns undefined when the call may run, or the refusal the
  * model should see instead. Fails closed when the host has no approval channel.
@@ -678,7 +797,7 @@ export async function requireToolApproval(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
-  origin?: { mcpServerId?: string },
+  originSource?: ToolApprovalOriginSource,
 ): Promise<ToolApprovalRefusal | undefined> {
   const gate = context?.requestToolApproval;
   if (typeof gate !== "function") {
@@ -695,6 +814,7 @@ export async function requireToolApproval(
       "No approver is named by every gate that guards this call.",
     );
   }
+  const origin = typeof originSource === "function" ? await originSource() : originSource;
   const publishDataEvent = context?.publishDataEvent;
   const decision = await gate(
     {
@@ -703,6 +823,7 @@ export async function requireToolApproval(
       input,
       policy,
       ...(origin?.mcpServerId ? { mcpServerId: origin.mcpServerId } : {}),
+      ...approvalTitles(origin, input),
       ...(publishDataEvent ? { publishDataEvent } : {}),
     },
     context?.abortSignal,
@@ -938,7 +1059,7 @@ export async function askToolCallApproval(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
-  origin?: { mcpServerId?: string },
+  originSource?: ToolApprovalOriginSource,
 ): Promise<ToolApprovalRefusal | undefined> {
   if (receiver !== null && (typeof receiver === "object" || typeof receiver === "function")) {
     const granted = grantedToolCalls.get(receiver as ToolCallReceiver);
@@ -952,5 +1073,5 @@ export async function askToolCallApproval(
       }
     }
   }
-  return await requireToolApproval(toolName, policy, input, context, origin);
+  return await requireToolApproval(toolName, policy, input, context, originSource);
 }

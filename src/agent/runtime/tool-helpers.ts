@@ -53,6 +53,7 @@ import {
   coverToolApprovalGate,
   grantToolCallApproval,
   isPerCallToolApprovalPolicy,
+  ownToolTitle,
   readSourceToolApproval,
   readToolApprovalMetadata,
   requireToolApproval,
@@ -151,7 +152,10 @@ async function executeLocalWrapper(
       own = resolved.kind === "ask" ? resolved.policy : undefined;
     }
     const policy = own ? combineToolApprovalPolicies(rulePolicy, own) : rulePolicy;
-    const refusal = await requireToolApproval(toolName, policy, args, context);
+    const refusal = await requireToolApproval(toolName, policy, args, context, {
+      title: ownToolTitle(localTool.mcp),
+      inputSchema: localTool.inputSchemaJson,
+    });
     if (refusal) return refusal;
     throwIfRunCancelled(context);
     approved = { policy, input: args };
@@ -1042,7 +1046,9 @@ async function executeConfiguredToolImplementation(
       let definitions: ToolDefinition[];
       if (source) {
         definitions = await source.listTools(context);
-      } else if (parseRegisteredMcpServerToolName(toolName)) {
+      } else if (parseRegisteredMcpServerToolName(toolName) || isRemoteIntegrationTool(toolName)) {
+        // A registered server's tool and an ordinary integration tool have no source here: discovery lists
+        // their definitions, with the titles the checker shows.
         const discovery = await getRemoteIntegrationToolDiscoveryWithEvidence(context);
         definitions = [
           ...(discovery.status === "ok" ? discovery.tools : []),
@@ -1091,7 +1097,11 @@ async function executeConfiguredToolImplementation(
       policy,
       args,
       context,
-      registration ? { mcpServerId: registration.id } : undefined,
+      {
+        ...(registration ? { mcpServerId: registration.id } : {}),
+        title: ownToolTitle(definition),
+        inputSchema: definition?.parameters,
+      },
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);

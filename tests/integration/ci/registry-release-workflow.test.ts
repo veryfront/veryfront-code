@@ -2975,6 +2975,54 @@ describe("canonical public RC material verification", () => {
       });
     });
   }
+
+  it("downloads the canonical assets concurrently, at most eight at a time", async () => {
+    const jobs = await readJobs();
+    const uploader = asRecord(jobs["publish-public-release"], "public release job");
+    const verify = namedStep(uploader, "Verify canonical public Linux assets");
+    await withTempDir(async (directory) => {
+      await Deno.mkdir(`${directory}/public-release-assets`);
+      await Deno.mkdir(`${directory}/started`);
+      await Deno.mkdir(`${directory}/running`);
+      for (const asset of assets) {
+        await Deno.writeTextFile(`${directory}/public-release-assets/${asset}`, asset);
+      }
+      const result = await new Deno.Command("bash", {
+        cwd: directory,
+        args: [
+          "-euo",
+          "pipefail",
+          "-c",
+          [
+            'count() { local entries=("$1"/*); echo "${#entries[@]}"; }',
+            "curl() {",
+            "  local destination='' url='' waited=0",
+            '  while [ "$#" -gt 0 ]; do case "$1" in --output) destination="$2"; shift 2;; https://*) url="$1"; shift;; *) shift;; esac; done',
+            '  local asset="${url##*/}"',
+            '  touch "started/$asset" "running/$asset"',
+            "  count running >> concurrency.log",
+            // A serial loop never has eight downloads in flight, so it times out here.
+            '  while [ "$(count started)" -lt 8 ]; do',
+            "    sleep 0.05; waited=$((waited + 1))",
+            '    if [ "$waited" -gt 200 ]; then rm "running/$asset"; return 28; fi',
+            "  done",
+            '  cp "public-release-assets/$asset" "$destination"',
+            '  rm "running/$asset"',
+            "}",
+            String(verify.run),
+          ].join("\n"),
+        ],
+        env: { VERSION: "0.1.0-rc.1", RUNNER_TEMP: directory },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(result.success, true, decoder.decode(result.stderr));
+      const inFlight = (await Deno.readTextFile(`${directory}/concurrency.log`))
+        .trim().split("\n").map(Number);
+      assertEquals(inFlight.length, assets.length);
+      assertEquals(Math.max(...inFlight) <= 8, true, `in flight: ${inFlight.join(",")}`);
+    });
+  });
 });
 
 describe("immutable public release recovery", () => {

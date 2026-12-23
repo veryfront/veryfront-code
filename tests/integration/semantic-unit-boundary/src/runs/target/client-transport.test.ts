@@ -404,7 +404,7 @@ describe("Runs SDK canonical transport", () => {
     });
   });
 
-  it("inherits the host retry policy for a mutation without an idempotency key", async () => {
+  it("sends a mutation without an idempotency key once after a 503", async () => {
     let calls = 0;
     await withMockFetch(() => {
       calls++;
@@ -430,7 +430,8 @@ describe("Runs SDK canonical transport", () => {
         })
       );
     });
-    assertEquals(calls, 2);
+    // A 503 may follow the server applying the PATCH, so it is not sent again.
+    assertEquals(calls, 1);
   });
 
   it("does not retain a stale Problem when a later tracing wrapper rejects before fetch", async () => {

@@ -14,6 +14,7 @@ export const workflowHandler: DiscoveryHandler<Workflow> = {
     "definition" in item &&
     "id" in item &&
     typeof (item as Workflow).id === "string",
+  hasDeclaredId: () => true,
   getId: (workflow) => workflow.id,
   register: (_id, workflow) => {
     registerWorkflow(workflow);
