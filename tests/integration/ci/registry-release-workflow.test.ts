@@ -3350,3 +3350,101 @@ describe("registry gate approval boundary", () => {
     }
   });
 });
+
+describe("RC validation third-party npm cache", () => {
+  const CACHE_PATH = "${{ runner.temp }}/registry-npm-cache";
+  const CACHE_PREFIX = "registry-npm-v1-${{ runner.os }}-";
+  const MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+
+  for (const name of ["registry-validation-rc", "npm-registry-validation-rc"]) {
+    it(`${name} restores the cache on every run and saves it only from main`, async () => {
+      const jobs = await readJobs();
+      const job = asRecord(jobs[name], name);
+      const jobSteps = steps(job, name);
+      const validate = namedStep(job, "Validate exact registry release");
+      const restore = namedStep(job, "Restore third-party npm cache");
+      const save = namedStep(job, "Save third-party npm cache");
+
+      assertEquals(
+        restore.uses,
+        "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+      );
+      assertEquals(restore.id, "registry-npm-cache");
+      assertEquals(restore.if, validate.if, `${name} restores only when it validates`);
+      assertEquals(asRecord(restore.with, `${name} restore inputs`), {
+        path: CACHE_PATH,
+        key: `${CACHE_PREFIX}\${{ hashFiles('deno.lock') }}`,
+        "restore-keys": `${CACHE_PREFIX}\n`,
+      });
+
+      // The cache is bound where npm already looks; the install itself is unchanged.
+      assertEquals(asRecord(validate.env, `${name} validation env`).REGISTRY_NPM_CACHE, CACHE_PATH);
+      assertStringIncludes(
+        String(validate.run),
+        'npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")',
+      );
+      assertStringIncludes(String(validate.run), '"${npm_cache_mount[@]}"');
+      assertStringIncludes(String(validate.run), "--env npm_config_cache=/registry/npm-cache");
+      assertStringIncludes(String(validate.run), "--volume /registry");
+
+      assertEquals(save.uses, "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+      assertEquals(asRecord(save.with, `${name} save inputs`), {
+        path: CACHE_PATH,
+        key: "${{ steps.registry-npm-cache.outputs.cache-primary-key }}",
+      });
+      const condition = String(save.if);
+      assertStringIncludes(condition, MAIN_PUSH);
+      assertStringIncludes(condition, "steps.registry-npm-cache.outputs.cache-hit != 'true'");
+      if (validate.if) assertStringIncludes(condition, String(validate.if).slice(4, -3));
+
+      assert(jobSteps.indexOf(restore) < jobSteps.indexOf(validate));
+      assert(jobSteps.indexOf(validate) < jobSteps.indexOf(save));
+    });
+  }
+
+  it("binds a restored cache the container user can write and leaves stable validation alone", async () => {
+    const jobs = await readJobs();
+    const job = asRecord(jobs["registry-validation-rc"], "release asset validation job");
+    const validate = namedStep(job, "Validate exact registry release");
+
+    await withTempDir(async (tempDir) => {
+      const binDir = `${tempDir}/bin`;
+      const cacheDir = `${tempDir}/registry-npm-cache`;
+      const dockerLog = `${tempDir}/docker.log`;
+      await Deno.mkdir(binDir);
+      await Deno.mkdir(`${cacheDir}/_cacache`, { recursive: true, mode: 0o755 });
+      await Deno.writeTextFile(`${cacheDir}/_cacache/entry`, "x", { mode: 0o644 });
+      await Deno.writeTextFile(
+        `${binDir}/docker`,
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n',
+      );
+      await Deno.chmod(`${binDir}/docker`, 0o755);
+
+      const output = await new Deno.Command("bash", {
+        args: ["-c", String(validate.run)],
+        env: {
+          PATH: `${binDir}:${Deno.env.get("PATH")}`,
+          DOCKER_LOG: dockerLog,
+          REGISTRY_IMAGE: "veryfront-registry-validation:123-4",
+          REGISTRY_NPM_CACHE: cacheDir,
+          GITHUB_WORKSPACE: "/synthetic/workspace",
+          GITHUB_RUN_ID: "123",
+          GITHUB_RUN_ATTEMPT: "4",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
+      // The container runs as 1000:1000, the runner as another user.
+      assertEquals((await Deno.stat(`${cacheDir}/_cacache`)).mode! & 0o777, 0o777);
+      assertEquals((await Deno.stat(`${cacheDir}/_cacache/entry`)).mode! & 0o777, 0o666);
+      assertStringIncludes(
+        await Deno.readTextFile(dockerLog),
+        `--volume /registry --mount type=bind,source=${cacheDir},target=/registry/npm-cache --tmpfs`,
+      );
+    });
+
+    const stable = asRecord(jobs["quality-gate-registry"], "registry quality gate job");
+    assertEquals(JSON.stringify(stable).includes("registry-npm-cache"), false);
+  });
+});

@@ -2879,9 +2879,21 @@ jobs:
           WORKDIR /registry
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party packages only: this RC's own packages install from
+        # release-asset URLs that are new for every version. npm still
+        # revalidates metadata (--prefer-online) and checks every tarball.
+        id: registry-npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
+          restore-keys: |
+            registry-npm-v1-${{ runner.os }}-
       - name: Validate exact registry release
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2894,6 +2906,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_mount=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -2903,6 +2922,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_mount[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -2924,6 +2944,12 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Save third-party npm cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   npm-registry-validation-rc:
     name: registry validation (npm RC)
@@ -3036,10 +3062,23 @@ jobs:
           WORKDIR /registry
           DOCKERFILE
           docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party packages only: this RC's own packages install from
+        # release-asset URLs that are new for every version. npm still
+        # revalidates metadata (--prefer-online) and checks every tarball.
+        id: registry-npm-cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
+          restore-keys: |
+            registry-npm-v1-${{ runner.os }}-
       - name: Validate exact registry release
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -3053,6 +3092,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_mount=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -3062,6 +3108,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_mount[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -3083,6 +3130,12 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Save third-party npm cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   quality-gate-registry:
     # Serialize dispatches; the current RC tag check rejects superseded releases.
@@ -3213,6 +3266,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_mount=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_mount=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -3222,6 +3282,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_mount[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
