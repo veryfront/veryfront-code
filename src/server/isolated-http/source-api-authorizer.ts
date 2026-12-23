@@ -10,6 +10,7 @@ import {
 import { readProxyResponseJson, settleProxyResponseBody } from "#veryfront/proxy/response-body.ts";
 import { snapshotInstalledProjectHttpBinding } from "../runtime-handler/installed-project.ts";
 import type { HostedHttpRequestAuthority } from "./hosted-http-ingress.ts";
+import { isHttpSourceToken } from "./authorized-http-input.ts";
 
 const SOURCE_RESPONSE_BYTES = 16 * 1024;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -130,7 +131,7 @@ export function createRuntimeSourceAuthorizer(options: RuntimeSourceAuthorizerOp
     if (
       !UUID.test(binding.projectId) || !UUID.test(binding.environmentId) ||
       !UUID.test(binding.releaseId) ||
-      typeof token !== "string" || !/^[\x21-\x7e]{1,8192}$/.test(token)
+      !isHttpSourceToken(token)
     ) throw unavailable();
     signal.throwIfAborted();
     const lifetime = new AbortController();
