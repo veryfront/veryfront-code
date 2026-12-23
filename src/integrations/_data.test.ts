@@ -1579,6 +1579,99 @@ describe("integration endpoint specs", () => {
     assertEquals(tool.endpoint?.params?.DiscountDaysHaveToBeShifted?.type, "boolean");
   });
 
+  it("reads every high-priority SAP S/4HANA service the tenant connector lacked", () => {
+    // veryfront-issue-inbox#5556: one read tool per high-priority gap, no new
+    // writes in this pass. Service paths, entity sets and navigation properties
+    // come from SAP's generated @sap/cloud-sdk-vdm-* packages.
+    const expected: [string, string][] = [
+      [
+        "list_supplier_invoice_po_references",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SuplrInvcItemPurOrdRef",
+      ],
+      [
+        "list_supplier_invoice_gl_items",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceItemGLAcct",
+      ],
+      [
+        "list_supplier_invoice_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceTax",
+      ],
+      [
+        "list_supplier_invoice_withholding_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceWhldgTax",
+      ],
+      [
+        "list_supplier_invoice_account_assignments",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SuplrInvcItemAcctAssgmt",
+      ],
+      ["list_business_partners", "/API_BUSINESS_PARTNER/A_BusinessPartner"],
+      ["get_business_partner", "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')"],
+      ["list_suppliers", "/API_BUSINESS_PARTNER/A_Supplier"],
+      ["get_supplier", "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')"],
+      ["list_customers", "/API_BUSINESS_PARTNER/A_Customer"],
+      ["get_customer", "/API_BUSINESS_PARTNER/A_Customer('{customer}')"],
+      ["list_purchase_orders", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder"],
+      ["get_purchase_order", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')"],
+      [
+        "list_purchase_order_items",
+        "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')/to_PurchaseOrderItem",
+      ],
+      ["list_sales_orders", "/API_SALES_ORDER_SRV/A_SalesOrder"],
+      ["get_sales_order", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')"],
+      ["list_sales_order_items", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Item"],
+      ["list_material_stock", "/API_MATERIAL_STOCK_SRV/A_MaterialStock"],
+      ["list_products", "/API_PRODUCT_SRV/A_Product"],
+      ["get_product", "/API_PRODUCT_SRV/A_Product('{product}')"],
+      [
+        "list_accounting_document_items",
+        "/API_OPLACCTGDOCITEMCUBE_SRV/A_OperationalAcctgDocItemCube",
+      ],
+    ];
+
+    for (const [toolId, path] of expected) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(
+        tool.endpoint?.url,
+        `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`,
+        toolId,
+      );
+      // Every read lets the agent pick fields and follow links without a second call.
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    // Collections page and count; single-entity reads do neither.
+    const collections = expected
+      .map(([toolId]) => toolId)
+      .filter((toolId) => toolId.startsWith("list_"));
+    for (const toolId of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    // The original invoice reads gain the same query options.
+    for (const toolId of ["list_supplier_invoices", "get_supplier_invoice"]) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$select?.in, "query", toolId);
+      assertEquals(params.$expand?.in, "query", toolId);
+    }
+    const invoiceList = getTool("sap", "list_supplier_invoices").endpoint?.params ?? {};
+    assertEquals(invoiceList.$skip?.type, "number");
+    assertEquals(invoiceList.$inlinecount?.in, "query");
+
+    // Releasing a blocked invoice stays the connector's only write (#5528).
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
+  });
+
   it("embeds icons for the operations integration providers", () => {
     assertStringIncludes(icons.sap ?? "", "<svg");
     assertStringIncludes(icons.persona ?? "", "<svg");
