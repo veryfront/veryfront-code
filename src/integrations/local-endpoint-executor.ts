@@ -574,7 +574,7 @@ export function snapshotLocalIntegrationEndpointInput(
   // the ordinary nested objects a snapshot contains, so a second assembly can
   // produce a body that was never bounded -- or throw outright.
   const body = assembleBody(endpoint, snapshot);
-  return { args: snapshot, body };
+  return { args: snapshot.args, body };
 }
 
 /** @internal Resolve the admitted origin after host templates have been pinned. */
@@ -591,6 +591,12 @@ export function resolveLocalIntegrationEndpointOrigin(
     : urlValue(urlOrigin, resolveEndpointUrl(endpoint, args));
 }
 
+interface ValidatedArguments {
+  args: Record<string, unknown>;
+  headers: Headers;
+  contentType: string;
+}
+
 /**
  * Validates arguments without touching the body.
  *
@@ -601,11 +607,12 @@ export function resolveLocalIntegrationEndpointOrigin(
 function snapshotAndValidateArguments(
   endpoint: IntegrationEndpoint,
   args: Record<string, unknown>,
-): Record<string, unknown> {
+): ValidatedArguments {
   assertSupportedResponseEncoding(endpoint);
   const snapshot = snapshotArguments(args);
   assertKnownArguments(snapshot, endpoint);
 
+  const headers = new HeadersConstructor();
   const paramNames = objectKeys(endpoint.params ?? {});
   for (let index = 0; index < paramNames.length; index++) {
     const name = paramNames[index]!;
@@ -621,15 +628,14 @@ function snapshotAndValidateArguments(
     else if (field.in === "query") {
       appendQueryValue(new URLSearchParamsConstructor(), name, resolved.value, field);
     } else if (field.in === "header") {
-      setHeader(
-        new HeadersConstructor(),
-        field.headerName ?? name,
-        scalarString(resolved.value),
-      );
+      setHeader(headers, field.headerName ?? name, scalarString(resolved.value));
     }
   }
 
-  return snapshot;
+  // Resolve the header before serialization, including catalog parameter defaults.
+  const contentType = apply(headersGet, headers, ["content-type"]) ?? endpoint.contentType ??
+    "application/json";
+  return { args: snapshot, headers, contentType };
 }
 
 function isBinaryResponse(endpoint: IntegrationEndpoint): boolean {
@@ -646,6 +652,14 @@ function assertSupportedResponseEncoding(endpoint: IntegrationEndpoint): void {
   if (transform !== undefined && transform !== "") {
     requestInvalid("Local integration encoded responses cannot declare a transform");
   }
+}
+
+function normalizedMediaType(rawContentType: string): string {
+  const parameterStart = apply(stringIndexOf, rawContentType, [";"]) as number;
+  const bareContentType = parameterStart < 0
+    ? rawContentType
+    : slice(rawContentType, 0, parameterStart);
+  return apply(stringToLowerCase, apply(stringTrim, bareContentType, []), []) as string;
 }
 
 function serializeJson(value: unknown): string {
@@ -669,7 +683,7 @@ function serializeJson(value: unknown): string {
  */
 function assembleBody(
   endpoint: IntegrationEndpoint,
-  args: Record<string, unknown>,
+  { args, contentType }: ValidatedArguments,
 ): string | undefined {
   const bodyFields = objectKeys(endpoint.body ?? {});
   if (endpoint.bodyMode === "passthrough") {
@@ -679,10 +693,19 @@ function assembleBody(
     const name = bodyFields[0]!;
     const field = endpoint.body?.[name]!;
     const resolved = fieldValue(args, name, field);
-    return resolved.present ? serializeJson(resolved.value) : undefined;
+    if (!resolved.present) return undefined;
+    if (typeof resolved.value !== "string") return serializeJson(resolved.value);
+    const mediaType = normalizedMediaType(contentType);
+    if (mediaType === "application/json" || slice(mediaType, -5) === "+json") {
+      return serializeJson(resolved.value);
+    }
+    if (decodedByteLength(resolved.value) > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+      requestInvalid("Local integration request body must be bounded");
+    }
+    return resolved.value;
   }
   if (bodyFields.length === 0) return undefined;
-  if (endpoint.contentType === FORM_URLENCODED) return assembleFormBody(endpoint, bodyFields, args);
+  if (contentType === FORM_URLENCODED) return assembleFormBody(endpoint, bodyFields, args);
 
   const record = objectCreate(null) as Record<string, unknown>;
   for (let index = 0; index < bodyFields.length; index++) {
@@ -731,14 +754,12 @@ function assembleFormBody(
 
 function buildRequest(
   endpoint: IntegrationEndpoint,
-  args: Record<string, unknown>,
+  { args, headers, contentType }: ValidatedArguments,
   authHeaders: Readonly<Record<string, string>>,
   allowedOrigin: string,
   signal: AbortSignal,
-  preSerializedBody?: string | undefined,
+  body: string | undefined,
 ): LocalIntegrationEndpointTransportRequest {
-  assertKnownArguments(args, endpoint);
-  const headers = new HeadersConstructor();
   const parameterNames = objectKeys(endpoint.params ?? {});
   const url = resolveEndpointUrl(endpoint, args);
   if (urlValue(urlOrigin, url) !== allowedOrigin) {
@@ -750,13 +771,9 @@ function buildRequest(
   for (let index = 0; index < parameterNames.length; index++) {
     const name = parameterNames[index]!;
     const field = endpoint.params?.[name];
-    if (!field) continue;
+    if (field?.in !== "query") continue;
     const resolved = fieldValue(args, name, field);
-    if (!resolved.present) continue;
-    if (field.in === "query") appendQueryValue(searchParams, name, resolved.value, field);
-    else if (field.in === "header") {
-      setHeader(headers, field.headerName ?? name, scalarString(resolved.value));
-    }
+    if (resolved.present) appendQueryValue(searchParams, name, resolved.value, field);
   }
 
   const authHeaderNames = objectKeys(authHeaders);
@@ -769,12 +786,8 @@ function buildRequest(
     setHeader(headers, name, value.value);
   }
 
-  // Only assemble here when no pre-auth body was threaded in; see
-  // `ExecuteLocalIntegrationEndpointOptions.body`.
-  const body = preSerializedBody ?? assembleBody(endpoint, args);
-
   if (body !== undefined) {
-    setHeader(headers, "Content-Type", endpoint.contentType ?? "application/json");
+    setHeader(headers, "Content-Type", contentType);
   }
 
   return freeze({
@@ -952,12 +965,7 @@ async function readResponseJson(
     if (!write) responseInvalid(identity, status);
     return new ResponseOmitted(reason);
   };
-  const rawContentType = responseHeaderValue(response, "content-type") ?? "";
-  const parameterStart = apply(stringIndexOf, rawContentType, [";"]) as number;
-  const bareContentType = parameterStart < 0
-    ? rawContentType
-    : slice(rawContentType, 0, parameterStart);
-  const mediaType = apply(stringToLowerCase, apply(stringTrim, bareContentType, []), []) as string;
+  const mediaType = normalizedMediaType(responseHeaderValue(response, "content-type") ?? "");
   if (
     textResponse &&
     (status !== 200 || slice(mediaType, 0, 5) !== "text/" ||
@@ -1295,12 +1303,12 @@ export async function executeLocalIntegrationEndpoint(
   options: ExecuteLocalIntegrationEndpointOptions,
 ): Promise<unknown> {
   throwIfCallerAborted(options.signal);
-  const args = snapshotAndValidateArguments(options.endpoint, options.args);
-  validateLocalIntegrationEndpointInputSchemas(options.endpoint, args);
+  const snapshot = snapshotAndValidateArguments(options.endpoint, options.args);
+  validateLocalIntegrationEndpointInputSchemas(options.endpoint, snapshot.args);
   // Assemble only when the caller did not already do it before resolving a
   // credential. Re-assembling here would run after that credential step, where
   // a poisoned `toJSON` can throw even though the threaded body is sound.
-  const body = options.body ?? assembleBody(options.endpoint, args);
+  const body = options.body ?? assembleBody(options.endpoint, snapshot);
   const signalLease = createRequestSignal(
     options.signal,
     options.timeoutMs ?? INTEGRATION_REQUEST_TIMEOUT_MS,
@@ -1309,7 +1317,7 @@ export async function executeLocalIntegrationEndpoint(
     throwIfCallerAborted(options.signal);
     const request = buildRequest(
       options.endpoint,
-      args,
+      snapshot,
       options.authHeaders,
       options.allowedOrigin,
       signalLease.signal,

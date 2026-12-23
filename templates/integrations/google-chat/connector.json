@@ -212,6 +212,36 @@
         }
       }
     }
+,
+    {
+      "id": "google-chat__search_messages",
+      "name": "Search Messages",
+      "description": "Search Messages",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://chat.googleapis.com/v1/spaces/-/messages:search",
+        "body": {
+          "filter": {
+            "type": "string",
+            "description": "Search query, up to 1000 characters; use space.name to limit spaces",
+            "required": true
+          },
+          "pageSize": {
+            "type": "number",
+            "description": "Maximum results (1-100)"
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "Continuation token; keep other search fields unchanged"
+          },
+          "orderBy": {
+            "type": "string",
+            "description": "Sort order: createTime desc"
+          }
+        }
+      }
+    }
   ],
   "prompts": [
     {
@@ -262,7 +292,8 @@
     "notes": [
       "Google Chat user authentication requires a Google Workspace account — consumer Gmail accounts will get 403s",
       "Space and message IDs are resource-name segments: spaces/{spaceId} and spaces/{spaceId}/messages/{messageId}",
-      "The chat.messages scope covers listing, reading, and sending messages; chat.spaces.readonly covers space discovery"
+      "The chat.messages scope covers listing, reading, and sending messages; chat.spaces.readonly covers space discovery",
+      "Search messages across accessible spaces using keywords and optional space.name or sender.name filters. Excludes app, private, blocked-user and muted-space messages. is_unread() requires an additional read-state scope not requested by this connector."
     ],
     "documentation": "https://developers.google.com/workspace/chat/api/reference/rest"
   }
