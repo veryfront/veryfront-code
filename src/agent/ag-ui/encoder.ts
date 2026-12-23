@@ -7,6 +7,7 @@ import {
 import {
   primordialArrayFilter,
   primordialArrayFlatMap,
+  primordialArrayIndexOf,
   primordialArrayMap,
   primordialArrayPush,
   primordialArrayValues,
@@ -1626,6 +1627,23 @@ export function mapRuntimeStreamEventToAgUiEvents(
  */
 export const AG_UI_EVENT_TIMING_STAMP_FIELDS = ["elapsedMs", "emittedAt"] as const;
 
+/**
+ * The two frames that end a run. These, and only these, also carry AG-UI's
+ * protocol-level `timestamp` in epoch milliseconds, because when the run
+ * finished is the one reading a consumer cannot reconstruct: the platform
+ * records a run's runtime completion from that field (falling back to
+ * `emittedAt`, then to its own receive time), so without it the stream backlog
+ * between the runtime's terminal frame and the executor reading it is counted
+ * as runtime time. Every other frame keeps `elapsedMs`/`emittedAt` alone rather
+ * than paying a third stamp on every text delta.
+ */
+export const AG_UI_TERMINAL_EVENT_NAMES = ["RunFinished", "RunError"] as const;
+
+/** Return whether this event name is one of the frames that ends a run. */
+export function isAgUiTerminalEventName(event: string): boolean {
+  return primordialArrayIndexOf<string>(AG_UI_TERMINAL_EVENT_NAMES, event) !== -1;
+}
+
 export function stampAgUiEventTiming(
   state: AgUiEncoderState,
   events: AgUiEncodedEvent[],
@@ -1641,22 +1659,36 @@ export function stampAgUiEventTiming(
   // wall-clock traces and logs, and turns ingest lag into `created_at -
   // emittedAt`. Both are stamped because wall clocks can step backwards and
   // the monotonic reading cannot.
-  for (const { payload } of primordialArrayValues(events)) {
+  for (const { event, payload } of primordialArrayValues(events)) {
     if (objectHasOwn(payload, "elapsedMs")) assertValidElapsedMs(payload.elapsedMs);
     if (objectHasOwn(payload, "emittedAt")) assertValidEmittedAt(payload.emittedAt);
+    if (isAgUiTerminalEventName(event) && objectHasOwn(payload, "timestamp")) {
+      assertValidEventTimestamp(payload.timestamp);
+    }
   }
 
   const needsElapsedMs =
     primordialArrayFilter(events, ({ payload }) => !objectHasOwn(payload, "elapsedMs")).length > 0;
   const needsEmittedAt =
     primordialArrayFilter(events, ({ payload }) => !objectHasOwn(payload, "emittedAt")).length > 0;
+  // A terminal frame also carries AG-UI's `timestamp`, read from the same clock
+  // as `emittedAt` so the two never disagree about when the run ended.
+  const needsTimestamp = primordialArrayFilter(
+    events,
+    ({ event, payload }) => isAgUiTerminalEventName(event) && !objectHasOwn(payload, "timestamp"),
+  ).length > 0;
   const elapsedMs = needsElapsedMs && state.nowMs && state.startedMs !== undefined
     ? mathMax(0, mathRound(state.nowMs() - state.startedMs))
     : undefined;
-  const emittedAt = needsEmittedAt && state.epochMs ? mathRound(state.epochMs()) : undefined;
+  const epochNowMs = (needsEmittedAt || needsTimestamp) && state.epochMs
+    ? mathRound(state.epochMs())
+    : undefined;
+  const emittedAt = needsEmittedAt ? epochNowMs : undefined;
+  const timestamp = needsTimestamp ? epochNowMs : undefined;
   if (elapsedMs !== undefined) assertValidElapsedMs(elapsedMs);
   if (emittedAt !== undefined) assertValidEmittedAt(emittedAt);
-  if (elapsedMs === undefined && emittedAt === undefined) {
+  if (timestamp !== undefined) assertValidEventTimestamp(timestamp);
+  if (elapsedMs === undefined && emittedAt === undefined && timestamp === undefined) {
     return events;
   }
 
@@ -1669,6 +1701,10 @@ export function stampAgUiEventTiming(
         : {}),
       ...(emittedAt !== undefined && !objectHasOwn(entry.payload, "emittedAt")
         ? { emittedAt }
+        : {}),
+      ...(timestamp !== undefined && isAgUiTerminalEventName(entry.event) &&
+          !objectHasOwn(entry.payload, "timestamp")
+        ? { timestamp }
         : {}),
     },
   }));
@@ -1683,6 +1719,12 @@ function assertValidElapsedMs(value: unknown): asserts value is number {
 function assertValidEmittedAt(value: unknown): asserts value is number {
   if (typeof value !== "number" || !numberIsInteger(value) || value < 0) {
     throw new TypeError("emittedAt must be a non-negative integer");
+  }
+}
+
+function assertValidEventTimestamp(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !numberIsInteger(value) || value < 0) {
+    throw new TypeError("timestamp must be a non-negative integer");
   }
 }
 

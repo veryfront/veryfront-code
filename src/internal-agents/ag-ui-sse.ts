@@ -10,6 +10,7 @@ import {
   type AgUiEncoderStateOptions,
   createAgUiEncoderState,
   finalizeAgUiEvents,
+  isAgUiTerminalEventName,
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { resolveSchemaValidator } from "#veryfront/schemas/define.ts";
@@ -47,6 +48,12 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       elapsedMs: v.number().optional(),
       emittedAt: v.number().optional(),
     });
+  // A terminal frame carries AG-UI's own `timestamp` as well, which is how a
+  // reader learns when the run finished rather than when the frame was read.
+  // It is declared only here because only these two frames are stamped with it.
+  const withTerminalTiming = (
+    shape: Record<string, Schema<unknown>>,
+  ): Schema<Record<string, unknown>> => withTiming({ ...shape, timestamp: v.number().optional() });
   const schemas: Record<string, Schema<Record<string, unknown>>> = {
     RunStarted: withTiming({
       runId: v.string().min(1),
@@ -110,8 +117,11 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       isError: v.boolean().optional(),
     }),
     Custom: withTiming({ name: v.string().min(1), value: v.unknown() }),
-    RunError: withTiming({ code: v.string().min(1).optional(), message: v.string().min(1) }),
-    RunFinished: withTiming({
+    RunError: withTerminalTiming({
+      code: v.string().min(1).optional(),
+      message: v.string().min(1),
+    }),
+    RunFinished: withTerminalTiming({
       metadata: v.object({
         provider: v.string().optional(),
         model: v.string().optional(),
@@ -254,14 +264,32 @@ export function formatAgUiEvent(event: string, payload: Record<string, unknown>)
   const schemas = resolveAgUiEventPayloadSchemas();
   const schema = schemas[event as AgUiEventName];
   const { elapsedMs, emittedAt, ...rest } = payload;
+  const resolvedEmittedAt =
+    typeof emittedAt === "number" && Number.isInteger(emittedAt) && emittedAt >= 0
+      ? emittedAt
+      : Date.now();
+  // A terminal frame must reach the wire with AG-UI's `timestamp`: the platform
+  // reads it as the time the runtime finished the run, and falls back to its own
+  // receive time when it is missing, which charges stream backlog to the
+  // runtime. The encoder stamps it at emit time; this is the last gate, for the
+  // terminal frames composed without an encoder (a handler's catch path). Only
+  // these two names are normalized here, so a `timestamp` on any other frame is
+  // left exactly where it was.
+  const suppliedTimestamp = rest.timestamp;
   const timedPayload = {
     ...rest,
     ...(typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { elapsedMs }
       : {}),
-    emittedAt: typeof emittedAt === "number" && Number.isInteger(emittedAt) && emittedAt >= 0
-      ? emittedAt
-      : Date.now(),
+    emittedAt: resolvedEmittedAt,
+    ...(isAgUiTerminalEventName(event)
+      ? {
+        timestamp: typeof suppliedTimestamp === "number" &&
+            Number.isInteger(suppliedTimestamp) && suppliedTimestamp >= 0
+          ? suppliedTimestamp
+          : resolvedEmittedAt,
+      }
+      : {}),
   };
   const validatedPayload = schema ? schema.parse(timedPayload) : timedPayload;
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(validatedPayload)}\n\n`);

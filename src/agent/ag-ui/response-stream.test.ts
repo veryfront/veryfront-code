@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createAgUiResponseStream } from "./response-stream.ts";
 import { createAgUiChunkEncoderBridge } from "./chunk-encoder-bridge.ts";
@@ -202,6 +202,67 @@ describe("agent/ag-ui-response-stream", () => {
         ["RunFinished", 100],
       ],
     );
+  });
+
+  it("stamps the terminal frame with its emit time (veryfront-issue-inbox#5773)", async () => {
+    // The host writes every frame through this stream, including the RunError
+    // it composes itself when the execution throws. Both terminals must carry
+    // AG-UI's `timestamp`: the platform reads it as when the runtime finished
+    // the run, and otherwise charges the stream backlog before its executor
+    // read the frame to the runtime.
+    const terminalStamp = async (
+      fails: boolean,
+    ): Promise<{ event: string; timestamp: unknown }> => {
+      const stream = createAgUiResponseStream({
+        agUiInput: { runId: "run-5773", threadId: "thread-5773", messages: [] },
+        agentId: "assistant-1",
+        execution: {
+          agentUIStream: {
+            // Written as an explicit iterator rather than a generator because
+            // neither case yields a chunk: the failing one rejects, and the
+            // succeeding one ends the stream straight away so that its terminal
+            // frame comes from the encoder's `finalize`.
+            [Symbol.asyncIterator]() {
+              return {
+                next: () =>
+                  fails
+                    ? Promise.reject(new Error("upstream died"))
+                    : Promise.resolve({ value: undefined, done: true as const }),
+              };
+            },
+          },
+          fail: async () => {},
+          waitForFinish: async () => {},
+        },
+        encoder: {
+          encode: (): AgUiSseEvent[] => [],
+          finalize: (): AgUiSseEvent[] => [{ event: "RunFinished", payload: { metadata: {} } }],
+        },
+        initialState: {},
+      });
+      const frames = parseSseFrames(await collectStreamText(stream));
+      const terminal = frames.find((frame) =>
+        frame.event === "RunFinished" || frame.event === "RunError"
+      );
+      assertExists(terminal);
+      return { event: terminal.event, timestamp: terminal.data.timestamp };
+    };
+
+    const before = Date.now();
+    const finished = await terminalStamp(false);
+    const errored = await terminalStamp(true);
+    const after = Date.now();
+
+    assertEquals([finished.event, errored.event], ["RunFinished", "RunError"]);
+    for (const { event, timestamp } of [finished, errored]) {
+      assertEquals(
+        typeof timestamp === "number" && timestamp >= before && timestamp <= after,
+        true,
+        `${event} must carry an emit-time timestamp, got ${
+          String(timestamp)
+        } outside [${before}, ${after}]`,
+      );
+    }
   });
 
   it("emits RunError and swallows execution.fail rejections", async () => {

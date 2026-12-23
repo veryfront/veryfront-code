@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertMatch,
   assertNotEquals,
   assertThrows,
@@ -316,6 +317,89 @@ describe("agent/ag-ui-encoder", () => {
       "elapsedMs" in (bare[0]?.payload ?? {}),
       false,
       "an explicit opt-out must leave payloads untouched",
+    );
+  });
+
+  it("stamps AG-UI's own timestamp onto the frames that end a run", () => {
+    // veryfront-issue-inbox#5773: the platform records when the runtime
+    // finished a run from the terminal frame's `timestamp` (then `emittedAt`),
+    // and falls back to the time its executor read the frame. Without a stamp
+    // from the runtime, every millisecond of stream backlog between the two is
+    // charged to the runtime in the Runs panel's completion delay.
+    const state = createAgUiEncoderState({
+      nowMs: () => 5_000,
+      epochMs: () => 1_786_000_000_123,
+    });
+    const [finished] = stampAgUiEventTiming(state, [{
+      event: "RunFinished",
+      payload: { metadata: {} },
+    }]);
+    assertEquals(
+      finished?.payload.timestamp,
+      1_786_000_000_123,
+      "RunFinished must carry the emit time as AG-UI's timestamp",
+    );
+    assertEquals(
+      finished?.payload.timestamp,
+      finished?.payload.emittedAt,
+      "both stamps read the same clock, so they must agree on when the run ended",
+    );
+
+    const [errored] = stampAgUiEventTiming(state, [{
+      event: "RunError",
+      payload: { code: "EMPTY_ASSISTANT_OUTPUT", message: "no output" },
+    }]);
+    assertEquals(errored?.payload.timestamp, 1_786_000_000_123, "RunError ends a run too");
+
+    // Only the terminal frames pay for the third stamp: text deltas are the
+    // highest-volume frames on the wire and a reader needs no run-end time
+    // from them.
+    const [step] = stampAgUiEventTiming(state, [{
+      event: "StepStarted",
+      payload: { stepName: "step-1" },
+    }]);
+    assertEquals("timestamp" in (step?.payload ?? {}), false);
+  });
+
+  it("preserves a supplied terminal timestamp and rejects an invalid one", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: () => 1_786_000_000_123 });
+    const [supplied] = stampAgUiEventTiming(state, [{
+      event: "RunFinished",
+      payload: { metadata: {}, timestamp: 1_786_866_357_364 },
+    }]);
+    assertEquals(
+      supplied?.payload.timestamp,
+      1_786_866_357_364,
+      "a frame that already knows its emit time keeps it",
+    );
+
+    assertThrows(
+      () =>
+        stampAgUiEventTiming(state, [{
+          event: "RunFinished",
+          payload: { metadata: {}, timestamp: -1 },
+        }]),
+      TypeError,
+      "timestamp must be a non-negative integer",
+    );
+  });
+
+  it("stamps the finalized terminal frame through the production encoder root", () => {
+    // finalizeAgUiEvents is what every hosted run ends through, so the stamp
+    // has to survive that path and not just a direct stampAgUiEventTiming call.
+    const before = Date.now();
+    const events = finalizeAgUiEvents(createAgUiEncoderState(), null);
+    const after = Date.now();
+    const terminal = events.find((event) =>
+      event.event === "RunFinished" || event.event === "RunError"
+    );
+    assertExists(terminal);
+    const timestamp = terminal.payload.timestamp;
+    assertEquals(typeof timestamp, "number", "the terminal frame must carry a timestamp");
+    assertEquals(
+      typeof timestamp === "number" && timestamp >= before && timestamp <= after,
+      true,
+      `the stamp must be the emit time, got ${String(timestamp)} outside [${before}, ${after}]`,
     );
   });
 
