@@ -26,6 +26,10 @@ import {
 } from "./workflow-run-control.ts";
 import { projectPendingApproval, projectRunPendingApprovals } from "./pending-approval-metadata.ts";
 import {
+  assertFourEyes,
+  normalizeApprovalIdentity,
+} from "#veryfront/tool/approval-callback-gate.ts";
+import {
   INVALID_ARGUMENT,
   ORCHESTRATION_ERROR,
   PERMISSION_DENIED,
@@ -522,7 +526,14 @@ export class ApprovalManager {
     nodeId: string,
     waitConfig: WaitNodeConfig,
     context: WorkflowContext,
-    options: { responseSchemaId?: string; notify?: boolean } = {},
+    options: {
+      responseSchemaId?: string;
+      notify?: boolean;
+      /** Who asked for the approval; they may never approve it. */
+      requestedBy?: string;
+      /** People who wrote what the approval allows; none of them may approve it. */
+      makers?: readonly string[];
+    } = {},
   ): Promise<ApprovalRequest> {
     const runId = run.id;
     const workerId = run.workerId;
@@ -553,6 +564,8 @@ export class ApprovalManager {
       ...(options.responseSchemaId === undefined
         ? {}
         : { responseSchemaId: options.responseSchemaId }),
+      ...(options.requestedBy === undefined ? {} : { requestedBy: options.requestedBy }),
+      ...(options.makers === undefined ? {} : { makers: [...options.makers] }),
     };
 
     logger.debug("Creating approval", {
@@ -1137,8 +1150,27 @@ export class ApprovalManager {
       throw INVALID_ARGUMENT.create({ detail: "Approval has expired" });
     }
     const approvers = approval.approvers;
+    // An explicit empty list names nobody: nobody may decide, rather than anybody.
+    if (approvers !== undefined && approvers.length === 0) {
+      throw PERMISSION_DENIED.create({
+        detail: "This approval names no approvers, so nobody may decide it",
+      });
+    }
     if (approvers?.length && !approvers.includes(decision.approver)) {
       throw PERMISSION_DENIED.create({ detail: "Not authorized to approve this request" });
+    }
+    // Four eyes: whoever asked for the approval, or wrote what it allows, never approves it.
+    if (decision.approved && approval.requestedBy !== undefined) {
+      assertFourEyes({
+        requester: approval.requestedBy,
+        responder: decision.approver,
+        makers: approval.makers,
+      });
+    } else if (decision.approved && approval.makers?.length) {
+      const responder = normalizeApprovalIdentity(decision.approver);
+      if (approval.makers.some((maker) => normalizeApprovalIdentity(maker) === responder)) {
+        throw PERMISSION_DENIED.create({ detail: "A maker of the change cannot approve it" });
+      }
     }
   }
 
