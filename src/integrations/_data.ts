@@ -31073,11 +31073,11 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "harvest__invoice_report",
       "name": "Invoice Report",
-      "description": "Get invoice report",
+      "description": "Generate an invoices summary report",
       "requiresWrite": false,
       "endpoint": {
-        "method": "GET",
-        "url": "https://api.harvestapp.com/v2/reports/invoices/invoiced",
+        "method": "POST",
+        "url": "https://api.harvestapp.com/v2/reports/generate",
         "params": {
           "account_id": {
             "type": "string",
@@ -31086,49 +31086,64 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
             "headerName": "Harvest-Account-Id",
           },
-          "from": {
-            "type": "string",
-            "in": "query",
-            "description": "Report start date (YYYY-MM-DD)",
+        },
+        "body": {
+          "configuration": {
+            "type": "object",
+            "description":
+              "Invoices report definition. Harvest generates the summary view only. levels group the rows, columns name the metrics, and filters carry the date range (such as date_kind with period_start and period_end as YYYY-MM-DD). An unknown column, level, dimension or filter ID is refused.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "subject": { "type": "string", "const": "invoices" },
+                "view": { "type": "string", "const": "summary" },
+                "preview_mode": { "type": "string", "enum": ["compact", "tabular"] },
+                "levels": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["kind"],
+                    "properties": {
+                      "kind": { "type": "string", "enum": ["column", "date"] },
+                      "id": { "type": "string" },
+                      "grain": {
+                        "type": "string",
+                        "enum": ["day", "week", "semimonth", "month", "quarter", "year"],
+                      },
+                    },
+                  },
+                },
+                "columns": { "type": "array", "items": { "type": "string" } },
+                "dims": { "type": "object" },
+                "filters": { "type": "object" },
+                "include_zero_values": { "type": "boolean" },
+              },
+            },
             "required": true,
           },
-          "to": {
-            "type": "string",
-            "in": "query",
-            "description": "Report end date (YYYY-MM-DD)",
-            "required": true,
-          },
-          "page": { "type": "number", "in": "query", "description": "Page number", "default": 1 },
-          "per_page": {
+          "limit": {
             "type": "number",
-            "in": "query",
-            "description": "Results per page (max 100)",
-            "default": 50,
+            "description": "Maximum generated rows to return (1 to 500)",
+            "default": 100,
           },
         },
         "response": {
-          "transform": "results",
+          "transform": "generated_report",
           "historicalSummary": {
-            "collectionKeys": ["results", "data"],
+            "collectionKeys": ["generated_report", "data"],
             "collectionName": "invoiceReports",
             "itemFields": [
-              { "name": "client_id" },
-              { "name": "client_name" },
-              { "name": "invoice_id" },
-              { "name": "invoice_number" },
-              { "name": "amount" },
-              { "name": "currency" },
+              { "name": "report_id" },
+              { "name": "subject" },
+              { "name": "columns", "kind": "named-array" },
+              { "name": "row_count" },
+              { "name": "overflow" },
+              { "name": "row_currencies", "kind": "string-array" },
+              { "name": "warnings", "kind": "string-array" },
             ],
-            "outputFields": [
-              { "name": "nextPageToken" },
-              { "name": "next_page" },
-              { "name": "next" },
-              { "name": "offset" },
-              { "name": "total" },
-              { "name": "per_page" },
-              { "name": "page" },
-            ],
-            "omitted": "invoice report details and provider-specific payload fields",
+            "singleItem": true,
+            "omitted": "generated report rows and provider-specific payload fields",
           },
         },
       },

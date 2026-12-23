@@ -1615,6 +1615,7 @@ describe("integration endpoint specs", () => {
       ["update_expense", "PATCH", "/expenses/{expenseId}", true, []],
       ["list_expense_categories", "GET", "/expense_categories", false, []],
       ["uninvoiced_report", "GET", "/reports/uninvoiced", false, []],
+      ["invoice_report", "POST", "/reports/generate", false, ["configuration"]],
       ["project_budget_report", "GET", "/reports/project_budget", false, []],
       ["expense_report_by_client", "GET", "/reports/expenses/clients", false, []],
       ["expense_report_by_project", "GET", "/reports/expenses/projects", false, []],
@@ -1666,6 +1667,34 @@ describe("integration endpoint specs", () => {
     const approvalPeriod = getTool("harvest", "list_approvals").endpoint?.params;
     assertEquals(approvalPeriod?.period_start?.required, true);
     assertEquals(approvalPeriod?.period_end?.required, true);
+
+    // Harvest documents no /reports/invoices/* endpoint: an invoices report comes
+    // from the generated-reports engine, whose subject this tool pins.
+    for (const tool of getConnector("harvest").tools) {
+      assertEquals(
+        (tool.endpoint?.url ?? "").includes("/reports/invoices"),
+        false,
+        tool.id,
+      );
+    }
+    const invoiceReport = getTool("harvest", "invoice_report").endpoint;
+    const invoiceConfiguration = invoiceReport?.body?.configuration?.inputSchema as
+      | { required?: string[]; properties?: Record<string, unknown> }
+      | undefined;
+    assertEquals(invoiceConfiguration?.required, ["subject"]);
+    assertEquals(invoiceConfiguration?.properties?.subject, {
+      type: "string",
+      const: "invoices",
+    });
+    assertEquals(invoiceConfiguration?.properties?.view, { type: "string", const: "summary" });
+    // Generated reports answer with one generated_report object whose rows are keyed
+    // by the requested column IDs, so the summary keeps the report's shape, not rows.
+    assertEquals(invoiceReport?.response?.transform, "generated_report");
+    assertEquals(invoiceReport?.response?.historicalSummary?.singleItem, true);
+    assertEquals(
+      invoiceReport?.response?.historicalSummary?.itemFields.map((field) => field.name),
+      ["report_id", "subject", "columns", "row_count", "overflow", "row_currencies", "warnings"],
+    );
 
     // Harvest wants units or total_cost on an expense; the schema cannot say "one of", so the
     // descriptions do. A project budget in hours is a read-only sum with budget_by task or person, and a
