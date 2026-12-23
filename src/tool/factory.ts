@@ -8,8 +8,10 @@ import {
   snapshotToolApproval,
   snapshotToolApprovalArguments,
   throwIfRunCancelled,
+  type ToolApproval,
   type ToolApprovalPolicy,
   type ToolApprovalRefusal,
+  withToolApprovalRefusal,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
 import type { Tool, ToolConfig, ToolDiscoveryMetadata, ToolExecutionContext } from "./types.ts";
@@ -486,6 +488,12 @@ export interface DynamicToolConfig {
   execute: (input: unknown, context?: ToolExecutionContext) => Promise<unknown> | unknown;
   toModelOutput?: (output: unknown) => unknown;
   mcp?: ToolConfig["mcp"];
+  /**
+   * Ask a person other than the run's starter before each call, as a `tool()` `approval` does: a
+   * policy that names `approvers`, or a function that decides per call. The host supplies the
+   * approval channel; without one the call fails. A refused call returns a `not_approved` result.
+   */
+  approval?: ToolApproval;
 }
 
 /** Create a dynamic tool definition. */
@@ -523,32 +531,76 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     ? [...config.delegatedPlatformTools]
     : undefined;
   const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
+  const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
+  const declaredOutputSchemaJson = approval
+    ? withToolApprovalRefusal(outputSchemaJson)
+    : outputSchemaJson;
+
+  const parseDynamicInput = (value: unknown): unknown => {
+    if (parseInput) return parseInput(value);
+    if (value === undefined) return {};
+    if (value === null || typeof value !== "object") {
+      throw INVALID_ARGUMENT.create({ detail: "dynamicTool: input must be a non-null object" });
+    }
+    return value;
+  };
 
   const createdTool: Tool<unknown, unknown> = {
     id,
     type: "dynamic" as const,
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
     ...(actsForPerson ? { actsForPerson } : {}),
+    ...(approval ? { approval } : {}),
     description: config.description,
     ...(discovery ? { discovery } : {}),
     ...(display ? { display } : {}),
     inputSchema: inputSchema as Schema<unknown>,
     inputSchemaJson,
-    ...(outputSchemaJson ? { outputSchemaJson } : {}),
-    execute: async (input: unknown, context?: ToolExecutionContext) => {
-      if (parseInput) {
-        input = parseInput(input);
-      } else if (input === undefined) {
-        input = {};
-      } else if (input === null || typeof input !== "object") {
-        throw INVALID_ARGUMENT.create({ detail: "dynamicTool: input must be a non-null object" });
+    ...(declaredOutputSchemaJson ? { outputSchemaJson: declaredOutputSchemaJson } : {}),
+    // A method, not an arrow, as in `tool()`: a copy registered under another name asks under it.
+    async execute(
+      this: { id?: unknown } | undefined,
+      input: unknown,
+      context?: ToolExecutionContext,
+    ) {
+      if (!approval) {
+        const result = await execute(parseDynamicInput(input), context);
+        return toModelOutput ? toModelOutput(result) : result;
       }
-      const result = await execute(input, context);
+      // The checker approves one JSON snapshot of the arguments, and that snapshot is what runs.
+      const args = snapshotToolApprovalArguments(id, input === undefined ? {} : input);
+      const validated = parseDynamicInput(args);
+      const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
+      const resolved = decide
+        ? await resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
+        : { kind: "ask" as const, policy: approval };
+      if (resolved.kind === "refuse") return resolved.refusal;
+      if (resolved.kind === "ask") {
+        const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context, {
+          title: ownToolTitle(mcp),
+          inputSchema: inputSchemaJson,
+        });
+        if (refusal) return refusal;
+      }
+      throwIfRunCancelled(context);
+      const result = await execute(validated, context);
       return toModelOutput ? toModelOutput(result) : result;
     },
     mcp,
   };
-  markSelfParsingExecute(createdTool.execute, { inputSchema, approval: undefined });
+  markSelfParsingExecute(createdTool.execute, {
+    inputSchema,
+    approval,
+    ...(decide
+      ? {
+        resolveApproval: (
+          toolName: string,
+          args: Record<string, unknown>,
+          context?: ToolExecutionContext,
+        ) => resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson),
+      }
+      : {}),
+  });
 
   return sealToolPlatformDependencies(explicitId ? createdTool : markGeneratedToolId(createdTool));
 }
