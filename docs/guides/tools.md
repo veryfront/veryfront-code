@@ -85,6 +85,16 @@ dispatch reuses the source selected during authorization for that call.
 
 ## Code-owned platform dependencies
 
+`ToolExecutionContext.authToken` is deprecated. For platform operations, migrate
+project tools that send it in API requests to `delegatedPlatformTools` and
+`context.executePlatformTool`, as shown below. Declare each operation the tool
+needs and pass its input through the callback. The runtime supplies the admitted
+authority without giving your tool its credential.
+
+The field remains available during migration. This deprecation does not remove
+`VERYFRONT_API_TOKEN` from project environments. Tools that use credentials for
+other purposes still need a separate migration before removal.
+
 A project tool can call a platform operation from its implementation without
 exposing that operation to the model. Declare the exact canonical operations in
 `delegatedPlatformTools`:
