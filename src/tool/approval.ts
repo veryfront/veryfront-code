@@ -720,7 +720,10 @@ export function setToolApprovalTitle(
   });
 }
 
-function ownValue(value: object, key: string): unknown {
+function ownValue(value: unknown, key: string): unknown {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return undefined;
+  }
   return objectHasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined;
 }
 
@@ -731,9 +734,7 @@ function ownValue(value: object, key: string): unknown {
  */
 export function ownToolTitle(...sources: readonly unknown[]): unknown {
   for (let index = 0; index < sources.length; index++) {
-    const source = sources[index];
-    if (source === null || (typeof source !== "object" && typeof source !== "function")) continue;
-    const title = ownValue(source, "title");
+    const title = ownValue(sources[index], "title");
     if (title !== undefined) return title;
   }
   return undefined;
