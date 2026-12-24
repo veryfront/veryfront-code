@@ -215,8 +215,9 @@ the existing defaults above. Deferred inventories show up to 20 descriptions;
 `veryfront__tool_search` also finds authorized tools omitted from that initial inventory.
 
 The startup inventory lists connected-app namespace groups such as `outlook__` and
-platform resource groups such as `veryfront__projects__members__`, using the catalog's
-discovery domain and resource. Pass a listed prefix as `query` to
+platform resource groups such as `veryfront__identity-access__users__`, using the catalog's
+discovery domain and resource. A shared subgroup label such as `Project members`
+helps you find the right resource. Copy the listed prefix exactly as `query` to
 `veryfront__tool_search` to load up to ten authorized group members. A `remaining`
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
