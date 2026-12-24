@@ -180,7 +180,7 @@ import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
-import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import { describeToolApproval, MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
 import type { TaskDefinition } from "#veryfront/task/types.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
@@ -223,7 +223,6 @@ import { computeHash, computeHash as computeObservationHash } from "#veryfront/u
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
-import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import {
   CONTROL_PLANE_DECISION,
   CONTROL_PLANE_OWNED_START,
