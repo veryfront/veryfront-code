@@ -1437,6 +1437,45 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
   );
 });
 
+it("snapshots API schemas once per fetch and isolates every listing", async () => {
+  const definition = projectFileTool("get_file");
+  definition.outputSchema = { type: "object", required: ["content"] };
+  definition.display = { running: "Reading" };
+  definition.discovery = { version: 1, type: "platform", domain: "files" };
+  const phases: string[] = [];
+  let branch = "first";
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    getActiveBranchId: () => branch,
+    createRemoteToolSource: () => createRemoteSource({ tools: [definition] }),
+    traceRemoteTools: (name, operation) => {
+      phases.push(name);
+      return operation();
+    },
+  });
+  const list = async () => (await hosted!.listTools())[0]!;
+  const [first, second] = await Promise.all([list(), list()]);
+  first.parameters.required = ["injected"];
+  first.outputSchema!.required = ["injected"];
+  first.discovery!.domain = "changed";
+  definition.parameters.required = [...definition.parameters.required!, "next"];
+  for (const copy of [second, await list()]) {
+    assertEquals(copy.parameters.required, ["project_reference", "path"]);
+    assertEquals(copy.outputSchema!.required, ["content"]);
+    assertEquals(copy.discovery!.domain, "files");
+    assertEquals(Object.getPrototypeOf(copy.discovery!), null);
+    assertEquals(Object.isFrozen(copy.display), true);
+  }
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 1);
+  branch = "second";
+  assertEquals((await list()).parameters.required, ["project_reference", "path", "next"]);
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 2);
+});
+
 it("keeps hosted schemas detached and checks custom filter output", async () => {
   const definition = simpleTool("get_file");
   const source = createRemoteSource({ tools: [definition] });

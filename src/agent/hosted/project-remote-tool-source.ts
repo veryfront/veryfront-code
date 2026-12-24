@@ -140,6 +140,8 @@ function forwardDispose(source: RemoteToolSource): Pick<RemoteToolSource, "dispo
 }
 
 type RunCachedRemoteToolSourceOptions = {
+  /** Keep one private array identity per fetch for the API schema snapshot. */
+  stableCatalog?: boolean;
   getActiveBranchId?: () => string | null | undefined;
   /** The project the wrapped source addresses on its own, such as its endpoint's project. */
   getSourceProjectId?: () => string | null | undefined;
@@ -177,6 +179,10 @@ function createRunCachedRemoteToolSource(
     inFlight = undefined;
   }
 
+  function listing(definitions: ToolDefinition[]): ToolDefinition[] {
+    return options.stableCatalog ? definitions : [...definitions];
+  }
+
   function startFetch(
     context: ToolExecutionContext | undefined,
     scope: RemoteToolCatalogScope,
@@ -192,7 +198,7 @@ function createRunCachedRemoteToolSource(
         // A newer fetch or an invalidation superseded this one: return its
         // answer to its own callers without caching it.
         if (inFlight === entry) cached = { scope, definitions, stale: false, reused: false };
-        return [...definitions];
+        return listing(definitions);
       } catch (error) {
         const previous = cached && isSameRemoteToolCatalogScope(cached.scope, scope)
           ? cached
@@ -202,7 +208,7 @@ function createRunCachedRemoteToolSource(
             sourceId: source.id,
             errorName: error instanceof Error ? error.name : typeof error,
           });
-          return [...previous.definitions];
+          return listing(previous.definitions);
         }
         if (previous && !isTransientRemoteToolCatalogError(error)) cached = undefined;
         throw error;
@@ -222,7 +228,7 @@ function createRunCachedRemoteToolSource(
     for (let attempt = 0;; attempt++) {
       if (cached && !cached.stale && isSameRemoteToolCatalogScope(cached.scope, scope)) {
         cached.reused = true;
-        return [...cached.definitions];
+        return listing(cached.definitions);
       }
       const entry = inFlight && isSameRemoteToolCatalogScope(inFlight.scope, scope)
         ? inFlight
@@ -432,7 +438,11 @@ function createRunCachedHostedProjectRemoteToolSource(
   const catalogAllowedToolNames = input.activatedRemoteToolNames !== undefined
     ? input.activatedRemoteToolNames
     : input.allowedToolNames;
+  // Only the API source uses the private, name-only visibility selector.
+  // A custom filter can call the source itself and must never see its cache.
+  const stableCatalog = !!resolveVisibility && !input.filterToolDefinitions;
   const cachedCatalog = createRunCachedRemoteToolSource(input.source, {
+    stableCatalog,
     ...(input.getActiveBranchId ? { getActiveBranchId: input.getActiveBranchId } : {}),
     ...cacheOptions,
   }, trace);
@@ -446,7 +456,12 @@ function createRunCachedHostedProjectRemoteToolSource(
     refreshToolDefinitions: () => cachedCatalog.invalidate({ onlyIfReused: true }),
   };
   objectSetPrototypeOf(catalogOptions, null);
-  const toolCatalog = createScopedCatalogWithVisibility(catalogOptions, resolveVisibility, trace);
+  const toolCatalog = createScopedCatalogWithVisibility(
+    catalogOptions,
+    resolveVisibility,
+    trace,
+    stableCatalog,
+  );
   const configuredRetryToolName = input.retryToolName ?? "update_file";
   const retryToolName =
     hasTrustedPlatformSource(input.source) && !configuredRetryToolName.includes("__")
