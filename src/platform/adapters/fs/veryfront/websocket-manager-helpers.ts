@@ -31,6 +31,19 @@ export function getReconnectDelay(consecutiveFailures: number): number {
   return Math.min(delay, WS_RECONNECT_MAX_DELAY_MS);
 }
 
+/**
+ * The close codes the API answers a connection it refuses for good with: the credential was not
+ * accepted (4401), it may not see this project (4403), or the channel does not exist (4404).
+ * Reconnecting changes none of them, so the ladder stops instead of retrying the same token
+ * forever. Nothing else is terminal: 1006, 1011, a heartbeat timeout and every network drop stay
+ * on the ladder, because they are the outages reconnecting exists for.
+ */
+const TERMINAL_CLOSE_CODES = new Set<number>([4401, 4403, 4404]);
+
+export function isTerminalWebSocketCloseCode(code: number): boolean {
+  return TERMINAL_CLOSE_CODES.has(code);
+}
+
 export function buildReloadProjectContext(
   contentContext: ResolvedContentContext | null,
   projectSlug: string,

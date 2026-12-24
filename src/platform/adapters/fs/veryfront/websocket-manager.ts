@@ -36,6 +36,7 @@ import {
   getPreviewInvalidationPrefixes as getPreviewInvalidationPrefixesHelper,
   getReconnectDelay as getReconnectDelayHelper,
   INVALIDATION_DEBOUNCE_MS,
+  isTerminalWebSocketCloseCode,
   parsePokeWebSocketMessage,
   WS_HEARTBEAT_INTERVAL_MS,
   WS_HEARTBEAT_TIMEOUT_MS,
@@ -249,6 +250,13 @@ export class WebSocketManager {
   };
 
   private apiToken: string;
+  /**
+   * The token the API refused for good, so the ladder does not offer it again. Held as the token
+   * itself rather than a flag because a request-scoped token comes and goes on the same manager
+   * (`setApiToken`): a refusal binds to the credential that earned it, and a different token is
+   * always worth one connection.
+   */
+  private wsRefusedToken: string | null = null;
   #createWebSocket: WebSocketFactory;
 
   constructor(private readonly deps: WebSocketDeps) {
@@ -481,6 +489,17 @@ export class WebSocketManager {
 
     this.cleanupTimers();
 
+    // The API refused this exact token for good. Every caller is covered here — the ladder, the
+    // heartbeat timeout and the adapter's own connect on initialize — so one refusal ends the loop
+    // instead of each entry point restarting it.
+    if (this.wsRefusedToken !== null && this.wsRefusedToken === this.apiToken) {
+      logger.debug(
+        "WebSocket not connecting: the API refused this token for good",
+        this.getConnectionLogContext({ projectId }),
+      );
+      return;
+    }
+
     if (this.wsConsecutiveFailures >= WS_RECONNECT_MAX_FAILURES) {
       // Intentional infinite-retry: once the failure cap is hit the counter
       // resets so reconnection continues at the maximum back-off delay rather
@@ -575,6 +594,27 @@ export class WebSocketManager {
         this.cleanupTimers();
 
         if (this.disposed) return;
+
+        // A refusal the API spells out is not an outage: reconnecting with the same credential
+        // cannot change the answer, and retrying it made 151 refused upgrades over 9 projects in 27
+        // minutes on staging (veryfront-issue-inbox#6127). Logged once, at the one place that knows
+        // the ladder is being stopped.
+        if (isTerminalWebSocketCloseCode(event.code)) {
+          this.wsRefusedToken = this.apiToken;
+          logger.error(
+            "WebSocket refused by the API; not reconnecting",
+            this.getConnectionLogContext({
+              projectId,
+              project_id: projectId,
+              connectionId,
+              url: sanitizeWebSocketLogUrl(url),
+              closeCode: event.code,
+              closeReason: event.reason,
+              consecutiveFailures: this.wsConsecutiveFailures,
+            }),
+          );
+          return;
+        }
 
         this.wsConsecutiveFailures++;
         const delay = this.getReconnectDelay();

@@ -21,6 +21,7 @@ import { declarativeConfigWorkerRunnerInternals } from "#veryfront/config/declar
 import {
   buildReloadProjectContext,
   getReconnectDelay,
+  isTerminalWebSocketCloseCode,
   parsePokeWebSocketMessage,
 } from "./websocket-manager-helpers.ts";
 import {
@@ -77,9 +78,12 @@ class MockWebSocket {
     this.sentMessages.push(data);
   }
 
-  emitClose(): void {
+  emitClose(code?: number, reason?: string): void {
     this.readyState = MockWebSocket.CLOSED;
-    this.onclose?.call(this as unknown as WebSocket, new CloseEvent("close"));
+    this.onclose?.call(
+      this as unknown as WebSocket,
+      new CloseEvent("close", { code, reason }),
+    );
   }
 }
 
@@ -226,6 +230,18 @@ describe("WebSocketManager", () => {
     assertEquals(getReconnectDelay(2), 10000);
     assertEquals(getReconnectDelay(6), 120000);
     assertEquals(getReconnectDelay(10), 120000);
+  });
+
+  it("isTerminalWebSocketCloseCode names only what the API refuses for good", () => {
+    assertEquals(isTerminalWebSocketCloseCode(4401), true);
+    assertEquals(isTerminalWebSocketCloseCode(4403), true);
+    assertEquals(isTerminalWebSocketCloseCode(4404), true);
+    // The outages reconnecting exists for: an abnormal close, a server error, a clean shutdown and
+    // a code the API does not use.
+    assertEquals(isTerminalWebSocketCloseCode(1006), false);
+    assertEquals(isTerminalWebSocketCloseCode(1011), false);
+    assertEquals(isTerminalWebSocketCloseCode(1000), false);
+    assertEquals(isTerminalWebSocketCloseCode(4500), false);
   });
 
   describe("parsePokeWebSocketMessage", () => {
@@ -380,6 +396,73 @@ describe("WebSocketManager", () => {
     ]);
     assertEquals(MockWebSocket.instances.length, 11);
     assertEquals(scheduledTimers.size, 0);
+
+    manager.dispose();
+  });
+
+  // The API answers a connection it refuses for good with 4401, 4403 or 4404 instead of destroying
+  // the handshake, because a destroyed handshake reaches this client as 1006 — the same thing a
+  // dropped network looks like — and the ladder then retried the refused token forever
+  // (veryfront-issue-inbox#6127: 151 refused upgrades over 9 projects in 27 minutes on staging).
+  for (const closeCode of [4401, 4403, 4404]) {
+    it(`stops the reconnect ladder when the API refuses the connection with ${closeCode}`, () => {
+      const manager = createWebSocketManager();
+      manager.connect("project-1");
+      assertEquals(MockWebSocket.instances.length, 1);
+
+      const socket = MockWebSocket.instances.at(-1);
+      assertExists(socket);
+      socket.emitClose(closeCode, "UNAUTHORIZED");
+
+      assertEquals(scheduledTimers.size, 0, "no reconnect is scheduled after a refusal");
+      assertEquals(MockWebSocket.instances.length, 1, "no further connection is opened");
+
+      // Every other entry point is held by the same refusal, not just the ladder.
+      manager.connect("project-1");
+      assertEquals(MockWebSocket.instances.length, 1);
+
+      manager.dispose();
+    });
+  }
+
+  it("keeps reconnecting after a 1006 close, which is a dropped network and not a refusal", () => {
+    const manager = createWebSocketManager();
+    manager.connect("project-1");
+
+    const socket = MockWebSocket.instances.at(-1);
+    assertExists(socket);
+    socket.emitClose(1006);
+
+    assertEquals(runOnlyScheduledTimer(), 5000);
+    assertEquals(MockWebSocket.instances.length, 2);
+
+    manager.dispose();
+  });
+
+  it("offers a replacement token one connection after a refusal", () => {
+    const manager = createWebSocketManager();
+    manager.connect("project-1");
+
+    const refused = MockWebSocket.instances.at(-1);
+    assertExists(refused);
+    refused.emitClose(4401, "UNAUTHORIZED");
+    assertEquals(MockWebSocket.instances.length, 1);
+
+    // A request-scoped token comes and goes on the same manager, so the refusal binds to the
+    // credential that earned it: a different one is still worth a connection.
+    manager.setApiToken("fresh-token");
+    manager.connect("project-1");
+
+    assertEquals(MockWebSocket.instances.length, 2);
+    assertEquals(MockWebSocket.instances.at(-1)?.protocols, ["bearer-fresh-token"]);
+
+    // Putting the refused token back refuses it again without another round trip.
+    MockWebSocket.instances.at(-1)?.emitClose(1000);
+    runOnlyScheduledTimer();
+    const reconnected = MockWebSocket.instances.length;
+    manager.setApiToken("test-token");
+    manager.connect("project-1");
+    assertEquals(MockWebSocket.instances.length, reconnected);
 
     manager.dispose();
   });
