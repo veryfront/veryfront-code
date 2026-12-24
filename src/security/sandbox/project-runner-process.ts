@@ -326,11 +326,18 @@ export class ProjectRunnerProcess {
    * {@link readMemoryBytes} does.
    *
    * A sandboxed runtime can account a process's resident memory differently
-   * from the host kernel, and charge the runner for its own start-up cost: the
-   * same runner image reports 123 MiB under runc and 677 MiB under gVisor's
-   * runsc before it has served anything. Only the growth over the figure the
-   * runner itself started from is comparable across runtimes, so that is what
-   * a per-runner memory budget is applied to.
+   * from the host kernel, and charge the runner for its own start-up cost:
+   * serving one trivial route, the same runner image reports 123 MiB under
+   * runc and 677 MiB under gVisor's runsc, and under runsc the first report
+   * alone was already past a 512 MiB budget. Only the growth over the figure
+   * the runner itself started from is comparable across runtimes, so that is
+   * what a per-runner memory budget is applied to.
+   *
+   * The runner sends that first report as soon as it is told to start, which
+   * is before the worker module is loaded, so loading the framework worker
+   * counts as growth: about 64 MiB of a budget under runc. The alternative is
+   * a baseline taken once the worker has loaded, which needs the worker to say
+   * so; it is not worth a message of its own while the budget is 512 MiB.
    */
   readMemoryGrowthBytes(): number | undefined {
     const bytes = this.readMemoryBytes();
