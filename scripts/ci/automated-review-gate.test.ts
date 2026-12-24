@@ -20,6 +20,7 @@ import {
   publishReviewResolutionFailure,
   reconcileActiveMergeGroupReviewStatuses,
   requestAutomatedReview,
+  retryQuotaRefusedReviews,
   reviewBaseBinding,
   selectMergeGroupFailureStatusBoundary,
   shouldPreserveLaterMergeGroupSuccess,
@@ -7045,6 +7046,239 @@ function requestFixture(options: {
   return { github, posted, state };
 }
 
+describe("quota recovery", () => {
+  const submittedAt = "2026-08-25T08:03:00Z";
+  const request = {
+    ...reviewRequestComment(),
+    updated_at: "2026-08-25T08:00:00Z",
+    body: `<!-- automated-review-request: ${HEAD} -->\n@codex review`,
+  };
+  const refusal = codexRateLimitComment(
+    "2026-08-25T08:01:00Z",
+    "Codex usage limits have been reached for code reviews.",
+  );
+  const retry = `<!-- automated-review-retry: ${HEAD} -->\n@codex review`;
+
+  function recoveryFixture(failingPull = false) {
+    const fixture = requestFixture({ comments: [request, refusal] });
+    const source = [review({ commit_id: OTHER_HEAD, submitted_at: submittedAt })];
+    const reads: string[] = [];
+    const github = {
+      ...fixture.github,
+      paginate: {
+        async *iterator(endpoint: unknown, args: { pull_number?: number; issue_number?: number }) {
+          if (args.issue_number === 3) throw new Error("Cannot read PR 3");
+          if (args.pull_number === 2) {
+            yield { data: source };
+            return;
+          }
+          reads.push("candidate");
+          yield* fixture.github.paginate.iterator(endpoint);
+        },
+      },
+      graphql(query: string, variables: Record<string, unknown>) {
+        if (query.includes("query QuotaRecoveryReceipt")) {
+          reads.push("receipt");
+          assertEquals(variables.id, "receipt");
+          return Promise.resolve({
+            node: {
+              fullDatabaseId: "501",
+              isMinimized: false,
+              lastEditedAt: null,
+              createdAt: submittedAt,
+              body: "<!-- codex-review-receipt:v1 -->\n\n" +
+                codexComment(OTHER_HEAD.slice(0, 10)).body,
+              author: { login: "chatgpt-codex-connector", __typename: "Bot", databaseId: CODEX_ID },
+              pullRequest: { number: 2, repository: { nameWithOwner: "veryfront/veryfront-code" } },
+            },
+          });
+        }
+        reads.push("listing");
+        assert(query.includes("comments(last: 30)"));
+        const nodes = fixture.state.comments.map(({ user, body, id, created_at }) => {
+          const author = user as ReturnType<typeof bot>;
+          return {
+            body,
+            fullDatabaseId: String(id),
+            createdAt: created_at,
+            isMinimized: false,
+            lastEditedAt: null,
+            editor: null,
+            author: {
+              login: author.login.replace("[bot]", ""),
+              __typename: author.type,
+              databaseId: author.id,
+            },
+          };
+        });
+        const pull = { number: 1, headRefOid: HEAD, isDraft: false, comments: { nodes } };
+        return Promise.resolve({
+          repository: {
+            pullRequests: {
+              nodes: failingPull ? [{ ...pull, number: 3 }, pull] : [pull],
+              pageInfo: { hasNextPage: false },
+            },
+          },
+        });
+      },
+    };
+    const recover = (receipt?: Record<string, unknown>) =>
+      retryQuotaRefusedReviews({
+        receipt,
+        github,
+        owner: "veryfront",
+        repo: "veryfront-code",
+        pullNumber: 2,
+        now: Date.parse("2026-08-25T08:04:00Z"),
+      });
+    return { ...fixture, source, reads, recover };
+  }
+
+  it("authenticates only fresh receipt signals before listing open PRs", async () => {
+    const receipt = codexComment(OTHER_HEAD.slice(0, 10), {
+      id: 501,
+      node_id: "receipt",
+      created_at: submittedAt,
+      body: "<!-- codex-review-receipt:v1 -->\n\n" + codexComment(OTHER_HEAD.slice(0, 10)).body,
+    });
+    const fixture = recoveryFixture();
+    fixture.source.length = 0;
+    await fixture.recover({ ...receipt, created_at: "2026-08-25T07:40:00Z" });
+    await fixture.recover({ ...receipt, user: bot("chatgpt-codex-connector[bot]", 1) });
+    await fixture.recover({ ...receipt, body: "unrelated" });
+    assertEquals(fixture.reads, []);
+    await fixture.recover({ ...receipt, body: receipt.body + "changed" });
+    assertEquals(fixture.reads, ["receipt"]);
+    assertEquals(fixture.posted, []);
+    await fixture.recover(receipt);
+    assertEquals(fixture.reads.slice(1, 3), ["receipt", "listing"]);
+    assertEquals(fixture.posted.map((comment) => comment.body), [retry]);
+  });
+
+  it("requires a fresh pinned submission strictly after the refusal", async () => {
+    for (
+      const change of [
+        { submitted_at: refusal.created_at },
+        { submitted_at: "2026-08-25T07:20:00Z" },
+        { submitted_at: "2026-08-25T09:00:00Z" },
+        { state: "PENDING" },
+        { state: "DISMISSED" },
+        { user: bot("chatgpt-codex-connector[bot]", 1) },
+      ]
+    ) {
+      const fixture = recoveryFixture();
+      Object.assign(fixture.source[0], change);
+      await fixture.recover();
+      assertEquals(fixture.posted, []);
+      assertEquals(fixture.reads.includes("candidate"), false);
+    }
+  });
+
+  it("filters superseded and unrelated replies without reading each PR", async () => {
+    for (
+      const comments of [
+        [request, codexSecurityReviewRateLimitComment()],
+        [request, { ...refusal, user: bot("chatgpt-codex-connector[bot]", 1) }],
+        [request, { ...refusal, body: "Review failed" }],
+        [request, refusal, { ...request, body: request.body.replace(HEAD, OTHER_HEAD) }],
+        [request, refusal, { user: { login: "alice" }, body: "@codex review" }],
+      ]
+    ) {
+      const fixture = recoveryFixture();
+      fixture.state.comments = comments;
+      await fixture.recover();
+      assertEquals(fixture.reads, ["listing"]);
+      assertEquals(fixture.posted, []);
+    }
+  });
+
+  it("recovers a code quota refusal even after a security quota notice", async () => {
+    const fixture = recoveryFixture();
+    fixture.state.comments.push({
+      ...codexSecurityReviewRateLimitComment("2026-08-25T08:02:00Z"),
+      id: 104,
+    });
+    await fixture.recover();
+    assertEquals(fixture.posted.map((comment) => comment.body), [retry]);
+  });
+
+  it("checks the live head, lifecycle and evidence before asking again", async () => {
+    for (
+      const state of [
+        { draft: true },
+        { currentState: "closed" },
+        { currentHead: OTHER_HEAD },
+        { reviews: [review()] },
+        { comments: [codexComment(), request, refusal] },
+        { comments: [codexReviewSummary(), request, refusal] },
+        { comments: [request, refusal, codexComment()] },
+        { comments: [request, refusal, codexFindingComment()] },
+        { comments: [request, { ...refusal, updated_at: submittedAt }] },
+        { comments: [{ ...request, user: bot("github-actions[bot]", 1) }, refusal] },
+        { comments: [{ ...request, body: request.body.replace(HEAD, OTHER_HEAD) }, refusal] },
+        { comments: [request, { user: { login: "alice" }, body: "@codex review" }, refusal] },
+        { comments: [request, { ...request, id: 101 }, refusal] },
+      ]
+    ) {
+      const fixture = recoveryFixture();
+      Object.assign(fixture.state, state);
+      await fixture.recover();
+      assertEquals(fixture.posted, [], JSON.stringify(state));
+    }
+  });
+
+  it("recovers a keyed request with a failed summary but respects rewritten active and completed summaries", async () => {
+    for (const status of ["failed", "running", "in_progress", "completed"]) {
+      const fixture = recoveryFixture();
+      const metadata = JSON.stringify({ code_review: { commit_sha: HEAD, status } });
+      const summary = codexReviewSummary({
+        body:
+          `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${metadata} -->\n@codex review`,
+      });
+      const keyed = { ...request, body: reviewRequestComment().body };
+      fixture.state.comments = status === "failed"
+        ? [keyed, summary, codexRateLimitComment()]
+        : [summary, keyed, refusal];
+      await fixture.recover();
+      assertEquals(fixture.posted.length, status === "failed" ? 1 : 0);
+    }
+  });
+
+  it("reports a failed candidate without starving other refused heads", async () => {
+    const fixture = recoveryFixture(true);
+    await assertRejects(() => fixture.recover(), AggregateError);
+    assertEquals(fixture.posted.map((comment) => comment.issue_number), [1]);
+  });
+
+  it("does not spend a second retry when the first retry also receives a quota refusal", async () => {
+    const fixture = recoveryFixture();
+    await fixture.recover();
+    fixture.state.comments.push(
+      { ...request, id: 104, body: retry, created_at: submittedAt, updated_at: submittedAt },
+      { ...codexRateLimitComment("2026-08-25T08:03:20Z"), id: 105 },
+    );
+    Object.assign(fixture.source[0], { submitted_at: "2026-08-25T08:03:40Z" });
+    await fixture.recover();
+    assertEquals(fixture.posted.map((comment) => comment.body), [retry]);
+  });
+
+  it("requests exactly once after a later Codex submission in the same repository", async () => {
+    const fixture = recoveryFixture();
+    await fixture.recover();
+    assertEquals(fixture.posted, [{
+      owner: "veryfront",
+      repo: "veryfront-code",
+      issue_number: 1,
+      body: retry,
+    }]);
+    fixture.state.comments.push({ ...request, id: 104, body: retry });
+    fixture.reads.length = 0;
+    await fixture.recover();
+    assertEquals(fixture.posted.length, 1);
+    assertEquals(fixture.reads, ["listing"]);
+  });
+});
+
 describe("automated review request", () => {
   it("requests an automated review at most once per head commit", async () => {
     const fixture = requestFixture();
@@ -8102,6 +8336,48 @@ describe("review wakeup identity", () => {
 });
 
 describe("automated review workflow", () => {
+  it("serializes recovery across PRs after verified review events", async () => {
+    const workflow = record(parse(await Deno.readTextFile(WORKFLOW_PATH)), "workflow");
+    const jobs = record(workflow.jobs, "jobs");
+    const job = record(jobs.quota_recovery, "recovery");
+    assertEquals(job.needs, "review");
+    assertEquals(job.concurrency, { group: "automated-review-quota-recovery", queue: "max" });
+    assertEquals(job.permissions, { contents: "read", issues: "write", "pull-requests": "read" });
+    const condition = job.if;
+    if (typeof condition !== "string") throw new Error("Missing quota recovery condition");
+    const admitted = new Function(
+      "github",
+      "needs",
+      "cancelled",
+      "startsWith",
+      `return (${condition});`,
+    );
+    const run = (event: string, result = "success", action = "created", body = "") =>
+      admitted(
+        { event_name: event, event: { action, comment: { body } } },
+        { review: { result } },
+        () => false,
+        (s: string, prefix: string) => s.startsWith(prefix),
+      );
+    const receipt = "<!-- codex-review-receipt:v1 -->\n\nCodex Review";
+    assert(run("workflow_run"));
+    assert(run("issue_comment", "success", "created", receipt));
+    assert(!run("issue_comment", "success", "edited", receipt));
+    assert(!run("issue_comment", "skipped", "created", receipt));
+    assert(!run("issue_comment"));
+    assert(!run("pull_request_target"));
+    assert(!run("workflow_run", "failure"));
+    const step = record((job.steps as unknown[])[0], "recovery step");
+    const script = String(record(step.with, "recovery inputs").script);
+    assert(script.includes("ref: context.payload.repository.default_branch"));
+    assert(script.includes("await retryQuotaRefusedReviews("));
+    assert(script.includes("context.payload.comment"));
+    assertEquals(
+      record(step.env, "recovery env").PULL_NUMBER,
+      "${{ needs.review.outputs.pull_number }}",
+    );
+  });
+
   it("coalesces normal admission without dropping serialized safety publishers", async () => {
     const workflow = record(parse(await Deno.readTextFile(WORKFLOW_PATH)), "workflow");
     const admission = record(workflow.concurrency, "workflow admission");
