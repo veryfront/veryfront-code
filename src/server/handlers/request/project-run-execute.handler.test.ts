@@ -23708,6 +23708,59 @@ describe("project run tool target", () => {
     assertEquals(entered, 0);
   });
 
+  // A permissive declaration the runner can compile is not the execute's own parser: `{}` admits
+  // null and primitives that `dynamicTool` refuses. Handing the runner's result over would skip
+  // that refusal and call project code with arguments a normal tool call rejects.
+  for (
+    const [slug, label, input] of [["null", "null", null], ["prim", "a primitive", "ten"]] as const
+  ) {
+    it(`keeps a permissively declared dynamic tool's own parse, refusing ${label}`, async () => {
+      let entered = 0;
+      const handler = toolHandler({
+        transfer: dynamicTool({
+          id: "transfer",
+          description: "Transfer funds",
+          inputSchema: {},
+          execute: (received: unknown) => {
+            entered++;
+            return received;
+          },
+        }),
+      });
+      const body = await executeToolRun(handler, `run_tool_permissive_${slug}`, {
+        kind: "tool",
+        target: "tool:transfer",
+        input,
+      });
+      assertEquals(body.success, false, JSON.stringify(body));
+      assertStringIncludes(String(body.error), "input must be a non-null object");
+      assertEquals(entered, 0);
+    });
+  }
+
+  it("runs a permissively declared dynamic tool on the arguments it admits", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: {},
+        execute: (received: unknown) => {
+          calls.push(received);
+          return { transferred: true };
+        },
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_permissive_ok", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { transferred: true });
+    assertEquals(calls, [{ amount: 12 }]);
+  });
+
   it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
     const handler = toolHandler({
       transfer: dynamicTool({

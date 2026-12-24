@@ -41,6 +41,7 @@ import {
   serializeCapturedRunSchemaPair,
   snapshotRunSchemaPair,
 } from "#veryfront/schemas/schema-identity.ts";
+import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
 import {
   getServiceRuntimeIdentity,
   RUNTIME_ID_HEADER,
@@ -1595,6 +1596,23 @@ type DiscoveredRun = {
   runChild?: RunTaskOptions["runChild"];
 };
 
+/**
+ * Whether the runner's check of `inputSchema` runs the very validator `execute` parses with, so
+ * handing its result over replaces that parse rather than skipping it.
+ *
+ * The runner calls `safeParse` on a contract schema, which is the parser the execute captured from
+ * the same object. It checks any other declaration — a raw JSON Schema, a `dynamicTool`'s
+ * `inputSchemaJson` — with a compiled JSON Schema validator instead, which admits input the
+ * execute's own parser rejects: `{}` accepts null and primitives that a `dynamicTool` refuses as
+ * "input must be a non-null object". Such a tool keeps its own parsing step, so a direct run calls
+ * project code with exactly the arguments a normal tool call would.
+ */
+function runnerValidatesAsExecuteWould(execute: unknown, inputSchema: unknown): boolean {
+  const selfParsing = readSelfParsingExecute(execute);
+  if (selfParsing?.parse === undefined) return false;
+  return inputSchema === selfParsing.inputSchema && isCallableContractSchema(inputSchema);
+}
+
 /** Adapt a source tool to the task runner without granting task configuration or child runs. */
 function resolveToolRun(
   request: ProjectRunExecuteRequest,
@@ -1625,14 +1643,13 @@ function resolveToolRun(
   // null is a supplied argument, not an omission: the request contract carries any JSON value, and
   // a tool whose schema admits null is called with it rather than with a substituted object.
   const input = request.input === undefined ? {} : request.input;
-  // A tool() or dynamicTool() parses its own input inside execute. Validating with the same schema
-  // first and handing that result over keeps a stateful transform or default to a single run, as an
-  // agent call does; without the handover the schema would compose twice.
-  const selfParsing = readSelfParsingExecute(tool.execute);
-  const handsParse = selfParsing?.parse !== undefined && selfParsing.inputSchema !== undefined;
   // A dynamic tool may declare only a JSON Schema, which its own parser does not check. Validate
   // against it so such a tool still refuses mismatched input before it runs.
   const inputSchema = tool.inputSchema ?? tool.inputSchemaJson;
+  // A tool() or dynamicTool() parses its own input inside execute. Validating with the same schema
+  // first and handing that result over keeps a stateful transform or default to a single run, as an
+  // agent call does; without the handover the schema would compose twice.
+  const handsParse = runnerValidatesAsExecuteWould(tool.execute, inputSchema);
   // A dynamic tool declares its result contract in outputSchemaJson only. Carrying it here keeps
   // the run's output schema identity and violation reporting on such a tool.
   const outputSchema = tool.outputSchema ?? tool.outputSchemaJson;
