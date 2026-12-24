@@ -11,6 +11,10 @@ import {
 } from "../../../../cli/test-utils/deploy-test-support.ts";
 import { createDeployProject } from "../../../../cli/shared/deployment/deploy-project.ts";
 import { DEPENDENCY_LOCKFILE_PATH } from "../../../../cli/shared/deployment/server-owned-source.ts";
+import {
+  readPushReceipt,
+  writePushReceipt,
+} from "../../../../cli/shared/deployment-provenance.ts";
 
 /** A JWT-shaped placeholder, assembled so no token literal sits in the source. */
 function unsignedJwt(payload: Record<string, unknown>): string {
@@ -33,6 +37,23 @@ const DEPENDENCY_LOCKFILE = {
     2,
   ) + "\n",
 };
+/** The same file after the API resolved a changed declaration. */
+const REWRITTEN_LOCKFILE_CONTENT = JSON.stringify(
+  { version: 1, pins: { react: { declared: "^19.3.0", version: "19.3.1" } } },
+  null,
+  2,
+) + "\n";
+
+/** The branch as the API leaves it once it rewrites the lockfile in place. */
+function rewriteLockfile(
+  files: Array<{ path: string; content: string }>,
+): Array<{ path: string; content: string }> {
+  return files.map((file) =>
+    file.path === DEPENDENCY_LOCKFILE.path
+      ? { ...file, content: REWRITTEN_LOCKFILE_CONTENT }
+      : file
+  );
+}
 
 /**
  * Publish to a Preview whose app answers 200 behind the gate, naming the
@@ -50,6 +71,8 @@ async function publish(options: {
   ensurePushed?: boolean;
   /** Extra files the receipt's pushed source covers, as a preserved remote file would be. */
   extraPushedFiles?: Array<{ path: string; content: string }>;
+  /** Leave the receipt naming only the pushed tree, as an earlier CLI wrote it. */
+  receiptOmitsServerOwnedDigest?: boolean;
   storedSource?: Array<{ path: string; content: string }>;
   /** Edit the branch the API stores, leaving every other file as pushed. */
   mutateStoredSource?: (
@@ -69,6 +92,12 @@ async function publish(options: {
     ...(options.extraPushedFiles ?? []),
   ]);
   if (options.noPage) await Deno.remove(`${projectDir}/app/page.tsx`);
+  if (options.receiptOmitsServerOwnedDigest) {
+    const receipt = await readPushReceipt(projectDir);
+    if (!receipt) throw new Error("expected a push receipt to rewrite");
+    const { version: _version, serverOwnedOmittedSourceDigest: _omitted, ...rest } = receipt;
+    await writePushReceipt(projectDir, rest);
+  }
   const controlPlane = new InMemoryDeployControlPlane();
   controlPlane.environmentDomains = ["https://my-project.preview.veryfront.com"];
   controlPlane.environmentProtected = options.protected;
@@ -323,21 +352,54 @@ describe("veryfront up source match", () => {
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 
-  it("does not confirm a rewrite of a lockfile the branch already carried", async () => {
+  it("confirms a rewrite of a lockfile the branch already carried", async () => {
     await withDeployEnv(async () => {
-      // The push preserved that remote file into the digest it recorded, so
-      // setting the file aside cannot reproduce it and the rewrite stays drift.
+      // Editing a declaration reopens resolution, so the API rewrites a
+      // lockfile the push preserved. Setting that one file aside leaves the
+      // receipt's own omission and the branch's agreeing.
+      const { result } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        extraPushedFiles: [DEPENDENCY_LOCKFILE],
+        mutateStoredSource: rewriteLockfile,
+      });
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm a foreign edit beside a rewritten lockfile", async () => {
+    await withDeployEnv(async () => {
+      // The omission covers the lockfile and nothing else, so the edit beside
+      // it is exactly the drift the comparison exists to catch.
       const { result } = await publish({
         protected: true,
         expected: PUSHED,
         served: () => PUSHED,
         extraPushedFiles: [DEPENDENCY_LOCKFILE],
         mutateStoredSource: (files) =>
-          files.map((file) =>
-            file.path === DEPENDENCY_LOCKFILE.path
-              ? { ...file, content: '{\n  "version": 1,\n  "pins": {}\n}\n' }
+          rewriteLockfile(files).map((file) =>
+            file.path === "app/page.tsx"
+              ? { ...file, content: APP_ROUTE_CONTENT + "// foreign push" }
               : file
           ),
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm a rewrite against a receipt that records no omission", async () => {
+    await withDeployEnv(async () => {
+      // A receipt an earlier CLI wrote names only the tree as it was pushed.
+      // Nothing there says which lockfile that tree held, so a rewrite against
+      // it fails closed rather than being read as the API's own write.
+      const { result } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        extraPushedFiles: [DEPENDENCY_LOCKFILE],
+        receiptOmitsServerOwnedDigest: true,
+        mutateStoredSource: rewriteLockfile,
       });
       assertEquals(result.sourceMatch, "unconfirmed");
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
