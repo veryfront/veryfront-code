@@ -3,6 +3,7 @@ import {
   assertEquals,
   assertExists,
   assertInstanceOf,
+  assertLess,
   assertRejects,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -838,6 +839,67 @@ Deno.test("createHostedProjectRemoteToolSources filters Veryfront API MCP tools 
       args: { project_reference: "project-1" },
     },
   ]);
+});
+
+Deno.test("createHostedProjectRemoteToolSources starts the access profile request before it normalizes the catalog", async () => {
+  const spans: string[] = [];
+  const traceRemoteTools = <TResult>(spanName: string, operation: () => TResult): TResult => {
+    spans.push(`start ${spanName}`);
+    const result = operation();
+    if (result instanceof Promise) {
+      return result.finally(() => {
+        spans.push(`end ${spanName}`);
+      }) as TResult;
+    }
+    spans.push(`end ${spanName}`);
+    return result;
+  };
+  const executed: string[] = [];
+  const sources = createHostedProjectRemoteToolSources({
+    authToken: "token-1",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    traceRemoteTools,
+    createRemoteToolSource: (config) =>
+      createRemoteSource({
+        id: config.id,
+        tools: [simpleTool("veryfront__get_tool_access_profile"), simpleTool("update_file")],
+        execute: (toolName) => {
+          executed.push(toolName);
+          if (toolName === "veryfront__get_tool_access_profile") {
+            return {
+              version: 1,
+              freshness: {
+                resolved_at: "2999-01-01T00:00:00.000Z",
+                valid_for_ms: 60_000,
+                fail_closed_on_expiry: true,
+              },
+              families: [],
+            };
+          }
+          return { ok: true };
+        },
+      }),
+  });
+
+  assertEquals(
+    (await sources[0]?.listTools({ projectId: "project-1" }))?.map((tool) => tool.name),
+    ["veryfront__get_tool_access_profile", "veryfront__update_file"],
+  );
+  // The catalog only tells the profile request which spelling to ask for, so
+  // the request starts as soon as the listing has that and runs underneath the
+  // normalization instead of after it.
+  assertLess(
+    spans.indexOf("start chat.fetchToolAccessProfile"),
+    spans.indexOf("start chat.normalizeRemoteCatalog"),
+  );
+  assertEquals(
+    spans.indexOf("start chat.fetchToolAccessProfile"),
+    spans.lastIndexOf("start chat.fetchToolAccessProfile"),
+  );
+  // The listing reads that request's answer, so it makes no second one.
+  assertEquals(executed, ["veryfront__get_tool_access_profile"]);
 });
 
 Deno.test("createHostedProjectRemoteToolSources fails closed for mapped API tools when profile resolution fails", async () => {
