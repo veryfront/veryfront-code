@@ -62686,7 +62686,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "sap__list_journal_entry_items",
       "name": "List Journal Entry Line Items",
-      "description": "List journal entry line items",
+      "description": "List G/L items by period",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -62697,7 +62697,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "OData filter expression, for example CompanyCode eq '1710' and GLAccount eq '0021100000'",
+              "OData filter expression, for example CompanyCode eq '1710' and GLAccount eq '0021100000'. A_JournalEntryItemBasic reports by ledger, fiscal year and period and declares no accounting document number and no posting date, so it cannot find one specific document; use List G/L Account Line Items for that.",
           },
           "$select": {
             "type": "string",
@@ -62723,7 +62723,7 @@ export const connectors: IntegrationConfig[] = [
           "$orderby": {
             "type": "string",
             "in": "query",
-            "description": "OData ordering expression, for example PostingDate desc",
+            "description": "OData ordering expression, for example FiscalYearPeriod desc",
           },
           "$inlinecount": {
             "type": "string",
@@ -62741,7 +62741,7 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "sap__list_gl_account_line_items",
       "name": "List G/L Account Line Items",
-      "description": "List G/L account line items",
+      "description": "List G/L items by document",
       "requiresWrite": false,
       "endpoint": {
         "method": "GET",
@@ -62751,7 +62751,7 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description":
-              "OData filter expression, for example CompanyCode eq '1710' and FiscalYear eq '2026'",
+              "OData filter expression, for example AccountingDocument eq '100000001' and CompanyCode eq '1710' and FiscalYear eq '2026'. GLAccountLineItem carries AccountingDocument, PostingDate and ClearingDate, so use it to look up or age one document; List Journal Entry Line Items reports by fiscal period only.",
           },
           "$select": {
             "type": "string",

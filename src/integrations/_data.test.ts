@@ -1783,6 +1783,36 @@ describe("integration endpoint specs", () => {
       }
     }
 
+    // A $filter or $orderby example that names a field the entity does not
+    // declare sends the agent straight into an OData error, so pin the examples
+    // against the CSN element lists. A_JournalEntryItemBasic reports by ledger
+    // and fiscal period: it has FiscalYearPeriod, CompanyCode and GLAccount but
+    // no AccountingDocument and no PostingDate. GLAccountLineItem has
+    // AccountingDocument, PostingDate and ClearingDate, which is the difference
+    // the two descriptions have to carry.
+    const examples: [string, string, string][] = [
+      ["list_journal_entry_items", "$orderby", "FiscalYearPeriod desc"],
+      ["list_journal_entry_items", "$filter", "CompanyCode eq '1710'"],
+      ["list_gl_account_line_items", "$orderby", "PostingDate desc"],
+      ["list_gl_account_line_items", "$filter", "AccountingDocument eq '100000001'"],
+    ];
+    for (const [toolId, param, example] of examples) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertStringIncludes(description, example, `${toolId}.${param}`);
+    }
+    for (const [toolId, param] of [["list_journal_entry_items", "$orderby"]] as const) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertEquals(description.includes("PostingDate"), false, `${toolId}.${param}`);
+    }
+    assertEquals(
+      getTool("sap", "list_journal_entry_items").description,
+      "List G/L items by period",
+    );
+    assertEquals(
+      getTool("sap", "list_gl_account_line_items").description,
+      "List G/L items by document",
+    );
+
     // The two services the journal entry reads need are declared for setup, and
     // this pass still ships no write.
     const requiredApis = getConnector("sap").auth?.requiredApis?.map((api) => api.enableUrl) ?? [];
