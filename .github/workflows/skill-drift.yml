@@ -1,0 +1,40 @@
+name: Veryfront skill drift
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'cli/mcp/skills/veryfront/SKILL.md'
+      - '.github/workflows/skill-drift.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  skill-drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: consumer
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: veryfront/skills
+          ref: main
+          path: published
+          persist-credentials: false
+      - name: Compare SHA-256 with the published router
+        shell: bash
+        run: |
+          published=$(sha256sum < published/skills/veryfront/SKILL.md)
+          bundled=$(sha256sum < consumer/cli/mcp/skills/veryfront/SKILL.md)
+          echo "Published $published"
+          echo "Bundled   $bundled"
+          if [[ "$published" != "$bundled" ]]; then
+            echo "::error file=cli/mcp/skills/veryfront/SKILL.md::Sync the Veryfront skill from veryfront/skills. See CONTRIBUTING.md."
+            exit 1
+          fi

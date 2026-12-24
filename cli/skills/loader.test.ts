@@ -83,6 +83,10 @@ describe("Core Skills Embedded Data", () => {
     assertEquals(body.includes("The docs are the source of truth"), true);
     assertEquals(body.includes("https://veryfront.com/docs/code/llms.txt"), true);
     assertEquals(body.includes("VERYFRONT_API_KEY"), true);
+    assertEquals(body.includes("https://veryfront.com/docs/agent-setup.md"), true);
+    assertEquals(body.includes("https://veryfront.com/docs/start/first-agent.md"), true);
+    assertEquals(body.includes("https://veryfront.com/docs/help/errors.md"), true);
+    assertEquals(body.includes("api.veryfront.org"), true);
 
     // Retired v1.0 content: the framework repo's own dev command, the scaffolding
     // walkthrough that docs/guides/coding-agents.md owns, and its tool template.
