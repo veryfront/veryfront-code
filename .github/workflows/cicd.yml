@@ -1923,11 +1923,26 @@ jobs:
             0) ;;
             75 | 124 | 137)
               defer_rc "npm has not shown an earlier RC it acknowledged."
+              if [[ -s "$RC_PUBLICATION_MARKER.deferred" ]] &&
+                read -r intent_id < "$RC_PUBLICATION_MARKER.deferred" &&
+                [[ "$intent_id" =~ ^[0-9]+$ ]]; then
+                echo "deferred-intent=$intent_id" >> "$GITHUB_OUTPUT"
+              fi
               exit 0
               ;;
             *) exit "$unsettled_status" ;;
           esac
           scripts/ci/publish-npm-packages.sh rc-publication-marker "$RC_PUBLICATION_MARKER"
+
+      # Only the first deferral needs a marker. Later runs still check npm.
+      - name: Record deferred RC publication
+        if: ${{ steps.rc-check.outputs.deferred-intent != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}
+          path: ${{ runner.temp }}/rc-publication.deferred
+          if-no-files-found: error
+          retention-days: 7
 
       # Uploaded before the first npm write, so no failure, cancellation or
       # lost runner can hide a write that may still land.

@@ -1009,14 +1009,22 @@ printf '%064d  %s\n' 0 "$1"
     // The intent is recorded before the first npm write and cleared only
     // after npm shows this run's rc tags (issue-inbox#4564).
     assertEquals(
-      npmSteps.slice(-4).map((step) => step.name),
+      npmSteps.slice(-5).map((step) => step.name),
       [
         "Check earlier RC publications",
+        "Record deferred RC publication",
         "Record RC publication intent",
         "Publish tested RC npm artifact",
         "Record settled RC publication",
       ],
     );
+    const deferred = asRecord(npmSteps.at(-4)?.with, "deferral upload");
+    assertEquals(
+      deferred.name,
+      "rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}",
+    );
+    assertEquals(deferred.path, "${{ runner.temp }}/rc-publication.deferred");
+    assertEquals(npmSteps.at(-4)?.if, "${{ steps.rc-check.outputs.deferred-intent != '' }}");
     assertEquals(
       asRecord(npmSteps.at(-3)?.with, "intent upload").name,
       "rc-publication-intent",
