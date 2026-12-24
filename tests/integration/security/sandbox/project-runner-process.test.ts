@@ -235,6 +235,67 @@ describe("project runner process", () => {
     }
   });
 
+  // A sandboxed runtime charges a runner for its own start-up cost: the same
+  // runner image reports 123 MiB under runc and 677 MiB under gVisor's runsc
+  // before it has served anything. The host therefore measures what a runner
+  // has taken on since it connected, so one budget means the same under both.
+  // Each case reports its last figure and then stops, so the host reads a
+  // settled value.
+  const MEMORY_BASELINE = 700 * 1024 * 1024;
+  for (
+    const [name, reports, lastBytes, growth] of [
+      ["starts from the figure in its first report", [MEMORY_BASELINE], MEMORY_BASELINE, 0],
+      [
+        "counts what it took on beyond that figure",
+        [MEMORY_BASELINE, MEMORY_BASELINE + 8 * 1024 * 1024],
+        MEMORY_BASELINE + 8 * 1024 * 1024,
+        8 * 1024 * 1024,
+      ],
+      [
+        "counts memory given back as no growth",
+        [MEMORY_BASELINE, MEMORY_BASELINE - 4 * 1024 * 1024],
+        MEMORY_BASELINE - 4 * 1024 * 1024,
+        0,
+      ],
+    ] as const
+  ) {
+    runnerIt(`measures the memory of a runner that ${name}`, async () => {
+      const codecUrl = import.meta.resolve("#veryfront/security/sandbox/runner-frame-codec.ts");
+      const sent = reports.map((bytes, index) => `[${bytes}, ${(index + 1) * 1000}]`).join(", ");
+      const source = `
+        import { encodeRunnerFrame } from ${JSON.stringify(codecUrl)};
+        const token = await new Response(Deno.stdin.readable).text();
+        const connection = await Deno.connect({ transport: "unix", path: Deno.args.at(-1) });
+        await connection.write(encodeRunnerFrame({ type: "hello", token }));
+        for (const report of [${sent}]) await connection.write(encodeRunnerFrame(report));
+        await new Promise((r) => setTimeout(r, 60000));
+      `;
+      const runner = new ProjectRunnerProcess({
+        permissions: buildWorkerPermissions([]),
+        command: [Deno.execPath(), "eval", "--allow-all", source],
+      });
+      const channel = new MessageChannel();
+      try {
+        runner.postMessage({ type: "initialize-egress", controlPort: channel.port2 }, [
+          channel.port2,
+        ]);
+
+        const deadline = Date.now() + 10_000;
+        while (runner.readMemoryBytes() !== lastBytes && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assertEquals(runner.readMemoryBytes(), lastBytes);
+        assertEquals(runner.readMemoryGrowthBytes(), growth);
+      } finally {
+        runner.terminate();
+        await runner.closed;
+        channel.port1.close();
+      }
+      // A runner that has ended reports nothing to measure.
+      assertEquals(runner.readMemoryGrowthBytes(), undefined);
+    });
+  }
+
   for (
     const [name, reports, reason] of [
       [
