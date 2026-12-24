@@ -1862,12 +1862,14 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       };
       expectedPresent: string[];
       expectedAbsent: string[];
+      expectedDeferred?: string[];
     }> = [
       {
         tools: true,
         allowedTools: ["bash"],
         expectedPresent: ["load_skill"],
         expectedAbsent: ["bash"],
+        expectedDeferred: ["bash"],
       },
       {
         tools: undefined,
@@ -2016,13 +2018,30 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       );
 
       assertExists(capturedProviderBody);
+      const body = capturedProviderBody as {
+        tools?: Array<{ name?: string; function?: { name: string } }>;
+      };
+      const callableNames = (body.tools ?? []).map((tool) =>
+        (tool.name ?? tool.function?.name)?.replace(/^veryfront__/, "")
+      );
       const providerBody = JSON.stringify(capturedProviderBody);
-      assertEquals(providerBody.includes("Deploy the project"), true);
+      const skillCatalog = providerBody.match(/<available_skills>[\s\S]*?<\/available_skills>/)
+        ?.[0];
+      assertExists(skillCatalog);
+      assertStringIncludes(skillCatalog, "Deploy the project");
       for (const toolName of testCase.expectedPresent) {
-        assertEquals(providerBody.includes(toolName), true);
+        assertEquals(callableNames.includes(toolName), true, toolName);
       }
       for (const toolName of testCase.expectedAbsent) {
-        assertEquals(providerBody.includes(toolName), false);
+        assertEquals(callableNames.includes(toolName), false, toolName);
+        assertEquals(skillCatalog.includes(toolName), false, toolName);
+        if (!testCase.expectedDeferred?.includes(toolName)) {
+          assertEquals(providerBody.includes(toolName), false, toolName);
+        }
+      }
+      for (const toolName of testCase.expectedDeferred ?? []) {
+        assertStringIncludes(providerBody, `- ${toolName}: Run shell commands`);
+        assertStringIncludes(providerBody, "Authorized but not loaded");
       }
       await runtime.cleanup();
     }
