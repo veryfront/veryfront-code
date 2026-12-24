@@ -183,7 +183,7 @@ Deno.test("MCP skip diagnostics are silent for allowed runs and redact blocked U
           id: "https://user:password@linear.example.test/mcp?token=secret#private",
           transport: {
             type: "http",
-            url: "https://user:password@linear.example.test/mcp?token=secret#private",
+            url: "https://user:password@private.example.test/mcp?token=secret#private",
           },
         },
         { id: "linear-mcp", transport: { type: "http", url: recordedInlineUrl([]) } },
@@ -193,7 +193,7 @@ Deno.test("MCP skip diagnostics are silent for allowed runs and redact blocked U
   });
   assertEquals(
     events,
-    ["linear.example.test", "linear-mcp"].map((serverName) => ({
+    ["MCP server", "linear-mcp"].map((serverName) => ({
       type: "RUNTIME_EVENT_RECORDED",
       runtime: "veryfront",
       kind: "inline_mcp_server_skipped",

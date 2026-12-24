@@ -99,13 +99,6 @@ export function isInlineMcpServersBlocked(config: AgentConfig): boolean {
 /** Resolve a public label without ever evaluating a blocked URL resolver. */
 function skippedMcpServerName(server: AgentHttpMcpServerConfig): string {
   if (server.id && /^[a-zA-Z0-9_-]{1,128}$/.test(server.id)) return server.id;
-  if (typeof server.transport.url === "string") {
-    try {
-      return new URL(server.transport.url).hostname;
-    } catch {
-      // Malformed URLs stay private.
-    }
-  }
   return "MCP server";
 }
 
