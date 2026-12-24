@@ -1,3 +1,4 @@
+import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { EXECUTOR_PROJECT_TOOL_SOURCE_ID } from "./executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
@@ -192,7 +193,9 @@ export async function createExecutorRemoteToolSources(options: {
           ? captureExecutorProjectCallContext(context)
           : undefined;
         const occurrence = getCurrentToolCallOccurrenceIdentity();
+        const approvedCall = registeredToolCall(toolName);
         const request = parseExecutorToolData(getExecutorToolCallSchema(), {
+          ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
           sourceId,
           toolName,
           args: executorToolJson(args, limits.maxArgumentBytes),

@@ -1876,9 +1876,13 @@ function createRemoteMCPToolSourceWithFetch(
     const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
     const headers = await resolveHeaders(config.headers, context);
     const runMeta = buildRunContextMeta(context, endpoint);
-    const approvedCall = platformAdmission && endpointBindsToolAuthorization(endpoint)
-      ? registeredToolCall(toolName)
+    const admissionFetch = platformAdmission
+      ? getHostedToolCallAdmissionRequestFetch(endpoint)
       : undefined;
+    const approvedCall =
+      platformAdmission && (admissionFetch || endpointBindsToolAuthorization(endpoint))
+        ? registeredToolCall(toolName)
+        : undefined;
     const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
@@ -1898,9 +1902,7 @@ function createRemoteMCPToolSourceWithFetch(
         },
         // Only a platform source may carry the run's writer token and the
         // call's admission receipt. Any other source sends the plain request.
-        requestFetch:
-          (platformAdmission ? getHostedToolCallAdmissionRequestFetch(endpoint) : undefined) ??
-            getRequestFetch(endpoint),
+        requestFetch: admissionFetch ?? getRequestFetch(endpoint),
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",

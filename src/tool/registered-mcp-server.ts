@@ -1,4 +1,5 @@
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { ToolDefinition } from "./types.ts";
 
@@ -54,10 +55,28 @@ export function rememberRegisteredToolApproval(
   if (dispatch) approvals.set(dispatch, { name, toolCallId, occurrenceId });
 }
 
-export function registeredToolCall(name: string) {
+type RegisteredToolCall = { tool_call_id: string; occurrence_id: string };
+
+// The executor channel copies correlation data. It cannot transfer the dispatch
+// object or grant a writer receipt. Keep the copy local to this broker call.
+const brokerCall = createPrivateAsyncLocalStorage<{ name: string; call: RegisteredToolCall }>();
+
+export function withRegisteredToolCall<T>(
+  name: string,
+  call: RegisteredToolCall,
+  execute: () => T,
+): T {
+  return brokerCall.run({ name, call }, execute);
+}
+
+export function registeredToolCall(name: string): RegisteredToolCall | undefined {
   const dispatch = getCurrentToolCallOccurrenceIdentity();
-  const approval = dispatch && approvals.get(dispatch);
-  return approval?.name === name
-    ? { tool_call_id: approval.toolCallId, occurrence_id: approval.occurrenceId }
-    : undefined;
+  if (dispatch) {
+    const approval = approvals.get(dispatch);
+    return approval?.name === name
+      ? { tool_call_id: approval.toolCallId, occurrence_id: approval.occurrenceId }
+      : undefined;
+  }
+  const broker = brokerCall.getStore();
+  return broker?.name === name ? broker.call : undefined;
 }

@@ -1,3 +1,4 @@
+import { withRegisteredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { markProjectToolApprovalRequest } from "./project-tool-approval.ts";
 import { markProjectPersonActionRequest } from "./project-person-action.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -304,10 +305,14 @@ export function createExecutorToolBroker(options: {
               receipt = parsed.data;
               assertCall();
             }
-            const execute = () =>
+            const dispatch = () =>
               call
                 ? apply(capability.execute, capability.source, [call.toolName, call.args, context])
                 : apply(capability.list, capability.source, [context]);
+            const execute = () =>
+              call?.registeredToolCall
+                ? withRegisteredToolCall(call.toolName, call.registeredToolCall, dispatch)
+                : dispatch();
             const result = await observePrivatePromise(
               receipt
                 ? runWithToolCallAdmissionReceipt(receipt, assertCall, execute, admitToolCall)
