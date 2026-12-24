@@ -301,6 +301,24 @@ describe("buildPushUrls", () => {
     );
   });
 
+  it("uses the resolved project and branch IDs only for overflowing labels", () => {
+    const ids = {
+      projectId: "10000000-1000-4000-8000-100000000001",
+      branchId: "10000000-1000-4000-8000-100000000002",
+    };
+    const slug = "p".repeat(51);
+    assertEquals(
+      buildPushUrls(slug, "b".repeat(10), undefined, ids).preview,
+      `https://${slug}--${"b".repeat(10)}.preview.veryfront.com`,
+    );
+    for (const length of [11, 46]) {
+      assertEquals(
+        buildPushUrls(slug, "b".repeat(length), undefined, ids).preview,
+        "https://vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.com",
+      );
+    }
+  });
+
   it("rejects combined project and branch labels over the DNS limit", () => {
     assertThrows(
       () => buildPushUrls("p".repeat(40), "b".repeat(22)),
