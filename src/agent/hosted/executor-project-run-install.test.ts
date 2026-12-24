@@ -79,6 +79,18 @@ describe("explicit captured project run installation", () => {
       );
     });
   }
+  it("admits a tool run as signed authority, still matching its target prefix", () => {
+    const tool = { ...input, kind: "tool", target: "tool:transfer-funds" };
+    const parsed = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), tool);
+    assertEquals(parsed.kind, "tool");
+    assertEquals(parsed.target, "tool:transfer-funds");
+    assertThrows(() =>
+      parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+        ...tool,
+        target: "task:transfer-funds",
+      })
+    );
+  });
   it("requires exact installation before exposing only its run operation", async () => {
     let installed = 0;
     const ended = Promise.withResolvers<void>();

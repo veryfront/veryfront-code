@@ -297,6 +297,7 @@ it("answers a deployed agent's live form through the same app route", async () =
     expires_at: new Date(Date.now() + 300000).toISOString(),
     status: "open",
   };
+  let creation: Record<string, unknown> = {};
   let answered = false;
   const values = { city: "Tokyo" };
   const path = "/input-requests/" + id;
@@ -305,6 +306,7 @@ it("answers a deployed agent's live form through the same app route", async () =
     const url = new URL(req.url);
     switch (url.pathname) {
       case "/runs/" + RUN_ID + "/input-requests":
+        creation = await req.json();
         return Response.json(request, { status: 201 });
       case path + "/answer-token":
         return Response.json({ answer_token: "fixture-answer" });
@@ -381,6 +383,8 @@ it("answers a deployed agent's live form through the same app route", async () =
       );
       assertEquals(submission.status, 200);
     }
+    assertEquals(creation.delivery, "none");
+    assertEquals(creation.metadata, { visitor_answers: true, submitLabel: "Submit" });
     assert(answered);
     assert(!stream.includes("fixture-run-credential"));
     assertEquals(stream.split("fixture-answer").length, 2);

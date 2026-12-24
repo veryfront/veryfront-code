@@ -175,6 +175,12 @@ class ControlledWorker {
   readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   /** What the runner process reports; a function may throw. */
   runnerMemoryBytes: number | undefined | (() => number) = undefined;
+  /**
+   * What the runner process took on since it connected. Unset stands for a
+   * runner whose whole report is growth, which is what a test that only sets
+   * `runnerMemoryBytes` means.
+   */
+  runnerMemoryGrowthBytes: number | undefined = undefined;
   /** CPU milliseconds the runner process reports. */
   runnerCpuMs: number | undefined = undefined;
   readonly streamTimers: ReturnType<typeof setTimeout>[] = [];
@@ -328,6 +334,10 @@ class ControlledWorker {
   readRunnerMemoryBytes(): number | undefined {
     const bytes = this.runnerMemoryBytes;
     return typeof bytes === "function" ? bytes() : bytes;
+  }
+
+  readRunnerMemoryGrowthBytes(): number | undefined {
+    return this.runnerMemoryGrowthBytes ?? this.readRunnerMemoryBytes();
   }
 
   readRunnerCpuMs(): number | undefined {
@@ -2336,6 +2346,37 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals(workerB.terminateCalls, 0);
     workerB.complete("b-1");
     assertEquals((await within).type, "result");
+  });
+
+  it("bounds a runner process by what it took on, not by the figure it reports", async () => {
+    const memory = { rss: 100 * 1024 * 1024, hostHeapTotal: 50 * 1024 * 1024 };
+    const controlled = createControlledPool(
+      { workerMemoryBudgetBytes: 64 * 1024 * 1024, memorySampleIntervalMs: 60_000 },
+      {},
+      { readMemoryUsage: () => ({ ...memory }) },
+    );
+    pool = controlled.pool;
+
+    const served = pool.execute("project-a", ["/tmp"], makeRequest("a-1"));
+    const worker = latestWorker(controlled.workers, "project-a");
+    // A sandboxed runtime charges a runner for its own start-up cost, so a
+    // fresh runner reports far more than the budget; what it has taken on since
+    // it connected is what the budget bounds.
+    worker.runnerMemoryBytes = 700 * 1024 * 1024;
+    worker.runnerMemoryGrowthBytes = 1024 * 1024;
+    sampleMemory(pool);
+    assertEquals(worker.terminateCalls, 0);
+
+    worker.runnerMemoryGrowthBytes = 64 * 1024 * 1024 + 1;
+    sampleMemory(pool);
+
+    const error = await limitRejection(served);
+    assertEquals(error.reason, "memory_budget");
+    assertEquals(
+      error.detail,
+      "Worker exceeded its 64 MiB memory budget; the worker was replaced",
+    );
+    assertEquals(worker.terminateCalls, 1);
   });
 
   it("replaces a worker whose runner process memory cannot be read", async () => {

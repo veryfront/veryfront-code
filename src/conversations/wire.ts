@@ -260,7 +260,7 @@ export function fromConversation(wire: Wire): ConversationDetails {
     id: str(wire, "id"),
     projectId: optStr(wire, "project_id"),
     respondingAgentId: optStr(wire, "responding_agent_id"),
-    type: oneOf(wire, "type", CONVERSATION_TYPES),
+    type: oneOfOr(wire, "type", CONVERSATION_TYPES, "chat"),
     title: optStr(wire, "title"),
     summary: optStr(wire, "summary"),
     status: oneOf(wire, "status", CONVERSATION_STATUSES),

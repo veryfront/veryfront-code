@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
@@ -122,11 +123,30 @@ const textEncoderEncode = NativeTextEncoder.prototype.encode;
 const nativeCrypto = crypto;
 const nativeSubtleCrypto = nativeCrypto.subtle;
 const subtleDigest = nativeSubtleCrypto.digest;
-const requestUrlGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "url")!.get!;
-const requestMethodGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "method")!.get!;
-const requestHeadersGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!.get!;
-const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")!.get!;
-const requestSignalGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestUrl = captureInheritedGetter<string>(NativeRequest.prototype, "url", "Request");
+const readRequestMethod = captureInheritedGetter<string>(
+  NativeRequest.prototype,
+  "method",
+  "Request",
+);
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  NativeRequest.prototype,
+  "headers",
+  "Request",
+);
+const readRequestBody = captureInheritedGetter<ReadableStream<Uint8Array> | null>(
+  NativeRequest.prototype,
+  "body",
+  "Request",
+);
+const readRequestSignal = captureInheritedGetter<AbortSignal>(
+  NativeRequest.prototype,
+  "signal",
+  "Request",
+);
 const headersGet = Headers.prototype.get;
 const headersForEach = Headers.prototype.forEach;
 const abortSignalAbortedGetter = getOwnPropertyDescriptor(
@@ -186,23 +206,23 @@ function resolvePromise<T>(value: T): Promise<Awaited<T>> {
 }
 
 function getRequestUrl(request: Request): string {
-  return apply(requestUrlGetter, request, []) as string;
+  return readRequestUrl(request);
 }
 
 function getRequestMethod(request: Request): string {
-  return apply(requestMethodGetter, request, []) as string;
+  return readRequestMethod(request);
 }
 
 function getRequestHeaders(request: Request): Headers {
-  return apply(requestHeadersGetter, request, []) as Headers;
+  return readRequestHeaders(request);
 }
 
 function getRequestBody(request: Request): ReadableStream<Uint8Array> | null {
-  return apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
+  return readRequestBody(request);
 }
 
 function getRequestSignal(request: Request): AbortSignal {
-  return apply(requestSignalGetter, request, []) as AbortSignal;
+  return readRequestSignal(request);
 }
 
 function getHeader(headers: Headers, name: string): string | null {

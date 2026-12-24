@@ -666,6 +666,17 @@ export class ProjectWorker {
   }
 
   /**
+   * Resident memory this worker's runner process has taken on since it
+   * connected, in bytes, or undefined when the worker has no connected runner
+   * process. Throws when a connected runner has stopped reporting its memory.
+   */
+  readRunnerMemoryGrowthBytes(): number | undefined {
+    return this.worker instanceof ProjectRunnerProcess
+      ? this.worker.readMemoryGrowthBytes()
+      : undefined;
+  }
+
+  /**
    * CPU time this worker's runner process has used since it started, in
    * milliseconds, or undefined when the worker runs in the host process.
    * Throws when a runner has stopped reporting.

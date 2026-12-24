@@ -291,6 +291,25 @@ describe("captured internal task schema admission", () => {
   });
 });
 
+describe("captured tool run admission", () => {
+  it("admits a tool selection without schema capture and refuses a mismatched target", async () => {
+    const accepted = { ...body(), kind: "tool", target: "tool:transfer-funds" };
+    Reflect.deleteProperty(accepted, "schema_snapshot_protocol");
+    const f = await fixture(accepted);
+    const selected = await prepareProjectRunBrokerIngress(f.request, f.context);
+    assertEquals(selected.kind, "tool");
+    assertEquals(selected.target, "tool:transfer-funds");
+    // A tool run carries the tool's own schemas, so the capture protocol is never sent for one.
+    const captured = await fixture({ ...accepted, schema_snapshot_protocol: 1 });
+    await assertRejects(() => prepareProjectRunBrokerIngress(captured.request, captured.context));
+    // The target must name the same kind, as it must for a task or a workflow.
+    const mismatched = await fixture({ ...accepted, target: "task:transfer-funds" });
+    await assertRejects(() =>
+      prepareProjectRunBrokerIngress(mismatched.request, mismatched.context)
+    );
+  });
+});
+
 describe("sanitized project run ingress errors", () => {
   for (const scenario of ["signature", "size", "schema", "reference"] as const) {
     it(`preserves permanent ${scenario} refusal without private diagnostics`, async () => {

@@ -25,6 +25,7 @@ import {
   copyNativeHeaders,
   createNativeRequestInit,
   descriptorField,
+  readNativeRequestHeaders,
   readOwnInitField,
   readSeparateSetCookies,
   toNativeHeaderRecord,
@@ -39,8 +40,8 @@ const NativeRequest = Request;
 const NativeResponse = Response;
 const HeadersHas = Headers.prototype.has;
 const HeadersSet = Headers.prototype.set;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!
-  .get!;
+// A property read, not an own descriptor: a `Request` subclass installed as
+// the global owns no prototype members of its own, and inherits this one.
 const RequestArrayBuffer = NativeRequest.prototype.arrayBuffer;
 const ReflectGetPrototypeOf = Reflect.getPrototypeOf;
 const ReflectOwnKeys = Reflect.ownKeys;
@@ -853,9 +854,7 @@ async function normalizeRequestBody(
       href,
       createNativeRequestInit(undefined, { method, headers, body }),
     );
-    const normalizedHeaders = toNativeHeaderRecord(
-      IntrinsicReflectApply(RequestHeadersGetter, normalized, []) as Headers,
-    );
+    const normalizedHeaders = toNativeHeaderRecord(readNativeRequestHeaders(normalized));
     // The multipart encoder adds only the content type, with its boundary.
     const contentType = normalizedHeaders["content-type"];
     if (contentType !== undefined) setHeader(headers, "content-type", contentType);

@@ -164,6 +164,7 @@ function toCanonicalInputRequestField(source: Record<string, unknown>) {
 
 /** Request payload for create input. */
 export async function createInputRequest(input: {
+  visitorAnswers?: boolean;
   authToken: string;
   apiUrl: string;
   send?: typeof fetch;
@@ -203,6 +204,10 @@ export async function createInputRequest(input: {
       },
       body: JSON.stringify({
         ...requestBody,
+        // The live tool polls for the answer. Only a parked run can accept a tool result.
+        ...(input.visitorAnswers
+          ? { delivery: "none", metadata: { ...requestBody.metadata, visitor_answers: true } }
+          : {}),
         fields: requestBody.fields.map((field) =>
           toCanonicalInputRequestField(field as Record<string, unknown>)
         ),

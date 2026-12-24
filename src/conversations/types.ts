@@ -100,7 +100,9 @@ export interface ConversationDetails {
   id: string;
   /** Project the conversation belongs to; `null` for a conversation without a project. */
   projectId: string | null;
+  /** Responding agent ID, or `null` when the API omits it. */
   respondingAgentId: string | null;
+  /** Legacy conversation type. Defaults to `chat` when the API omits it. */
   type: ConversationType;
   title: string | null;
   summary: string | null;

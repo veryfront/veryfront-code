@@ -254,6 +254,7 @@ async function executeDurableFormInputFlow(
     pollIntervalMs: INPUT_REQUEST_POLL_INTERVAL_MS,
     onRequest: async (pendingRequest) => {
       const created = await createInputRequest({
+        visitorAnswers,
         send,
         authToken: context.authToken,
         apiUrl,
