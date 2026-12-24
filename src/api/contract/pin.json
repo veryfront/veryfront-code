@@ -2,5 +2,14 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32"
+  "sha256": "814ad5fcf5da8606e4c088c25705e2517be1ec676a8c2f72205cc301245ee502",
+  "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
+  "toolTargets": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 9612,
+    "commit": "44482b8ba875395ef5234c92c14124bb500530ef",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "175c5e80ab9cec5a0969d2a8652a9281fdc747f8bba681c1e6b5d326cc4c1541",
+    "change": "Apply only the tool target enums for run creation and reads to the pinned base."
+  }
 }

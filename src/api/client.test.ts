@@ -17,6 +17,19 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("accepts a source tool target on the execution API", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    const { config, calls } = recorder();
+    const body = {
+      project_id: "22222222-2222-4222-8222-222222222222",
+      target: { type: "tool" as const, id: "design-review" },
+      input: { surface: "payments desk" },
+    };
+    await createExecutionApi(config).createRun({ body });
+    assertEquals(calls[0]?.path, "/runs");
+    assertEquals(calls[0]?.init?.body, JSON.stringify(body));
+  });
+
   it("routes a generated method through the host transport and encodes path segments", async () => {
     const { config, calls } = recorder();
     const api = createProjectsApi(config);

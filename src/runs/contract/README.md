@@ -14,6 +14,11 @@
 - `namedToolChoiceCapture` records [API #8433](https://github.com/veryfront/veryfront-api/pull/8433), in which an exact model call request may record `toolChoice` `{ type: "tool", toolName }`, the one tool the call forced, plus the matching canonical control resource hash.
 - `noToolChoiceCapture` records [API #8755](https://github.com/veryfront/veryfront-api/pull/8755), in which an exact model call request may also record `toolChoice` `"none"`: the call let the model call no tool. The canonical control resource matches.
 
+- `toolTargets` records [API #9612](https://github.com/veryfront/veryfront-api/pull/9612).
+  Copy the `RunTarget` and `HistoricalRunTarget` type enums and update the create operation description.
+  Keep the matching blocks from the API generator. The REST SDK also carries the `CreatedRunTarget`
+  enum from that revision in its own pin.
+
 Each revision records its exact source commit and OpenAPI hash. The newer released base remains intact.
 
 `runs-api.generated.ts` is generated from the resulting OpenAPI document with the API's `renderRunsTargetArtifacts(document)` generator (openapi-typescript 7.13.0).
