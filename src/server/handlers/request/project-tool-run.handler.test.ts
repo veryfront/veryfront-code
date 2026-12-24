@@ -29,7 +29,7 @@ describe("project tool single execution", () => {
         executions++;
         if (options.throws) throw new Error("fixture failed");
         return Promise.resolve({
-          credentialExposed: context?.authToken !== undefined,
+          credentialExposed: Object.hasOwn(context ?? {}, "authToken"),
           value: input.value,
           user: context?.userId,
           branch: context?.branch,
