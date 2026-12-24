@@ -172,7 +172,10 @@ function getOptionalNativeRequestProperty<TKey extends keyof typeof RequestGette
   key: TKey,
 ): Request[TKey] | undefined {
   const getter = RequestGetters[key];
-  if (!getter) throw new TypeError("Request accessor is unavailable");
+  if (!getter) {
+    if (key in NativeRequest.prototype) throw new TypeError("Request accessor is unavailable");
+    return undefined;
+  }
   return IntrinsicReflectApply(getter, request, []) as Request[TKey];
 }
 
@@ -1679,7 +1682,7 @@ export async function guardedEgressFetch(
   // run with the caller's init, and its credential headers, as `this`.
   const initRedirect = readOwnInitField(init, "redirect");
   const requestedRedirect: RequestRedirect = initRedirect ??
-    (requestInput ? getOptionalNativeRequestProperty(requestInput, "redirect") : undefined) ??
+    (requestInput ? getNativeRequestProperty(requestInput, "redirect") : undefined) ??
     "follow";
 
   let url = requestInput
@@ -1724,7 +1727,7 @@ export async function guardedEgressFetch(
   const reqInput = requestInput;
   const carryInit: RequestInit = {
     signal: readOwnInitField(init, "signal") ??
-      (reqInput ? getOptionalNativeRequestProperty(reqInput, "signal") : undefined),
+      (reqInput ? getNativeRequestProperty(reqInput, "signal") : undefined),
     credentials: readOwnInitField(init, "credentials") ??
       (reqInput ? getOptionalNativeRequestProperty(reqInput, "credentials") : undefined),
     cache: readOwnInitField(init, "cache") ??

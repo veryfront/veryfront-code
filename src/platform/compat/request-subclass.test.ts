@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { withGlobalRequest } from "./http/native-request-use.test-helpers.ts";
 
@@ -49,7 +49,7 @@ it("keeps missing-accessor diagnostics and authentication conservative", async (
       throw new Error("untrusted headers");
     },
   });
-  await withGlobalRequest(class {}, async () => {
+  await withGlobalRequest(function MissingRequest() {}, async () => {
     const { extractRequestPathname } = await import("../../errors/request-instance.ts?missing");
     const { getHostedServiceTokenFromRequest } = await import(
       "../../agent/service/auth.ts?missing"
@@ -69,13 +69,55 @@ it("refuses validation without captured accessors before reading replaceable mem
       return "https://example.test/";
     },
   });
-  await withGlobalRequest(class {}, async () => {
+  await withGlobalRequest(function MissingRequest() {}, async () => {
     const { validateRequestLimits } = await import(
       "../../security/input-validation/limits.ts?missing"
     );
     assertThrows(() => validateRequestLimits(request), TypeError, "accessor url is unavailable");
     assertEquals(reads, 0);
   });
+});
+
+it("preserves guarded Request fetches when the host omits keepalive", async () => {
+  const prototype = Request.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, "keepalive");
+  Reflect.deleteProperty(prototype, "keepalive");
+  try {
+    const { guardedEgressFetch } = await import(
+      "../../security/sandbox/worker-egress-guard.ts?without-keepalive"
+    );
+    const request = new Request("https://example.test/", { method: "POST", body: "fixture" });
+    const response = await guardedEgressFetch(request, undefined, {
+      options: { resolveHost: () => Promise.resolve(["93.184.216.34"]) },
+      fetchImpl: (_input, init) => {
+        assertEquals(init?.keepalive, undefined);
+        assertEquals(init?.method, "POST");
+        return Promise.resolve(new Response("ok"));
+      },
+    });
+    assertEquals(await response.text(), "ok");
+  } finally {
+    if (descriptor) Object.defineProperty(prototype, "keepalive", descriptor);
+  }
+});
+
+it("refuses a present Request option without a captured getter", async () => {
+  const prototype = Request.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, "keepalive");
+  Object.defineProperty(prototype, "keepalive", { configurable: true, value: false });
+  try {
+    const { guardedEgressFetch } = await import(
+      "../../security/sandbox/worker-egress-guard.ts?uncapturable-keepalive"
+    );
+    await assertRejects(
+      () => guardedEgressFetch(new Request("https://example.test/")),
+      TypeError,
+      "Request accessor is unavailable",
+    );
+  } finally {
+    if (descriptor) Object.defineProperty(prototype, "keepalive", descriptor);
+    else Reflect.deleteProperty(prototype, "keepalive");
+  }
 });
 
 // Replay each guard's existing behavioral contract in a fresh realm. Installing

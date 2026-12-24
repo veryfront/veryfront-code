@@ -96,7 +96,7 @@ function readNativeRequestValue<T>(
   name: string,
 ): T {
   if (!getter) throw new TypeError(`Request accessor ${name} is unavailable`);
-  return IntrinsicReflectApply(getter, request, []);
+  return IntrinsicReflectApply(getter, request, []) as T;
 }
 
 export function getNativeRequestBody(request: Request): ReadableStream<Uint8Array> | null {
