@@ -7,6 +7,7 @@
  * @module cli/test-utils/deploy-test-support
  */
 
+import { serverOwnedOmittedSourceDigest } from "../shared/deployment/server-owned-source.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -17,6 +18,7 @@ import {
 } from "veryfront/release-assets";
 import { computeSourceDigest, writePushReceipt } from "../shared/deployment-provenance.ts";
 import type {
+  BranchSourceSnapshot,
   DeployControlPlane,
   DeployDeployment,
   DeployEnvironment,
@@ -286,7 +288,7 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-  ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
+  ): Promise<BranchSourceSnapshot> {
     this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
     if (this.branchSourceSnapshotHangs) {
       // A control plane that never answers: only the caller's signal ends the read.
@@ -301,6 +303,10 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     return {
       snapshot: this.branchSourceSnapshot,
       sourceDigest: await computeSourceDigest(this.releaseFiles),
+      serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
+        this.releaseFiles,
+        computeSourceDigest,
+      ),
     };
   }
 

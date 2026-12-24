@@ -1904,10 +1904,10 @@ const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 
 /**
  * Capture a served fingerprint only when the branch still describes this receipt.
- * The branch digest is compared as the control plane reports it: nothing is
- * reversed first, so any difference from the uploaded digest — a foreign edit or
- * a server-owned file the branch lists — stays a mismatch, including when this
- * invocation reuses an existing receipt instead of pushing.
+ * Nothing in the branch digest is reversed: the control plane only sets aside
+ * the dependency lockfile the API owns before comparing the upload digest. A
+ * foreign edit stays a mismatch, including when this invocation reuses an
+ * existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
@@ -1937,7 +1937,13 @@ async function captureBranchSourceSnapshot(input: {
       ),
       timedOut,
     ]);
-    return branchSource.sourceDigest === input.sourceDigest ? branchSource.snapshot : null;
+    // The receipt names one of two digests: the branch as listed, or the branch
+    // without the dependency lockfile the API writes for it. A push made before
+    // that write recorded the second; one made after it preserved the file and
+    // recorded the first, so a rewrite of that file is still a mismatch.
+    const describesReceipt = branchSource.sourceDigest === input.sourceDigest ||
+      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest;
+    return describesReceipt ? branchSource.snapshot : null;
   } catch {
     return undefined;
   } finally {

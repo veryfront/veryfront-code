@@ -1,3 +1,4 @@
+import { serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
@@ -102,12 +103,28 @@ export interface DeployControlPlane {
    * `x-veryfront-source-snapshot` value Preview serves once it renders that
    * list, from the renderer's own fingerprint function; `undefined` when the
    * list has no fingerprint. `sourceDigest` covers the same list.
+   * `serverOwnedOmittedSourceDigest` covers it again without the server-owned
+   * dependency lockfile, and is absent when the list holds none.
    */
   getBranchSourceSnapshot?(
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-  ): Promise<{ snapshot: string | undefined; sourceDigest: string }>;
+  ): Promise<BranchSourceSnapshot>;
+}
+
+export interface BranchSourceSnapshot {
+  snapshot: string | undefined;
+  sourceDigest: string;
+  /**
+   * The same digest over the branch's own files alone.
+   *
+   * A push that uploaded no dependency lockfile leaves a receipt whose digest
+   * names this value once the API writes one, so the comparison accepts it
+   * beside {@link sourceDigest}. Omitting the file rather than trusting the
+   * branch wholesale is what keeps a foreign edit a mismatch.
+   */
+  serverOwnedOmittedSourceDigest?: string;
 }
 
 export interface EnvironmentAccessTarget {
@@ -300,9 +317,15 @@ export function createHttpDeployControlPlane(
         path: file.path,
         content: getReleaseFileContent(file),
       }));
+      // The snapshot stays the fingerprint of the list Preview renders, server
+      // writes included; only the receipt comparison sets those files aside.
       return {
         snapshot: await computeSourceSnapshotHeaderValue(files),
         sourceDigest: await computeSourceDigest(sourceFiles),
+        serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
+          sourceFiles,
+          computeSourceDigest,
+        ),
       };
     },
 

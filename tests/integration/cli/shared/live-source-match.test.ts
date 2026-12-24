@@ -10,6 +10,7 @@ import {
   withFetchStub,
 } from "../../../../cli/test-utils/deploy-test-support.ts";
 import { createDeployProject } from "../../../../cli/shared/deployment/deploy-project.ts";
+import { DEPENDENCY_LOCKFILE_PATH } from "../../../../cli/shared/deployment/server-owned-source.ts";
 
 /** A JWT-shaped placeholder, assembled so no token literal sits in the source. */
 function unsignedJwt(payload: Record<string, unknown>): string {
@@ -23,6 +24,15 @@ const EXCHANGED_SESSION_TOKEN = unsignedJwt({ userId: "u_1", tokenUse: "environm
 const API_KEY_TOKEN = `vf_${"0".repeat(40)}`;
 const PUSHED = "veryfront-source-snapshot-multiset-v1:pushed";
 const PREVIOUS = "veryfront-source-snapshot-multiset-v1:previous";
+/** The file the API writes beside the manifest when it resolves declarations. */
+const DEPENDENCY_LOCKFILE = {
+  path: DEPENDENCY_LOCKFILE_PATH,
+  content: JSON.stringify(
+    { version: 1, pins: { react: { declared: "^19.2.4", version: "19.3.1" } } },
+    null,
+    2,
+  ) + "\n",
+};
 
 /**
  * Publish to a Preview whose app answers 200 behind the gate, naming the
@@ -32,9 +42,17 @@ async function publish(options: {
   protected: boolean;
   expected: string | undefined;
   served: (attempt: number) => string | null;
+  /** The manifest the pushed project carries; omitted leaves the project without one. */
+  packageJson?: string;
   noPage?: boolean;
   ensurePushed?: boolean;
+  /** Extra files the receipt's pushed source covers, as a preserved remote file would be. */
+  extraPushedFiles?: Array<{ path: string; content: string }>;
   storedSource?: Array<{ path: string; content: string }>;
+  /** Edit the branch the API stores, leaving every other file as pushed. */
+  mutateStoredSource?: (
+    files: Array<{ path: string; content: string }>,
+  ) => Array<{ path: string; content: string }>;
   /** Answer the source probe with this redirect instead of a page. */
   redirect?: string;
   /** The control plane never answers the branch read. */
@@ -42,7 +60,12 @@ async function publish(options: {
   /** Model an API write landing after the initial branch read. */
   onFirstProbe?: (controlPlane: InMemoryDeployControlPlane) => void;
 }) {
-  const { projectDir, files } = await createPushedProject();
+  const { projectDir, files } = await createPushedProject([
+    ...(options.packageJson === undefined
+      ? []
+      : [{ path: "package.json", content: options.packageJson }]),
+    ...(options.extraPushedFiles ?? []),
+  ]);
   if (options.noPage) await Deno.remove(`${projectDir}/app/page.tsx`);
   const controlPlane = new InMemoryDeployControlPlane();
   controlPlane.environmentDomains = ["https://my-project.preview.veryfront.com"];
@@ -50,7 +73,8 @@ async function publish(options: {
   controlPlane.environmentAccessToken = EXCHANGED_SESSION_TOKEN;
   controlPlane.branchSourceSnapshot = options.expected;
   controlPlane.branchSourceSnapshotHangs = options.branchReadHangs ?? false;
-  controlPlane.releaseFiles = options.storedSource ?? files;
+  const storedSource = options.storedSource ?? files;
+  controlPlane.releaseFiles = options.mutateStoredSource?.(storedSource) ?? storedSource;
   /** Branch reads seen before the first probe, so ordering is observable. */
   let branchReadsBeforeFirstProbe: number | undefined;
   let attempts = 0;
@@ -183,6 +207,76 @@ describe("veryfront up source match", () => {
               : file
           );
         },
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("confirms a dependency lockfile the API wrote after the push", async () => {
+    await withDeployEnv(async () => {
+      // The write landed before `up` first listed the branch, so the branch
+      // lists a file the push never uploaded from the first read on.
+      const { result } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
+        mutateStoredSource: (files) => [...files, DEPENDENCY_LOCKFILE],
+      });
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("confirms a dependency lockfile that lands on the first probe", async () => {
+    await withDeployEnv(async () => {
+      const { result } = await publish({
+        protected: true,
+        expected: PREVIOUS,
+        served: () => PUSHED,
+        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
+        onFirstProbe(controlPlane) {
+          controlPlane.branchSourceSnapshot = PUSHED;
+          controlPlane.releaseFiles = [...controlPlane.releaseFiles, DEPENDENCY_LOCKFILE];
+        },
+      });
+      assertEquals(result.sourceMatch, "confirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm a foreign edit that arrives beside the lockfile", async () => {
+    await withDeployEnv(async () => {
+      const { result } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        mutateStoredSource: (files) => [
+          ...files.map((file) =>
+            file.path === "app/page.tsx"
+              ? { ...file, content: APP_ROUTE_CONTENT + "// foreign push" }
+              : file
+          ),
+          DEPENDENCY_LOCKFILE,
+        ],
+      });
+      assertEquals(result.sourceMatch, "unconfirmed");
+    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
+  });
+
+  it("does not confirm a rewrite of a lockfile the branch already carried", async () => {
+    await withDeployEnv(async () => {
+      // The push preserved that remote file into the digest it recorded, so
+      // setting the file aside cannot reproduce it and the rewrite stays drift.
+      const { result } = await publish({
+        protected: true,
+        expected: PUSHED,
+        served: () => PUSHED,
+        extraPushedFiles: [DEPENDENCY_LOCKFILE],
+        mutateStoredSource: (files) =>
+          files.map((file) =>
+            file.path === DEPENDENCY_LOCKFILE.path
+              ? { ...file, content: '{\n  "version": 1,\n  "pins": {}\n}\n' }
+              : file
+          ),
       });
       assertEquals(result.sourceMatch, "unconfirmed");
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
