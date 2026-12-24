@@ -5,7 +5,7 @@
     "cli/commands/doctor/server-checks.test.ts": 4,
     "cli/commands/eval/command.test.ts": 1,
     "cli/commands/pull/command.test.ts": 62,
-    "cli/commands/push/command.test.ts": 106,
+    "cli/commands/push/command.test.ts": 86,
     "cli/shared/config.test.ts": 30,
     "extensions/ext-css-tailwind/src/index.test.ts": 2,
     "extensions/ext-css-tailwind/src/plugin-loader.test.ts": 2,

@@ -85,7 +85,6 @@ function selectedProjectDirectory() {
   // The source-parity test rejects drift from cli/shared/args.ts.
   const booleanFlags = new Set([
     "accept-dispatch",
-    "adopt-new-deps",
     "all",
     "auto",
     "binary",
@@ -111,7 +110,6 @@ function selectedProjectDirectory() {
     "list",
     "microsoft",
     "ndjson",
-    "no-adopt-pins",
     "no-animation",
     "no-browser",
     "no-color",

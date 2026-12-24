@@ -7,9 +7,7 @@
  * @module cli/test-utils/deploy-test-support
  */
 
-import { pushedBranchDigest } from "../shared/deployment/branch-source.ts";
 import { serverOwnedOmittedSourceDigest } from "../shared/deployment/server-owned-source.ts";
-import type { DependencyPreimage } from "../commands/push/dependency-pins.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -18,11 +16,7 @@ import {
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   type ReleaseAssetManifestResponse,
 } from "veryfront/release-assets";
-import {
-  computeSourceDigest,
-  type SourceFile,
-  writePushReceipt,
-} from "../shared/deployment-provenance.ts";
+import { computeSourceDigest, writePushReceipt } from "../shared/deployment-provenance.ts";
 import type {
   BranchSourceSnapshot,
   DeployControlPlane,
@@ -286,7 +280,6 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
   readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
   /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
   branchSourceSnapshotHangs = false;
-  dependencyPreimages: DependencyPreimage[] = [];
 
   private release: DeployRelease | null = null;
   private deployment: DeployDeployment | null = null;
@@ -301,7 +294,6 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-    uploadedPackageJson?: string,
   ): Promise<BranchSourceSnapshot> {
     this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
     if (this.branchSourceSnapshotHangs) {
@@ -314,14 +306,12 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
         );
       });
     }
-    const branchDigest = (files: SourceFile[]) =>
-      pushedBranchDigest(files, uploadedPackageJson, this.dependencyPreimages);
     return {
       snapshot: this.branchSourceSnapshot,
-      sourceDigest: await branchDigest(this.releaseFiles),
+      sourceDigest: await computeSourceDigest(this.releaseFiles),
       serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
         this.releaseFiles,
-        branchDigest,
+        computeSourceDigest,
       ),
     };
   }

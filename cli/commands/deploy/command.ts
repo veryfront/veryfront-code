@@ -55,12 +55,6 @@ export const getDeployArgsSchema = defineSchema((v) =>
     quiet: v.boolean().default(false),
     /** Internal option used by commands that already pushed source. */
     skipSourcePush: v.boolean().default(false),
-    /**
-     * Let the source push accept dependencies the resolver added or moved.
-     * Forwarded for parity with `up`. Deploy's only push today is a project's
-     * first upload, which runs with `force` and never reconciles dependencies.
-     */
-    adoptNewDeps: v.boolean().default(false),
   })
 );
 
@@ -70,9 +64,8 @@ export const DeployArgsSchema = lazySchema(getDeployArgsSchema);
  * Deploy command options (inferred from schema)
  */
 type ParsedDeployOptions = InferSchema<ReturnType<typeof getDeployArgsSchema>>;
-export type DeployOptions = Omit<ParsedDeployOptions, "skipSourcePush" | "adoptNewDeps"> & {
+export type DeployOptions = Omit<ParsedDeployOptions, "skipSourcePush"> & {
   skipSourcePush?: boolean;
-  adoptNewDeps?: boolean;
   /** Internal option for composed commands that own their surrounding JSON envelope. */
   suppressJsonOutput?: boolean;
   /** Deploy Execution override for tests; production uses createDeployProject(). */
@@ -97,7 +90,6 @@ export const parseDeployArgs = createArgParser(DeployArgsSchema, {
   dryRun: CommonArgs.dryRun,
   force: CommonArgs.force,
   quiet: CommonArgs.quiet,
-  adoptNewDeps: { keys: ["adopt-new-deps"], type: "boolean" },
 });
 
 /**
@@ -141,7 +133,6 @@ function toDeployRequest(options: DeployOptions, inferredProject?: InferredProje
       ? { kind: "already-pushed" as const, verifyLocalSource: !promoteNamedProject }
       : {
         kind: "ensure-pushed" as const,
-        ...(options.adoptNewDeps ? { adoptNewDeps: true } : {}),
       },
   };
 }

@@ -63,10 +63,8 @@ async function publish(options: {
   protected: boolean;
   expected: string | undefined;
   served: (attempt: number) => string | null;
-  /** The source the API stores for the branch; defaults to the pushed source. */
+  /** The manifest the pushed project carries; omitted leaves the project without one. */
   packageJson?: string;
-  pinnedPackageJson?: string;
-  dependencyPreimages?: Array<Readonly<Record<string, string>>>;
   noPage?: boolean;
   ensurePushed?: boolean;
   /** Extra files the receipt's pushed source covers, as a preserved remote file would be. */
@@ -104,15 +102,8 @@ async function publish(options: {
   controlPlane.environmentAccessToken = EXCHANGED_SESSION_TOKEN;
   controlPlane.branchSourceSnapshot = options.expected;
   controlPlane.branchSourceSnapshotHangs = options.branchReadHangs ?? false;
-  const storedSource = options.storedSource ??
-    files.map((file) =>
-      file.path === "package.json" && options.pinnedPackageJson !== undefined
-        ? { ...file, content: options.pinnedPackageJson }
-        : file
-    );
+  const storedSource = options.storedSource ?? files;
   controlPlane.releaseFiles = options.mutateStoredSource?.(storedSource) ?? storedSource;
-  controlPlane.dependencyPreimages = options.dependencyPreimages ??
-    [{ react: "^19.2.4" }, { react: "19.3.1" }];
   /** Branch reads seen before the first probe, so ordering is observable. */
   let branchReadsBeforeFirstProbe: number | undefined;
   let attempts = 0;
@@ -228,58 +219,6 @@ describe("veryfront up source match", () => {
 
       assertEquals(result.sourceMatch, "unavailable");
       assertEquals(attempts, 1);
-    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
-  });
-
-  it("confirms API-proven dependency pins without dropping receipt provenance", async () => {
-    await withDeployEnv(async () => {
-      const { result } = await publish({
-        protected: true,
-        ensurePushed: true,
-        expected: PUSHED,
-        served: () => PUSHED,
-        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
-        pinnedPackageJson: JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n",
-      });
-      assertEquals(result.sourceMatch, "confirmed");
-    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
-  });
-
-  it("confirms API pins that land after the initial branch read", async () => {
-    await withDeployEnv(async () => {
-      const pinned = JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n";
-      const { result } = await publish({
-        protected: true,
-        ensurePushed: true,
-        expected: PREVIOUS,
-        served: () => PUSHED,
-        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
-        onFirstProbe(controlPlane) {
-          controlPlane.branchSourceSnapshot = PUSHED;
-          controlPlane.releaseFiles = controlPlane.releaseFiles.map((file) =>
-            file.path === "package.json" ? { ...file, content: pinned } : file
-          );
-        },
-      });
-      assertEquals(result.sourceMatch, "confirmed");
-    }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
-  });
-
-  it("confirms pins when their provenance becomes visible after the initial read", async () => {
-    await withDeployEnv(async () => {
-      const { result } = await publish({
-        protected: true,
-        ensurePushed: true,
-        expected: PUSHED,
-        served: () => PUSHED,
-        packageJson: JSON.stringify({ dependencies: { react: "^19.2.4" } }, null, 2) + "\n",
-        pinnedPackageJson: JSON.stringify({ dependencies: { react: "19.3.1" } }, null, 2) + "\n",
-        dependencyPreimages: [],
-        onFirstProbe(controlPlane) {
-          controlPlane.dependencyPreimages = [{ react: "^19.2.4" }, { react: "19.3.1" }];
-        },
-      });
-      assertEquals(result.sourceMatch, "confirmed");
     }, { VERYFRONT_API_TOKEN: API_KEY_TOKEN });
   });
 

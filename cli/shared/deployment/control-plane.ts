@@ -1,12 +1,11 @@
-import { pushedBranchDigest } from "./branch-source.ts";
 import { serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
+  computeSourceDigest,
   getProjectTarget,
   normalizeControlPlane,
   type ProjectTarget,
-  type SourceFile,
 } from "../deployment-provenance.ts";
 import { DEPLOYMENT_ERROR } from "veryfront/errors";
 import { computeSourceSnapshotHeaderValue, VeryfrontApiClient } from "veryfront/platform";
@@ -103,8 +102,7 @@ export interface DeployControlPlane {
    * `branch` as the API lists it now. `snapshot` is the
    * `x-veryfront-source-snapshot` value Preview serves once it renders that
    * list, from the renderer's own fingerprint function; `undefined` when the
-   * list has no fingerprint. `sourceDigest` covers the same list, reversing
-   * only API-proven dependency pins against `uploadedPackageJson` when given.
+   * list has no fingerprint. `sourceDigest` covers the same list.
    * `serverOwnedOmittedSourceDigest` covers it again without the server-owned
    * dependency lockfile, and is absent when the list holds none.
    */
@@ -112,7 +110,6 @@ export interface DeployControlPlane {
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-    uploadedPackageJson?: string,
   ): Promise<BranchSourceSnapshot>;
 }
 
@@ -301,7 +298,7 @@ export function createHttpDeployControlPlane(
       return lookupSignedInAccountWith(client, config.apiToken);
     },
 
-    async getBranchSourceSnapshot(project, branch, signal, uploadedPackageJson) {
+    async getBranchSourceSnapshot(project, branch, signal) {
       // The renderer lists a branch through this client; reading it the same
       // way keeps the expected value computed from the very records it hashes.
       const sourceClient = new VeryfrontApiClient({
@@ -320,23 +317,14 @@ export function createHttpDeployControlPlane(
         path: file.path,
         content: getReleaseFileContent(file),
       }));
-      const manifest = sourceFiles.find((file) => file.path === "package.json");
-      const history = uploadedPackageJson !== undefined && manifest &&
-          manifest.content !== uploadedPackageJson
-        ? await sourceClient.dependencies.getHistory({ branch, signal })
-        : undefined;
-      const preimages = history?.entries.filter((entry) => entry.expiresAt > Date.now())
-        .map((entry) => ({ ...entry.dependencies }));
-      const branchDigest = (candidates: SourceFile[]) =>
-        pushedBranchDigest(candidates, uploadedPackageJson, preimages);
       // The snapshot stays the fingerprint of the list Preview renders, server
       // writes included; only the receipt comparison sets those files aside.
       return {
         snapshot: await computeSourceSnapshotHeaderValue(files),
-        sourceDigest: await branchDigest(sourceFiles),
+        sourceDigest: await computeSourceDigest(sourceFiles),
         serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
           sourceFiles,
-          branchDigest,
+          computeSourceDigest,
         ),
       };
     },
