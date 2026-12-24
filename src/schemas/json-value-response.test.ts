@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   boundedJsonByteLength,
   snapshotBoundedJsonValue,
+  snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
 } from "./json-value.ts";
 
@@ -79,5 +80,71 @@ describe("byte-bounded parsed JSON snapshots", () => {
       assertEquals(snapshotBoundedParsedJsonValue({}, budget).success, false);
     }
     assertEquals(snapshotBoundedParsedJsonValue({ data: "a".repeat(100) }, 50).success, false);
+  });
+});
+
+describe("snapshots that report their own serialized size", () => {
+  const encoder = new TextEncoder();
+
+  it("reports the size a caller would have measured by reserializing the snapshot", () => {
+    const values: unknown[] = [
+      {},
+      [],
+      null,
+      0,
+      "",
+      { type: "object", properties: { id: { type: "string" }, tags: { type: "array" } } },
+      [1, "two", true, null, { nested: { deep: ["é中😀"] } }],
+      { 'key with "quotes" and \\ escapes': "value\nwith\tcontrolcharacters" },
+      { unicode: "é中😀􏿿" },
+    ];
+    for (const value of values) {
+      const snapshot = snapshotBoundedJsonValueWithByteLength(value);
+      const plain = snapshotBoundedJsonValue(value);
+      assertEquals(snapshot.success, true);
+      assertEquals(plain.success, true);
+      if (!snapshot.success || !plain.success) continue;
+      assertEquals(
+        snapshot.serializedBytes,
+        encoder.encode(JSON.stringify(snapshot.value)).byteLength,
+      );
+      assertEquals(snapshot.value, plain.value);
+      assertEquals(snapshot.serializedBytes, boundedJsonByteLength(value));
+    }
+  });
+
+  it("rejects exactly what the plain snapshot rejects, with the same path", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const invalid: unknown[] = [
+      cyclic,
+      { value: Infinity },
+      Object.create({ inherited: true }),
+      { nested: { data: "a".repeat(1400000) } },
+    ];
+    for (const value of invalid) {
+      const plain = snapshotBoundedJsonValue(value);
+      const sized = snapshotBoundedJsonValueWithByteLength(value);
+      assertEquals(sized.success, false);
+      assertEquals(plain.success, false);
+      if (sized.success || plain.success) continue;
+      assertEquals(sized.path, plain.path);
+    }
+  });
+
+  it("rejects invalid ceilings without walking the value", () => {
+    let access = 0;
+    const accessor = Object.defineProperty({}, "secret", {
+      enumerable: true,
+      get() {
+        access++;
+        return "private";
+      },
+    });
+    for (const limit of [0, -1, Infinity, NaN, 1.5]) {
+      assertEquals(snapshotBoundedJsonValueWithByteLength(accessor, limit).success, false);
+      assertEquals(snapshotBoundedJsonValueWithByteLength(accessor, 1024, limit).success, false);
+    }
+    assertEquals(access, 0);
   });
 });

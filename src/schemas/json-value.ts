@@ -48,6 +48,11 @@ export type BoundedJsonSnapshot =
   | { success: true; value: BoundedJsonValue }
   | { success: false; path: readonly BoundedJsonPathSegment[] };
 
+/** A snapshot carrying the serialized UTF-8 size its own walk measured. */
+export type BoundedJsonSnapshotWithByteLength =
+  | { success: true; value: BoundedJsonValue; serializedBytes: number }
+  | { success: false; path: readonly BoundedJsonPathSegment[] };
+
 type CanonicalJsonContainer =
   | BoundedJsonValue[]
   | { [key: string]: BoundedJsonValue };
@@ -166,6 +171,25 @@ export function snapshotBoundedJsonValue(
   ) return { success: false, path: [] };
   const result = snapshotBoundedJsonWithSize(value, undefined, maxStringBytes, maxSerializedBytes);
   return result.success ? { success: true, value: result.value } : result;
+}
+
+/**
+ * Snapshot a value and report the serialized UTF-8 size the walk already
+ * measured. A boundary that enforces its own byte ceiling on the snapshot can
+ * read that size instead of reserializing the copy, which costs a second full
+ * traversal and a `JSON.stringify` of every node. Limits, safeguards and
+ * rejection paths are those of {@link snapshotBoundedJsonValue}.
+ */
+export function snapshotBoundedJsonValueWithByteLength(
+  value: unknown,
+  maxStringBytes = JSON_VALUE_MAX_STRING_BYTES,
+  maxSerializedBytes = JSON_VALUE_MAX_SERIALIZED_BYTES,
+): BoundedJsonSnapshotWithByteLength {
+  if (
+    !numberIsSafeInteger(maxStringBytes) || maxStringBytes <= 0 ||
+    !numberIsSafeInteger(maxSerializedBytes) || maxSerializedBytes <= 0
+  ) return { success: false, path: [] };
+  return snapshotBoundedJsonWithSize(value, undefined, maxStringBytes, maxSerializedBytes);
 }
 
 /** Data-only output whose existing contract is a serialized byte budget, not request node/depth ceilings.

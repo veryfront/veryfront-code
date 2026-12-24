@@ -21,8 +21,10 @@ import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/types.ts";
 import {
   snapshotBoundedJsonValue,
+  snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { JsonSchema } from "./schema/json-schema.ts";
 import { hasToolExecutionErrorMarker } from "./result.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
@@ -255,12 +257,10 @@ function protocolError(detail: string): Error {
   return NETWORK_ERROR.create({ detail });
 }
 
-function serializedByteLength(value: unknown): number {
-  return UTF8_ENCODER.encode(JSON.stringify(value)).byteLength;
-}
-
 function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
-  return value.length <= maxBytes && UTF8_ENCODER.encode(value).byteLength <= maxBytes;
+  // `stopAfter` leaves the count as soon as the ceiling is passed, so an
+  // oversized name or description costs the prefix rather than the whole string.
+  return value.length <= maxBytes && utf8ByteLength(value, maxBytes) <= maxBytes;
 }
 
 function isJsonStructureWithin(
@@ -290,17 +290,21 @@ function isJsonStructureWithin(
   return true;
 }
 
+// A catalog carries one schema per tool, so each extra pass over a schema is
+// paid for every tool in it. The snapshot walk already measures the serialized
+// size, so the byte ceiling reads that instead of reserializing the copy, and
+// the cheap checks run before the structural walk.
 function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefined {
-  const snapshot = snapshotBoundedJsonValue(schema);
+  const snapshot = snapshotBoundedJsonValueWithByteLength(schema);
   if (
     !snapshot.success ||
     !isRecord(snapshot.value) ||
+    snapshot.serializedBytes > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES ||
     !isJsonStructureWithin(
       snapshot.value,
       MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH,
       MAX_REMOTE_MCP_TOOL_SCHEMA_NODES,
-    ) ||
-    serializedByteLength(snapshot.value) > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES
+    )
   ) {
     return undefined;
   }
@@ -773,7 +777,12 @@ async function readBoundedResponseText(
     signal,
     { fatalUtf8: true },
   );
-  if (truncated || UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+  // `truncated` already decides this: the prefix read stops at `maxBytes + 1`
+  // and reports truncation as soon as it consumes that many bytes, so an
+  // untruncated read consumed at most `maxBytes`, and `fatalUtf8` rejects the
+  // malformed input that could otherwise grow the text past its bytes. Re-measuring
+  // `text` here only walked or reserialized a megabyte-sized body to learn that.
+  if (truncated) {
     throw protocolError(
       `Remote MCP response exceeds the ${maxBytes}-byte response limit`,
     );
