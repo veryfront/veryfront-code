@@ -96,6 +96,12 @@ export function isCheckedNativeRequestProperty(name: string): boolean {
 /**
  * Replace the public `Request.prototype.signal` getter with a pass-through, as
  * project code could, until the returned function restores it.
+ *
+ * Only call this where the runtime lets project code do it at all: Bun's Web
+ * IDL accessors are non-configurable, so there `Object.defineProperty` throws
+ * `Attempting to change the getter of an unconfigurable property`. To assert
+ * the same refusal on every runtime, shadow the member on a prototype the
+ * test owns instead.
  */
 export function replaceRequestSignalGetter(): () => void {
   const original = Object.getOwnPropertyDescriptor(Request.prototype, "signal")!;

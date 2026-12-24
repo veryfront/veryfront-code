@@ -24,6 +24,11 @@ const NativeWritableStream = WritableStream;
 const NativeTransformStream = TransformStream;
 const NativeAbortController = AbortController;
 const NativePromise = Promise;
+// Resolved along the prototype chain rather than read as own properties: a
+// host that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up,
+// so an own-descriptor read held `undefined` and every body read here
+// refused with "Request accessor bodyUsed is unavailable".
 const RequestBodyGet = resolveInheritedGetter(NativeRequest.prototype, "body");
 const RequestBodyUsedGet = resolveInheritedGetter(NativeRequest.prototype, "bodyUsed");
 const RequestHeadersGet = resolveInheritedGetter(NativeRequest.prototype, "headers");

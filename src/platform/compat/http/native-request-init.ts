@@ -174,6 +174,40 @@ const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
   return Object.freeze(snapshots);
 })();
 
+interface PrototypeLink {
+  readonly target: PrototypeObject;
+  readonly owner: CheckedOwner;
+  readonly prototype: PrototypeObject | null;
+}
+
+/**
+ * Each chain's prototype links as they were at load.
+ *
+ * Snapshotting members alone is not enough once the global can be a subclass:
+ * `Object.setPrototypeOf(Request.prototype, inserted)` puts an object the
+ * snapshots never saw between the subclass and the native prototype, and a
+ * native internal defined there shadows the locked one without changing any
+ * descriptor on a snapshotted object. Pinning the links makes the insertion
+ * itself the thing that refuses.
+ */
+const NATIVE_REQUEST_PROTOTYPE_LINKS: readonly PrototypeLink[] = (() => {
+  const links: PrototypeLink[] = [];
+  const addChain = (prototype: PrototypeObject, owner: CheckedOwner) => {
+    const chain = primordialPrototypeChain(prototype);
+    for (let index = 0; index < chain.length; index++) {
+      const target = chain[index]!;
+      links[links.length] = {
+        target,
+        owner,
+        prototype: ObjectGetPrototypeOf(target) as PrototypeObject | null,
+      };
+    }
+  };
+  addChain(NativeRequest.prototype, "Request");
+  addChain(NativeHeaders.prototype, "Headers");
+  return Object.freeze(links);
+})();
+
 function isSameDescriptor(
   current: PropertyDescriptor | undefined,
   original: PropertyDescriptor | undefined,
@@ -206,6 +240,19 @@ export function descriptorField(
  */
 export function assertNativeRequestProcessing(): void {
   assertArrayWritesUnobserved();
+  // Links first: a prototype inserted into a chain would otherwise answer for
+  // members the snapshots below still find unchanged on the objects they hold.
+  for (let index = 0; index < NATIVE_REQUEST_PROTOTYPE_LINKS.length; index++) {
+    const link = NATIVE_REQUEST_PROTOTYPE_LINKS[index]!;
+    if (ObjectGetPrototypeOf(link.target) !== link.prototype) {
+      throw new NativeTypeError(
+        "Refused a credential-bearing request to protect its token: the prototype chain of " +
+          `${link.owner}.prototype was changed, so a member Deno's fetch calls with the request ` +
+          "headers in reach can be answered by an object installed after load. Do not call " +
+          "Object.setPrototypeOf on Request or Headers prototypes.",
+      );
+    }
+  }
   for (let index = 0; index < NATIVE_REQUEST_PROPERTIES.length; index++) {
     const snapshot = NATIVE_REQUEST_PROPERTIES[index]!;
     if (
