@@ -1,3 +1,6 @@
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
+import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
+import { parseProjectDomain } from "../utils/domain-parser.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   isConfigOptionalControlPlaneRunRequest,
@@ -240,6 +243,16 @@ export async function prepareProjectRequest(
   });
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
+  const previewIds = requestContext.mode === "preview"
+    ? previewBranchIds(
+      parseProjectDomain(getClassificationRequestHost(req, url, forwardedHeadersTrusted)),
+    )
+    : undefined;
+  if (previewIds && proxyTrusted && headers.projectId === previewIds.projectId) {
+    const binding = decodeIdentityHeaderValue(req.headers.get("x-branch-preview"));
+    const prefix = previewIds.branchId + ":";
+    requestContext.branch = binding?.startsWith(prefix) ? binding.slice(prefix.length) : null;
+  }
   const domain = hostHeader.replace(/:\d+$/, "");
 
   return {
@@ -274,6 +287,7 @@ export async function prepareProjectRequest(
       headers,
       proxyTrusted,
       identityHeadersTrusted,
+      !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
     ),
   };
 }
@@ -626,6 +640,7 @@ function createProxyGuard(
   headers: ProjectRequestHeaders,
   proxyTrusted: boolean | undefined,
   identityHeadersTrusted: boolean,
+  invalidPreview: boolean,
 ): ProxyGuardResult | undefined {
   if (!isProxyMode) return undefined;
 
@@ -673,6 +688,11 @@ function createProxyGuard(
     body = {
       error: "Incomplete environment identity",
       detail: "x-environment-id and x-environment-name must be supplied together",
+    };
+  } else if (invalidPreview) {
+    body = {
+      error: "Invalid preview identity",
+      detail: "Preview host and branch binding must match",
     };
   } else if (hasIncompleteBranchIdentity || hasConflictingBranchIdentity) {
     body = {

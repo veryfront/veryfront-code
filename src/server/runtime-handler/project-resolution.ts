@@ -1,3 +1,4 @@
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 /**
  * Project Resolution Module
  *
@@ -208,6 +209,10 @@ export async function resolveProject(
 
   const deps = getDeps();
   const parsedDomain = deps.parseProjectDomain(host);
+  if (opts.proxyTrusted && previewBranchIds(parsedDomain)) {
+    parsedDomain.slug = opts.reqCtx.slug ?? null;
+    parsedDomain.branch = opts.reqCtx.branch ?? null;
+  }
   const configuredSlug = opts.config?.fs?.veryfront?.projectSlug;
   const resolvedSlugBeforeDefault = opts.reqCtx.slug || opts.wsSlugOverride || configuredSlug;
 
