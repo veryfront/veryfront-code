@@ -7192,6 +7192,16 @@ describe("quota recovery", () => {
     }
   });
 
+  it("recovers a code quota refusal even after a security quota notice", async () => {
+    const fixture = recoveryFixture();
+    fixture.state.comments.push({
+      ...codexSecurityReviewRateLimitComment("2026-08-25T08:02:00Z"),
+      id: 104,
+    });
+    await fixture.recover();
+    assertEquals(fixture.posted.map((comment) => comment.body), [retry]);
+  });
+
   it("checks the live head, lifecycle and evidence before asking again", async () => {
     for (
       const state of [
@@ -7238,6 +7248,18 @@ describe("quota recovery", () => {
     const fixture = recoveryFixture(true);
     await assertRejects(() => fixture.recover(), AggregateError);
     assertEquals(fixture.posted.map((comment) => comment.issue_number), [1]);
+  });
+
+  it("does not spend a second retry when the first retry also receives a quota refusal", async () => {
+    const fixture = recoveryFixture();
+    await fixture.recover();
+    fixture.state.comments.push(
+      { ...request, id: 104, body: retry, created_at: submittedAt, updated_at: submittedAt },
+      { ...codexRateLimitComment("2026-08-25T08:03:20Z"), id: 105 },
+    );
+    Object.assign(fixture.source[0], { submitted_at: "2026-08-25T08:03:40Z" });
+    await fixture.recover();
+    assertEquals(fixture.posted.map((comment) => comment.body), [retry]);
   });
 
   it("requests exactly once after a later Codex submission in the same repository", async () => {
@@ -8321,12 +8343,14 @@ describe("automated review workflow", () => {
     assertEquals(job.needs, "review");
     assertEquals(job.concurrency, { group: "automated-review-quota-recovery", queue: "max" });
     assertEquals(job.permissions, { contents: "read", issues: "write", "pull-requests": "read" });
+    const condition = job.if;
+    if (typeof condition !== "string") throw new Error("Missing quota recovery condition");
     const admitted = new Function(
       "github",
       "needs",
       "cancelled",
       "startsWith",
-      `return (${job.if});`,
+      `return (${condition});`,
     );
     const run = (event: string, result = "success", action = "created", body = "") =>
       admitted(

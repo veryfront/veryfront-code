@@ -4281,9 +4281,10 @@ function quotaCandidate(pull, completedAt) {
   );
   if (index < 0) return;
   const refusal = comments[index];
+  const refusedAt = Date.parse(refusal.createdAt);
   if (
     refusal.isMinimized !== false || refusal.lastEditedAt !== null ||
-    !(Date.parse(refusal.createdAt) < completedAt) ||
+    !Number.isFinite(refusedAt) || refusedAt >= completedAt ||
     comments.slice(index + 1).some((comment) =>
       !isPinnedGraphqlBot(comment?.author, CODEX_LOGIN) &&
       /@codex\b/i.test(comment?.body)
@@ -4292,14 +4293,23 @@ function quotaCandidate(pull, completedAt) {
   return { number: pull.number, head, retry, refusal };
 }
 
-async function retryQuotaCandidate(github, common, candidate) {
-  const { number, head, retry, refusal } = candidate;
-  const comments = await collectAll(
-    github,
-    github.rest.issues.listComments,
-    { ...common, issue_number: number },
-    "quota recovery comments",
-  );
+function quotaReplyKind(comment, head, afterRequest) {
+  if (!isPinnedBot(comment?.user, CODEX_LOGIN)) {
+    return afterRequest && /@codex\b/i.test(comment?.body) ? "block" : "ignore";
+  }
+  // Codex updates its summary in place, even when it predates the request.
+  const code = codexSummaryCodeState(comment.body);
+  if (code?.commit_sha === head) return code.status === "failed" ? "ignore" : "block";
+  if (afterRequest) {
+    if (CODEX_SECURITY_REVIEW_USAGE_LIMIT.test(comment.body?.trim())) return "ignore";
+    return isCodeReviewQuotaNotice(comment.body) ? "refusal" : "block";
+  }
+  const ref = CODEX_REVIEWED_COMMIT.exec(comment.body)?.[1] ??
+    parseCompletedCodexSummary(comment)?.shortRef;
+  return ref && head.startsWith(ref.toLowerCase()) ? "block" : "ignore";
+}
+
+function matchesQuotaRefusal(comments, { head, retry, refusal }) {
   const publisher = (comment) => isPinnedBot(comment?.user, GITHUB_ACTIONS_LOGIN);
   if (comments.some((c) => publisher(c) && c.body === retry)) return false;
   // Start at the first request. Any later mention, including a second
@@ -4311,26 +4321,23 @@ async function retryQuotaCandidate(github, common, candidate) {
   if (index < 0 || !isProvablyUneditedComment(comments[index])) return false;
   let quota;
   for (const [i, comment] of comments.entries()) {
-    if (!isPinnedBot(comment?.user, CODEX_LOGIN)) {
-      if (i > index && /@codex\b/i.test(comment?.body)) return false;
-      continue;
-    }
-    // Codex updates its summary in place, even when it predates the request.
-    const code = codexSummaryCodeState(comment.body);
-    if (code?.commit_sha === head && code.status !== "failed") return false;
-    if (i <= index) {
-      const ref = CODEX_REVIEWED_COMMIT.exec(comment.body)?.[1] ??
-        parseCompletedCodexSummary(comment)?.shortRef;
-      if (ref && head.startsWith(ref.toLowerCase())) return false;
-      continue;
-    }
-    if (isCodeReviewQuotaNotice(comment.body)) quota = comment;
-    else if (code?.commit_sha !== head || code.status !== "failed") return false;
+    const kind = quotaReplyKind(comment, head, i > index);
+    if (kind === "block") return false;
+    if (kind === "refusal") quota = comment;
   }
-  if (
-    !quota || String(quota.id) !== refusal.fullDatabaseId ||
-    quota.body !== refusal.body || !isProvablyUneditedComment(quota)
-  ) return false;
+  return quota !== undefined && String(quota.id) === refusal.fullDatabaseId &&
+    quota.body === refusal.body && isProvablyUneditedComment(quota);
+}
+
+async function retryQuotaCandidate(github, common, candidate) {
+  const { number, head, retry } = candidate;
+  const comments = await collectAll(
+    github,
+    github.rest.issues.listComments,
+    { ...common, issue_number: number },
+    "quota recovery comments",
+  );
+  if (!matchesQuotaRefusal(comments, candidate)) return false;
   const reviews = await collectAll(
     github,
     github.rest.pulls.listReviews,
@@ -4415,8 +4422,22 @@ async function freshCodexCompletion(github, common, pullNumber, receipt, now) {
   return latest;
 }
 
-// A completion shows that the repository's review budget recovered. It is
-// never approval for a different PR. The workflow serializes these sweeps.
+async function recoverQuotaPage(github, common, nodes, completedAt, requested, failures) {
+  for (const pull of nodes) {
+    const candidate = quotaCandidate(pull, completedAt);
+    if (!candidate) continue;
+    try {
+      if (await retryQuotaCandidate(github, common, candidate)) {
+        requested.push(candidate.number);
+      }
+    } catch (error) {
+      failures.push(new Error(`Recovery failed for PR #${candidate.number}`, { cause: error }));
+    }
+  }
+}
+
+// A completion is a signal to try once, not proof of available quota or
+// approval for a different PR. The workflow serializes these sweeps.
 export async function retryQuotaRefusedReviews({
   github,
   owner,
@@ -4438,17 +4459,7 @@ export async function retryQuotaRefusedReviews({
       after,
     });
     const { nodes, cursor } = openPullRequestPage(response);
-    for (const pull of nodes) {
-      const candidate = quotaCandidate(pull, completedAt);
-      if (!candidate) continue;
-      try {
-        if (await retryQuotaCandidate(github, common, candidate)) {
-          requested.push(candidate.number);
-        }
-      } catch (error) {
-        failures.push(new Error(`Recovery failed for PR #${candidate.number}`, { cause: error }));
-      }
-    }
+    await recoverQuotaPage(github, common, nodes, completedAt, requested, failures);
     if (cursor === after) throw new Error("Invalid recovery cursor");
     after = cursor;
   } while (after);
