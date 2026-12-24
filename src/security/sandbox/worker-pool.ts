@@ -59,7 +59,10 @@
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
  * A worker that runs in a runner process is measured directly instead: the
- * runner reports its resident memory, which is compared with the same budget.
+ * runner reports its resident memory, and the same budget bounds how far that
+ * figure has grown since the runner connected. A runtime decides how it
+ * accounts resident memory, so the absolute figure is not comparable across
+ * runtimes, while the growth over the runner's own start is.
  * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
  * runners are retired, least recently used first. `runnerCpuBudgetMs` bounds
  * the CPU time one runner uses within a window.
@@ -1680,23 +1683,33 @@ export class WorkerPool {
 
   /**
    * A worker that runs in a process of its own keeps its allocations out of
-   * this process, so the memory its runner reports is compared with the budget
-   * directly. A runner that has stopped reporting is replaced as well: an
-   * unmeasured runner would have no budget at all.
+   * this process, so the budget is applied to the memory its runner reports.
+   * A runtime decides how it accounts a process's resident memory, and a
+   * sandboxed one charges the runner for its own start-up cost, so only the
+   * growth over the figure the runner started from is comparable across
+   * runtimes; that is what the budget bounds. A runner that has stopped
+   * reporting is replaced as well: an unmeasured runner would have no budget
+   * at all.
+   *
+   * The total over all runners keeps the reported figure, because that total
+   * is about the memory the host has handed out, not about one project's use.
    */
   private enforceRunnerMemoryBudgets(): void {
     const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
     // Map iteration tolerates the deletions a breach makes.
     for (const [projectId, entry] of this.pool) {
       let bytes: number | undefined;
+      let growth: number | undefined;
       try {
         bytes = entry.worker.readRunnerMemoryBytes?.();
+        growth = entry.worker.readRunnerMemoryGrowthBytes?.() ?? bytes;
       } catch (error) {
         logger.debug("Runner memory statistics unavailable for worker guard", { error });
         bytes = Number.POSITIVE_INFINITY;
+        growth = Number.POSITIVE_INFINITY;
       }
-      if (bytes === undefined) continue;
-      if (bytes <= this.config.workerMemoryBudgetBytes) {
+      if (bytes === undefined || growth === undefined) continue;
+      if (growth <= this.config.workerMemoryBudgetBytes) {
         measured.push({ projectId, entry, bytes });
         continue;
       }
