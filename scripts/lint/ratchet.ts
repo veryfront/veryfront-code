@@ -254,27 +254,31 @@ export function isSourceFile(path: string): boolean {
   return isTypeScriptFile(path) && !isTestFile(path);
 }
 
+// Consume the earliest whole token, so a comment marker in a literal (or a
+// quote in a comment) cannot start another match. Keep escapes disjoint from
+// plain runs to avoid exponential backtracking on unterminated literals.
+const COMMENT_OR_LITERAL = new RegExp(
+  [
+    /\/\*[\s\S]*?\*\//,
+    /\/\/[^\r\n]*/,
+    /`[^`\\]*(?:\\[\s\S][^`\\]*)*`/,
+    /'[^'\\\r\n]*(?:\\(?:\r\n?|[^\r])[^'\\\r\n]*)*'/,
+    /"[^"\\\r\n]*(?:\\(?:\r\n?|[^\r])[^"\\\r\n]*)*"/,
+  ].map((pattern) => pattern.source).join("|"),
+  "g",
+);
+
 /**
  * Blank out comments and string/template literals so a pattern spelled inside
  * one cannot match. Newlines are preserved, so line numbers computed on the
  * stripped text still point at the original source.
  */
 export function stripCommentsAndStrings(text: string): string {
-  const keepNewlines = (match: string) => match.replace(/[^\n]/g, "");
-  let out = text.replace(/\/\*[\s\S]*?\*\//g, keepNewlines); // block comments
-  out = out.replace(/(^|[^:])\/\/[^\n]*/g, "$1"); // line comments (keep http:// etc.)
-  // The literal patterns are unrolled — a plain run, then zero or more groups
-  // of exactly one escape followed by another plain run — so no character can
-  // match in two ways. The naive `(?:\\.|[^`])*` alternation is ambiguous (a
-  // backslash fits both branches) and backtracks exponentially on an
-  // unterminated literal full of escapes.
-  out = out.replace(
-    /`[^`\\]*(?:\\[\s\S][^`\\]*)*`/g,
-    (m) => `\`${keepNewlines(m)}\``,
-  ); // templates
-  out = out.replace(/'[^'\\\n]*(?:\\[^\n][^'\\\n]*)*'/g, "''"); // single-quoted
-  out = out.replace(/"[^"\\\n]*(?:\\[^\n][^"\\\n]*)*"/g, '""'); // double-quoted
-  return out;
+  return text.replace(COMMENT_OR_LITERAL, (match) => {
+    const newlines = match.replace(/[^\n]/g, "");
+    const delimiter = match.charAt(0);
+    return delimiter === "/" ? newlines : delimiter + newlines + delimiter;
+  });
 }
 
 // ---------------------------------------------------------------------------

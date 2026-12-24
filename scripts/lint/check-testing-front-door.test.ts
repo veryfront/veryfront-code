@@ -7,6 +7,20 @@ const groupsOf = (source: string) =>
 
 describe("findFrontDoorBypasses", () => {
   describe("fetch-assignment", () => {
+    it("counts writes between a glob literal and a later block comment", () => {
+      for (const glob of ['"a/**"', "'a/**'", "`a/**`"]) {
+        const source = [
+          `const glob = ${glob};`,
+          "globalThis.fetch = stub;",
+          "/* globalThis.fetch = ignored; */",
+        ].join("\n");
+        const findings = findFrontDoorBypasses(source, "a.test.ts");
+        assertEquals(findings.map(({ group, line }) => [group, line]), [
+          ["fetch-assignment", 2],
+        ]);
+      }
+    });
+
     it("counts a bare globalThis.fetch assignment", () => {
       const source = [
         "globalThis.fetch = () => Promise.resolve(new Response());",
