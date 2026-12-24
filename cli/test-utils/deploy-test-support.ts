@@ -8,6 +8,7 @@
  */
 
 import { pushedBranchDigest } from "../shared/deployment/branch-source.ts";
+import { serverOwnedOmittedSourceDigest } from "../shared/deployment/server-owned-source.ts";
 import type { DependencyPreimage } from "../commands/push/dependency-pins.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
@@ -17,8 +18,13 @@ import {
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   type ReleaseAssetManifestResponse,
 } from "veryfront/release-assets";
-import { computeSourceDigest, writePushReceipt } from "../shared/deployment-provenance.ts";
+import {
+  computeSourceDigest,
+  type SourceFile,
+  writePushReceipt,
+} from "../shared/deployment-provenance.ts";
 import type {
+  BranchSourceSnapshot,
   DeployControlPlane,
   DeployDeployment,
   DeployEnvironment,
@@ -290,7 +296,7 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     branch: string,
     signal?: AbortSignal,
     uploadedPackageJson?: string,
-  ): Promise<{ snapshot: string | undefined; sourceDigest: string }> {
+  ): Promise<BranchSourceSnapshot> {
     this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
     if (this.branchSourceSnapshotHangs) {
       // A control plane that never answers: only the caller's signal ends the read.
@@ -302,12 +308,14 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
         );
       });
     }
+    const branchDigest = (files: SourceFile[]) =>
+      pushedBranchDigest(files, uploadedPackageJson, this.dependencyPreimages);
     return {
       snapshot: this.branchSourceSnapshot,
-      sourceDigest: await pushedBranchDigest(
+      sourceDigest: await branchDigest(this.releaseFiles),
+      serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
         this.releaseFiles,
-        uploadedPackageJson,
-        this.dependencyPreimages,
+        branchDigest,
       ),
     };
   }
