@@ -253,8 +253,8 @@ export class WebSocketManager {
   /**
    * The token the API refused for good, so the ladder does not offer it again. Held as the token
    * itself rather than a flag because a request-scoped token comes and goes on the same manager
-   * (`setApiToken`): a refusal binds to the credential that earned it, and a different token is
-   * always worth one connection.
+   * (`setApiToken`): a refusal binds to the credential the refused socket was opened with, and a
+   * different token is always worth one connection.
    */
   private wsRefusedToken: string | null = null;
   #createWebSocket: WebSocketFactory;
@@ -544,9 +544,16 @@ export class WebSocketManager {
       // Send the API token via a WebSocket subprotocol header instead of
       // a query-string parameter. Query strings can leak into server
       // access logs, proxy logs, and the browser's Referer header.
+      //
+      // The credential is read once, here, and the close handler below refuses that one rather
+      // than whatever `this.apiToken` holds by the time the close arrives: `setRequestToken` and
+      // `clearRequestToken` swap the token on this manager without replacing the socket, so a
+      // refusal read at close time could mark a perfectly good replacement credential as refused
+      // and leave the preview disconnected.
+      const connectionToken = this.apiToken;
       this.ws = IntrinsicReflectApply(this.#createWebSocket, undefined, [
         url,
-        [`bearer-${this.apiToken}`],
+        [`bearer-${connectionToken}`],
       ]) as WebSocket;
       this.wsConnectionId = sliceString(randomUUID(), 0, 8);
       this.wsErrorLogged = false;
@@ -600,7 +607,7 @@ export class WebSocketManager {
         // minutes on staging (veryfront-issue-inbox#6127). Logged once, at the one place that knows
         // the ladder is being stopped.
         if (isTerminalWebSocketCloseCode(event.code)) {
-          this.wsRefusedToken = this.apiToken;
+          this.wsRefusedToken = connectionToken;
           logger.error(
             "WebSocket refused by the API; not reconnecting",
             this.getConnectionLogContext({

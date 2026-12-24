@@ -439,6 +439,25 @@ describe("WebSocketManager", () => {
     manager.dispose();
   });
 
+  it("refuses the token the socket was opened with, not the one that replaced it meanwhile", () => {
+    // `setRequestToken` and `clearRequestToken` swap the token on this manager without replacing
+    // the socket, so a refusal read at close time could mark a perfectly good replacement
+    // credential as refused and leave the preview disconnected.
+    const manager = createWebSocketManager();
+    manager.connect("project-1");
+
+    const socket = MockWebSocket.instances.at(-1);
+    assertExists(socket);
+    manager.setApiToken("replacement-token");
+    socket.emitClose(4401, "UNAUTHORIZED");
+
+    manager.connect("project-1");
+    assertEquals(MockWebSocket.instances.length, 2, "the replacement credential still gets a turn");
+    assertEquals(MockWebSocket.instances.at(-1)?.protocols, ["bearer-replacement-token"]);
+
+    manager.dispose();
+  });
+
   it("offers a replacement token one connection after a refusal", () => {
     const manager = createWebSocketManager();
     manager.connect("project-1");
