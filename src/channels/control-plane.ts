@@ -118,6 +118,7 @@ export function isControlPlaneSurfaceRoute(
 
   if (normalizedMethod === "POST") {
     return requestPath === CONTROL_PLANE_AGENTS_LIST_PATH ||
+      requestPath === "/api/control-plane/tools/run" ||
       isControlPlaneRuntimeCapabilitiesRequest(normalizedMethod, requestPath) ||
       CONTROL_PLANE_RUN_OPERATION_PATH.test(requestPath);
   }
