@@ -5,6 +5,7 @@ import {
   bindToolCallStartOccurrence,
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import type { ChatFinishReason, ChatStreamEvent } from "#veryfront/chat/protocol.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import type {
   ChatDynamicToolUiPart,
   ChatUiMessage,
@@ -125,6 +126,7 @@ type ToolPart = {
   providerExecuted?: boolean;
   output?: unknown;
   errorText?: string;
+  display?: Readonly<ToolDisplay>;
 };
 
 type DataPart = {
@@ -314,10 +316,17 @@ function observeChatStreamEvent(input: {
           ...(event.providerExecuted !== undefined
             ? { providerExecuted: event.providerExecuted }
             : {}),
+          ...(event.display ? { display: event.display } : {}),
         });
         state.nextOrder += 1;
-      } else if (event.providerExecuted !== undefined) {
-        state.toolParts.get(event.toolCallId)!.providerExecuted = event.providerExecuted;
+      } else {
+        const existing = state.toolParts.get(event.toolCallId)!;
+        if (event.providerExecuted !== undefined) {
+          existing.providerExecuted = event.providerExecuted;
+        }
+        if (event.display) {
+          existing.display = event.display;
+        }
       }
 
       const pendingToolDelta = state.pendingToolDeltas.get(event.toolCallId);
@@ -549,7 +558,7 @@ function buildResponseMessageParts(state: FrameworkUiMessageState): ChatUiMessag
   for (const toolPart of state.toolParts.values()) {
     const basePart: Pick<
       ChatDynamicToolUiPart,
-      "type" | "toolName" | "toolCallId" | "input" | "providerExecuted"
+      "type" | "toolName" | "toolCallId" | "input" | "providerExecuted" | "display"
     > = {
       type: "dynamic-tool",
       toolName: toolPart.toolName,
@@ -558,6 +567,9 @@ function buildResponseMessageParts(state: FrameworkUiMessageState): ChatUiMessag
       ...(toolPart.providerExecuted !== undefined
         ? { providerExecuted: toolPart.providerExecuted }
         : {}),
+      // A reloaded conversation renders from these parts, so a declaration that
+      // is dropped here survives the live stream and vanishes on replay.
+      ...(toolPart.display ? { display: toolPart.display } : {}),
     };
 
     const part: ChatUiMessage["parts"][number] = toolPart.state === "output-available"
