@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 /**
  * Worker network egress guard.
  *
@@ -141,18 +142,18 @@ const StringToLowerCase = String.prototype.toLowerCase;
 const StringTrim = String.prototype.trim;
 const RequestArrayBuffer = NativeRequest.prototype.arrayBuffer;
 const RequestGetters = Object.freeze({
-  body: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get,
-  cache: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "cache")?.get,
-  credentials: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "credentials")?.get,
-  headers: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get,
-  keepalive: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "keepalive")?.get,
-  method: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get,
-  mode: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "mode")?.get,
-  redirect: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "redirect")?.get,
-  referrer: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "referrer")?.get,
-  referrerPolicy: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "referrerPolicy")?.get,
-  signal: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "signal")?.get,
-  url: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get,
+  body: resolveInheritedGetter(NativeRequest.prototype, "body"),
+  cache: resolveInheritedGetter(NativeRequest.prototype, "cache"),
+  credentials: resolveInheritedGetter(NativeRequest.prototype, "credentials"),
+  headers: resolveInheritedGetter(NativeRequest.prototype, "headers"),
+  keepalive: resolveInheritedGetter(NativeRequest.prototype, "keepalive"),
+  method: resolveInheritedGetter(NativeRequest.prototype, "method"),
+  mode: resolveInheritedGetter(NativeRequest.prototype, "mode"),
+  redirect: resolveInheritedGetter(NativeRequest.prototype, "redirect"),
+  referrer: resolveInheritedGetter(NativeRequest.prototype, "referrer"),
+  referrerPolicy: resolveInheritedGetter(NativeRequest.prototype, "referrerPolicy"),
+  signal: resolveInheritedGetter(NativeRequest.prototype, "signal"),
+  url: resolveInheritedGetter(NativeRequest.prototype, "url"),
 });
 const UrlHrefGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "href")?.get;
 const UrlOriginGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
@@ -171,7 +172,11 @@ function getOptionalNativeRequestProperty<TKey extends keyof typeof RequestGette
   key: TKey,
 ): Request[TKey] | undefined {
   const getter = RequestGetters[key];
-  return getter ? IntrinsicReflectApply(getter, request, []) as Request[TKey] : undefined;
+  if (!getter) {
+    if (key in NativeRequest.prototype) throw new TypeError("Request accessor is unavailable");
+    return undefined;
+  }
+  return IntrinsicReflectApply(getter, request, []) as Request[TKey];
 }
 
 function isNativeRequest(value: unknown): value is Request {
@@ -1677,7 +1682,7 @@ export async function guardedEgressFetch(
   // run with the caller's init, and its credential headers, as `this`.
   const initRedirect = readOwnInitField(init, "redirect");
   const requestedRedirect: RequestRedirect = initRedirect ??
-    (requestInput ? getOptionalNativeRequestProperty(requestInput, "redirect") : undefined) ??
+    (requestInput ? getNativeRequestProperty(requestInput, "redirect") : undefined) ??
     "follow";
 
   let url = requestInput
@@ -1722,7 +1727,7 @@ export async function guardedEgressFetch(
   const reqInput = requestInput;
   const carryInit: RequestInit = {
     signal: readOwnInitField(init, "signal") ??
-      (reqInput ? getOptionalNativeRequestProperty(reqInput, "signal") : undefined),
+      (reqInput ? getNativeRequestProperty(reqInput, "signal") : undefined),
     credentials: readOwnInitField(init, "credentials") ??
       (reqInput ? getOptionalNativeRequestProperty(reqInput, "credentials") : undefined),
     cache: readOwnInitField(init, "cache") ??

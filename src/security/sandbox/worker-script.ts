@@ -12,6 +12,7 @@
 
 // Capture host-environment primordials before any project module is imported.
 import "#veryfront/platform/compat/process/env.ts";
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
@@ -226,10 +227,10 @@ const readableStreamGetReader = ReadableStream.prototype.getReader;
 const readableStreamReaderCancel = ReadableStreamDefaultReader.prototype.cancel;
 const readableStreamReaderRead = ReadableStreamDefaultReader.prototype.read;
 const readableStreamReaderReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
-const requestUrlGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
-const requestMethodGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
-const requestHeadersGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
-const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get;
+const requestUrlGetter = resolveInheritedGetter(NativeRequest.prototype, "url");
+const requestMethodGetter = resolveInheritedGetter(NativeRequest.prototype, "method");
+const requestHeadersGetter = resolveInheritedGetter(NativeRequest.prototype, "headers");
+const requestBodyGetter = resolveInheritedGetter(NativeRequest.prototype, "body");
 const headersForEach = Headers.prototype.forEach;
 const arrayPush = Array.prototype.push;
 const mapDelete = Map.prototype.delete;

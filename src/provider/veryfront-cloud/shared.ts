@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { CONFIG_INVALID, createError, NOT_SUPPORTED, toError } from "#veryfront/errors";
 import {
   getVeryfrontCloudBootstrap,
@@ -61,7 +62,7 @@ const MapPrototypeGet = Map.prototype.get;
 const NativeResponse = Response;
 const ObjectHasOwn = Object.hasOwn;
 const PromisePrototypeThen = Promise.prototype.then;
-const RequestMethodGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
+const RequestMethodGet = resolveInheritedGetter(NativeRequest.prototype, "method");
 const RequestPrototypeText = NativeRequest.prototype.text;
 const SetPrototypeHas = Set.prototype.has;
 const ResponseBodyGet = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
@@ -80,7 +81,7 @@ const StringPrototypeIncludes = String.prototype.includes;
  * unadmitted only risks demoting a finalize warning to debug.
  */
 const GATEWAY_ADMISSION_REJECTION_STATUSES: ReadonlySet<number> = new Set([400, 401, 402, 403]);
-const RequestHeadersGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
+const RequestHeadersGet = resolveInheritedGetter(NativeRequest.prototype, "headers");
 const URLHashSet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hash")?.set;
 const URLHostnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hostname")?.get;
 const URLPasswordGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "password")?.get;
@@ -552,11 +553,10 @@ function sendOnNeutralRoute(
       [normalizeNeutralGatewayRefusal],
     ) as Promise<Response>;
 
-  // Without the captured getter, read the request's own method rather than
-  // assume one: a GET or HEAD must never get a rewritten body.
-  const method = RequestMethodGet
-    ? IntrinsicReflectApply(RequestMethodGet, request, []) as string
-    : request.method;
+  if (!RequestMethodGet) {
+    throw CONFIG_INVALID.create({ detail: "Veryfront Cloud Request accessors are unavailable" });
+  }
+  const method = IntrinsicReflectApply(RequestMethodGet, request, []) as string;
   if (method === "GET" || method === "HEAD" || wireModelProvider === undefined) {
     return send(withCredentialHeaders(request, headers));
   }

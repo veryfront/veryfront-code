@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
 import {
@@ -179,7 +180,7 @@ import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
-import { describeToolApproval } from "#veryfront/tool/approval.ts";
+import { describeToolApproval, MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
 import type { TaskDefinition } from "#veryfront/task/types.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
@@ -222,7 +223,10 @@ import { computeHash, computeHash as computeObservationHash } from "#veryfront/u
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
 import { createWorkflowClient, hasEventWaitSupport, RedisBackend } from "#veryfront/workflow";
-import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
+import {
+  CONTROL_PLANE_DECISION,
+  CONTROL_PLANE_OWNED_START,
+} from "#veryfront/workflow/dsl/validation.ts";
 import { AGENT_NOT_FOUND_CODE } from "#veryfront/workflow/runtime/workflow-run-control.ts";
 import type { WorkflowClientConfig } from "#veryfront/workflow";
 import { MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES } from "#veryfront/workflow/limits.ts";
@@ -492,6 +496,8 @@ export type WorkflowResumeSignal =
     /** Structured response for an approval declared with a `responseSchema`. */
     data?: unknown;
     approver: string;
+    /** Selectors the control plane resolved and checked for this person. */
+    resolved_approvers?: string[];
     wait_id?: string;
   }
   | { type: "event"; name: string; payload?: unknown; wait_id?: string }
@@ -512,6 +518,8 @@ export interface WorkflowWaitingDependency {
 /** What a paused workflow run waits on, reported with `status: "waiting"` (#2085, #2102, #2110). */
 export interface WorkflowWaitingDetails {
   pending_approvals?: string[];
+  /** A separate, lossless list. An empty selection must refuse the step even when its card is withheld. */
+  approval_approvers?: { node_id: string; approvers: readonly string[] }[];
   /** The first awaited event name; `events` lists every one. */
   event?: string;
   events?: string[];
@@ -620,6 +628,7 @@ interface WorkflowRunView {
       expiresAt?: Date | string;
       message?: string;
       payload?: unknown;
+      approvers?: readonly string[];
     }
   >;
 }
@@ -675,6 +684,12 @@ interface WorkflowClientView {
   publishEvent?(runId: string, eventName: string, payload?: unknown): Promise<string>;
   retryEventDelivery?(runId: string, eventName: string): Promise<boolean>;
   getApprovalManager?(): {
+    [CONTROL_PLANE_DECISION]?(
+      runId: string,
+      approvalId: string,
+      decision: { approved: boolean; approver: string; comment?: string; data?: unknown },
+      targets: readonly string[],
+    ): Promise<void>;
     checkExpiredApprovals(runId?: string): Promise<void>;
     /** The `responseSchema` a decision's `data` must satisfy, or undefined when none is declared. */
     getResponseSchema?(runId: string, approvalId: string): Promise<Schema<unknown> | undefined>;
@@ -1119,6 +1134,13 @@ function parseResumeWaitId(value: unknown): { wait_id?: string } {
   return value === undefined ? {} : { wait_id: parseResumeId(value, "resume.wait_id") };
 }
 
+function parseResolvedApprovers(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_TOOL_APPROVERS) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: "Invalid resume.resolved_approvers" });
+  }
+  return value.map((key) => parseResumeId(key, "resume.resolved_approvers"));
+}
+
 function parseResumeSignal(
   value: unknown,
   kind: ProjectRunExecuteRequest["kind"],
@@ -1137,6 +1159,9 @@ function parseResumeSignal(
         node_id: parseResumeId(value.node_id, "resume.node_id"),
         approved: value.approved,
         approver: parseResumeId(value.approver, "resume.approver"),
+        ...(value.resolved_approvers === undefined ? {} : {
+          resolved_approvers: parseResolvedApprovers(value.resolved_approvers),
+        }),
         ...(value.data === undefined ? {} : { data: value.data }),
         ...parseResumeWaitId(value.wait_id),
         // An empty comment is valid, as on the control plane's resume route.
@@ -2003,7 +2028,13 @@ async function describeWorkflowWait(
 
   return {
     ...(approvals.length
-      ? { pending_approvals: approvals.map((approval) => approval.nodeId) }
+      ? {
+        pending_approvals: approvals.map((approval) => approval.nodeId),
+        approval_approvers: approvals.map(({ nodeId, approvers }) => ({
+          node_id: nodeId,
+          approvers: approvers ?? [],
+        })),
+      }
       : {}),
     ...(events.length ? { event: events[0], events } : {}),
     ...(deadlines.length ? { resume_at: new Date(Math.min(...deadlines)).toISOString() } : {}),
@@ -2232,7 +2263,21 @@ async function applyResumeSignal(
   const decide = resume.approved ? client.approve : client.reject;
   if (!decide) return { failure: "Workflow client cannot decide approvals" };
   try {
-    await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
+    if (resume.resolved_approvers) {
+      const manager = client.getApprovalManager?.();
+      if (!manager?.[CONTROL_PLANE_DECISION]) {
+        return { failure: "Workflow client cannot decide named approvals" };
+      }
+      const { approved, approver, comment, data } = resume;
+      await manager[CONTROL_PLANE_DECISION](runId, approval.id, {
+        approved,
+        approver,
+        comment,
+        data,
+      }, resume.resolved_approvers);
+    } else {
+      await decide.call(client, runId, approval.id, resume.approver, resume.comment, resume.data);
+    }
   } catch (error) {
     const reason = approvalDataMismatchReason(error);
     if (reason === undefined) throw error;
@@ -3236,10 +3281,21 @@ interface RuntimeApiClient {
 }
 
 const IntrinsicReflectApply = Reflect.apply;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
-const RequestUrlGetter = Object.getOwnPropertyDescriptor(Request.prototype, "url")!.get!;
-const RequestMethodGetter = Object.getOwnPropertyDescriptor(Request.prototype, "method")!.get!;
-const RequestSignalGetter = Object.getOwnPropertyDescriptor(Request.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  Request.prototype,
+  "headers",
+  "Request",
+);
+const readRequestUrl = captureInheritedGetter<string>(Request.prototype, "url", "Request");
+const readRequestMethod = captureInheritedGetter<string>(Request.prototype, "method", "Request");
+const readRequestSignal = captureInheritedGetter<AbortSignal>(
+  Request.prototype,
+  "signal",
+  "Request",
+);
 const HeadersAppend = Headers.prototype.append;
 const HeadersSet = Headers.prototype.set;
 const HeadersEntries = Headers.prototype.entries;
@@ -3260,7 +3316,7 @@ function withoutProjectRunInferenceToken(req: Request, signal?: AbortSignal): Re
   // Copied entry by entry with iteration primitives captured at load, and the
   // credential is skipped rather than deleted afterwards: handing the original
   // Headers to a constructor would run a patchable `Symbol.iterator` over it.
-  const source = IntrinsicReflectApply(RequestHeadersGetter, req, []) as Headers;
+  const source = readRequestHeaders(req);
   const iterator = IntrinsicReflectApply(HeadersEntries, source, []) as IterableIterator<
     [string, string]
   >;
@@ -3279,11 +3335,11 @@ function withoutProjectRunInferenceToken(req: Request, signal?: AbortSignal): Re
     ) continue;
     IntrinsicReflectApply(HeadersAppend, headers, [name, step.value[1]]);
   }
-  const copy = new NativeRequest(IntrinsicReflectApply(RequestUrlGetter, req, []) as string, {
-    method: IntrinsicReflectApply(RequestMethodGetter, req, []) as string,
+  const copy = new NativeRequest(readRequestUrl(req), {
+    method: readRequestMethod(req),
     headers,
     // The run is cancelled through this signal; the copy must keep it.
-    signal: signal ?? IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
+    signal: signal ?? readRequestSignal(req),
   });
   // The run still reads its `x-token` from the ingress credentials.
   return inheritIngressCredentials(req, copy);
@@ -4310,7 +4366,7 @@ function createRunStopAcknowledger(
   };
   const lifetime = getRequestTransportLifetime(req);
   const signal = executionSignal ?? lifetime?.signal ??
-    IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal;
+    readRequestSignal(req);
   let stopped = false;
   let cancellationObserved = isAbortSignalAborted(signal);
   let acknowledgement: Promise<void> | undefined;
@@ -4480,7 +4536,7 @@ function createRunPauseAcknowledger(
   }
   // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
   // throw from or forge the acknowledgement.
-  const signal = IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal;
+  const signal = readRequestSignal(req);
   return async (decisionStopped) => {
     const requestStopped = decisionStopped
       ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, decisionStopped]]) as AbortSignal
@@ -7301,7 +7357,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           shouldObserveProjectRunRuntime(request);
         const stopController = new TaskAbortController();
         const executionSignal = ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-          IntrinsicReflectApply(RequestSignalGetter, req, []) as AbortSignal,
+          readRequestSignal(req),
           stopController.signal,
         ]]) as AbortSignal;
         const captureSchemas = request.schema_snapshot_protocol === 1

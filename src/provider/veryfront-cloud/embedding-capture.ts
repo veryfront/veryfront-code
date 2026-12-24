@@ -17,16 +17,19 @@ import { getRuntimeObservationWriterBinding } from "#veryfront/runtime/runtime-o
 import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { encodePrivateText, privateTextToLowerCase } from "#veryfront/security/private-text.ts";
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { runWithVeryfrontCloudModelCallCapture } from "./context.ts";
 
 const apply = Reflect.apply;
 const nativeCrypto = crypto;
 const randomUUID = nativeCrypto.randomUUID;
 const text = Request.prototype.text;
-const descriptor = Object.getOwnPropertyDescriptor;
-const method = descriptor(Request.prototype, "method")!.get!;
-const url = descriptor(Request.prototype, "url")!.get!;
-const signal = descriptor(Request.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readMethod = captureInheritedGetter<string>(Request.prototype, "method", "Request");
+const readUrl = captureInheritedGetter<string>(Request.prototype, "url", "Request");
+const readSignal = captureInheritedGetter<AbortSignal>(Request.prototype, "signal", "Request");
 
 /** Private transport boundary: one durable capture for each native embedding send. */
 export function createVeryfrontCloudEmbeddingCaptureFetch(input: {
@@ -67,14 +70,14 @@ export function createVeryfrontCloudEmbeddingCaptureFetch(input: {
     writer.assertActive();
     // Copy the real native request before any asynchronous persistence can run.
     const request = createNativeRequest(requestInput, createNativeRequestInit(init));
-    const abortSignal = apply(signal, request, []) as AbortSignal;
+    const abortSignal = readSignal(request);
     const assertActive = () => {
       throwIfAbortSignalAborted(abortSignal);
       writer.assertActive();
       assertInferenceCredentialActive?.();
     };
     assertActive();
-    if (apply(method, request, []) !== "POST" || apply(url, request, []) !== expectedURL) {
+    if (readMethod(request) !== "POST" || readUrl(request) !== expectedURL) {
       throw new DurableRunEventPersistenceError("Managed embedding capture route differs");
     }
     const body = await apply(text, request, []) as string;

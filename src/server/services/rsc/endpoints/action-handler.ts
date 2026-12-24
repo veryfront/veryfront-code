@@ -28,6 +28,10 @@ import {
   resolveRequestedDependencyPinningSnapshot,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
+import {
+  type PrototypeObject,
+  resolveInheritedGetter,
+} from "#veryfront/platform/compat/primordials/accessor.ts";
 import { RSC_DEPENDENCY_PINNING_HEADER } from "#veryfront/rendering/rsc/constants.ts";
 import {
   RSC_ACTION_AUTHORIZATION_TERMINATION_GRACE_MS,
@@ -106,22 +110,39 @@ if (
   throw new NativeTypeError("AbortController lifecycle getters are unavailable");
 }
 
-function captureRequestGetter(
-  key: "headers" | "method" | "signal" | "url",
+/**
+ * The accessor resolved along the intrinsic's prototype chain, or a thunk that
+ * refuses when applied.
+ *
+ * A host that installs `class extends Request {}` as the global (what
+ * `@hono/node-server`'s `serve()` does) leaves the native accessor one hop up,
+ * so an own-property read finds nothing. Refusing at the call rather than here
+ * is what keeps that from failing the load of every module importing this one.
+ */
+function captureIntrinsicGetter(
+  prototype: PrototypeObject,
+  intrinsic: "Request" | "Response",
+  key: string,
 ): () => unknown {
-  const getter = getOwnPropertyDescriptor(NativeRequest.prototype, key)?.get;
-  if (typeof getter !== "function") {
-    throw new NativeTypeError(`Request.prototype.${key} getter is unavailable`);
+  const getter = resolveInheritedGetter(prototype, key);
+  if (getter === undefined) {
+    return () => {
+      throw new NativeTypeError(
+        `${intrinsic}.prototype.${key} has no getter on its prototype chain`,
+      );
+    };
   }
   return getter;
 }
 
+function captureRequestGetter(
+  key: "headers" | "method" | "signal" | "url",
+): () => unknown {
+  return captureIntrinsicGetter(NativeRequest.prototype, "Request", key);
+}
+
 function captureResponseGetter(key: "headers"): () => unknown {
-  const getter = getOwnPropertyDescriptor(NativeResponse.prototype, key)?.get;
-  if (typeof getter !== "function") {
-    throw new NativeTypeError(`Response.prototype.${key} getter is unavailable`);
-  }
-  return getter;
+  return captureIntrinsicGetter(NativeResponse.prototype, "Response", key);
 }
 
 const requestHeadersGetter = captureRequestGetter("headers");

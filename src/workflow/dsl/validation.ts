@@ -53,6 +53,11 @@ export const CONTROL_PLANE_OWNED_START: unique symbol = Symbol(
   "veryfront.workflow.controlPlaneOwnedStart",
 );
 
+/** Internal entry point for a signed decision on account selectors resolved by the control plane. */
+export const CONTROL_PLANE_DECISION: unique symbol = Symbol(
+  "veryfront.workflow.controlPlaneDecision",
+);
+
 export function isControlPlaneWorkflowRunId(runId: string): boolean {
   return CONTROL_PLANE_RUN_ID.test(runId);
 }

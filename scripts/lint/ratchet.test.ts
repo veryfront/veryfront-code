@@ -103,6 +103,18 @@ describe("stripCommentsAndStrings", () => {
     assertEquals(stripped.includes("keep();"), true);
   });
 
+  it("keeps delimiters inside comments and continued strings local", () => {
+    const source = [
+      '// " /*',
+      'const glob = "quoted \\"a/**\\',
+      'still a string";',
+      "target(); /* ` */",
+    ].join("\r\n");
+    const lines = stripCommentsAndStrings(source).split("\n");
+    assertEquals(lines.length, 4);
+    assertEquals(lines[3], "target(); ");
+  });
+
   it("strips pathological escape runs in linear time", () => {
     // The ambiguous `(?:\\.|[^`])*` form backtracked exponentially on exactly
     // this shape: an opening quote followed by thousands of escapes and no

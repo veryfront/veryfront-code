@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { assertNativeAwait } from "#veryfront/security/http/native-body-processing.ts";
 import { createValidationError, VeryfrontError } from "./errors.ts";
 import { DEFAULT_LIMITS, type RequestLimits } from "./types.ts";
@@ -23,12 +24,16 @@ const NativeWritableStream = WritableStream;
 const NativeTransformStream = TransformStream;
 const NativeAbortController = AbortController;
 const NativePromise = Promise;
-const RequestBodyGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get;
-const RequestBodyUsedGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "bodyUsed")
-  ?.get;
-const RequestHeadersGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
-const RequestSignalGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "signal")?.get;
-const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+// Resolved along the prototype chain rather than read as own properties: a
+// host that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up,
+// so an own-descriptor read held `undefined` and every body read here
+// refused with "Request accessor bodyUsed is unavailable".
+const RequestBodyGet = resolveInheritedGetter(NativeRequest.prototype, "body");
+const RequestBodyUsedGet = resolveInheritedGetter(NativeRequest.prototype, "bodyUsed");
+const RequestHeadersGet = resolveInheritedGetter(NativeRequest.prototype, "headers");
+const RequestSignalGet = resolveInheritedGetter(NativeRequest.prototype, "signal");
+const RequestUrlGet = resolveInheritedGetter(NativeRequest.prototype, "url");
 const HeadersGet = NativeHeaders.prototype.get;
 const ReadableStreamCancel = NativeReadableStream.prototype.cancel;
 const ReadableStreamPipeTo = NativeReadableStream.prototype.pipeTo;
@@ -92,11 +97,11 @@ export interface ReadBodyLimitOptions {
 
 function readNativeRequestValue<T>(
   request: Request,
-  getter: ((this: Request) => T) | undefined,
+  getter: ((this: unknown) => unknown) | undefined,
   name: string,
 ): T {
   if (!getter) throw new TypeError(`Request accessor ${name} is unavailable`);
-  return IntrinsicReflectApply(getter, request, []);
+  return IntrinsicReflectApply(getter, request, []) as T;
 }
 
 export function getNativeRequestBody(request: Request): ReadableStream<Uint8Array> | null {
@@ -120,6 +125,7 @@ function getNativeRequestUrl(request: Request): string {
 }
 
 function getRequestUrlForValidation(request: Request): string {
+  if (!RequestUrlGet) throw new TypeError("Request accessor url is unavailable");
   try {
     return getNativeRequestUrl(request);
   } catch {
@@ -130,6 +136,7 @@ function getRequestUrlForValidation(request: Request): string {
 }
 
 function getRequestHeadersForValidation(request: Request): Headers {
+  if (!RequestHeadersGet) throw new TypeError("Request accessor headers is unavailable");
   try {
     return getNativeRequestHeaders(request);
   } catch {

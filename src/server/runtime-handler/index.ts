@@ -108,6 +108,7 @@ import { MarkdownPreviewHandler } from "../handlers/preview/markdown-preview.han
 import { OpenAPIHandler } from "../handlers/request/openapi.handler.ts";
 import { OpenAPIDocsHandler } from "../handlers/request/openapi-docs.handler.ts";
 import { RuntimeCapabilitiesHandler } from "../handlers/request/runtime-capabilities.handler.ts";
+import { ProjectToolRunHandler } from "../handlers/request/project-tool-run.handler.ts";
 import { InternalAgentsListHandler } from "../handlers/request/internal-agents-list.handler.ts";
 import { PublicAgentMetadataHandler } from "../handlers/request/public-agent-metadata.handler.ts";
 import { PublicAgentsListHandler } from "../handlers/request/public-agents-list.handler.ts";
@@ -468,6 +469,7 @@ export const HANDLER_NAMES = [
   "OpenAPIHandler",
   "OpenAPIDocsHandler",
   "InternalAgentsListHandler",
+  "ProjectToolRunHandler",
   "RuntimeCapabilitiesHandler",
   "PublicAgentsListHandler",
   "PublicAgentMetadataHandler",
@@ -543,6 +545,7 @@ const handlerFactories: Record<
   OpenAPIHandler: () => new OpenAPIHandler(),
   OpenAPIDocsHandler: () => new OpenAPIDocsHandler(),
   InternalAgentsListHandler: () => new InternalAgentsListHandler(),
+  ProjectToolRunHandler: () => new ProjectToolRunHandler(),
   RuntimeCapabilitiesHandler: () => new RuntimeCapabilitiesHandler(),
   PublicAgentsListHandler: () => new PublicAgentsListHandler(),
   PublicAgentMetadataHandler: () => new PublicAgentMetadataHandler(),

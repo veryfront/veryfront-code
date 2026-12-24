@@ -83,6 +83,7 @@ const EXPECTED_HANDLER_NAMES = [
   "OpenAPIHandler",
   "OpenAPIDocsHandler",
   "InternalAgentsListHandler",
+  "ProjectToolRunHandler",
   "RuntimeCapabilitiesHandler",
   "PublicAgentsListHandler",
   "PublicAgentMetadataHandler",

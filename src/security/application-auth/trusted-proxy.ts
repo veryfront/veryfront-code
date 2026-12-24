@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { getRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import type { TrustedProxyAuthConfig } from "#veryfront/security/http/middleware/types.ts";
 import type { ApplicationIdentity } from "./types.ts";
@@ -42,10 +43,15 @@ const setAdd = NativeSet.prototype.add;
 const setHas = NativeSet.prototype.has;
 const weakSetAdd = NativeWeakSet.prototype.add;
 const weakSetHas = NativeWeakSet.prototype.has;
-const rawRequestHeadersGetter = getOwnPropertyDescriptor(
+// Resolved along the prototype chain, not read as an own property: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessor one hop up,
+// and this module threw while loading rather than reaching it.
+const readRequestHeaders = captureInheritedGetter<Headers>(
   NativeRequest.prototype,
   "headers",
-)?.get;
+  "Request",
+);
 const stringCharCodeAt = String.prototype.charCodeAt;
 const stringSplit = String.prototype.split;
 const stringToLowerCase = String.prototype.toLowerCase;
@@ -53,11 +59,6 @@ const stringTrim = String.prototype.trim;
 
 const admittedTrustedProxyRequests = new NativeWeakSet<Request>();
 const EMPTY_IDENTITY_HEADER_NAMES = objectFreeze([] as string[]);
-
-if (typeof rawRequestHeadersGetter !== "function") {
-  throw new TypeError("Request.prototype.headers getter is unavailable");
-}
-const requestHeadersGetter = rawRequestHeadersGetter;
 
 function arrayAppend<T>(array: T[], value: T): void {
   apply(arrayPush, array, [value]);
@@ -140,7 +141,7 @@ export function createTrustedProxyApplicationAuthRuntime(
       }
 
       try {
-        const headers = apply(requestHeadersGetter, request, []) as Headers;
+        const headers = readRequestHeaders(request);
         const claims = readClaims(headers, snapshot.headers);
         const identity = createApplicationIdentity({
           issuer: TRUSTED_PROXY_ISSUER,

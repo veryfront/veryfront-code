@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 /**
  * Stand-ins for project code that shares the isolate and patches the
  * intrinsics a request pipeline uses, recording everything each patch can
@@ -67,7 +68,7 @@ export function installCredentialProbes(options: CredentialProbeOptions = {}): C
     originalInitDescriptors.set(field, Object.getOwnPropertyDescriptor(Object.prototype, field));
   }
   const originalObjectIterator = Object.getOwnPropertyDescriptor(Object.prototype, Symbol.iterator);
-  const requestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
+  const requestHeadersGetter = resolveInheritedGetter(Request.prototype, "headers")!;
   const collectionMethods = [
     [WeakMap.prototype, "WeakMap", ["delete", "get", "has", "set"]],
     [WeakSet.prototype, "WeakSet", ["add", "delete", "has"]],

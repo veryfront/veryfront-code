@@ -23,19 +23,34 @@ from this release reports `push-conflict`, because the remote manifest no longer
 matches the bytes the last push recorded. Run `veryfront pull` once to take the
 pinned manifest, then push.
 
+### Changed: the total over runner processes counts a runner's start up to 128 MiB
+
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figure each runner process
+reports, but the part of it from before the runner connected now counts up to
+128 MiB. A sandboxed runtime reports more there than the host has handed out:
+under gVisor's runsc one fresh runner reports 675 MiB while the host counts
+386 MiB for its whole container, so about three fresh runners reached a 2 GiB total
+and the pool retired idle runners. What a runner takes on after it connected
+counts in full. Nothing changes under a runtime that accounts memory as the
+host does: a runner's first report there is about 49 MiB, which is under the
+limit.
+
 ### Changed: a runner process's memory budget bounds what it took on
 
 `WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
 memory has grown since the runner connected, instead of the figure it reports.
 A runtime decides how it accounts a process's resident memory, and a sandboxed
-one charges the runner for its own start-up cost: the same runner image reports
-123 MiB under runc and 677 MiB under gVisor's runsc before it has served
-anything, so under runsc every runner was replaced on its first request. The
-budget is unchanged for a worker that runs in the host process, and
-`WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figures the runners report.
-A runner may now hold its start-up cost on top of the budget, so lower the
-budget by what a runner reports at rest if the old total was the limit you
-wanted.
+one charges the runner for its own start-up cost: serving one trivial route,
+the same runner image reports 123 MiB under runc and 677 MiB under gVisor's
+runsc, and under runsc a runner was over the 512 MiB budget on its very first
+report, so every runner was replaced on its first request. The budget is
+unchanged for a worker that runs in the host process.
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` has its own entry above.
+
+A runner may now report up to its first report plus the budget, so to keep the
+ceiling the reported figure used to have, lower the budget by what a runner
+reports when it connects — its first report, which is well below what it
+reports at rest.
 
 ### Changed: a prompt registers under its declared id
 
