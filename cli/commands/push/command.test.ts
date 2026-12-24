@@ -7153,11 +7153,18 @@ describe("push deletion ownership", () => {
     }
   });
 
-  it("records the server-owned omission beside a preserved dependency lockfile", async () => {
-    const originalFetch = globalThis.fetch;
+  /**
+   * Push against a branch that lists `branchFiles`, and hand the resulting
+   * receipt to `assert`.
+   */
+  async function withPushedBranchListing(
+    branchFiles: readonly { path: string; content: string }[],
+    assert: (
+      receipt: NonNullable<Awaited<ReturnType<typeof readPushReceipt>>>,
+    ) => void | Promise<void>,
+  ): Promise<void> {
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
-    const lockfile = JSON.stringify({ version: 1, pins: {} }, null, 2) + "\n";
 
     try {
       await withGitProject(async ({ projectDir }) => {
@@ -7166,91 +7173,62 @@ describe("push deletion ownership", () => {
         Deno.env.set("VERYFRONT_PROJECT_SLUG", "my-project");
         _resetEnvironmentConfig();
 
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            return Response.json({
-              data: [
-                { path: "app.ts", content: "export const value = 1;\n" },
-                { path: DEPENDENCY_LOCKFILE_PATH, content: lockfile },
-              ],
-              page_info: {},
-            });
+            return Response.json({ data: branchFiles, page_info: {} });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project") {
             return Response.json({ id: "project-123", slug: "my-project" });
           }
           if (request.method === "PUT") return Response.json({});
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
-        }) as typeof fetch;
+        }, async () => {
+          await pushCommand({ projectDir, branch: "main", quiet: true });
 
-        await pushCommand({ projectDir, branch: "main", quiet: true });
+          const receipt = await readPushReceipt(projectDir);
+          assertExists(receipt);
+          await assert(receipt);
+        });
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  }
 
-        const receipt = await readPushReceipt(projectDir);
-        assertExists(receipt);
+  it("records the server-owned omission beside a preserved dependency lockfile", async () => {
+    const lockfile = JSON.stringify({ version: 1, pins: {} }, null, 2) + "\n";
+    const source = { path: "app.ts", content: "export const value = 1;\n" };
+
+    await withPushedBranchListing(
+      [source, { path: DEPENDENCY_LOCKFILE_PATH, content: lockfile }],
+      async (receipt) => {
         // The receipt still names the tree as it stands, lockfile included.
         assertEquals(
           receipt.sourceDigest,
           await computeSourceDigest([
-            { path: "app.ts", content: "export const value = 1;\n" },
+            source,
             { path: DEPENDENCY_LOCKFILE_PATH, content: lockfile },
           ]),
         );
         // The omission is what a later `up` compares when the API rewrites it.
         assertEquals(
           receipt.serverOwnedOmittedSourceDigest,
-          await computeSourceDigest([{ path: "app.ts", content: "export const value = 1;\n" }]),
+          await computeSourceDigest([source]),
         );
-      });
-    } finally {
-      globalThis.fetch = originalFetch;
-      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
-      _resetEnvironmentConfig();
-    }
+      },
+    );
   });
 
   it("leaves the server-owned omission out of a receipt for a branch without one", async () => {
-    const originalFetch = globalThis.fetch;
-    const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
-    const savedEnv = envKeys.map((key) => Deno.env.get(key));
-
-    try {
-      await withGitProject(async ({ projectDir }) => {
-        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
-        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
-        Deno.env.set("VERYFRONT_PROJECT_SLUG", "my-project");
-        _resetEnvironmentConfig();
-
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-          const request = input instanceof Request ? input : new Request(input, init);
-          const url = new URL(request.url);
-          if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            return Response.json({
-              data: [{ path: "app.ts", content: "export const value = 1;\n" }],
-              page_info: {},
-            });
-          }
-          if (request.method === "GET" && url.pathname === "/projects/my-project") {
-            return Response.json({ id: "project-123", slug: "my-project" });
-          }
-          if (request.method === "PUT") return Response.json({});
-          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
-        }) as typeof fetch;
-
-        await pushCommand({ projectDir, branch: "main", quiet: true });
-
-        const receipt = await readPushReceipt(projectDir);
-        assertExists(receipt);
-        // Nothing to set aside, so the branch's own omission is what the
-        // existing comparison already accepts against `sourceDigest`.
-        assertEquals(receipt.serverOwnedOmittedSourceDigest, undefined);
-      });
-    } finally {
-      globalThis.fetch = originalFetch;
-      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
-      _resetEnvironmentConfig();
-    }
+    await withPushedBranchListing(
+      [{ path: "app.ts", content: "export const value = 1;\n" }],
+      // Nothing to set aside, so the branch's own omission is what the
+      // existing comparison already accepts against `sourceDigest`.
+      (receipt) => assertEquals(receipt.serverOwnedOmittedSourceDigest, undefined),
+    );
   });
 
   it("includes late unsupported files in no-op forced prune receipts", async () => {
