@@ -155,8 +155,8 @@ describe("snapshots that report their own serialized size", () => {
         configurable: true,
       });
     }
-    // The nested array exercises the plain-write path: no index reaches
-    // Array.prototype, so nothing on the chain answers to it.
+    // Array elements are always defined rather than written, since
+    // Array.prototype can be reparented, and must look the same either way.
     assertEquals(Object.getOwnPropertyDescriptor(copy.kept as unknown[], "0"), {
       value: 2,
       writable: true,
