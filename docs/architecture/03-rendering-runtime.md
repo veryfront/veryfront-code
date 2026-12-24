@@ -63,13 +63,16 @@ For prepared pages, the trusted supervisor calls
 On the first admitted render, the owner publishes its replica-local graph.
 It compares the publication ID with the artifact ID captured during grant
 verification before handing any entrypoint to the executor factory. Concurrent
-requests share that startup. A failed publication or mismatched graph retires
-the owner. If cleanup fails, the pool keeps the reservation until retirement
-succeeds.
+requests share that startup. Executors that launch a process implement
+`start()` and resolve it only when the process can receive requests. A failed
+publication, mismatched graph or failed launch retires the owner. An individual
+request error leaves the ready executor available. If cleanup fails, the pool
+keeps the reservation until retirement succeeds.
 
 The host supplies a fresh artifact owner, a lazy executor and an application
 request safe for project execution. The executor must confirm process exit
-before its `stop()` resolves, including during startup. The native page test
+before its `stop()` resolves, including during startup. It must be able to
+interrupt a pending launch without waiting for readiness. The native page test
 uses a fixture issuer and a dedicated child process to exercise this contract.
 Cloud isolation, request filtering and supervisor credentials remain host
 responsibilities. Default request routing is unchanged.

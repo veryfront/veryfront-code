@@ -86,6 +86,11 @@ export async function renderWithGenerationGrant(
   return await pool.render(request, identity, create);
 }
 
+interface PreparedExecutor extends RenderGenerationExecutor {
+  /** Launch once and resolve on readiness. A rejection retires this owner. */
+  start?(): Promise<void>;
+}
+
 interface PreparedDispatch {
   maxConcurrentRenders: number;
   drainTimeoutMs: number;
@@ -95,10 +100,10 @@ interface PreparedDispatch {
   createExecutor(
     publication: PreparedRenderArtifacts,
     identity: Readonly<WorkerGenerationIdentity>,
-  ): RenderGenerationExecutor;
+  ): PreparedExecutor;
 }
 
-class PublicationFailure extends Error {
+class StartupFailure extends Error {
   readonly retirement: Promise<void>;
 
   constructor(cause: unknown, retirement: Promise<void>) {
@@ -115,9 +120,10 @@ function preparedOwner(
 ): RenderGeneration {
   const artifacts = dispatch.createArtifacts();
   const createExecutor = dispatch.createExecutor.bind(dispatch);
-  let starting: Promise<RenderGenerationExecutor> | undefined;
+  let published: Promise<PreparedExecutor> | undefined;
+  let readiness: Promise<void> | undefined;
   let stopped = false;
-  const start = async () => {
+  const publish = async () => {
     try {
       const publication = await artifacts.prepare();
       if (stopped) throw new Error("Render generation stopped during publication");
@@ -126,7 +132,16 @@ function preparedOwner(
     } catch (error) {
       // Mark this exact owner as retiring before another request can use it.
       // Waiting here would deadlock with the owner's drain of this request.
-      throw new PublicationFailure(error, pool.retire(identity));
+      throw new StartupFailure(error, pool.retire(identity));
+    }
+  };
+  const start = async (executor: PreparedExecutor) => {
+    try {
+      await executor.start?.();
+    } catch (error) {
+      // A late launch failure must not retire a replacement with the same identity.
+      if (stopped) throw error;
+      throw new StartupFailure(error, pool.retire(identity));
     }
   };
   return new RenderGeneration({
@@ -134,15 +149,20 @@ function preparedOwner(
     drainTimeoutMs: dispatch.drainTimeoutMs,
     executor: {
       async render(request) {
-        starting ??= start();
-        const executor = await starting;
+        published ??= publish();
+        const executor = await published;
+        request.signal.throwIfAborted();
+        if (stopped) throw new Error("Render generation stopped before launch");
+        readiness ??= start(executor);
+        await readiness;
         request.signal.throwIfAborted();
         if (stopped) throw new Error("Render generation stopped before dispatch");
         return await executor.render(request);
       },
       async stop() {
         stopped = true;
-        const executor = await starting?.catch(() => undefined);
+        // Stop must be able to interrupt a launch still waiting for readiness.
+        const executor = await published?.catch(() => undefined);
         await executor?.stop();
       },
     },
@@ -172,7 +192,7 @@ export async function renderPreparedGenerationWithGrant(
       create: (identity) => preparedOwner(dispatch, pool, identity, artifactId),
     });
   } catch (error) {
-    if (!(error instanceof PublicationFailure)) throw error;
+    if (!(error instanceof StartupFailure)) throw error;
     await error.retirement;
     throw error.cause;
   }

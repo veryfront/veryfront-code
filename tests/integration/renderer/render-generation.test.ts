@@ -358,6 +358,8 @@ export async function createPage() {
               DENO_TESTING: "1",
               VF_DISABLE_LRU_INTERVAL: "1",
               NODE_ENV: "production",
+              // Match the Bun runner even with clearEnv. Cached aliases can name another checkout.
+              ...(isBun ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } : {}),
               ...(pipeline ? { VERYFRONT_CACHE_DIR: cache } : {}),
               ...(denoDir === undefined ? {} : { DENO_DIR: denoDir }),
             },
@@ -382,8 +384,14 @@ export async function createPage() {
           prepared = publication;
           let port: Promise<number> | undefined;
           return {
+            start: async () => {
+              if (port) throw new Error("Duplicate executor launch");
+              port = launch(publication, bindingData);
+              await port;
+            },
             render: async (request: Request) => {
-              port ??= launch(publication, bindingData);
+              if (!pipeline) port ??= launch(publication, bindingData);
+              if (!port) throw new Error("Page executor was not started");
               const address = await port;
               return await fetch(`http://127.0.0.1:${address}/page`, {
                 headers: request.headers,
