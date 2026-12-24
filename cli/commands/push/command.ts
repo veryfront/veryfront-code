@@ -518,13 +518,26 @@ function assertPreviewBranchName(branchName: string): void {
   });
 }
 
+interface PreviewIds {
+  projectId: string;
+  branchId: string;
+}
+
+function compactId(id: string): string {
+  return BigInt(`0x${id.replaceAll("-", "")}`).toString(36).padStart(25, "0");
+}
+
 export function buildPushUrls(
   projectSlug: string,
   branchName: string,
   apiUrl?: string,
+  ids?: PreviewIds,
 ): { studio: string; preview: string } {
   assertPreviewBranchName(branchName);
-  const previewLabel = branchName === "main" ? projectSlug : `${projectSlug}--${branchName}`;
+  let previewLabel = branchName === "main" ? projectSlug : `${projectSlug}--${branchName}`;
+  if (previewLabel.length > 63 && ids && branchName !== "main") {
+    previewLabel = `vfp---${compactId(ids.projectId)}-${compactId(ids.branchId)}`;
+  }
   if (previewLabel.length > 63) {
     throw PREVIEW_HOSTNAME_TOO_LONG.create({
       detail: "Preview hostname is too long. Shorten the project slug or branch name.",
@@ -546,8 +559,9 @@ function outputPushResult(
   protectedDeleted: readonly string[],
   duration?: number,
   apiUrl?: string,
+  ids?: PreviewIds,
 ): void {
-  const urls = buildPushUrls(projectSlug, branchName, apiUrl);
+  const urls = buildPushUrls(projectSlug, branchName, apiUrl, ids);
 
   if (isJsonMode()) {
     streamJsonLine({
@@ -603,8 +617,12 @@ function outputPushDryRunResult(
   wouldDelete: number,
   protectedWouldDelete: readonly string[],
   apiUrl?: string,
+  ids?: PreviewIds,
 ): void {
-  const urls = buildPushUrls(projectSlug, branchName, apiUrl);
+  // A dry run cannot predict the UUID of a branch it would create.
+  const urls = !ids && branchName !== "main" && `${projectSlug}--${branchName}`.length > 63
+    ? { studio: buildStudioUrl(projectSlug, { branch: branchName }, apiUrl), preview: null }
+    : buildPushUrls(projectSlug, branchName, apiUrl, ids);
   streamJsonLine({
     type: "result",
     success: true,
@@ -1714,6 +1732,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
       const uploadOps = plan.uploads;
       const deleteOps = plan.deletes;
       const branchId = target.branchId;
+      const previewIds = project && branchId ? { projectId: project.id, branchId } : undefined;
       let pushedSyncFiles = plan.nextFiles;
       const persistAppliedLateDeletes = (
         remoteFiles: readonly RemoteFile[],
@@ -1951,6 +1970,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
               0,
               protectedDeletePaths,
               config.apiUrl,
+              previewIds,
             );
           } else if (dryRun) {
             logInfo("Dry run complete. No files would change.");
@@ -1963,6 +1983,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
               [...appliedProtectedDeletePaths],
               Date.now() - startTime,
               config.apiUrl,
+              previewIds,
             );
           }
         }
@@ -2000,6 +2021,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
             deleteOps.length,
             protectedDeletePaths,
             config.apiUrl,
+            previewIds,
           );
         } else if (!quiet) {
           const parts = buildConfirmParts(uploadOps, deleteOps.map((op) => op.path));
@@ -2456,6 +2478,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
         [...appliedProtectedDeletePaths],
         Date.now() - startTime,
         config.apiUrl,
+        previewIds,
       );
     },
     { "cli.dryRun": options.dryRun ?? false },
