@@ -141,6 +141,17 @@
           }
         }
       }
+    },
+    {
+      "id": "together-ai__list_files",
+      "name": "List Files",
+      "description": "List uploaded files",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.together.ai/v1/files"
+      }
     }
   ],
   "prompts": [

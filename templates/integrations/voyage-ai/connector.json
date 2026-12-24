@@ -170,6 +170,49 @@
           }
         }
       }
+    },
+    {
+      "id": "voyage-ai__list_batches",
+      "name": "List Batches",
+      "description": "List batch jobs",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.voyageai.com/v1/batches",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Batches per page (1 to 100)",
+            "default": 20
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return batches after this batch ID"
+          }
+        }
+      }
+    },
+    {
+      "id": "voyage-ai__get_batch",
+      "name": "Get Batch",
+      "description": "Get batch status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.voyageai.com/v1/batches/{batch_id}",
+        "params": {
+          "batch_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch ID from List Batches",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

@@ -118,6 +118,24 @@
         "method": "GET",
         "url": "https://openrouter.ai/api/v1/credits"
       }
+    },
+    {
+      "id": "openrouter__get_activity",
+      "name": "Get Activity",
+      "description": "Get activity (requires management key)",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://openrouter.ai/api/v1/activity",
+        "params": {
+          "date": {
+            "type": "string",
+            "in": "query",
+            "description": "UTC date in the last 30 days (YYYY-MM-DD)"
+          }
+        }
+      }
     }
   ],
   "prompts": [

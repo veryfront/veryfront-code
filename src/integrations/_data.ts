@@ -4444,6 +4444,36 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "anthropic__list_invites",
+      "name": "List Invites",
+      "description": "List organization invites",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.anthropic.com/v1/organizations/invites",
+        "params": {
+          "anthropic_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Anthropic API version header",
+            "default": "2023-06-01",
+            "headerName": "anthropic-version",
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Invites per page",
+            "default": 20,
+          },
+          "after_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return invites after this invite ID",
+          },
+        },
+      },
     }],
     "setupGuide": {
       "title": "Anthropic Admin API Setup",
@@ -15892,6 +15922,19 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "cohere__get_embed_job",
+      "name": "Get Embed Job",
+      "description": "Get embed job status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.cohere.com/v1/embed-jobs/{id}",
+        "params": {
+          "id": { "type": "string", "in": "path", "description": "Embed job ID", "required": true },
+        },
+      },
     }],
     "prompts": [{
       "id": "available_models",
@@ -18595,6 +18638,26 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "deepgram__get_project_usage",
+      "name": "Get Project Usage",
+      "description": "Get project usage",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.deepgram.com/v1/projects/{project_id}/usage",
+        "params": {
+          "project_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID from List Projects",
+            "required": true,
+          },
+          "start": { "type": "string", "in": "query", "description": "Start date (YYYY-MM-DD)" },
+          "end": { "type": "string", "in": "query", "description": "End date (YYYY-MM-DD)" },
+        },
+      },
     }],
     "prompts": [{
       "id": "transcribe_audio",
@@ -20878,6 +20941,29 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "elevenlabs__list_agents",
+      "name": "List Agents",
+      "description": "List conversational agents",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/convai/agents",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Agents per page",
+            "default": 20,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass next_cursor from the previous page",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "browse_voices",
@@ -21051,6 +21137,29 @@ export const connectors: IntegrationConfig[] = [
             "type": "boolean",
             "description": "Include full text of citation sources",
             "default": false,
+          },
+        },
+      },
+    }, {
+      "id": "exa__list_websets",
+      "name": "List Websets",
+      "description": "List Websets",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.exa.ai/websets/v0/websets",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Websets per page",
+            "default": 25,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the previous page",
           },
         },
       },
@@ -22955,6 +23064,35 @@ export const connectors: IntegrationConfig[] = [
           "dimensions": {
             "type": "number",
             "description": "Number of output dimensions (supported models only)",
+          },
+        },
+      },
+    }, {
+      "id": "fireworks-ai__list_datasets",
+      "name": "List Datasets",
+      "description": "List account datasets",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fireworks.ai/v1/accounts/{account_id}/datasets",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Fireworks account ID without the accounts prefix",
+            "required": true,
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Datasets per page",
+            "default": 20,
+          },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextPageToken from the previous page",
           },
         },
       },
@@ -24940,6 +25078,29 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "File ID without the files/ prefix, e.g. abc-123",
             "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gemini__list_file_search_stores",
+      "name": "List File Search Stores",
+      "description": "List file search stores",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://generativelanguage.googleapis.com/v1beta/fileSearchStores",
+        "params": {
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "File search stores per page (maximum 20)",
+            "default": 10,
+          },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextPageToken from the previous page",
           },
         },
       },
@@ -30417,6 +30578,31 @@ export const connectors: IntegrationConfig[] = [
       "description": "List batches",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.groq.com/openai/v1/batches" },
+    }, {
+      "id": "groq__get_batch",
+      "name": "Get Batch",
+      "description": "Get batch status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.groq.com/openai/v1/batches/{batch_id}",
+        "params": {
+          "batch_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch ID from List Batches",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "groq__list_files",
+      "name": "List Files",
+      "description": "List batch files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.groq.com/openai/v1/files" },
     }],
     "prompts": [{
       "id": "available_models",
@@ -36995,6 +37181,36 @@ export const connectors: IntegrationConfig[] = [
           "temperature": { "type": "number", "description": "Sampling temperature" },
         },
       },
+    }, {
+      "id": "huggingface__list_model_files",
+      "name": "List Model Files",
+      "description": "List model repository files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://huggingface.co/api/models/{namespace}/{repo}/tree/{rev}",
+        "params": {
+          "namespace": {
+            "type": "string",
+            "in": "path",
+            "description": "Model owner or organization",
+            "required": true,
+          },
+          "repo": {
+            "type": "string",
+            "in": "path",
+            "description": "Model repository name without the owner",
+            "required": true,
+          },
+          "rev": {
+            "type": "string",
+            "in": "path",
+            "description": "Branch, tag or commit, for example main",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_models",
@@ -40044,6 +40260,31 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "langfuse__list_prompts",
+      "name": "List Prompts",
+      "description": "List prompt versions and labels",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/prompts",
+        "params": {
+          "label": { "type": "string", "in": "query", "description": "Filter by version label" },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number starting at one",
+            "default": 1,
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Prompts per page (maximum 100)",
+            "default": 20,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "recent_traces",
@@ -40254,6 +40495,31 @@ export const connectors: IntegrationConfig[] = [
             "type": "number",
             "in": "query",
             "description": "Number of examples to skip for pagination",
+            "default": 0,
+          },
+        },
+      },
+    }, {
+      "id": "langsmith__list_feedback",
+      "name": "List Feedback",
+      "description": "List feedback on runs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.smith.langchain.com/api/v1/feedback",
+        "params": {
+          "run": { "type": "string", "in": "query", "description": "Filter by run UUID" },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Feedback entries per page",
+            "default": 20,
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of feedback entries to skip",
             "default": 0,
           },
         },
@@ -44735,6 +45001,30 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "mistral__list_files",
+      "name": "List Files",
+      "description": "List uploaded files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.mistral.ai/v1/files",
+        "params": {
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number starting at zero",
+            "default": 0,
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Files per page",
+            "default": 20,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "available_models",
@@ -48933,6 +49223,52 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "openai__list_vector_stores",
+      "name": "List Vector Stores",
+      "description": "List vector stores",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.openai.com/v1/vector_stores",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Vector stores per page (1 to 100)",
+            "default": 20,
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return stores after this vector store ID",
+          },
+        },
+      },
+    }, {
+      "id": "openai__list_batches",
+      "name": "List Batches",
+      "description": "List batch jobs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.openai.com/v1/batches",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Batches per page (1 to 100)",
+            "default": 20,
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return batches after this batch ID",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "available_models",
@@ -49081,6 +49417,23 @@ export const connectors: IntegrationConfig[] = [
       "description": "Get credits (requires management key)",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://openrouter.ai/api/v1/credits" },
+    }, {
+      "id": "openrouter__get_activity",
+      "name": "Get Activity",
+      "description": "Get activity (requires management key)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://openrouter.ai/api/v1/activity",
+        "params": {
+          "date": {
+            "type": "string",
+            "in": "query",
+            "description": "UTC date in the last 30 days (YYYY-MM-DD)",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "available_models",
@@ -55097,6 +55450,30 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description":
               "Optional ID of the workspace whose log exports to list; omit to list exports across the organization",
+          },
+        },
+      },
+    }, {
+      "id": "portkey__list_prompts",
+      "name": "List Prompts",
+      "description": "List prompt templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.portkey.ai/v1/prompts",
+        "params": {
+          "collection_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by prompt collection ID",
+          },
+          "current_page": { "type": "number", "in": "query", "description": "Page number" },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Prompts per page",
+            "default": 20,
           },
         },
       },
@@ -62688,6 +63065,24 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "serpapi__get_archived_search",
+      "name": "Get Archived Search",
+      "description": "Get archived search results",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://serpapi.com/searches/{search_id}",
+        "params": {
+          "search_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Search ID from search_metadata.id of a previous result",
+            "required": true,
+          },
+        },
+      },
     }],
     "category": "search",
     "setupGuide": {
@@ -68778,7 +69173,7 @@ export const connectors: IntegrationConfig[] = [
     "name": "stability-ai",
     "displayName": "Stability AI",
     "icon": "stability-ai.svg",
-    "description": "Check your Stability AI account and credit balance",
+    "description": "Check your Stability AI account, credit balance and Signature Models",
     "auth": {
       "type": "api-key",
       "requiredApis": [{
@@ -68808,6 +69203,29 @@ export const connectors: IntegrationConfig[] = [
       "description": "Get account",
       "requiresWrite": false,
       "endpoint": { "method": "GET", "url": "https://api.stability.ai/v1/user/account" },
+    }, {
+      "id": "stability-ai__list_signature_models",
+      "name": "List Signature Models",
+      "description": "List Signature Models",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stability.ai/v2/fine-tuning",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Signature Models per page (1 to 100)",
+            "default": 20,
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass next_cursor from the previous page",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "check_credits",
@@ -68838,7 +69256,7 @@ export const connectors: IntegrationConfig[] = [
         "description": "Run the Get Balance tool to confirm the key works.",
       }],
       "notes": [
-        "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026; only the v1 account and balance endpoints are exposed here",
+        "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026. List Signature Models reads your audio model training status",
       ],
       "documentation": "https://platform.stability.ai/docs/api-reference",
     },
@@ -71485,6 +71903,13 @@ export const connectors: IntegrationConfig[] = [
           "n": { "type": "number", "description": "Number of images to generate", "default": 1 },
         },
       },
+    }, {
+      "id": "together-ai__list_files",
+      "name": "List Files",
+      "description": "List uploaded files",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": { "method": "GET", "url": "https://api.together.ai/v1/files" },
     }],
     "prompts": [{
       "id": "available_models",
@@ -72540,6 +72965,24 @@ export const connectors: IntegrationConfig[] = [
         "bodyMode": "form-data",
         "contentType": "multipart/form-data",
       },
+    }, {
+      "id": "unstructured__get_job",
+      "name": "Get Job",
+      "description": "Get workflow job status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://platform.unstructuredapp.io/api/v1/jobs/{job_id}",
+        "params": {
+          "job_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Unstructured Platform job ID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "parse_for_rag",
@@ -73506,6 +73949,47 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "description":
               "Set 'base64' for base64-encoded embeddings; omit for plain float arrays",
+          },
+        },
+      },
+    }, {
+      "id": "voyage-ai__list_batches",
+      "name": "List Batches",
+      "description": "List batch jobs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.voyageai.com/v1/batches",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Batches per page (1 to 100)",
+            "default": 20,
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return batches after this batch ID",
+          },
+        },
+      },
+    }, {
+      "id": "voyage-ai__get_batch",
+      "name": "Get Batch",
+      "description": "Get batch status",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.voyageai.com/v1/batches/{batch_id}",
+        "params": {
+          "batch_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch ID from List Batches",
+            "required": true,
           },
         },
       },

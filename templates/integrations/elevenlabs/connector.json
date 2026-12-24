@@ -144,6 +144,30 @@
           }
         }
       }
+    },
+    {
+      "id": "elevenlabs__list_agents",
+      "name": "List Agents",
+      "description": "List conversational agents",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/convai/agents",
+        "params": {
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Agents per page",
+            "default": 20
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass next_cursor from the previous page"
+          }
+        }
+      }
     }
   ],
   "prompts": [

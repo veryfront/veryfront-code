@@ -182,6 +182,36 @@
           }
         }
       }
+    },
+    {
+      "id": "langsmith__list_feedback",
+      "name": "List Feedback",
+      "description": "List feedback on runs",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.smith.langchain.com/api/v1/feedback",
+        "params": {
+          "run": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by run UUID"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Feedback entries per page",
+            "default": 20
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of feedback entries to skip",
+            "default": 0
+          }
+        }
+      }
     }
   ],
   "prompts": [
