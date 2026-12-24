@@ -1366,6 +1366,11 @@ export function createAgUiHandler(
     }
 
     if (applicationRequest.headers.get(formAnswerHeader) === "1") {
+      // The route authorizes the visitor here. Only the host has the configured
+      // API transport. Hand it the unread answer without starting an agent.
+      if (isHostAgentHandoffEnabled()) {
+        return createHostAgentHandoffResponse({ request: applicationRequest });
+      }
       return await forwardFormAnswer(applicationRequest);
     }
 
