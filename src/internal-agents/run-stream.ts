@@ -1353,6 +1353,14 @@ function compactRuntimeMessagesForStream(
  * awaited, before there is a controller to enqueue into, so events raised
  * before `attach` are buffered and replayed once the stream opens.
  */
+function relayedRunEventName(
+  event: AgentRunEvent,
+): "RuntimeEventRecorded" | typeof MODEL_CALL_CONTEXT_SSE_EVENT_NAME {
+  return event.type === "RUNTIME_EVENT_RECORDED"
+    ? "RuntimeEventRecorded"
+    : MODEL_CALL_CONTEXT_SSE_EVENT_NAME;
+}
+
 function createModelCallContextRelay(
   timing: Parameters<typeof createTimedAgentRunEventSink>[1],
   persist?: AgentRunEventSink,
@@ -2254,7 +2262,7 @@ export async function createRuntimeAgentStreamResponse(
               );
             }
             modelCallContextRelay.attach((event) =>
-              enqueueIfAttached(MODEL_CALL_CONTEXT_SSE_EVENT_NAME, event)
+              enqueueIfAttached(relayedRunEventName(event), event)
             );
             const enqueueProviderReplayFrame = (frame: ProviderReplayPrivateFrame) => {
               if (!clientAttached) {

@@ -1,6 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
-import { runWithRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  runWithMandatoryRunEventSink,
+  runWithRunEventSink,
+} from "#veryfront/runtime/run-event-sink-context.ts";
 import type { AgentRunEvent } from "#veryfront/runtime/model-call-context.ts";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
@@ -196,5 +199,17 @@ Deno.test("MCP skip diagnostics are silent for allowed runs and redact blocked U
       kind: "inline_mcp_server_skipped",
       value: { serverName, reason: "registered_servers_only" },
     })),
+  );
+});
+
+Deno.test("a mandatory policy diagnostic is persisted before execution proceeds", async () => {
+  await assertRejects(
+    () =>
+      runWithMandatoryRunEventSink(() => {
+        throw new Error("persistence unavailable");
+      }, () =>
+        reportBlockedInlineMcpServers(inlineAgentConfig({ __vfInlineMcpServersBlocked: true }))),
+    Error,
+    "persistence unavailable",
   );
 });

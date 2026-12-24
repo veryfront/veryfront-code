@@ -96,23 +96,30 @@ export function isInlineMcpServersBlocked(config: AgentConfig): boolean {
     isInlineMcpServersBlockedInContext();
 }
 
-/** Report policy drops once at the start of an execution, without resolving a blocked server URL. */
+/** Resolve a public label without ever evaluating a blocked URL resolver. */
+function skippedMcpServerName(server: AgentHttpMcpServerConfig): string {
+  if (server.id && /^[a-zA-Z0-9_-]{1,128}$/.test(server.id)) return server.id;
+  if (typeof server.transport.url === "string") {
+    try {
+      return new URL(server.transport.url).hostname;
+    } catch {
+      // Malformed URLs stay private.
+    }
+  }
+  return "MCP server";
+}
+
+/**
+ * Report policy drops once at the start of each agent execution, without resolving blocked URLs.
+ * Like other events on a mandatory sink, persistence must succeed before execution proceeds.
+ */
 export async function reportBlockedInlineMcpServers(config: AgentConfig): Promise<void> {
   if (!isInlineMcpServersBlocked(config)) return;
   const sinks = getActiveRunEventSinks();
   if (!sinks.mandatory && !sinks.public) return;
   for (const server of config.mcpServers ?? []) {
     if (!isHttpMcpServerConfig(server)) continue;
-    // IDs are developer-authored too: accept labels, never URL-shaped strings.
-    let serverName = server.id && /^[a-zA-Z0-9_-]{1,128}$/.test(server.id) ? server.id : undefined;
-    if (!serverName && typeof server.transport.url === "string") {
-      try {
-        serverName = new URL(server.transport.url).hostname;
-      } catch {
-        // A malformed or dynamic URL stays private and is never evaluated for a diagnostic.
-      }
-    }
-    serverName ||= "MCP server";
+    const serverName = skippedMcpServerName(server);
     const event = () => ({
       type: "RUNTIME_EVENT_RECORDED" as const,
       runtime: "veryfront",
