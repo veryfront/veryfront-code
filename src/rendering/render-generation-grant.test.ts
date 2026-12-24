@@ -103,6 +103,107 @@ describe("renderer generation grant consumption", () => {
     ]);
   });
 
+  it("retires a failed launch before admitting a fresh executor for the same grant", async () => {
+    const { input, events } = await preparedFixture();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        let launch: Promise<void> | undefined;
+        const start = () => launch ??= Promise.reject(new Error("exit before readiness"));
+        return {
+          ...executor,
+          start,
+          async render() {
+            await start();
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+        Error,
+        "exit before readiness",
+      );
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const response = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await response.text(), "rendered");
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("interrupts pending startup without letting a late failure retire its replacement", async () => {
+    const { input, events } = await preparedFixture();
+    const identity = await resolveRenderGenerationIdentity(input.binding);
+    const launching = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start() {
+          launching.resolve();
+          return ready.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await launching.promise;
+      await input.pool.retire(identity);
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      ready.reject(new Error("interrupted launch"));
+      await assertRejects(() => pending, Error, "interrupted launch");
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(4), ["prepare", "start", "render", "render"]);
+    } finally {
+      ready.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("keeps a ready executor after a request error", async () => {
+    const { input, events } = await preparedFixture();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        let first = true;
+        return {
+          ...executor,
+          async start() {
+            events.push("ready");
+          },
+          async render() {
+            if (first) {
+              first = false;
+              throw new Error("page error");
+            }
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+        Error,
+        "page error",
+      );
+      const response = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await response.text(), "rendered");
+      assertEquals(events, ["prepare", "start", "ready", "render"]);
+    } finally {
+      await input.pool.close();
+    }
+  });
+
   it("preserves the supervisor receiver for both factory methods", async () => {
     const { input, events } = await preparedFixture();
     class Supervisor {
