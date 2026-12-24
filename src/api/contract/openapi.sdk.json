@@ -7754,7 +7754,8 @@
               "agent",
               "task",
               "workflow",
-              "eval"
+              "eval",
+              "tool"
             ],
             "description": "Execution definition type."
           },
@@ -39935,7 +39936,8 @@
             "enum": [
               "agent",
               "task",
-              "workflow"
+              "workflow",
+              "tool"
             ],
             "description": "Kind of execution definition."
           },
@@ -40626,7 +40628,8 @@
             "enum": [
               "agent",
               "task",
-              "workflow"
+              "workflow",
+              "tool"
             ],
             "description": "Kind of execution definition."
           },

@@ -361,6 +361,14 @@ describe("VeryfrontRunsClient", () => {
     );
   });
 
+  it("reads a project tool run through the compatibility client", async () => {
+    const resource = makeRun({ kind: "tool", target: "tool:design-review" });
+    mockFetch([jsonResponse(resource)]);
+    const run = await createTestClient().get(resource.id);
+    assertEquals(run.kind, "tool");
+    assertEquals(run.target, "tool:design-review");
+  });
+
   it("reads a canonical UUID resource and exposes its update precondition", async () => {
     const id = "11111111-1111-4111-8111-111111111111";
     const resource = {

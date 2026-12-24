@@ -13561,7 +13561,7 @@ export interface components {
        * @description Execution definition type.
        * @enum {string}
        */
-      type: "agent" | "task" | "workflow" | "eval";
+      type: "agent" | "task" | "workflow" | "eval" | "tool";
       /**
        * @description Server-recorded project agent identity; absence retains legacy identity semantics.
        * @enum {string}
@@ -23137,7 +23137,7 @@ export interface components {
        * @description Kind of execution definition.
        * @enum {string}
        */
-      type: "agent" | "task" | "workflow";
+      type: "agent" | "task" | "workflow" | "tool";
       /** @description Definition ID without a kind prefix, such as health-check rather than task:health-check. */
       id: string;
       /** @description Display name captured at admission when available. */
@@ -23365,7 +23365,7 @@ export interface components {
        * @description Kind of execution definition.
        * @enum {string}
        */
-      type: "agent" | "task" | "workflow";
+      type: "agent" | "task" | "workflow" | "tool";
       /** @description Definition ID without a kind prefix, such as health-check rather than task:health-check. */
       id: string;
     };

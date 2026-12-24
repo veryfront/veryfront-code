@@ -3,7 +3,7 @@ import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { agentConversationDiagnostic } from "#veryfront/trigger/target.ts";
 
 export const getRunKindSchema = defineSchema((v) =>
-  v.enum(["agent", "workflow", "task", "eval"] as const)
+  v.enum(["agent", "workflow", "task", "eval", "tool"] as const)
 );
 
 export const getRunStatusSchema = defineSchema((v) =>

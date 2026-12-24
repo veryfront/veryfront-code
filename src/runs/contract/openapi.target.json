@@ -4124,7 +4124,7 @@
           }
         },
         "summary": "Create run",
-        "description": "Creates a run of type agent, workflow or task.",
+        "description": "Creates a run of type agent, workflow, task or tool.",
         "x-contract-status": "proposed",
         "x-source-operation": "POST /runs",
         "x-current-description": "Creates a run for the specified owner and returns the accepted run details.",
@@ -14589,7 +14589,8 @@
             "enum": [
               "agent",
               "task",
-              "workflow"
+              "workflow",
+              "tool"
             ],
             "description": "Kind of execution definition."
           },
@@ -17028,7 +17029,8 @@
               "agent",
               "task",
               "workflow",
-              "eval"
+              "eval",
+              "tool"
             ],
             "description": "Execution definition type."
           },

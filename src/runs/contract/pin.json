@@ -4,8 +4,8 @@
   "archiveSha256": "1c6b884892bc1ccc93f50323ba00863f94f386c1e5a96296a41302559604e865",
   "generatedBy": "veryfront-api: pnpm contracts:runs:generate -- --out <dir> (the kit's runs-api.types.ts)",
   "files": {
-    "runs-api.generated.ts": "8c01a0d2064cf9b2b37196bc28d4fad87f533d8baa765652cea38305ded5bd3c",
-    "openapi.target.json": "f3e20676d64ca59b5daeb814981c1227bdbb853f5796adeb373f7524b5ac2976",
+    "runs-api.generated.ts": "f321df7ca8e2712c4d9e919f238af51b066abc522a20223bfac88fe923eb0eb8",
+    "openapi.target.json": "5e4d3a31a0103fb8b7723255ea2debebcb72606fedb8ded0c4ed660627f2c69c",
     "runs-fixtures.generated.ts": "dfd2779263b1c11e273b57e0d3c0ca46cc1d0fc9ae0df4488ddd7cbf543f9af2"
   },
   "fixturesGeneratedBy": "deno task contracts:runs:fixtures",
@@ -99,5 +99,13 @@
     "canonicalSourceSha256": "6d617540e70e63eae63aae971d852ba8dfe7edb419561be78aa3078f8252d1be",
     "change": "Exact model call requests optionally record toolChoice \"none\" (the model may call no tool) or {type: tool, toolName}. No other tool choice form is recorded.",
     "generatedBy": "the source's toolChoice schema applied to the four model call request schemas of this maintained document; the four matching type blocks from veryfront-api renderRunsTargetArtifacts output; canonical control resource copied from the recorded source; deno task contracts:runs:fixtures"
+  },
+  "toolTargets": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 9612,
+    "commit": "44482b8ba875395ef5234c92c14124bb500530ef",
+    "path": "src/api/contracts/execution/pinned/openapi.target.json",
+    "sourceSha256": "3f91ab520ba3eb8de66ad261672040d0a55f57f84fcb69fdb85d9c7fd83abb13",
+    "change": "Apply only the tool target enums for run creation and reads to the pinned base."
   }
 }
