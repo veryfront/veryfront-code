@@ -1628,6 +1628,13 @@ async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
 }
 
 describe("dual-authority shared framework knowledge", () => {
+  it("matches the source issuer to the host API origin even with an API path", async () => {
+    await withSharedHost(async () => {
+      Deno.env.set("VERYFRONT_PUBLIC_API_BASE_URL", "https://sdk-shared.example.test/api");
+      const source = sharedSourceToken({ iss: "https://sdk-shared.example.test" });
+      assertEquals(typeof await prepareShared(sharedBody(undefined, source)), "function");
+    });
+  });
   it("keeps source authority separate when the helper carries the worker generation", async () => {
     await withSharedHost(async () => {
       const actor = {
@@ -1733,6 +1740,16 @@ describe("dual-authority shared framework knowledge", () => {
         const source of [
           sharedSourceToken(),
           sharedSourceToken({ aud: "veryfront-api/source-read" }, "vf-source-read+jwt"),
+          sharedSourceToken({
+            aud: "veryfront-api/source-read",
+            iss: "https://sdk-shared.example.test",
+          }, "vf-source-read+jwt"),
+          sharedSourceToken({
+            tokenUse: "published_source_read",
+            iss: "https://sdk-shared.example.test",
+            runId: "run-1",
+            agentId: "agent-1",
+          }),
           sharedSourceToken({
             tokenUse: "published_source_read",
             runId: "run-1",
@@ -1842,6 +1859,9 @@ describe("shared credential and source boundaries", () => {
           const changes of [
             { tokenUse: "project_scoped_service_account" },
             { extra: "unaccepted" },
+            { iss: "https://other.example.test" },
+            { iss: "https://sdk-shared.example.test/path" },
+            { iss: null },
             { scope: ["files:read", "files:read"] },
             { scope: ["projects:read"] },
             { iat: now - 3601, exp: now + 60 },

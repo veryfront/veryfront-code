@@ -575,7 +575,8 @@ async function fetchWithBoundaryErrors(
  */
 let operatorVeryfrontApiOrigins: ReadonlySet<string> | undefined;
 
-function parseOperatorVeryfrontApiOrigin(value: string | undefined): string | undefined {
+/** @internal Read the origin of a host-configured API URL using the captured URL primitives. */
+export function parseOperatorVeryfrontApiOrigin(value: string | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmedValue = IntrinsicReflectApply(StringPrototypeTrim, value, []) as string;
   if (!trimmedValue) return undefined;
