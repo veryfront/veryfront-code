@@ -2025,7 +2025,7 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
         (tool.name ?? tool.function?.name)?.replace(/^veryfront__/, "")
       );
       const providerBody = JSON.stringify(capturedProviderBody);
-      const skillCatalog = providerBody.match(/<available_skills>[\s\S]*?<\/available_skills>/)
+      const skillCatalog = /<available_skills>[\s\S]*?<\/available_skills>/.exec(providerBody)
         ?.[0];
       assertExists(skillCatalog);
       assertStringIncludes(skillCatalog, "Deploy the project");
