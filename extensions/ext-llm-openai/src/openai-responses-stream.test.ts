@@ -251,6 +251,29 @@ describe("ext-llm-openai/openai-responses-stream", () => {
     }
   });
 
+  it("preserves a provider error carried only by response.failed", async () => {
+    for (
+      const [code, ErrorClass, publicCode] of [
+        ["insufficient_quota", ProviderQuotaError, "AI_PROVIDER_BILLING_ERROR"],
+        ["invalid_request_error", ProviderRequestError, "EXTERNAL_SERVICE_ERROR"],
+      ] as const
+    ) {
+      const stream = streamFromText(data({
+        type: "response.failed",
+        response: {
+          status: "failed",
+          error: { code, message: "private provider diagnostic <TOKEN>", param: null },
+        },
+      }));
+      const error = await assertRejects(() => collectParts(stream), ErrorClass);
+      assert(error instanceof ProviderError);
+      assertEquals(error.retryable, false);
+      assertEquals(parseProviderError(error).code, publicCode);
+      assert(!error.message.includes("private"));
+      assertEquals(stream.locked, false);
+    }
+  });
+
   it("keeps terminal ordering guards around failed-response error handling", async () => {
     const declaredError = data({
       type: "error",

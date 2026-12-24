@@ -1719,6 +1719,11 @@ export async function* streamOpenAIResponsesParts(
           "terminal response status did not match its event type",
         );
       }
+      // A failed terminal response may be the only event carrying the rejection.
+      // Route it through the same sanitized classifier as a standalone error.
+      if (type === "response.failed" && responseRecord.error != null) {
+        yield* processEvent({ type: "error", error: responseRecord.error });
+      }
       finishReason = normalizeOpenAIResponsesFinishReason(responseRecord.status);
       usage = mergeOpenAIResponsesUsage(usage, record);
       sawTerminalEvent = true;
