@@ -2692,6 +2692,24 @@ it("loads a platform resource group from catalog metadata without sibling resour
   );
 });
 
+it("loads title-case catalog resources through the advertised lowercase group", () => {
+  const authorized = [{
+    ...definition("veryfront__list_project_members", "List project members"),
+    discovery: platform("identity-access", "Users"),
+  }, {
+    ...definition("veryfront__get_project", "Get project"),
+    discovery: platform("projects", "Projects"),
+  }];
+  const query = "veryfront__identity-access__users__";
+  const result = searchToolExposure({ query, authorized, state: createToolExposureState() });
+  assertEquals(result.matches.map((entry) => entry.name), ["veryfront__list_project_members"]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((entry) => entry.name),
+    ["veryfront__list_project_members"],
+  );
+});
+
 it("platform resource groups paginate through the same bounded loading path as apps", () => {
   const authorized = Array.from(
     { length: 12 },

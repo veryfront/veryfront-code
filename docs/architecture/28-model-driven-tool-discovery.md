@@ -112,6 +112,10 @@ integer, or list of strings:
   Platform resource groups use the catalog's discovery metadata, for example
   `{"query":"veryfront__projects__members__"}`. They select only tools whose
   platform domain and resource match, including unprefixed local platform tools.
+  Resource labels are lowercased with spaces replaced by hyphens in group keys:
+  catalog domain `identity-access` and resource `API keys` use
+  `veryfront__identity-access__api-keys__`. Catalog metadata and tool names retain
+  their original spelling.
   An unmatched group retains integration catalog guidance. `search` accepts the same
   prefix and returns up to ten metadata entries without loading them; use inventory
   pagination to browse the rest. Exact-name and phrase queries
