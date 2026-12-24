@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
+import { runWithRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import type { AgentRunEvent } from "#veryfront/runtime/model-call-context.ts";
 import { tool } from "#veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { AgentConfig, Message } from "../types.ts";
@@ -9,6 +11,7 @@ import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import {
   getRuntimeRemoteToolSources,
   isInlineMcpServersBlocked,
+  reportBlockedInlineMcpServers,
   type RuntimeRemoteToolConfig,
   VERYFRONT_API_MCP_SOURCE_ID,
 } from "./mcp-server-tool-sources.ts";
@@ -143,11 +146,55 @@ for (const mode of ["generate", "stream"] as const) {
     } as AgentConfig, { resolveModelRuntime: () => model });
     const input: Message[] = [{ id: "user", role: "user", parts: [{ type: "text", text: "Go" }] }];
 
-    if (mode === "generate") await runtime.generate(input);
-    else await new Response(await runtime.stream(input)).text();
+    const events: AgentRunEvent[] = [];
+    await runWithRunEventSink((event) => {
+      events.push(event);
+    }, async () => {
+      if (mode === "generate") await runtime.generate(input);
+      else await new Response(await runtime.stream(input)).text();
+    });
+    assertEquals(events.filter((event) => event.type === "RUNTIME_EVENT_RECORDED"), [{
+      type: "RUNTIME_EVENT_RECORDED",
+      runtime: "veryfront",
+      kind: "inline_mcp_server_skipped",
+      value: { serverName: "docs", reason: "registered_servers_only" },
+    }]);
 
     assertEquals(model.callCount, 1);
     assertEquals(model.toolNames(), ["probe"]);
     assertEquals(connections, []);
   });
 }
+
+Deno.test("MCP skip diagnostics are silent for allowed runs and redact blocked URLs", async () => {
+  const events: AgentRunEvent[] = [];
+  await runWithRunEventSink((event) => {
+    events.push(event);
+  }, async () => {
+    await reportBlockedInlineMcpServers(inlineAgentConfig());
+    assertEquals(events, []);
+    await reportBlockedInlineMcpServers(inlineAgentConfig({
+      __vfInlineMcpServersBlocked: true,
+      mcpServers: [
+        {
+          id: "https://user:password@linear.example.test/mcp?token=secret#private",
+          transport: {
+            type: "http",
+            url: "https://user:password@linear.example.test/mcp?token=secret#private",
+          },
+        },
+        { id: "linear-mcp", transport: { type: "http", url: recordedInlineUrl([]) } },
+        { kind: "veryfront-api" },
+      ],
+    }));
+  });
+  assertEquals(
+    events,
+    ["linear.example.test", "linear-mcp"].map((serverName) => ({
+      type: "RUNTIME_EVENT_RECORDED",
+      runtime: "veryfront",
+      kind: "inline_mcp_server_skipped",
+      value: { serverName, reason: "registered_servers_only" },
+    })),
+  );
+});

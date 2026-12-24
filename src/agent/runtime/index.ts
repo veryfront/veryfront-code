@@ -156,6 +156,7 @@ import {
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
   isInlineMcpServersBlocked,
+  reportBlockedInlineMcpServers,
 } from "./mcp-server-tool-sources.ts";
 import {
   runWithInlineMcpServersBlocked,
@@ -4951,6 +4952,7 @@ export class AgentRuntime {
       const forwardedRemoteToolDefinitions = hasToolReplacements
         ? undefined
         : getRuntimeForwardedIntegrationToolDefs(this.config);
+      if (!hasToolReplacements) await reportBlockedInlineMcpServers(this.config);
       const remoteToolSources = hasToolReplacements
         ? undefined
         : getRuntimeRemoteToolSources(this.config, undefined, this.id);
@@ -6068,6 +6070,7 @@ export class AgentRuntime {
     if (ObjectGetPrototypeOf(this.config) === null) ObjectSetPrototypeOf(runtimeStepConfig, null);
     const allowedRemoteToolNames = getRuntimeAllowedRemoteTools(this.config);
     const forwardedRemoteToolDefinitions = getRuntimeForwardedIntegrationToolDefs(this.config);
+    if (!checkpoint) await reportBlockedInlineMcpServers(this.config);
     const remoteToolSources = getRuntimeRemoteToolSources(this.config, undefined, this.id);
     await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(remoteToolSources);
     const unavailableOptionalRemoteTools = getRuntimeUnavailableOptionalRemoteTools(
