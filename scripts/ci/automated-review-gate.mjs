@@ -1024,6 +1024,11 @@ function pendingHistoryHasBoundaryProof(
   });
 }
 
+function isCodeReviewQuotaNotice(body) {
+  return typeof body === "string" && CODEX_USAGE_LIMIT.test(body.trim()) &&
+    !CODEX_SECURITY_REVIEW_USAGE_LIMIT.test(body.trim());
+}
+
 function latestCodexUsageLimit(
   comments,
   boundary,
@@ -1038,9 +1043,7 @@ function latestCodexUsageLimit(
       comment?.id === reviewFailureCommentId;
     if (
       !isPinnedBot(comment?.user, CODEX_LOGIN) ||
-      typeof comment?.body !== "string" ||
-      !CODEX_USAGE_LIMIT.test(comment.body.trim()) ||
-      CODEX_SECURITY_REVIEW_USAGE_LIMIT.test(comment.body.trim()) ||
+      !isCodeReviewQuotaNotice(comment.body) ||
       (!isTrigger && !isProvablyUneditedComment(comment))
     ) continue;
     if (!commentFollowsHeadCommit(timeline, comment.id, headSha)) continue;
@@ -2595,7 +2598,7 @@ function reviewTimeoutContext(pull, pullNumber) {
   });
 }
 
-function timeoutDiscoveryPage(response) {
+function openPullRequestPage(response) {
   const pullRequests = response?.repository?.pullRequests;
   if (!Array.isArray(pullRequests?.nodes)) {
     throw new TypeError("Open pull request rollup is malformed");
@@ -2673,7 +2676,7 @@ export async function findTimedOutAutomatedReviews({
       repo,
       cursor,
     });
-    const pageResult = timeoutDiscoveryPage(response);
+    const pageResult = openPullRequestPage(response);
     appendTimedOutReviewTargets(
       targets,
       pageResult.nodes,
@@ -4236,4 +4239,221 @@ export async function requestAutomatedReview({
     body: `${marker}\n@codex review`,
   });
   return { requested: true, marker };
+}
+
+const QUOTA_RECOVERY_PULLS = `
+  query QuotaRecoveryPulls($owner: String!, $repo: String!, $after: String) {
+    repository(owner: $owner, name: $repo) {
+      pullRequests(states: OPEN, first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          number isDraft headRefOid
+          comments(last: 30) {
+            nodes {
+              fullDatabaseId body createdAt isMinimized lastEditedAt
+              author { __typename login ... on Bot { databaseId } }
+            }
+          }
+        }
+      }
+    }
+  }`;
+
+// This listing is only a shortlist. Re-read the complete history for each
+// candidate, including retries or a rewritten summary outside the last page.
+function quotaCandidate(pull, completedAt) {
+  const head = pull?.headRefOid;
+  if (
+    pull?.isDraft !== false || !Number.isSafeInteger(pull.number) ||
+    pull.number < 1 || !FULL_SHA.test(head ?? "")
+  ) return;
+  const retry = `<!-- automated-review-retry: ${head} -->\n@codex review`;
+  const comments = pull.comments?.nodes ?? [];
+  if (
+    comments.some((comment) =>
+      isPinnedGraphqlBot(comment?.author, GITHUB_ACTIONS_LOGIN) &&
+      comment.body === retry
+    )
+  ) return;
+  const index = comments.findLastIndex((comment) =>
+    isPinnedGraphqlBot(comment?.author, CODEX_LOGIN) &&
+    isCodeReviewQuotaNotice(comment.body)
+  );
+  if (index < 0) return;
+  const refusal = comments[index];
+  if (
+    refusal.isMinimized !== false || refusal.lastEditedAt !== null ||
+    !(Date.parse(refusal.createdAt) < completedAt) ||
+    comments.slice(index + 1).some((comment) =>
+      !isPinnedGraphqlBot(comment?.author, CODEX_LOGIN) &&
+      /@codex\b/i.test(comment?.body)
+    )
+  ) return;
+  return { number: pull.number, head, retry, refusal };
+}
+
+async function retryQuotaCandidate(github, common, candidate) {
+  const { number, head, retry, refusal } = candidate;
+  const comments = await collectAll(
+    github,
+    github.rest.issues.listComments,
+    { ...common, issue_number: number },
+    "quota recovery comments",
+  );
+  const publisher = (comment) => isPinnedBot(comment?.user, GITHUB_ACTIONS_LOGIN);
+  if (comments.some((c) => publisher(c) && c.body === retry)) return false;
+  // Start at the first request. Any later mention, including a second
+  // publisher request for the same SHA, makes the refusal ambiguous.
+  const index = comments.findIndex((comment) =>
+    publisher(comment) &&
+    REVIEW_REQUEST_MARKER.exec(comment.body)?.[1]?.toLowerCase() === head
+  );
+  if (index < 0 || !isProvablyUneditedComment(comments[index])) return false;
+  let quota;
+  for (const [i, comment] of comments.entries()) {
+    if (!isPinnedBot(comment?.user, CODEX_LOGIN)) {
+      if (i > index && /@codex\b/i.test(comment?.body)) return false;
+      continue;
+    }
+    // Codex updates its summary in place, even when it predates the request.
+    const code = codexSummaryCodeState(comment.body);
+    if (code?.commit_sha === head && code.status !== "failed") return false;
+    if (i <= index) {
+      const ref = CODEX_REVIEWED_COMMIT.exec(comment.body)?.[1] ??
+        parseCompletedCodexSummary(comment)?.shortRef;
+      if (ref && head.startsWith(ref.toLowerCase())) return false;
+      continue;
+    }
+    if (isCodeReviewQuotaNotice(comment.body)) quota = comment;
+    else if (code?.commit_sha !== head || code.status !== "failed") return false;
+  }
+  if (
+    !quota || String(quota.id) !== refusal.fullDatabaseId ||
+    quota.body !== refusal.body || !isProvablyUneditedComment(quota)
+  ) return false;
+  const reviews = await collectAll(
+    github,
+    github.rest.pulls.listReviews,
+    { ...common, pull_number: number },
+    "quota recovery reviews",
+  );
+  if (
+    reviews.some((review) => isPinnedBot(review?.user, CODEX_LOGIN) && review.commit_id === head)
+  ) return false;
+  const current = await github.rest.pulls.get({ ...common, pull_number: number });
+  if (automatedReviewRequestIneligibility(current, head)) return false;
+  await github.rest.issues.createComment({
+    ...common,
+    issue_number: number,
+    body: retry,
+  });
+  return true;
+}
+
+function codexSummaryCodeState(body) {
+  const lines = body?.split(/\r?\n/, 2);
+  if (lines?.[0] !== CODEX_REVIEW_SUMMARY_MARKER) return;
+  const match = CODEX_REVIEW_STATE_METADATA.exec(lines[1]);
+  if (!match) return;
+  try {
+    return JSON.parse(match[1])?.code_review;
+  } catch {
+    return undefined;
+  }
+}
+
+async function freshCodexCompletion(github, common, pullNumber, receipt, now) {
+  const fresh = (time) => time >= now - 15 * 60_000 && time <= now;
+  if (receipt !== undefined) {
+    const time = Date.parse(receipt?.created_at);
+    if (
+      !fresh(time) || !isPinnedBot(receipt?.user, CODEX_LOGIN) ||
+      !Number.isSafeInteger(receipt.id) || !receipt.node_id ||
+      !receipt.body?.startsWith(CODEX_REVIEW_RECEIPT_PREFIX) ||
+      !isCodexCleanVerdict(receipt.body) ||
+      receipt.body.match(new RegExp(CODEX_REVIEWED_COMMIT, "gi"))?.length !== 1
+    ) return;
+    // The event may have queued behind another completion. Verify the live
+    // comment still belongs to this PR and has never been edited or hidden.
+    const { node } = await github.graphql(
+      `
+      query QuotaRecoveryReceipt($id: ID!) {
+        node(id: $id) { ... on IssueComment {
+          fullDatabaseId body createdAt isMinimized lastEditedAt
+          author { __typename login ... on Bot { databaseId } }
+          pullRequest { number repository { nameWithOwner } }
+        } }
+      }`,
+      { id: receipt.node_id },
+    );
+    if (
+      isPinnedGraphqlBot(node?.author, CODEX_LOGIN) &&
+      node.fullDatabaseId === String(receipt.id) && node.body === receipt.body &&
+      Date.parse(node.createdAt) === time && node.isMinimized === false &&
+      node.lastEditedAt === null && node.pullRequest?.number === pullNumber &&
+      node.pullRequest.repository?.nameWithOwner === `${common.owner}/${common.repo}`
+    ) return time;
+    return;
+  }
+  // Review wakeups also run for human submissions and dismissals.
+  const reviews = await collectAll(
+    github,
+    github.rest.pulls.listReviews,
+    { ...common, pull_number: pullNumber },
+    "completion reviews",
+  );
+  let latest;
+  for (const review of reviews) {
+    const time = Date.parse(review?.submitted_at);
+    if (
+      fresh(time) && (latest === undefined || time > latest) &&
+      isPinnedBot(review?.user, CODEX_LOGIN) &&
+      ["APPROVED", "COMMENTED", "CHANGES_REQUESTED"].includes(review.state) &&
+      FULL_SHA.test(review.commit_id ?? "")
+    ) latest = time;
+  }
+  return latest;
+}
+
+// A completion shows that the repository's review budget recovered. It is
+// never approval for a different PR. The workflow serializes these sweeps.
+export async function retryQuotaRefusedReviews({
+  github,
+  owner,
+  repo,
+  pullNumber,
+  now = Date.now(),
+  receipt = /** @type {Record<string, unknown> | undefined} */ (undefined),
+}) {
+  const common = { owner, repo };
+  if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) return [];
+  const completedAt = await freshCodexCompletion(github, common, pullNumber, receipt, now);
+  if (completedAt === undefined) return [];
+  const requested = [];
+  const failures = [];
+  let after = null;
+  do {
+    const response = await github.graphql(QUOTA_RECOVERY_PULLS, {
+      ...common,
+      after,
+    });
+    const { nodes, cursor } = openPullRequestPage(response);
+    for (const pull of nodes) {
+      const candidate = quotaCandidate(pull, completedAt);
+      if (!candidate) continue;
+      try {
+        if (await retryQuotaCandidate(github, common, candidate)) {
+          requested.push(candidate.number);
+        }
+      } catch (error) {
+        failures.push(new Error(`Recovery failed for PR #${candidate.number}`, { cause: error }));
+      }
+    }
+    if (cursor === after) throw new Error("Invalid recovery cursor");
+    after = cursor;
+  } while (after);
+  if (failures.length) {
+    throw new AggregateError(failures, "Could not recover all quota-refused reviews");
+  }
+  return requested;
 }
