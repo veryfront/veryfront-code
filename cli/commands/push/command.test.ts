@@ -7233,30 +7233,36 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const deleted: string[] = [];
         let uploadedApp = false;
+        // The listing is its own function so neither it nor the handler carries
+        // the other's branches: four conditional entries nested inside the
+        // handler's method dispatch puts the pair over the cognitive-complexity
+        // limit, and the listing is the half that reads as data.
+        const listRemoteFiles = () =>
+          Response.json({
+            data: [
+              {
+                path: "app.ts",
+                content: uploadedApp ? "export const value = 1;\n" : "stale app",
+              },
+              ...(deleted.filter((path) => path === "stale.ts").length >= 2
+                ? []
+                : [{ path: "stale.ts", content: "stale source" }]),
+              ...(fileListCalls > 1 && !deleted.includes("late-remote.ts")
+                ? [{ path: "late-remote.ts", content: "late remote source" }]
+                : []),
+              ...(fileListCalls > 1 && !deleted.includes(".env.production")
+                ? [{ path: ".env.production", content: "SECRET=<REDACTED>\n" }]
+                : []),
+            ],
+            page_info: {},
+          });
         const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
             fileListCalls++;
-            return Response.json({
-              data: [
-                {
-                  path: "app.ts",
-                  content: uploadedApp ? "export const value = 1;\n" : "stale app",
-                },
-                ...(deleted.filter((path) => path === "stale.ts").length >= 2
-                  ? []
-                  : [{ path: "stale.ts", content: "stale source" }]),
-                ...(fileListCalls > 1 && !deleted.includes("late-remote.ts")
-                  ? [{ path: "late-remote.ts", content: "late remote source" }]
-                  : []),
-                ...(fileListCalls > 1 && !deleted.includes(".env.production")
-                  ? [{ path: ".env.production", content: "SECRET=<REDACTED>\n" }]
-                  : []),
-              ],
-              page_info: {},
-            });
+            return listRemoteFiles();
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project") {
             return Response.json({ id: "project-123", slug: "my-project" });
