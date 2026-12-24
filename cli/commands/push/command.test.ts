@@ -17,7 +17,11 @@ import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import {
   buildPushUrls,
   capturePushSourceSnapshot,
@@ -6669,7 +6673,6 @@ describe("push deletion ownership", () => {
   });
 
   it("does not delete remote files protected by .vfignore", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6686,7 +6689,7 @@ describe("push deletion ownership", () => {
         const deleted: string[] = [];
         let uploadedApp = false;
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6720,6 +6723,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -6736,7 +6740,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -6890,7 +6894,6 @@ describe("push deletion ownership", () => {
   });
 
   it("preserves unsupported remote files during prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6904,7 +6907,7 @@ describe("push deletion ownership", () => {
         const deleted: string[] = [];
         let uploadedApp = false;
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6937,6 +6940,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -6953,7 +6957,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -7079,7 +7083,6 @@ describe("push deletion ownership", () => {
   });
 
   it("uses refreshed preserved remote bytes in normal push receipts", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7101,7 +7104,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         let uploadedApp = false;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7131,6 +7134,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", quiet: true });
 
@@ -7146,14 +7150,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("includes late unsupported files in no-op forced prune receipts", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7167,7 +7170,7 @@ describe("push deletion ownership", () => {
         _resetEnvironmentConfig();
 
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7183,6 +7186,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7209,14 +7213,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("reconciles remote-only files created after initial listing during forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7230,7 +7233,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const deleted: string[] = [];
         let uploadedApp = false;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7268,6 +7271,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7296,14 +7300,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("restores a planned file overwritten during forced prune reconciliation", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7317,7 +7320,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7351,6 +7354,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7379,14 +7383,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("restores a planned file deleted during forced prune reconciliation", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7400,7 +7403,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7431,6 +7434,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7459,14 +7463,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("rejects a planned file changed again after forced prune repair", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7480,7 +7483,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7514,6 +7517,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         const error = await assertRejects(
           () => pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true }),
@@ -7549,14 +7553,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("reconciles late remote-only files during no-op forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7571,7 +7574,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7598,6 +7601,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7621,7 +7625,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -7690,7 +7694,6 @@ describe("push deletion ownership", () => {
   });
 
   it("rejects a remote-only file recreated during no-op forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7705,7 +7708,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7729,6 +7732,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         const error = await assertRejects(
           () => pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true }),
@@ -7758,7 +7762,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
