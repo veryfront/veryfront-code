@@ -57,8 +57,10 @@ import {
   type ProjectSteeringPaths,
 } from "../project/steering-mutation.ts";
 import {
-  createCachedVeryfrontApiToolVisibility,
+  createCachedVeryfrontApiToolAccessProfileLoader,
   resolveVeryfrontApiToolAccessProfileToolName,
+  resolveVeryfrontApiToolVisibility,
+  type VeryfrontApiToolAccessProfile,
 } from "./veryfront-api-tool-access.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isRemoteToolCatalogRefreshRequested } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
@@ -709,13 +711,13 @@ function createHostedProjectRemoteToolSourceFromConfig(
   const traceRemoteTools = Object.hasOwn(input, "traceRemoteTools")
     ? input.traceRemoteTools
     : undefined;
-  const resolveVisibility = server.kind === "veryfront-api"
-    ? createCachedVeryfrontApiToolVisibility(traceRemoteTools)
+  const loadToolAccessProfile = server.kind === "veryfront-api"
+    ? createCachedVeryfrontApiToolAccessProfileLoader(traceRemoteTools)
     : undefined;
   let accessProfileToolName = "veryfront__get_tool_access_profile";
   /**
    * The access-profile request a catalog listing started for itself, held
-   * until that listing asks for the name filter it answers.
+   * until that listing reads the profile it answers.
    */
   let startedToolAccessProfile:
     | {
@@ -724,7 +726,8 @@ function createHostedProjectRemoteToolSourceFromConfig(
       readonly authToken: unknown;
       readonly branch: unknown;
       readonly runId: unknown;
-      readonly visible: Promise<(name: string) => boolean>;
+      readonly abortSignal: AbortSignal | undefined;
+      readonly profile: Promise<VeryfrontApiToolAccessProfile | null>;
     }
     | undefined;
   /**
@@ -737,17 +740,18 @@ function createHostedProjectRemoteToolSourceFromConfig(
    *
    * The listing reads this request's answer instead of making its own, so a
    * run makes no more profile requests than before, including when a profile
-   * comes back unusable and the listing has to fail closed. Nothing is
-   * deferred either: the filter a listing applies is still built from a
-   * profile fetched under the spelling that same listing published.
+   * comes back unusable and the listing has to fail closed. It carries the
+   * profile rather than a name filter, so the listing still judges freshness
+   * when it filters: a profile that expires while the catalog is being
+   * normalized closes the names it covered, as before.
    */
   function startToolAccessProfile(context?: ToolExecutionContext): void {
-    if (resolveVisibility === undefined) return;
+    if (loadToolAccessProfile === undefined) return;
     // Resolve the project exactly as the listing does, so its request matches
     // this one instead of asking for a different scope.
     const projectId = resolveProjectScopedRemoteToolProjectId(context, null);
     if (projectId === null) return;
-    const visible = resolveVisibility({
+    const profile = loadToolAccessProfile({
       source,
       projectId,
       context,
@@ -756,36 +760,42 @@ function createHostedProjectRemoteToolSourceFromConfig(
     // A listing that never reaches its filter, because normalization or
     // filtering threw, leaves this unread. Keep a rejection from surfacing as
     // an unhandled one, and let the listing that reads it report the failure.
-    visible.then(() => {}, () => {});
+    profile.then(() => {}, () => {});
     startedToolAccessProfile = {
       projectId,
       profileToolName: accessProfileToolName,
       authToken: context?.authToken,
       branch: context?.branch,
       runId: context?.runId,
-      visible,
+      abortSignal: context?.abortSignal,
+      profile,
     };
   }
   /**
-   * The name filter the current listing's own access-profile request answers,
-   * or `undefined` when it asks for a scope no started request covers. Taken
+   * The profile the current listing's own access-profile request answers, or
+   * `undefined` when it asks for a scope no started request covers. Taken
    * once: a later listing of the same scope fetches again, as before.
+   *
+   * A listing cancelled after it started its request leaves an answer that is
+   * only that listing's, so the abort signal is part of the match. Another
+   * listing sharing the same discovery keeps asking for itself, and keeps the
+   * loader's recovery when the listing that started the fetch is cancelled.
    */
   function takeStartedToolAccessProfile(
-    projectId: string,
+    projectId: string | null,
     context?: ToolExecutionContext,
-  ): Promise<(name: string) => boolean> | undefined {
+  ): Promise<VeryfrontApiToolAccessProfile | null> | undefined {
     const started = startedToolAccessProfile;
     if (started === undefined) return undefined;
     if (
       started.projectId !== projectId || started.profileToolName !== accessProfileToolName ||
       started.authToken !== context?.authToken || started.branch !== context?.branch ||
-      started.runId !== context?.runId
+      started.runId !== context?.runId || started.abortSignal !== context?.abortSignal
     ) {
       return undefined;
     }
     startedToolAccessProfile = undefined;
-    return started.visible;
+    return started.profile;
   }
   const discoverySource = server.kind === "veryfront-api"
     ? inheritTrustedPlatformSource(source, {
@@ -845,13 +855,16 @@ function createHostedProjectRemoteToolSourceFromConfig(
     },
     { getSourceProjectId: input.getProjectId },
     traceRemoteTools,
-    resolveVisibility && (async (projectId, context) => {
-      const visible = await (takeStartedToolAccessProfile(projectId, context) ?? resolveVisibility({
-        source,
-        projectId,
-        context,
-        profileToolName: accessProfileToolName,
-      }));
+    loadToolAccessProfile && (async (projectId, context) => {
+      // Judge the profile's freshness here, where the names are filtered.
+      const visible = projectId === null ? () => true : resolveVeryfrontApiToolVisibility(
+        await (takeStartedToolAccessProfile(projectId, context) ?? loadToolAccessProfile({
+          source,
+          projectId,
+          context,
+          profileToolName: accessProfileToolName,
+        })),
+      );
       return (name: string) =>
         visible(name) && (
           isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||

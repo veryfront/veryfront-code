@@ -346,15 +346,38 @@ function isSameVeryfrontApiToolAccessProfileScope(
 }
 
 /**
- * Resolve a name predicate that reuses one fetched profile while it
- * stays fresh, for the same project, credential, branch and run. Concurrent
- * listings share one fetch. A failed, malformed or expired profile is never
- * reused: the listing fails closed and the next one fetches again. Create one
- * per run.
+ * The name predicate one access profile answers, judged fresh at the moment
+ * the predicate is built. A profile that has expired by then answers nothing,
+ * so the caller fails closed. Build this where the answer is used, never
+ * ahead of it, so an expiry between fetching a profile and reading it closes
+ * the names it covered.
  */
-export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunner): (
+export function resolveVeryfrontApiToolVisibility(
+  profile: VeryfrontApiToolAccessProfile | null,
+  nowMs?: number,
+): (name: string) => boolean {
+  const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, nowMs) ? profile : null;
+  return (name) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
+}
+
+/**
+ * Load the access profile, reusing one fetched profile while it stays fresh,
+ * for the same project, credential, branch and run. Concurrent listings share
+ * one fetch. A failed, malformed or expired profile is never reused: the
+ * caller fails closed and the next load fetches again. Create one per run.
+ *
+ * It answers the profile rather than a name predicate so the freshness a
+ * listing acts on is the freshness at the moment it filters, not at the moment
+ * its profile arrived. Pair it with {@link resolveVeryfrontApiToolVisibility}.
+ *
+ * A request that names no project has no profile to load and answers `null`
+ * without a round trip. What no project means for visibility is the caller's
+ * decision, not this loader's: a project-less listing is outside the profile's
+ * scope and its caller admits those names itself.
+ */
+export function createCachedVeryfrontApiToolAccessProfileLoader(trace?: HostToolTraceRunner): (
   input: ProfileRequest,
-) => Promise<(name: string) => boolean> {
+) => Promise<VeryfrontApiToolAccessProfile | null> {
   let cached:
     | { scope: VeryfrontApiToolAccessProfileScope; profile: VeryfrontApiToolAccessProfile }
     | undefined;
@@ -421,7 +444,7 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
 
   return async (input) => {
     if (!input.projectId) {
-      return () => true;
+      return null;
     }
 
     const scope: VeryfrontApiToolAccessProfileScope = {
@@ -431,14 +454,9 @@ export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunn
       branch: input.context?.branch,
       runId: input.context?.runId,
     };
-    const profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+    return cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
         isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
       ? cached.profile
       : await loadProfile(input, scope);
-
-    const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
-      ? profile
-      : null;
-    return (name) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
   };
 }

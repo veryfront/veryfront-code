@@ -2,11 +2,12 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
-  createCachedVeryfrontApiToolVisibility,
+  createCachedVeryfrontApiToolAccessProfileLoader,
   filterVeryfrontApiToolDefinitionsByAccessProfile,
   filterVeryfrontApiToolDefinitionsWithAccessProfile,
   parseVeryfrontApiToolAccessProfile,
   resolveVeryfrontApiToolAccessProfileToolName,
+  resolveVeryfrontApiToolVisibility,
 } from "./veryfront-api-tool-access.ts";
 
 function remoteTool(name: string): ToolDefinition {
@@ -307,13 +308,37 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
   );
 });
 
-describe("createCachedVeryfrontApiToolVisibility", () => {
+Deno.test("resolveVeryfrontApiToolVisibility judges freshness when the filter is built", () => {
+  const resolved = parseVeryfrontApiToolAccessProfile(profile({
+    createServerVisibility: "visible",
+    deleteServerVisibility: "hidden",
+    resolvedAt: "2026-01-01T00:00:00.000Z",
+    validForMs: 60_000,
+  }));
+  const names = ["create_server", "delete_server", "get_file"];
+  assertEquals(
+    names.filter(
+      resolveVeryfrontApiToolVisibility(resolved, Date.parse("2026-01-01T00:00:59.000Z")),
+    ),
+    ["create_server", "get_file"],
+  );
+  // A profile that expired between arriving and being read covers nothing, so
+  // the names it had allowed close with it.
+  assertEquals(
+    names.filter(
+      resolveVeryfrontApiToolVisibility(resolved, Date.parse("2026-01-01T00:01:01.000Z")),
+    ),
+    ["get_file"],
+  );
+});
+
+describe("createCachedVeryfrontApiToolAccessProfileLoader", () => {
   function createFilter() {
-    const visibility = createCachedVeryfrontApiToolVisibility();
+    const loadProfile = createCachedVeryfrontApiToolAccessProfileLoader();
     return async (
-      input: Parameters<typeof visibility>[0] & { toolDefinitions: ToolDefinition[] },
+      input: Parameters<typeof loadProfile>[0] & { toolDefinitions: ToolDefinition[] },
     ) => {
-      const visible = await visibility(input);
+      const visible = resolveVeryfrontApiToolVisibility(await loadProfile(input), input.nowMs);
       return input.toolDefinitions.filter(({ name }) => visible(name));
     };
   }
