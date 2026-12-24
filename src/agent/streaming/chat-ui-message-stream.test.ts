@@ -1254,4 +1254,47 @@ describe("createChatUiMessageStreamFromDataStream", () => {
       { type: "data-veryfront.input_request.lifecycle", data: lifecycle },
     ]);
   });
+  it("carries declared tool display labels to the chunk and the finished message", async () => {
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({
+        stream: createSseStream([
+          { type: "message-start", messageId: "display-message" },
+          {
+            type: "tool-input-start",
+            toolCallId: "search-1",
+            toolName: "search",
+            display: { running: "Searching the book", done: "Searched the book" },
+          },
+          {
+            type: "tool-input-available",
+            toolCallId: "search-1",
+            toolName: "search",
+            input: { query: "pulpit" },
+          },
+          { type: "tool-output-available", toolCallId: "search-1", output: { hits: 2 } },
+          { type: "message-finish" },
+        ]),
+      }, {
+        onFinish(value) {
+          finish = value;
+        },
+      }),
+    );
+
+    const start = chunks.find((chunk) => chunk.type === "tool-input-start");
+    assertEquals(start && "display" in start ? start.display : undefined, {
+      running: "Searching the book",
+      done: "Searched the book",
+    });
+    assertEquals(finish?.responseMessage.parts, [{
+      type: "dynamic-tool",
+      toolCallId: "search-1",
+      toolName: "search",
+      input: { query: "pulpit" },
+      display: { running: "Searching the book", done: "Searched the book" },
+      state: "output-available",
+      output: { hits: 2 },
+    }]);
+  });
 });

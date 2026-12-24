@@ -7,6 +7,7 @@ import type {
   ChildRunAuditToolCall,
   ChildRunAuditToolResult,
 } from "./protocol.ts";
+import { normalizeToolDisplay, type ToolDisplay } from "#veryfront/tool/display.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 
@@ -149,6 +150,8 @@ type ChatToolPartBase = {
   approval?: {
     id: string;
   };
+  /** Public state labels declared next to the tool's code. */
+  display?: Readonly<ToolDisplay>;
 };
 
 /** Tool UI part for a runtime-selected tool name. */
@@ -485,6 +488,9 @@ const getToolPartBaseSchema = defineSchema((v) =>
     output: v.unknown().optional(),
     errorText: nonEmptyString(v).optional(),
     approval: getToolApprovalSchema().optional(),
+    // Public display data, bounded and own-property-only. A malformed label is
+    // dropped so a stored message never fails to load over its presentation.
+    display: v.unknown().optional().transform(normalizeToolDisplay),
   }).strip()
 );
 

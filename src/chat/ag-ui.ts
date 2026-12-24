@@ -12,6 +12,7 @@ import {
 import type { ChatStreamEvent } from "./protocol.ts";
 // From the leaf, not `provider-errors.ts`: this module is a client bundle entry.
 import { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,
@@ -462,7 +463,13 @@ export const getAgUiWireEventSchema = defineSchema((v) =>
     }),
     v.object({
       eventName: v.literal("ToolCallStart"),
-      payload: v.object({ toolCallId: v.string().min(1), toolCallName: v.string().min(1) }),
+      payload: v.object({
+        toolCallId: v.string().min(1),
+        toolCallName: v.string().min(1),
+        // Declared state labels travel with the call; the browser has no other
+        // source for them. Validated loosely here and normalized on the way out.
+        display: v.unknown().optional(),
+      }).passthrough(),
     }),
     v.object({
       eventName: v.literal("ToolCallArgs"),
@@ -1030,7 +1037,8 @@ function mapWireEventToChatEvents(
       return id === null ? [] : [{ type: "reasoning-end", id }];
     }
 
-    case "ToolCallStart":
+    case "ToolCallStart": {
+      const display = normalizeToolDisplay(wireEvent.payload.display);
       state.toolCalls.set(wireEvent.payload.toolCallId, {
         toolName: wireEvent.payload.toolCallName,
         argsText: "",
@@ -1039,8 +1047,10 @@ function mapWireEventToChatEvents(
         type: "tool-input-start",
         toolCallId: wireEvent.payload.toolCallId,
         toolName: wireEvent.payload.toolCallName,
+        ...(display ? { display } : {}),
         providerExecuted: true,
       }];
+    }
 
     case "ToolCallArgs":
     case "ToolCallChunk": {

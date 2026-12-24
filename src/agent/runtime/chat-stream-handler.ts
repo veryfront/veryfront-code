@@ -46,7 +46,8 @@ import {
   parseToolInputObject,
   stripLeadingEmptyObjectPlaceholder,
 } from "../streaming/data-stream.ts";
-import { isDynamicTool } from "./tool-helpers.ts";
+import { getToolDisplay, isDynamicTool } from "./tool-helpers.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   getStreamErrorMessage,
   hasCompletedStepSignal,
@@ -410,6 +411,34 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
 }
 
 /**
+ * Resolve a tool's declared labels, preferring the step's own definitions.
+ *
+ * Every lifecycle mode routes its `tool-input-start` through one of the three
+ * call sites that use this, so a declaration reaches the UI whichever
+ * implementation produced the event.
+ */
+export function createToolDisplayResolver(
+  callbacks: ChatStreamCallbacks | undefined,
+): (toolName: string) => Readonly<ToolDisplay> | undefined {
+  const declared = callbacks?.toolDisplays;
+  return (toolName) => {
+    const own = declared && hasOwn(declared, toolName) ? declared[toolName] : undefined;
+    return own ?? getToolDisplay(toolName);
+  };
+}
+
+/** Stamp the declared labels onto a `tool-input-start` event, if it has any. */
+export function withToolDisplay<T extends { type: string; toolName?: string }>(
+  event: T,
+  resolve: (toolName: string) => Readonly<ToolDisplay> | undefined,
+): T {
+  if (event.type !== "tool-input-start" || typeof event.toolName !== "string") return event;
+  if (hasOwn(event, "display")) return event;
+  const display = resolve(event.toolName);
+  return display ? { ...event, display } : event;
+}
+
+/**
  * Flush a tool call's buffered `tool-input-start` and input deltas to the
  * client.
  *
@@ -434,17 +463,20 @@ export function announceStreamedToolCallInput(
   encoder: TextEncoder,
   toolCall: StreamingToolCall,
   isDynamic: (toolName: string) => boolean = isDynamicTool,
+  getDisplay: (toolName: string) => Readonly<ToolDisplay> | undefined = getToolDisplay,
 ): void {
   if (toolCall.inputAnnounced === true) {
     return;
   }
 
   const dynamic = toolCall.dynamic ?? isDynamic(toolCall.name);
+  const display = getDisplay(toolCall.name);
   const occurrenceId = introduceToolCallOccurrence(toolCall);
   sendSSE(controller, encoder, {
     type: "tool-input-start",
     toolCallId: toolCall.id,
     toolName: toolCall.name,
+    ...(display ? { display } : {}),
     ...(occurrenceId ? { privateToolCallOccurrenceId: occurrenceId } : {}),
     ...(dynamic ? { dynamic: true } : {}),
   });
@@ -582,6 +614,12 @@ export interface ChatStreamCallbacks {
   availableToolNames?: readonly string[];
   /** Configured tools to flag as dynamic beyond the project registry. */
   dynamicToolNames?: readonly string[];
+  /**
+   * Declared state labels of the tools this step exposes, by name. Takes
+   * precedence over the project registry, which cannot tell a config-only or
+   * replaced tool apart from a registered one sharing its name.
+   */
+  toolDisplays?: Readonly<Record<string, Readonly<ToolDisplay>>>;
   localToolInputIdleTimeoutMs?: number;
   localToolCommitGraceMs?: number;
   requireProviderFinish?: boolean;
@@ -984,6 +1022,7 @@ async function processActiveStream(
     privateToolCallAdmissions: isToolCallOccurrenceScopeEnabled(),
   });
   const toolOccurrences = createPrivateMap<string, { id: string }>();
+  const resolveActiveToolDisplay = createToolDisplayResolver(callbacks);
   let deliveryError: unknown;
   let streamOutcome!: StreamOutcome;
   try {
@@ -1020,7 +1059,10 @@ async function processActiveStream(
             controller,
             encoder,
             withRuntimeStepMessageObservation(
-              occurrenceId ? { ...event, privateToolCallOccurrenceId: occurrenceId } : event,
+              withToolDisplay(
+                occurrenceId ? { ...event, privateToolCallOccurrenceId: occurrenceId } : event,
+                resolveActiveToolDisplay,
+              ),
               callbacks,
             ),
           );
@@ -1174,6 +1216,7 @@ export function processStreamInternal(
     const dynamicToolNames = createPrivateSet(callbacks?.dynamicToolNames ?? []);
     const isDynamic = (toolName: string) =>
       dynamicToolNames.has(toolName) || isDynamicTool(toolName);
+    const resolveToolDisplay = createToolDisplayResolver(callbacks);
     const availableToolNames = callbacks?.availableToolNames
       ? createPrivateSet(callbacks.availableToolNames)
       : null;
@@ -1392,7 +1435,7 @@ export function processStreamInternal(
     };
 
     const announceToolInputStart = (toolCall: StreamingToolCall) => {
-      announceStreamedToolCallInput(controller, encoder, toolCall, isDynamic);
+      announceStreamedToolCallInput(controller, encoder, toolCall, isDynamic, resolveToolDisplay);
     };
 
     const ensureToolLifecycle = (part: {
@@ -1418,10 +1461,12 @@ export function processStreamInternal(
           ...(dynamic ? { dynamic: true } : {}),
           inputAnnounced: true,
         });
+        const display = resolveToolDisplay(part.toolName);
         sendSSE(controller, encoder, {
           type: "tool-input-start",
           toolCallId: part.toolCallId,
           toolName: part.toolName,
+          ...(display ? { display } : {}),
           ...(observationOnly
             ? {
               privateObservedToolResult: true,

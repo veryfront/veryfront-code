@@ -277,6 +277,8 @@ export type ChatStreamEvent =
     type: "tool-input-start";
     toolCallId: string;
     toolName: string;
+    /** Public state labels declared next to the tool's code. */
+    display?: Readonly<ToolDisplay>;
   } & ChatStreamEventBase)
   | ({
     type: "tool-input-delta";
@@ -467,7 +469,10 @@ export type ChatUiMessageChunk<TMessageMetadata = ChatMessageMetadata> =
     filename?: string;
     size?: number;
   }
-  | NamedToolCallChunk<"tool-input-start">
+  | (NamedToolCallChunk<"tool-input-start"> & {
+    /** Public state labels declared next to the tool's code. */
+    display?: Readonly<ToolDisplay>;
+  })
   | (ToolCallChunk<"tool-input-delta"> & {
     inputTextDelta: string;
   })
