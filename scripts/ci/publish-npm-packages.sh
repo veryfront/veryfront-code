@@ -844,8 +844,10 @@ fetch_npm_abbreviated_packument() {
 # except that a package npm does not show $VERSION for counts as settled and
 # is listed in RC_ABANDONED_PACKAGES_FILE when that is set. A version that is
 # visible must still settle, and lagging or unreadable packages still fail.
+# A previously deferred intent can stop at the first blocker. Publication
+# still requires two complete, consecutive settled rounds.
 run_rc_tag_settle() {
-  local scope="${1:-own}"
+  local scope="${1:-own}" deferred="${2:-false}"
   require_env VERSION
   validate_npm_core_publish_suspended
   case "${scope}" in
@@ -878,6 +880,9 @@ run_rc_tag_settle() {
     unsettled=()
     absent=()
     for package_name in "${names[@]}"; do
+      if [[ "${deferred}" == true && "${#unsettled[@]}" -gt 0 ]]; then
+        break
+      fi
       fetch_status=0
       document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
       if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
@@ -943,6 +948,9 @@ run_rc_tag_settle() {
         echo "rc tags are settled for every published package (${scope})."
         return 0
       fi
+    elif [[ "${deferred}" == true ]]; then
+      echo "Previously deferred intent is still blocked by ${unsettled[*]}."
+      return "${RC_NOT_SETTLED_STATUS}"
     else
       settled_rounds=0
     fi
@@ -1116,7 +1124,7 @@ read_current_epoch() {
 run_rc_unsettled_check() {
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
   local unsettled workdir artifact_id run_id intent_epoch pending_version pending_packages settle_status
-  local now settle_scope abandoned
+  local now settle_scope abandoned deferred markers
   if ! [[ "${NPM_RC_INTENT_ABANDON_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::NPM_RC_INTENT_ABANDON_AFTER_SECONDS must be a positive whole number of seconds." >&2
     return 1
@@ -1130,18 +1138,31 @@ run_rc_unsettled_check() {
     echo "::error::Refusing to publish ${VERSION}." >&2
     return 1
   fi
+  local active="${RC_PUBLICATION_MARKER:-${workdir}/rc-publication}.deferred"
   while read -r artifact_id run_id intent_epoch pending_version; do
     [[ -n "${artifact_id}" ]] || continue
     pending_packages="$(cat "${workdir}/${artifact_id}.packages")"
     settle_scope=own
+    deferred=false
     if (( now - intent_epoch >= NPM_RC_INTENT_ABANDON_AFTER_SECONDS )); then
       settle_scope=abandon
+    elif ! markers="$(gh api --paginate \
+      "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=rc-publication-deferred-${artifact_id}&per_page=100" \
+      --jq '.artifacts[] | select(.expired | not) | .id')"; then
+      echo "::error::Could not list deferrals for intent ${artifact_id}." >&2
+      return 1
+    elif [[ -n "${markers}" ]]; then
+      deferred=true
+    else
+      # The workflow deadline can interrupt the wait before it returns 75.
+      # Leave the active ID for the caller, clearing it on settlement.
+      printf '%s\n' "${artifact_id}" > "${active}"
     fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
     (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
       RC_ABANDONED_PACKAGES_FILE="${workdir}/${artifact_id}.abandoned" \
-      run_rc_tag_settle "${settle_scope}") || settle_status=$?
+      run_rc_tag_settle "${settle_scope}" "${deferred}") || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
       echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
       if [[ "${settle_status}" -eq "${RC_NOT_SETTLED_STATUS}" ]]; then
@@ -1149,6 +1170,7 @@ run_rc_unsettled_check() {
       fi
       return 1
     fi
+    : > "${active}"
     if [[ "${settle_scope}" == abandon ]]; then
       abandoned="$(paste -sd ' ' "${workdir}/${artifact_id}.abandoned")"
       if [[ -n "${abandoned}" ]]; then

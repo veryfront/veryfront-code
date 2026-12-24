@@ -322,6 +322,8 @@ describe("npm package publishing", () => {
           '  case "$*" in',
           '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
           "    *\"artifacts?name=rc-publication-settled\"*) printf '%s %s\\n' $SETTLED_RUNS ;;",
+          '    *"artifacts?name=rc-publication-deferred-"*)',
+          '      if [[ "$*" == *"name=rc-publication-deferred-$DEFERRED_ID&"* ]]; then echo 99; fi ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -334,6 +336,8 @@ describe("npm package publishing", () => {
           READS_FILE: readsFile,
           MARKERS_FILE: markersFile,
           SETTLED_RUNS: "",
+          DEFERRED_ID: "",
+          RC_PUBLICATION_MARKER: stateDir + "/rc-publication",
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
@@ -355,6 +359,8 @@ describe("npm package publishing", () => {
         output,
         reads: Number(await Deno.readTextFile(`${stateDir}/read-count`)),
         readsByPackage,
+        deferred: await Deno.readTextFile(stateDir + "/rc-publication.deferred")
+          .catch(() => ""),
       };
     });
   }
@@ -515,6 +521,36 @@ describe("npm package publishing", () => {
       decoder.decode(output.stderr),
       "Run 400 may still land 0.1.1289-rc.26376 on npm. Refusing to publish 0.1.1289-rc.26377",
     );
+  });
+
+  it("checks a deferred intent once and still requires two clean rounds when it lands", async () => {
+    const intent = { id: 7, run: "400", version: "0.1.1289-rc.26376" };
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      VERSION: "0.1.1289-rc.26377",
+      DEFERRED_ID: "7",
+    };
+    const missing = { missing: true } as const;
+    const packages = { "@veryfront/ext-yaml": [missing], "@veryfront/ext-react-ssr": [missing] };
+    const repeat = await runRcTagSettle(packages, env, [
+      { ...intent, packages: Object.keys(packages) },
+    ]);
+    assertEquals(repeat.output.code, 75);
+    assertEquals(repeat.readsByPackage, { "@veryfront/ext-yaml": 1 });
+    assertEquals(repeat.deferred, "");
+
+    const fresh = await runRcTagSettle([missing], env, [{ ...intent, id: 71 }]);
+    assertEquals(fresh.output.code, 75);
+    assertEquals(fresh.reads, 6);
+    assertEquals(fresh.deferred, "71\n");
+
+    const visible = { rc: intent.version, versions: [intent.version] };
+    const transient = await runRcTagSettle([visible, missing], env, [intent]);
+    assertEquals(transient.output.code, 75);
+    assertEquals(transient.reads, 2);
+    const landed = await runRcTagSettle([visible], env, [intent]);
+    assertEquals(landed.output.code, 0, decoder.decode(landed.output.stderr));
+    assertEquals(landed.reads, 2);
   });
 
   it("publishes once an earlier run's unsettled version has landed", async () => {
@@ -3814,6 +3850,47 @@ describe("RC publication deadline", () => {
       });
     });
   }
+
+  it("records the active intent on deferral even when timeout stops the check", async () => {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
+    };
+    const check = workflow.jobs["npm-rc-publication"].steps.find((step) =>
+      step.name === "Check earlier RC publications"
+    )!;
+    for (const status of [75, 124, 137]) {
+      await withTempDir(async (stateDir) => {
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            "deno() { :; }",
+            "timeout() {",
+            '  if [[ "$*" == *" rc-unsettled-check" ]]; then',
+            '    echo 7 > "$RC_PUBLICATION_MARKER.deferred"',
+            '    return "$STATUS"',
+            "  fi",
+            "}",
+            check.run!,
+          ].join("\n"),
+          {
+            STATUS: String(status),
+            VERSION: "0.1.0-rc.1",
+            GITHUB_OUTPUT: `${stateDir}/output`,
+            GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
+          },
+        );
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
+        const outputs = await Deno.readTextFile(`${stateDir}/output`);
+        assertStringIncludes(outputs, "deferred=true\n");
+        assertStringIncludes(outputs, "deferred-intent=7\n");
+      });
+    }
+  });
 
   it("records the publication intent only after both earlier-run checks pass", async () => {
     const workflow = parse(
