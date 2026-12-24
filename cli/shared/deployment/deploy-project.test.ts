@@ -3241,6 +3241,64 @@ describe("release source verification", () => {
   };
   const commitSha = "90719c01c1dded95a6b6df46b0fb17ea37d3ace8";
 
+  const page = { path: "app/page.tsx", content: "pushed" };
+  const lockfile = {
+    path: "veryfront.dependencies.lock",
+    content: JSON.stringify({
+      version: 1,
+      pins: { react: { declared: "^19", version: "19.2.4" } },
+    }),
+  };
+
+  function verifyFiles(files: DeployReleaseFile[], sourceDigest: string) {
+    return verifyReleaseSource(
+      helperControlPlane({
+        getRelease: () => Promise.resolve(canonicalRelease),
+        listReleaseFiles: async function* () {
+          yield* files;
+        },
+      }),
+      "project-1",
+      {
+        projectId: "project-1",
+        releaseId: canonicalRelease.id,
+        commitSha,
+        sourceDigest,
+      },
+      { attempts: 1 },
+    );
+  }
+
+  it("names a newly added lockfile and requires a push that records its pins", async () => {
+    const files = [page, lockfile];
+    const pushed = await computeSourceDigest([page]);
+    const error = await expectDeployError(() => verifyFiles(files, pushed));
+    assertInstanceOf(error, VeryfrontError);
+    assertStringIncludes(error.message, lockfile.path);
+    assertEquals(error.slug, "source-digest-mismatch");
+    assertStringIncludes(error.message, "veryfront push");
+
+    const recorded = await computeSourceDigest(files);
+    assertEquals((await verifyFiles(files, recorded)).sourceDigest, recorded);
+  });
+
+  it("reports ordinary drift for a foreign edit or a previously recorded lockfile rewrite", async () => {
+    const pushed = await computeSourceDigest([page]);
+    const pinned = await computeSourceDigest([page, lockfile]);
+    for (
+      const [files, expected] of [
+        [[{ ...page, content: "foreign" }, lockfile], pushed],
+        [[page, { ...lockfile, content: "{}" }], pinned],
+      ] as const
+    ) {
+      const error = await expectDeployError(() => verifyFiles([...files], expected));
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "expected source digest");
+      assertEquals(error.slug, "source-digest-mismatch");
+      assertEquals(error.message.includes(lockfile.path), false);
+    }
+  });
+
   it("waits for a well-formed release source digest to match the pushed commit", async () => {
     const expectedDigest = await computeSourceDigest([
       { path: "app.ts", content: "commit B\n" },

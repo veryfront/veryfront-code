@@ -86,6 +86,7 @@ import {
   type DeployRelease,
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
+import { DEPENDENCY_LOCKFILE_PATH, serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { DeployResult, LiveSourceResult, SourceMatch } from "./result.ts";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
@@ -814,18 +815,6 @@ function formatSourceReference(commitSha: string | null): string {
   return commitSha ? `pushed commit ${commitSha}` : "pushed source digest";
 }
 
-async function getReleaseSourceDigest(
-  controlPlane: DeployControlPlane,
-  projectReference: string,
-  releaseId: string,
-): Promise<string> {
-  const files = [];
-  for await (const file of controlPlane.listReleaseFiles(projectReference, releaseId)) {
-    files.push(file);
-  }
-  return computeSourceDigest(files);
-}
-
 function boundedReleaseSourceVerificationOptions(
   options: VerificationRetryOptions,
 ): Required<VerificationRetryOptions> {
@@ -873,7 +862,11 @@ export async function verifyReleaseSource(
   let sourceDigest = "";
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    sourceDigest = await getReleaseSourceDigest(controlPlane, projectReference, expected.releaseId);
+    const files = [];
+    for await (const file of controlPlane.listReleaseFiles(projectReference, expected.releaseId)) {
+      files.push(file);
+    }
+    sourceDigest = await computeSourceDigest(files);
     if (sourceDigest === expected.sourceDigest) {
       return {
         projectId: expected.projectId,
@@ -882,6 +875,20 @@ export async function verifyReleaseSource(
         commitSha: expected.commitSha,
         sourceDigest,
       };
+    }
+
+    // Only diagnose the final listing. Pins affect the served release, so a
+    // match without them can explain the mismatch but cannot authorize it.
+    if (
+      attempt === attempts - 1 &&
+      await serverOwnedOmittedSourceDigest(files, computeSourceDigest) === expected.sourceDigest
+    ) {
+      throw SOURCE_DIGEST_MISMATCH.create({
+        detail:
+          `Release ${expected.releaseId} includes ${DEPENDENCY_LOCKFILE_PATH} added after your push. ` +
+          "Preview can add this file when it resolves dependencies. Review the pins, then run " +
+          "veryfront push --branch <branch> for the release branch before deploying again.",
+      });
     }
 
     if (attempt < attempts - 1 && delayMs > 0) await wait(delayMs);
