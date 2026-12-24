@@ -15,18 +15,29 @@ const ObjectHasOwn = Object.hasOwn;
 const ObjectPrototype = Object.prototype;
 
 /**
+ * An object in a prototype chain: a native constructor's `prototype`, or one of
+ * the prototypes that one delegates to.
+ *
+ * Named rather than written as `object` at every parameter so the domain is
+ * explicit. Nothing narrower fits: a chain walk reaches prototypes no interface
+ * describes — `Body.prototype` sits between `Request.prototype` and
+ * `Object.prototype` in Deno — and a host's replacement constructor adds more.
+ */
+export type PrototypeObject = object;
+
+/**
  * The prototypes `prototype` inherits from, itself first and `Object.prototype`
  * excluded. Walking this is what reaches a native accessor behind a subclass
  * or a polyfill installed as the global. `Object.prototype` is left out because
  * no intrinsic defines its instance members there, and a module that cares
  * about it checks it separately.
  */
-export function primordialPrototypeChain(prototype: object): readonly object[] {
-  const chain: object[] = [];
-  let current: object | null = prototype;
+export function primordialPrototypeChain(prototype: PrototypeObject): readonly PrototypeObject[] {
+  const chain: PrototypeObject[] = [];
+  let current: PrototypeObject | null = prototype;
   while (current !== null && current !== ObjectPrototype) {
     chain[chain.length] = current;
-    current = ObjectGetPrototypeOf(current) as object | null;
+    current = ObjectGetPrototypeOf(current) as PrototypeObject | null;
   }
   return chain;
 }
@@ -42,7 +53,7 @@ export function primordialPrototypeChain(prototype: object): readonly object[] {
  * pick up whatever project code planted there.
  */
 export function resolveInheritedGetter(
-  prototype: object,
+  prototype: PrototypeObject,
   key: PropertyKey,
 ): ((this: unknown) => unknown) | undefined {
   const chain = primordialPrototypeChain(prototype);
@@ -70,7 +81,7 @@ export function resolveInheritedGetter(
  * as `this`.
  */
 export function captureInheritedGetter<T>(
-  prototype: object,
+  prototype: PrototypeObject,
   key: PropertyKey,
   intrinsic: string,
 ): (target: unknown) => T {

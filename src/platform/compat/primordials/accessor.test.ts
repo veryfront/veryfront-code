@@ -5,6 +5,7 @@ import {
   primordialPrototypeChain,
   resolveInheritedGetter,
 } from "./accessor.ts";
+import { withObjectPrototypeGetter } from "./accessor.test-helpers.ts";
 
 describe("platform/compat/primordials/accessor", () => {
   it("walks to the prototype that owns the accessor, Object.prototype excluded", () => {
@@ -52,20 +53,15 @@ describe("platform/compat/primordials/accessor", () => {
     const shadowed = Object.create(Request.prototype, {
       headers: { value: new Headers(), configurable: true },
     });
-    let seen = false;
-    Object.defineProperty(Object.prototype, "get", {
-      configurable: true,
-      get() {
-        seen = true;
-        return () => new Headers();
-      },
-    });
-    try {
-      assertEquals(resolveInheritedGetter(shadowed, "headers"), undefined);
-    } finally {
-      delete (Object.prototype as Record<string, unknown>)["get"];
-    }
-    assertEquals(seen, false);
+    const planted = () => new Headers();
+
+    const { result, observed } = withObjectPrototypeGetter(
+      planted,
+      () => resolveInheritedGetter(shadowed, "headers"),
+    );
+
+    assertEquals(result, undefined);
+    assertEquals(observed, false);
   });
 
   it("resolves at load but refuses at the call when nothing in the chain has it", () => {

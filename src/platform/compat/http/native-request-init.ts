@@ -20,7 +20,11 @@
  * @module platform/compat/http/native-request-init
  */
 
-import { primordialPrototypeChain, resolveInheritedGetter } from "../primordials/accessor.ts";
+import {
+  primordialPrototypeChain,
+  type PrototypeObject,
+  resolveInheritedGetter,
+} from "../primordials/accessor.ts";
 import { lockNativeRequestInternals } from "./native-request-internals.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
@@ -98,14 +102,14 @@ export function readNativeRequestHeaders(request: Request): Headers {
 type CheckedOwner = "Request" | "Headers";
 
 interface PropertySnapshot {
-  readonly target: object;
+  readonly target: PrototypeObject;
   readonly owner: CheckedOwner;
   readonly key: PropertyKey;
   readonly descriptor: PropertyDescriptor | undefined;
 }
 
 function snapshotProperty(
-  target: object,
+  target: PrototypeObject,
   owner: CheckedOwner,
   key: PropertyKey,
 ): PropertySnapshot {
@@ -139,7 +143,7 @@ const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
     return false;
   };
   /** Every internal symbol any prototype in `chain` carries, each listed once. */
-  const internalSymbols = (chain: readonly object[]): readonly symbol[] => {
+  const internalSymbols = (chain: readonly PrototypeObject[]): readonly symbol[] => {
     const symbols: symbol[] = [];
     for (let index = 0; index < chain.length; index++) {
       const keys = ReflectOwnKeys(chain[index]!);
@@ -152,7 +156,7 @@ const NATIVE_REQUEST_PROPERTIES: readonly PropertySnapshot[] = (() => {
     }
     return symbols;
   };
-  const addChain = (prototype: object, owner: CheckedOwner, keys: readonly string[]) => {
+  const addChain = (prototype: PrototypeObject, owner: CheckedOwner, keys: readonly string[]) => {
     const chain = primordialPrototypeChain(prototype);
     const symbols = internalSymbols(chain);
     for (let index = 0; index < chain.length; index++) {
