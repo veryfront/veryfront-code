@@ -165,7 +165,7 @@ export const OnADeployedPage: Story = {
     <StoryFrame maxWidth="720px">
       <div className="flex flex-col gap-3">
         <ToolCall tool={runningToolPart} />
-        <ToolCall tool={searchKnowledgePart} />
+        <ToolCall tool={{ ...searchKnowledgePart, display: { done: "Searched documents" } }} />
         <ToolCall tool={completedToolPart} />
         <ToolCall tool={erroredToolPart} />
       </div>

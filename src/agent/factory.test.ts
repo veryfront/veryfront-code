@@ -38,6 +38,7 @@ import { reset as resetExtensionContracts, tryResolve } from "#veryfront/extensi
 import { createSkillTestAdapter } from "#veryfront/skill/testing.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import { scriptedModel } from "./runtime/model-runtime.test-helpers.ts";
+import { parseDataStreamSseEvents } from "./streaming/data-stream.ts";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 
@@ -468,6 +469,15 @@ describe("agent factory", () => {
 
     assertEquals(unscopedCalls, 0);
     assertEquals(body.includes("unscoped"), false);
+    const start = parseDataStreamSseEvents(body).events.find((event) =>
+      event.type === "tool-input-start" && event.toolName === "veryfront__search_knowledge"
+    );
+    assertEquals(start?.display, {
+      running: "Searching documents",
+      done: "Searched documents",
+      failed: "Could not search documents",
+      stopped: "Document search stopped",
+    });
   });
 
   it("replaces explicit boolean knowledge bindings with the scoped framework tool", async () => {

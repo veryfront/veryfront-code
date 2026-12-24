@@ -26,6 +26,10 @@ exists (Veryfront Studio, or a server-side Veryfront API token). A deployed or
 local app without one fails the run with an error that names each tool it
 cannot load.
 
+In the default chat view, the built-in search shows “Searching documents”
+while it runs and “Searched documents” when it finishes. The labels omit
+the query, matching passages, and file paths.
+
 ```ts
 import { agent } from "veryfront/agent";
 

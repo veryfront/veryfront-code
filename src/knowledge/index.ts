@@ -1761,6 +1761,14 @@ export function createSearchKnowledgeTool(
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
+    ...(frameworkOwned && {
+      display: {
+        running: "Searching documents",
+        done: "Searched documents",
+        failed: "Could not search documents",
+        stopped: "Document search stopped",
+      },
+    }),
     description: description ??
       (frameworkSearch
         ? "Search authorized knowledge by path, frontmatter and document text. " +

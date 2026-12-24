@@ -1348,6 +1348,7 @@ describe("projectKnowledge", () => {
       });
 
       assertEquals(searchKnowledge.id, "search_knowledge");
+      assertEquals(searchKnowledge.display, undefined);
       assertEquals(searchKnowledge.inputSchemaJson?.properties?.query?.type, "string");
       assertEquals(firstPage.data.map((item) => item.path), ["knowledge/billing.md"]);
       assertEquals(result.page_info.self, firstPage.page_info.next);
