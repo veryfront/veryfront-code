@@ -2726,3 +2726,9 @@ it("platform resource groups paginate through the same bounded loading path as a
   assertEquals(result.loadedCount, 10);
   assertEquals(result.remaining, 2);
 });
+
+it("directs the model to the listed group instead of inventing a staging resource", () => {
+  const search = createToolSearchDefinition();
+  assertEquals(search.description.includes("veryfront__projects__members__"), false);
+  assert(search.description.includes("listed group prefix"));
+});

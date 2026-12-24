@@ -110,7 +110,7 @@ integer, or list of strings:
   members so groups larger than ten can load in successive batches. `remaining` counts
   members still unavailable, including those excluded by the current schema limit.
   Platform resource groups use the catalog's discovery metadata, for example
-  `{"query":"veryfront__projects__members__"}`. They select only tools whose
+  `{"query":"veryfront__identity-access__users__"}`. They select only tools whose
   platform domain and resource match, including unprefixed local platform tools.
   Resource labels are lowercased with spaces replaced by hyphens in group keys:
   catalog domain `identity-access` and resource `API keys` use
@@ -123,8 +123,11 @@ integer, or list of strings:
 
 The startup inventory also lists up to twenty namespace groups from the complete
 run-authorized deferred catalog, including namespaces whose tools fall beyond the
-first twenty tool summaries. It separately lists up to twenty platform resource
-groups, so resource groups cannot crowd connected apps out of the namespace map.
+first twenty tool summaries. Platform resource entries have a separate 2,560-character
+budget. Each entry gives the exact query once, the deferred count and a short plain
+subgroup label if all deferred members share one. For example, the `Users` resource
+can show `Project members` next to its query. The map reports how many entries it
+omitted. Resource entries cannot crowd connected apps out of the namespace map.
 Namespace counts include all deferred members of that namespace, including tools
 also listed under resource groups. Group counts describe deferred tools. A group entry
 never makes a tool callable and never includes tools outside the run's authorization.

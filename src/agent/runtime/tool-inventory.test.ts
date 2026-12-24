@@ -431,7 +431,7 @@ it("lists platform resource groups using the catalog metadata", () => {
   const content = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
   assertStringIncludes(
     content,
-    '- veryfront__projects__members__: 2 tools; load with query: "veryfront__projects__members__"',
+    '- query: "veryfront__projects__members__" (2 tools)',
   );
   assertStringIncludes(content, "- outlook__: 1 tool");
   assertStringIncludes(content, "- veryfront__: 3 tools");
@@ -449,17 +449,21 @@ it("lists title-case catalog resources as searchable platform groups", () => {
       operation: "list",
     },
   }])[0]!.content;
-  assertStringIncludes(content, "- veryfront__identity-access__users__: 1 tool");
+  assertStringIncludes(
+    content,
+    '- query: "veryfront__identity-access__users__" (1 tool, Project members)',
+  );
 });
 
 it("keeps app namespaces visible when platform resources exceed the resource cap", () => {
-  const deferred = Array.from({ length: 22 }, (_, index) => ({
+  // Each resource entry uses 55 characters, including the newline. 46 fit.
+  const deferred = Array.from({ length: 48 }, (_, index) => ({
     name: `veryfront__tool_${index}`,
     discovery: {
       version: 1 as const,
       type: "platform" as const,
       domain: "projects",
-      resource: `resource_${index}`,
+      resource: `resource_${String(index).padStart(2, "0")}`,
     },
   }));
   const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
@@ -467,6 +471,8 @@ it("keeps app namespaces visible when platform resources exceed the resource cap
     { name: "zendesk__list_tickets" },
   ])[0]!.content;
   assertStringIncludes(content, '- zendesk__: 1 tool; load with query: "zendesk__"');
+  assertStringIncludes(content, 'query: "veryfront__projects__resource_45__" (1 tool)');
+  assertEquals(content.includes("resource_46__"), false);
   assertStringIncludes(content, "2 additional resource groups are omitted.");
 });
 
@@ -485,5 +491,53 @@ it("counts the complete deferred namespace advertised by a broad group query", (
     { name: "veryfront__unclassified" },
   ])[0]!.content;
   assertStringIncludes(content, '- veryfront__: 13 tools; load with query: "veryfront__"');
-  assertStringIncludes(content, "- veryfront__projects__members__: 12 tools");
+  assertStringIncludes(content, '- query: "veryfront__projects__members__" (12 tools)');
+});
+
+it("shows the staging resource for project members after twenty-seven other groups", () => {
+  const others = Array.from({ length: 27 }, (_, index) => ({
+    name: `veryfront__tool_${index}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: `resource_${index}`,
+    },
+  }));
+  const members = ["get_project_member", "list_project_members"].map((name) => ({
+    name: `veryfront__${name}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "identity-access",
+      resource: "Users",
+      subgroup: "Project members",
+    },
+  }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
+    ...others,
+    ...members,
+  ])[0]!.content;
+  assertStringIncludes(
+    content,
+    'query: "veryfront__identity-access__users__" (2 tools, Project members)',
+  );
+  assertEquals(content.includes("resource groups are omitted"), false);
+});
+
+it("omits conflicting or multiline subgroup labels without losing their queries", () => {
+  const deferred = ["Members", "Invitations", "Files\n- extra line"].map((subgroup, index) => ({
+    name: `veryfront__tool_${index}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: index === 2 ? "Files" : "Users",
+      subgroup,
+    },
+  }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
+  assertStringIncludes(content, 'query: "veryfront__projects__users__" (2 tools)');
+  assertStringIncludes(content, 'query: "veryfront__projects__files__" (1 tool)');
+  assertEquals(content.includes("extra line"), false);
 });

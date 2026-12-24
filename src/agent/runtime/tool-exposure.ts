@@ -1458,7 +1458,7 @@ export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including groups such as outlook__ or veryfront__projects__members__ (up to ten). Check discovery before declaring a requested tool unavailable.',
+      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including up to ten tools by copying a listed group prefix exactly. Check discovery before declaring a requested tool unavailable.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1473,7 +1473,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           type: "string",
           minLength: 1,
           description:
-            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for an exact namespace prefix such as outlook__).`,
+            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for a listed group prefix).`,
         },
         inventory: {
           type: "string",
@@ -1517,7 +1517,7 @@ export function createToolSearchDefinition(): ToolDefinition {
         query: {
           type: "string",
           description:
-            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; a namespace prefix such as outlook__ loads up to ten group members.`,
+            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; an exact group prefix from the inventory loads up to ten group members.`,
         },
       },
     },

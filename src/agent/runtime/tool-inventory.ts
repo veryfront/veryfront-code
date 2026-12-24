@@ -1,3 +1,5 @@
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
 import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
@@ -67,36 +69,51 @@ function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
 const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
   `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
 
+// Keep the map bounded without hiding short catalog keys after the first twenty.
+const RESOURCE_GROUP_TEXT_LIMIT = 2_560;
+
 interface ToolGroupSummary {
   prefix: string;
   count: number;
+  subgroup: string | undefined;
 }
 
-function countToolGroup(groups: ToolGroupSummary[], prefix: string): void {
+function countToolGroup(groups: ToolGroupSummary[], prefix: string, subgroup?: string): void {
   for (let index = 0; index < groups.length; index++) {
     const group = groups[index]!;
     if (group.prefix === prefix) {
       group.count++;
+      if (group.subgroup !== subgroup) group.subgroup = undefined;
       return;
     }
   }
-  groups[groups.length] = { prefix, count: 1 };
+  groups[groups.length] = { prefix, count: 1, subgroup };
 }
 
-function renderToolGroups(groups: readonly ToolGroupSummary[], kind: string): string {
+function renderToolGroups(
+  groups: readonly ToolGroupSummary[],
+  kind: "namespace" | "resource",
+): string {
   if (groups.length === 0) return "";
-  const entries = mapPrivateArray(
-    slicePrivateArray(groups, 0, 20),
-    (group) =>
-      `- ${group.prefix}: ${group.count} tool${
-        group.count === 1 ? "" : "s"
-      }; load with query: "${group.prefix}".`,
-  );
-  const remaining = groups.length > 20
-    ? `\n${groups.length - 20} additional ${kind} groups are omitted.`
-    : "";
+  let entries = "";
+  let displayed = 0;
+  for (; displayed < groups.length; displayed++) {
+    const group = groups[displayed]!;
+    const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
+    if (kind === "namespace") {
+      if (displayed === 20) break;
+      entries += `- ${group.prefix}: ${count}; load with query: "${group.prefix}".\n`;
+      continue;
+    }
+    const label = group.subgroup ? `, ${group.subgroup}` : "";
+    const line = `- query: "${group.prefix}" (${count}${label})\n`;
+    if (entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
+    entries += line;
+  }
+  const omitted = groups.length - displayed;
+  const remaining = omitted ? `\n${omitted} additional ${kind} groups are omitted.` : "";
   return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
-    joinPrivateArray(entries, "\n")
+    privateTextTrimEnd(entries)
   }${remaining}`;
 }
 
@@ -108,7 +125,14 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): stri
     const identity = parseIntegrationToolIdentity(tool.name);
     if (identity) countToolGroup(namespaces, `${identity.integration}__`);
     const prefix = toolGroupPrefix(tool);
-    if (prefix && isPlatformResourceGroup(prefix)) countToolGroup(resources, prefix);
+    if (prefix && isPlatformResourceGroup(prefix)) {
+      const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
+      // Only include short, plain catalog labels on the same line as the query.
+      const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
+        ? subgroup
+        : undefined;
+      countToolGroup(resources, prefix, label);
+    }
   }
   return renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource");
 }
