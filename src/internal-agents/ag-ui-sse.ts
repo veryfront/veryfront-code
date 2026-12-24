@@ -15,6 +15,7 @@ import {
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { resolveSchemaValidator } from "#veryfront/schemas/define.ts";
 import { CREDIT_LIMIT_KINDS } from "#veryfront/chat/credit-limit.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 
 const encoder = new TextEncoder();
@@ -108,6 +109,14 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       toolCallId: v.string().min(1),
       toolCallName: v.string().min(1),
       parentMessageId: v.string().min(1).optional(),
+      // The tool's declared state labels. They are resolved server-side and a
+      // browser has no second place to look, so a call whose labels are
+      // dropped here shows the inferred verb table instead of what the tool
+      // says it is doing. Declared loosely and normalized at the gate below:
+      // this allow-list is the last stop before the wire and some callers do
+      // not catch its throw, so a malformed label must be left out rather than
+      // abort the run stream.
+      display: v.unknown().optional(),
     }),
     ToolCallArgs: withTiming({ toolCallId: v.string().min(1), delta: v.string() }),
     ToolCallEnd: withTiming({ toolCallId: v.string().min(1) }),
@@ -282,8 +291,14 @@ export function formatAgUiEvent(event: string, payload: Record<string, unknown>)
   // these two names are normalized here, so a `timestamp` on any other frame is
   // left exactly where it was.
   const suppliedTimestamp = rest.timestamp;
+  // Bound the declared labels here, where every producer converges: the
+  // encoder normalizes its own, but a handler's catch path and the child-run
+  // relay compose this payload by hand from an upstream frame. Anything that
+  // is not plain bounded text is left out, never thrown on.
+  const display = "display" in rest ? normalizeToolDisplay(rest.display) : undefined;
   const timedPayload = {
     ...rest,
+    ...("display" in rest ? { display } : {}),
     ...(typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { elapsedMs }
       : {}),
